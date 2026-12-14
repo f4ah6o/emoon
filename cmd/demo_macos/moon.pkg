@@ -1,0 +1,8 @@
+import {
+  "f4ah6o/emoon/assets",
+  "f4ah6o/emoon/host/macos",
+}
+
+supported_targets = "native"
+
+pkgtype(kind: "executable")

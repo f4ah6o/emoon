@@ -124,3 +124,35 @@ test "end-to-end gpui WindowView click -> hit-test -> sync contextBridge -> ipcM
   }
   assert_true(final_html.contains("Postponed #1 (5:00)"))
 }
+
+///|
+test "run_on_backend repaints on ScaleChanged and closes on Escape" {
+  let bundle = @assets.stretchly_demo_bundle()
+  let rt = match @electron.ElectronRuntime::boot(bundle, "main.js") {
+    Ok(r) => r
+    Err(e) => fail("boot failed: " + e)
+  }
+  let backend = match @testing.ScriptedBackend::new(640.0, 360.0, 1.0) {
+    Ok(b) => b
+    Err(_) => fail("ScriptedBackend::new failed")
+  }
+  let win = backend.window()
+  let _ = backend.enqueue(@platform.EventKind::ScaleChanged, 2.0)
+  let _ = backend.enqueue(
+    @platform.EventKind::Input(
+      @primitives.InputEvent::KeyPressed(
+        key=@primitives.Key::Escape,
+        repeat=false,
+        modifiers=@primitives.Modifiers::none(),
+      ),
+    ),
+    2.0,
+  )
+  let outcome = match
+    run_on_backend(backend, win, rt, max_ticks=Some(10), present_on_start=true) {
+    Ok(o) => o
+    Err(_) => fail("run_on_backend failed")
+  }
+  assert_true(outcome.frames() >= 2)
+  assert_true(outcome.reason() == @app.RunStopReason::Destroyed)
+}
