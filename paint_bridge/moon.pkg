@@ -1,0 +1,7 @@
+import {
+  "mizchi/crater-painter/paint/model",
+  "mizchi/crater-renderer" @crater_renderer,
+  "mizchi/css/values",
+  "f4ah6o/gpui/primitives",
+  "f4ah6o/gpui/scene",
+}
