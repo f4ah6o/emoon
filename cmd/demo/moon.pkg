@@ -6,6 +6,7 @@ import {
   "f4ah6o/gpui/platform",
   "f4ah6o/gpui/platform/testing",
   "f4ah6o/gpui/primitives",
+  "moonbitlang/core/env",
 }
 
 pkgtype(kind: "executable")

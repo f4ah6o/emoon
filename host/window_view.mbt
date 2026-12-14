@@ -2,6 +2,7 @@
 /// A gpui.mbt WindowView that drives an ElectronRuntime + Crater PaintBridge.
 pub struct ElectronWindowView {
   runtime : @electron.ElectronRuntime
+  tick_ms : Int
   mut last_frame : @paint_bridge.RenderedFrame?
   mut render_count : Int
   mut click_count : Int
@@ -10,8 +11,9 @@ pub struct ElectronWindowView {
 ///|
 pub fn ElectronWindowView::new(
   runtime : @electron.ElectronRuntime,
+  tick_ms? : Int = 16,
 ) -> ElectronWindowView {
-  { runtime, last_frame: None, render_count: 0, click_count: 0 }
+  { runtime, tick_ms, last_frame: None, render_count: 0, click_count: 0 }
 }
 
 ///|
@@ -41,7 +43,7 @@ pub fn[B : @platform.Backend] run_on_backend(
   max_ticks? : Int? = None,
   present_on_start? : Bool = true,
 ) -> Result[@app.WindowRunOutcome, @diagnostics.FrameworkError] {
-  let view = ElectronWindowView::new(runtime)
+  let view = ElectronWindowView::new(runtime, tick_ms=timeout_ms)
   @app.run_window(
     backend,
     window,
@@ -156,6 +158,17 @@ pub impl @app.WindowView for ElectronWindowView with after_present(
 
 ///|
 pub impl @app.WindowView for ElectronWindowView with on_idle(self, _metrics) {
+  match self.runtime.tick(self.tick_ms) {
+    Ok(_) => ()
+    Err(msg) =>
+      return Err(
+        @diagnostics.FrameworkError::new(
+          @diagnostics.ErrorCode::CallbackFailure,
+          "timer_tick",
+          message=msg,
+        ),
+      )
+  }
   if self.runtime.is_quit_requested() {
     Ok(@app.EventOutcome::exit())
   } else if self.runtime.is_dom_dirty() {
