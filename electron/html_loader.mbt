@@ -1,0 +1,171 @@
+///|
+/// Parsed asset references and body markup extracted from a renderer HTML file.
+priv struct ParsedHtmlAssets {
+  stylesheets : Array[String]
+  scripts : Array[String]
+  body_html : String
+}
+
+///|
+fn dir_of_path(path : String) -> String {
+  let mut last_slash = -1
+  let chars = path.to_array()
+  for i = 0; i < chars.length(); i = i + 1 {
+    if chars[i] == '/' {
+      last_slash = i
+    }
+  }
+  if last_slash <= 0 {
+    ""
+  } else {
+    let buf = StringBuilder()
+    for i = 0; i < last_slash; i = i + 1 {
+      buf.write_char(chars[i])
+    }
+    buf.to_string()
+  }
+}
+
+///|
+fn resolve_relative_asset(base_dir : String, raw_href : String) -> String {
+  let mut s = raw_href.trim().to_owned()
+  if s.has_prefix("./") {
+    s = s.exact_view(start=2).to_owned()
+  }
+  if s.has_prefix("/") {
+    s = s.exact_view(start=1).to_owned()
+  }
+  if base_dir == "" {
+    s
+  } else {
+    base_dir + "/" + s
+  }
+}
+
+///|
+fn extract_attr_value(tag_text : String, attr_name : String) -> String? {
+  let lower = tag_text.to_lower()
+  let needle = attr_name.to_lower() + "="
+  let mut search_from = 0
+  while search_from < lower.length() {
+    let slice = lower.exact_view(start=search_from).to_owned()
+    match slice.find(needle) {
+      None => return None
+      Some(rel_idx) => {
+        let idx = search_from + rel_idx
+        let prev_ok = if idx == 0 {
+          true
+        } else {
+          let prev = lower.exact_view(start=idx - 1, end=idx).to_owned()
+          prev == " " || prev == "\t" || prev == "\n" || prev == "\r"
+        }
+        let val_start = idx + needle.length()
+        if prev_ok && val_start < tag_text.length() {
+          let rest = tag_text.exact_view(start=val_start).to_owned()
+          if rest.has_prefix("\"") {
+            let after_q = rest.exact_view(start=1).to_owned()
+            match after_q.find("\"") {
+              Some(end_q) =>
+                return Some(after_q.exact_view(start=0, end=end_q).to_owned())
+              None => return None
+            }
+          } else if rest.has_prefix("'") {
+            let after_q = rest.exact_view(start=1).to_owned()
+            match after_q.find("'") {
+              Some(end_q) =>
+                return Some(after_q.exact_view(start=0, end=end_q).to_owned())
+              None => return None
+            }
+          } else {
+            // Unquoted attribute value
+            let buf = StringBuilder()
+            for ch in rest {
+              if ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r' || ch == '>' ||
+                ch == '/' {
+                break
+              }
+              buf.write_char(ch)
+            }
+            return Some(buf.to_string())
+          }
+        }
+        search_from = val_start
+      }
+    }
+  }
+  None
+}
+
+///|
+/// Extract `<link rel="stylesheet" href="...">`, `<script src="...">`,
+/// and `<body>...</body>` inner HTML from an HTML document.
+fn parse_html_assets(html : String, html_path : String) -> ParsedHtmlAssets {
+  let base_dir = dir_of_path(html_path)
+  let stylesheets : Array[String] = []
+  let scripts : Array[String] = []
+  let lower = html.to_lower()
+  let mut pos = 0
+  while pos < html.length() {
+    let rem = html.exact_view(start=pos).to_owned()
+    match rem.find("<") {
+      None => break
+      Some(rel_lt) => {
+        let lt = pos + rel_lt
+        let after_lt = html.exact_view(start=lt).to_owned()
+        match after_lt.find(">") {
+          None => break
+          Some(rel_gt) => {
+            let tag_text = after_lt.exact_view(start=1, end=rel_gt).to_owned()
+            let tag_lower = tag_text.trim().to_lower()
+            if tag_lower.has_prefix("link ") || tag_lower.has_prefix("link\t") ||
+              tag_lower.has_prefix("link\n") {
+              match extract_attr_value(tag_text, "rel") {
+                Some(rel_val) =>
+                  if rel_val.to_lower().contains("stylesheet") {
+                    match extract_attr_value(tag_text, "href") {
+                      Some(href) =>
+                        stylesheets.push(resolve_relative_asset(base_dir, href))
+                      None => ()
+                    }
+                  }
+                None => ()
+              }
+            } else if tag_lower.has_prefix("script ") ||
+              tag_lower.has_prefix("script\t") ||
+              tag_lower.has_prefix("script\n") {
+              match extract_attr_value(tag_text, "src") {
+                Some(src) =>
+                  scripts.push(resolve_relative_asset(base_dir, src))
+                None => ()
+              }
+            }
+            pos = lt + rel_gt + 1
+          }
+        }
+      }
+    }
+  }
+
+  // Extract <body>...</body> inner HTML
+  let body_html = match lower.find("<body") {
+    None => ""
+    Some(body_open) => {
+      let from_open = html.exact_view(start=body_open).to_owned()
+      match from_open.find(">") {
+        None => ""
+        Some(open_end) => {
+          let inner_start = body_open + open_end + 1
+          let rest_lower = lower.exact_view(start=inner_start).to_owned()
+          match rest_lower.find("</body>") {
+            None => html.exact_view(start=inner_start).to_owned()
+            Some(close_rel) =>
+              html
+                .exact_view(start=inner_start, end=inner_start + close_rel)
+                .to_owned()
+          }
+        }
+      }
+    }
+  }
+  { stylesheets, scripts, body_html }
+}

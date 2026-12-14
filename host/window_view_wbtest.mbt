@@ -156,3 +156,48 @@ test "run_on_backend repaints on ScaleChanged and closes on Escape" {
   assert_true(outcome.frames() >= 2)
   assert_true(outcome.reason() == @app.RunStopReason::Destroyed)
 }
+
+///|
+test "WindowView::on_idle advances setInterval timers and repaints dirty DOM" {
+  let main_js =
+    #|const { BrowserWindow } = require('electron');
+    #|const win = new BrowserWindow({ width: 400, height: 240, title: 'Idle Timer' });
+    #|win.loadFile('index.html');
+  let renderer_js =
+    #|const el = document.createElement('div');
+    #|el.id = 'counter';
+    #|el.textContent = 'tick=0';
+    #|document.body.appendChild(el);
+    #|let n = 0;
+    #|setInterval(() => {
+    #|  n += 1;
+    #|  el.textContent = 'tick=' + n;
+    #|}, 50);
+  let bundle = @assets.Bundle::new()
+    .add("main.js", main_js)
+    .add("index.html", "<!doctype html><html><body></body></html>")
+    .add("renderer.js", renderer_js)
+  let rt = match @electron.ElectronRuntime::boot(bundle, "main.js") {
+    Ok(r) => r
+    Err(e) => fail("boot failed: " + e)
+  }
+  let backend = match @testing.ScriptedBackend::new(400.0, 240.0, 1.0) {
+    Ok(b) => b
+    Err(_) => fail("backend init failed")
+  }
+  let view = ElectronWindowView::new(rt, tick_ms=50)
+  let _ = @app.run_window(
+    backend,
+    backend.window(),
+    view,
+    max_ticks=Some(3),
+    present_on_start=true,
+  )
+  assert_true(view.render_count() >= 3)
+  let html = match rt.current_html() {
+    Ok(h) => h
+    Err(e) => fail("current_html failed: " + e)
+  }
+  assert_true(html.contains("tick="))
+  assert_true(!html.contains("tick=0"))
+}

@@ -1,1 +1,3 @@
-// In-memory embedded asset bundle for zero-extraction single-binary apps.
+import {
+  "moonbitlang/x/fs",
+}

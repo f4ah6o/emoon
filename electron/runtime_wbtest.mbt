@@ -92,3 +92,167 @@ test "synchronous contextBridge, primordial isolation, caller-realm Error, and a
     fail("unexpected html: " + html)
   }
 }
+
+///|
+test "setTimeout, clearTimeout, setInterval, clearInterval, and Date.now across realms" {
+  let main_js =
+    #|const { BrowserWindow, ipcMain } = require('electron');
+    #|let mainTicks = 0;
+    #|const mainTimer = setInterval(() => { mainTicks += 1; }, 50);
+    #|setTimeout(() => { clearInterval(mainTimer); }, 125);
+    #|ipcMain.handle('get-main-ticks', () => mainTicks);
+    #|const win = new BrowserWindow({
+    #|  width: 400,
+    #|  height: 300,
+    #|  title: 'Timer Test',
+    #|  webPreferences: { preload: 'preload.js' },
+    #|});
+    #|win.loadFile('index.html');
+  let preload_js =
+    #|const { contextBridge, ipcRenderer } = require('electron');
+    #|contextBridge.exposeInMainWorld('api', {
+    #|  getMainTicks: () => ipcRenderer.invoke('get-main-ticks'),
+    #|});
+  let renderer_js =
+    #|globalThis.__log = [];
+    #|const start = Date.now();
+    #|const cancelled = setTimeout(() => { globalThis.__log.push('BAD'); }, 30);
+    #|clearTimeout(cancelled);
+    #|setTimeout((label) => { globalThis.__log.push(label + ':' + (Date.now() - start)); }, 40, 'once');
+    #|let n = 0;
+    #|const iv = setInterval(() => {
+    #|  n += 1;
+    #|  globalThis.__log.push('iv' + n);
+    #|  if (n >= 2) clearInterval(iv);
+    #|}, 50);
+    #|globalThis.__syncMainTicks = async () => {
+    #|  globalThis.__mainTicks = await window.api.getMainTicks();
+    #|};
+  let bundle = @assets.Bundle::new()
+    .add("main.js", main_js)
+    .add("preload.js", preload_js)
+    .add("index.html", "<!doctype html><html><body></body></html>")
+    .add("renderer.js", renderer_js)
+
+  let rt = match ElectronRuntime::boot(bundle, "main.js") {
+    Ok(r) => r
+    Err(e) => fail("boot failed: " + e)
+  }
+  assert_true(rt.pending_timer_count() >= 3)
+  let fired1 = match rt.tick(60) {
+    Ok(c) => c
+    Err(e) => fail("tick(60) failed: " + e)
+  }
+  assert_true(fired1 >= 3)
+  assert_eq(rt.eval_page("globalThis.__log.join(',')"), Ok("once:60,iv1"))
+
+  let _ = match rt.tick(100) {
+    Ok(c) => c
+    Err(e) => fail("tick(100) failed: " + e)
+  }
+  assert_eq(rt.eval_page("globalThis.__log.join(',')"), Ok("once:60,iv1,iv2"))
+  assert_eq(rt.pending_timer_count(), 0)
+  let _ = rt.eval_page("globalThis.__syncMainTicks()")
+  assert_eq(rt.eval_page("String(globalThis.__mainTicks)"), Ok("2"))
+}
+
+///|
+test "real Stretchly miniBreak.html markup, linked CSS, classList, onclick, and setInterval countdown" {
+  let mini_break_html =
+    #|<!DOCTYPE html>
+    #|<html>
+    #|  <head>
+    #|    <link rel="stylesheet" type="text/css" href="css/normalize.css">
+    #|    <link rel="stylesheet" type="text/css" href="css/break.css">
+    #|  </head>
+    #|  <body>
+    #|    <div class="breaks">
+    #|      <div>
+    #|        <div class="mini-break-idea" dir="auto"></div>
+    #|        <progress id='progress' max="10000"></progress>
+    #|        <span id='progress-time'></span>
+    #|      </div>
+    #|      <div>
+    #|        <a id="postpone" class="tooltip top hidden">
+    #|          <span data-i18next="break.postpone">Postpone</span>
+    #|        </a>
+    #|      </div>
+    #|    </div>
+    #|  </body>
+    #|  <script type="module" src="./miniBreak-renderer.js"></script>
+    #|</html>
+  let main_js =
+    #|const { BrowserWindow, ipcMain } = require('electron');
+    #|let postponed = 0;
+    #|ipcMain.handle('postpone', () => { postponed += 1; return postponed; });
+    #|const win = new BrowserWindow({
+    #|  width: 640,
+    #|  height: 400,
+    #|  title: 'Stretchly Mini Break',
+    #|  webPreferences: { preload: 'preload.js' },
+    #|});
+    #|win.loadFile('miniBreak.html');
+  let preload_js =
+    #|const { contextBridge, ipcRenderer } = require('electron');
+    #|contextBridge.exposeInMainWorld('breaks', {
+    #|  postpone: () => ipcRenderer.invoke('postpone'),
+    #|});
+  let renderer_js =
+    #|window.onload = () => {
+    #|  let rem = 20;
+    #|  document.querySelector('.mini-break-idea').innerHTML = '<b>Rest</b> your eyes';
+    #|  const pt = document.querySelector('#progress-time');
+    #|  const postpone = document.querySelector('#postpone');
+    #|  postpone.classList.remove('hidden');
+    #|  postpone.onclick = async () => {
+    #|    const n = await window.breaks.postpone();
+    #|    pt.textContent = 'Postponed #' + n;
+    #|  };
+    #|  pt.textContent = rem + 's';
+    #|  setInterval(() => {
+    #|    rem -= 1;
+    #|    pt.textContent = rem + 's';
+    #|  }, 1000);
+    #|};
+  let bundle = @assets.Bundle::new()
+    .add("main.js", main_js)
+    .add("preload.js", preload_js)
+    .add("miniBreak.html", mini_break_html)
+    .add("css/normalize.css", "body { margin: 0; }")
+    .add("css/break.css", ".hidden { display: none; }")
+    .add("miniBreak-renderer.js", renderer_js)
+
+  let rt = match ElectronRuntime::boot(bundle, "main.js") {
+    Ok(r) => r
+    Err(e) => fail("boot failed: " + e)
+  }
+  assert_eq(rt.css_files().length(), 2)
+  let html0 = match rt.current_html() {
+    Ok(h) => h
+    Err(e) => fail("current_html failed: " + e)
+  }
+  assert_true(html0.contains("Rest your eyes"))
+  assert_true(html0.contains("20s"))
+  assert_true(!html0.contains("hidden"))
+
+  let _ = match rt.tick(2000) {
+    Ok(c) => c
+    Err(e) => fail("tick failed: " + e)
+  }
+  let html1 = match rt.current_html() {
+    Ok(h) => h
+    Err(e) => fail("current_html failed: " + e)
+  }
+  assert_true(html1.contains("18s"))
+
+  let clicked = match rt.dispatch_click("postpone") {
+    Ok(v) => v
+    Err(e) => fail("click failed: " + e)
+  }
+  assert_true(clicked)
+  let html2 = match rt.current_html() {
+    Ok(h) => h
+    Err(e) => fail("current_html failed: " + e)
+  }
+  assert_true(html2.contains("Postponed #1"))
+}

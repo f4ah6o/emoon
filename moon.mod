@@ -18,4 +18,5 @@ import {
   "mizchi/css@0.8.2",
   "f4ah6o/gpui@0.10.6",
   "dowdiness/js_engine@0.10.0",
+  "moonbitlang/x@0.5.9",
 }

@@ -28,6 +28,7 @@ pub struct ElectronRuntime {
   ipc_main_listeners : Map[String, Array[@js_engine.Value]]
   ipc_renderer_listeners : Map[String, Array[@js_engine.Value]]
   pending_renderer_events : Array[(String, Array[@json.Json])]
+  timers : TimerScheduler
   mut quit_requested : Bool
 }
 
@@ -98,7 +99,7 @@ fn ElectronRuntime::drain_all(self : ElectronRuntime) -> Unit {
 
 ///|
 /// Boot an Electron app from an embedded asset bundle.
-/// 1. Sets up `main_realm`, `preload_realm`, and `page_realm` in isolated Agents.
+/// 1. Sets up `main_realm`, `preload_realm`, and `page_realm` in one Agent.
 /// 2. Executes `main_entry` (e.g. `main.js`) with `require('electron')`.
 /// 3. Executes `preload.js` (if configured via BrowserWindow webPreferences.preload)
 ///    with synchronous `contextBridge.exposeInMainWorld` into `page_realm`.
@@ -170,7 +171,12 @@ pub fn ElectronRuntime::boot(
     ipc_main_listeners: {},
     ipc_renderer_listeners: {},
     pending_renderer_events: [],
+    timers: TimerScheduler::new(),
     quit_requested: false,
+  }
+  match rt.install_timers() {
+    Ok(_) => ()
+    Err(e) => return Err(e)
   }
   match rt.install_main_bindings() {
     Ok(_) => ()
@@ -727,6 +733,42 @@ fn ElectronRuntime::install_page_dom(
     #|      .replace(/>/g, '&gt;')
     #|      .replace(/"/g, '&quot;');
     #|  }
+    #|  function stripTags(s) {
+    #|    return String(s).replace(/<[^>]*>/g, '');
+    #|  }
+    #|  class EmoonClassList {
+    #|    constructor(el) { this._el = el; }
+    #|    _tokens() {
+    #|      const raw = this._el.attrs['class'] || '';
+    #|      return raw.split(/\s+/).filter(Boolean);
+    #|    }
+    #|    _save(list) {
+    #|      if (list.length === 0) {
+    #|        delete this._el.attrs['class'];
+    #|      } else {
+    #|        this._el.attrs['class'] = list.join(' ');
+    #|      }
+    #|      globalThis.__emoon_dirty = true;
+    #|    }
+    #|    contains(cls) { return this._tokens().indexOf(String(cls)) !== -1; }
+    #|    add(...classes) {
+    #|      const list = this._tokens();
+    #|      for (const c of classes) {
+    #|        const s = String(c);
+    #|        if (s && list.indexOf(s) === -1) list.push(s);
+    #|      }
+    #|      this._save(list);
+    #|    }
+    #|    remove(...classes) {
+    #|      const rm = new Set(classes.map(String));
+    #|      this._save(this._tokens().filter(t => !rm.has(t)));
+    #|    }
+    #|    toggle(cls) {
+    #|      const s = String(cls);
+    #|      if (this.contains(s)) { this.remove(s); return false; }
+    #|      this.add(s); return true;
+    #|    }
+    #|  }
     #|  class EmoonElement {
     #|    constructor(tag, attrs, text) {
     #|      this.tagName = String(tag).toLowerCase();
@@ -734,8 +776,10 @@ fn ElectronRuntime::install_page_dom(
     #|      this.children = [];
     #|      this._text = text || '';
     #|      this._listeners = Object.create(null);
+    #|      this._onclick = null;
     #|      this.parentNode = null;
     #|      this.style = Object.create(null);
+    #|      this.classList = new EmoonClassList(this);
     #|      if (this.attrs.id) {
     #|        byId[this.attrs.id] = this;
     #|      }
@@ -746,9 +790,33 @@ fn ElectronRuntime::install_page_dom(
     #|      byId[this.attrs.id] = this;
     #|      globalThis.__emoon_dirty = true;
     #|    }
+    #|    get value() {
+    #|      return 'value' in this.attrs ? Number(this.attrs.value) : 0;
+    #|    }
+    #|    set value(v) {
+    #|      this.attrs.value = String(v);
+    #|      globalThis.__emoon_dirty = true;
+    #|    }
+    #|    get max() {
+    #|      return 'max' in this.attrs ? Number(this.attrs.max) : 100;
+    #|    }
+    #|    set max(v) {
+    #|      this.attrs.max = String(v);
+    #|      globalThis.__emoon_dirty = true;
+    #|    }
+    #|    get onclick() { return this._onclick; }
+    #|    set onclick(fn) {
+    #|      this._onclick = typeof fn === 'function' ? fn : null;
+    #|    }
     #|    get textContent() { return this._text; }
     #|    set textContent(v) {
     #|      this._text = String(v);
+    #|      this.children = [];
+    #|      globalThis.__emoon_dirty = true;
+    #|    }
+    #|    get innerHTML() { return this._text; }
+    #|    set innerHTML(v) {
+    #|      this._text = stripTags(v);
     #|      this.children = [];
     #|      globalThis.__emoon_dirty = true;
     #|    }
@@ -760,6 +828,14 @@ fn ElectronRuntime::install_page_dom(
     #|    getAttribute(k) {
     #|      return k in this.attrs ? this.attrs[k] : null;
     #|    }
+    #|    remove() {
+    #|      if (this.parentNode) {
+    #|        const idx = this.parentNode.children.indexOf(this);
+    #|        if (idx !== -1) this.parentNode.children.splice(idx, 1);
+    #|        this.parentNode = null;
+    #|        globalThis.__emoon_dirty = true;
+    #|      }
+    #|    }
     #|    appendChild(child) {
     #|      child.parentNode = this;
     #|      this.children.push(child);
@@ -769,6 +845,27 @@ fn ElectronRuntime::install_page_dom(
     #|    addEventListener(type, fn) {
     #|      if (!this._listeners[type]) this._listeners[type] = [];
     #|      this._listeners[type].push(fn);
+    #|    }
+    #|    _matchesSimple(sel) {
+    #|      const s = sel.trim();
+    #|      if (!s) return false;
+    #|      if (s.startsWith('#')) return this.id === s.slice(1);
+    #|      if (s.startsWith('.')) return this.classList.contains(s.slice(1));
+    #|      if (s.startsWith('[') && s.endsWith(']')) {
+    #|        const inner = s.slice(1, -1);
+    #|        const eq = inner.indexOf('=');
+    #|        if (eq === -1) return inner in this.attrs;
+    #|        const k = inner.slice(0, eq).trim();
+    #|        const v = inner.slice(eq + 1).trim().replace(/^['"]|['"]$/g, '');
+    #|        return this.attrs[k] === v;
+    #|      }
+    #|      return this.tagName === s.toLowerCase();
+    #|    }
+    #|    _collectAll(out) {
+    #|      for (const ch of this.children) {
+    #|        out.push(ch);
+    #|        ch._collectAll(out);
+    #|      }
     #|    }
     #|    _serialize() {
     #|      let styleStr = this.attrs.style || '';
@@ -805,16 +902,150 @@ fn ElectronRuntime::install_page_dom(
     #|    }
     #|  }
     #|  const body = new EmoonElement('body', { style: 'margin:0;' }, '');
+    #|  const VOID_TAGS = new Set(['img', 'br', 'hr', 'input', 'meta', 'link', 'source']);
+    #|  function isWs(ch) {
+    #|    return ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r';
+    #|  }
+    #|  function parseAttrs(raw) {
+    #|    const attrs = Object.create(null);
+    #|    let i = 0;
+    #|    const n = raw.length;
+    #|    while (i < n) {
+    #|      while (i < n && (isWs(raw[i]) || raw[i] === '/')) i++;
+    #|      if (i >= n) break;
+    #|      let kStart = i;
+    #|      while (i < n && !isWs(raw[i]) && raw[i] !== '=' && raw[i] !== '/') i++;
+    #|      const key = raw.slice(kStart, i);
+    #|      if (!key) { i++; continue; }
+    #|      while (i < n && isWs(raw[i])) i++;
+    #|      let val = '';
+    #|      if (i < n && raw[i] === '=') {
+    #|        i++;
+    #|        while (i < n && isWs(raw[i])) i++;
+    #|        if (i < n && (raw[i] === '"' || raw[i] === "'")) {
+    #|          const q = raw[i++];
+    #|          let vStart = i;
+    #|          while (i < n && raw[i] !== q) i++;
+    #|          val = raw.slice(vStart, i);
+    #|          if (i < n) i++;
+    #|        } else {
+    #|          let vStart = i;
+    #|          while (i < n && !isWs(raw[i]) && raw[i] !== '>') i++;
+    #|          val = raw.slice(vStart, i);
+    #|        }
+    #|      }
+    #|      attrs[key] = val;
+    #|    }
+    #|    return attrs;
+    #|  }
+    #|  function loadBodyHtml(html) {
+    #|    body.children = [];
+    #|    body._text = '';
+    #|    const stack = [body];
+    #|    let i = 0;
+    #|    const n = html.length;
+    #|    while (i < n) {
+    #|      if (html[i] === '<') {
+    #|        if (html.slice(i, i + 4) === '<!--') {
+    #|          const endC = html.indexOf('-->', i + 4);
+    #|          i = endC === -1 ? n : endC + 3;
+    #|          continue;
+    #|        }
+    #|        const gt = html.indexOf('>', i + 1);
+    #|        if (gt === -1) break;
+    #|        const inside = html.slice(i + 1, gt).trim();
+    #|        i = gt + 1;
+    #|        if (!inside) continue;
+    #|        if (inside[0] === '/') {
+    #|          const closeTag = inside.slice(1).trim().toLowerCase();
+    #|          for (let k = stack.length - 1; k >= 1; k--) {
+    #|            if (stack[k].tagName === closeTag) {
+    #|              stack.length = k;
+    #|              break;
+    #|            }
+    #|          }
+    #|        } else {
+    #|          let selfClose = false;
+    #|          let bodyPart = inside;
+    #|          if (bodyPart.endsWith('/')) {
+    #|            selfClose = true;
+    #|            bodyPart = bodyPart.slice(0, -1).trim();
+    #|          }
+    #|          let sp = 0;
+    #|          while (sp < bodyPart.length && !isWs(bodyPart[sp])) sp++;
+    #|          const tag = bodyPart.slice(0, sp).toLowerCase();
+    #|          const attrRaw = bodyPart.slice(sp);
+    #|          const attrs = parseAttrs(attrRaw);
+    #|          if (VOID_TAGS.has(tag)) selfClose = true;
+    #|          const el = new EmoonElement(tag, attrs, '');
+    #|          stack[stack.length - 1].appendChild(el);
+    #|          if (!selfClose) stack.push(el);
+    #|        }
+    #|      } else {
+    #|        const nextLt = html.indexOf('<', i);
+    #|        const rawText = nextLt === -1 ? html.slice(i) : html.slice(i, nextLt);
+    #|        i = nextLt === -1 ? n : nextLt;
+    #|        const txt = rawText.replace(/\s+/g, ' ').trim();
+    #|        if (txt) {
+    #|          const top = stack[stack.length - 1];
+    #|          top._text = top._text ? (top._text + ' ' + txt) : txt;
+    #|        }
+    #|      }
+    #|    }
+    #|    globalThis.__emoon_dirty = true;
+    #|  }
+    #|  function querySelectorAll(sel) {
+    #|    const s = String(sel || '').trim();
+    #|    if (!s) return [];
+    #|    if (s.startsWith('#') && !/\s/.test(s)) {
+    #|      const hit = byId[s.slice(1)];
+    #|      return hit ? [hit] : [];
+    #|    }
+    #|    const all = [];
+    #|    body._collectAll(all);
+    #|    if (s.includes('>')) {
+    #|      const parts = s.split('>').map(p => p.trim());
+    #|      if (parts.length === 2 && parts[1] === ':last-child') {
+    #|        const out = [];
+    #|        for (const el of all) {
+    #|          if (el._matchesSimple(parts[0]) && el.children.length > 0) {
+    #|            out.push(el.children[el.children.length - 1]);
+    #|          }
+    #|        }
+    #|        return out;
+    #|      }
+    #|    }
+    #|    const parts = s.split(/\s+/).filter(Boolean);
+    #|    if (parts.length === 1) {
+    #|      return all.filter(el => el._matchesSimple(parts[0]));
+    #|    }
+    #|    if (parts.length === 2) {
+    #|      const out = [];
+    #|      for (const el of all) {
+    #|        if (!el._matchesSimple(parts[1])) continue;
+    #|        let p = el.parentNode;
+    #|        while (p) {
+    #|          if (p._matchesSimple(parts[0])) { out.push(el); break; }
+    #|          p = p.parentNode;
+    #|        }
+    #|      }
+    #|      return out;
+    #|    }
+    #|    return [];
+    #|  }
     #|  globalThis.document = {
     #|    body,
     #|    createElement(tag) { return new EmoonElement(tag, {}, ''); },
     #|    getElementById(id) { return byId[String(id)] || null; },
     #|    querySelector(sel) {
-    #|      if (sel && sel.startsWith('#')) return byId[sel.slice(1)] || null;
-    #|      return null;
+    #|      const list = querySelectorAll(sel);
+    #|      return list.length > 0 ? list[0] : null;
     #|    },
+    #|    querySelectorAll,
     #|  };
     #|  globalThis.window = globalThis;
+    #|  globalThis.location = { search: '', href: 'emoon://app/' };
+    #|  globalThis.__emoon_load_body_html = loadBodyHtml;
     #|  globalThis.__emoon_serialize_html = function() {
     #|    return '<!doctype html><html>' + body._serialize() + '</html>';
     #|  };
@@ -822,10 +1053,14 @@ fn ElectronRuntime::install_page_dom(
     #|    let cur = byId[String(id)] || null;
     #|    let handled = false;
     #|    while (cur) {
+    #|      if (typeof cur._onclick === 'function') {
+    #|        cur._onclick({ type: 'click', target: cur, preventDefault() {} });
+    #|        handled = true;
+    #|      }
     #|      const list = cur._listeners['click'];
     #|      if (list && list.length > 0) {
     #|        for (const fn of list) {
-    #|          fn({ type: 'click', target: cur });
+    #|          fn({ type: 'click', target: cur, preventDefault() {} });
     #|          handled = true;
     #|        }
     #|      }
@@ -843,30 +1078,78 @@ fn ElectronRuntime::install_page_dom(
 }
 
 ///|
-/// Load renderer HTML, external CSS, and renderer.js from the embedded bundle.
+/// Load renderer HTML, linked external CSS, body DOM markup, and scripts from
+/// the bundle, then invoke `window.onload` if registered.
 fn ElectronRuntime::load_renderer_html(
   self : ElectronRuntime,
   html_path : String,
 ) -> Result[Unit, String] {
-  let _html = match self.bundle.get(html_path) {
+  let html = match self.bundle.get(html_path) {
     Some(s) => s
     None => return Err("missing html asset: " + html_path)
   }
-  match self.bundle.get("style.css") {
-    Some(css) => self.window.css_files.push(css)
-    None => ()
-  }
-  match self.bundle.get("renderer.js") {
-    Some(js_src) =>
-      try {
-        let _ = self.page_realm.eval(js_src, name="renderer.js")
-        self.drain_all()
-        Ok(())
-      } catch {
-        e => Err("renderer.js eval failed: " + e.to_string())
+  let parsed = parse_html_assets(html, html_path)
+
+  // Load stylesheets declared via <link rel="stylesheet" href="..."> (or fallback style.css)
+  if parsed.stylesheets.length() > 0 {
+    for css_path in parsed.stylesheets {
+      match self.bundle.get(css_path) {
+        Some(css) => self.window.css_files.push(css)
+        None => ()
       }
-    None => Ok(())
+    }
+  } else {
+    match self.bundle.get("style.css") {
+      Some(css) => self.window.css_files.push(css)
+      None => ()
+    }
   }
+
+  // Populate document.body from the HTML file's <body>...</body> markup
+  if parsed.body_html.trim().length() > 0 {
+    let escaped_body = js_escape_string(parsed.body_html)
+    try {
+      let _ = self.page_realm.eval(
+        "globalThis.__emoon_load_body_html(\"" + escaped_body + "\");",
+        name="<load-body-html>",
+      )
+    } catch {
+      e => return Err("failed to parse HTML body: " + e.to_string())
+    }
+  }
+
+  // Execute <script src="..."> entries (or fallback renderer.js)
+  let script_paths : Array[String] = if parsed.scripts.length() > 0 {
+    parsed.scripts
+  } else if self.bundle.has("renderer.js") {
+    ["renderer.js"]
+  } else {
+    []
+  }
+  for script_path in script_paths {
+    match self.bundle.get(script_path) {
+      Some(js_src) =>
+        try {
+          let _ = self.page_realm.eval(js_src, name=script_path)
+          self.drain_all()
+        } catch {
+          e => return Err(script_path + " eval failed: " + e.to_string())
+        }
+      None => ()
+    }
+  }
+
+  // Fire window.onload if registered by a renderer script
+  try {
+    let _ = self.page_realm.eval(
+      "if (typeof window.onload === 'function') { window.onload({ type: 'load' }); }",
+      name="<window-onload>",
+    )
+    self.drain_all()
+  } catch {
+    e => return Err("window.onload failed: " + e.to_string())
+  }
+  Ok(())
 }
 
 ///|
