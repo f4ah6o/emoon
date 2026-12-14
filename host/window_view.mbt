@@ -32,6 +32,27 @@ pub fn ElectronWindowView::click_count(self : ElectronWindowView) -> Int {
 }
 
 ///|
+/// Run an already-booted `ElectronRuntime` on any `gpui.mbt` `@platform.Backend`.
+pub fn[B : @platform.Backend] run_on_backend(
+  backend : B,
+  window : @platform.WindowId,
+  runtime : @electron.ElectronRuntime,
+  timeout_ms? : Int = 16,
+  max_ticks? : Int? = None,
+  present_on_start? : Bool = true,
+) -> Result[@app.WindowRunOutcome, @diagnostics.FrameworkError] {
+  let view = ElectronWindowView::new(runtime)
+  @app.run_window(
+    backend,
+    window,
+    view,
+    timeout_ms~,
+    max_ticks~,
+    present_on_start~,
+  )
+}
+
+///|
 pub impl @app.WindowView for ElectronWindowView with handle_event(
   self,
   event,
@@ -40,9 +61,15 @@ pub impl @app.WindowView for ElectronWindowView with handle_event(
   match event.kind() {
     @platform.EventKind::CloseRequested => Ok(@app.EventOutcome::close())
     @platform.EventKind::ExitRequested => Ok(@app.EventOutcome::exit())
-    @platform.EventKind::Resized(_) => Ok(@app.EventOutcome::repaint())
+    @platform.EventKind::Resized(_) | @platform.EventKind::ScaleChanged =>
+      Ok(@app.EventOutcome::repaint())
     @platform.EventKind::Input(input) =>
       match input {
+        @primitives.InputEvent::KeyPressed(
+          key=@primitives.Key::Escape,
+          repeat=false,
+          ..
+        ) => Ok(@app.EventOutcome::close())
         @primitives.InputEvent::PointerButtonPressed(
           position~,
           button=@primitives.MouseButton::Primary,
