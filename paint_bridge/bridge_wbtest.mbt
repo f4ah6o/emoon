@@ -1,0 +1,36 @@
+///|
+test "render_html_to_scene produces quads, text, and working hit test" {
+  let html =
+    #|<!doctype html>
+    #|<html>
+    #|  <body style="margin: 0; padding: 16px; background: #1e1e2e;">
+    #|    <div id="card" style="width: 320px; height: 180px; background: #313244; padding: 16px;">
+    #|      <div id="title" style="color: #cdd6f4; font-size: 20px;">Stretchly Break</div>
+    #|      <div id="skip-btn" style="width: 140px; height: 40px; margin-top: 20px; background: #89b4fa; color: #11111b;">Skip Break</div>
+    #|    </div>
+    #|  </body>
+    #|</html>
+  let frame = match render_html_to_scene(html, [], 640.0, 480.0, 1.0) {
+    Ok(f) => f
+    Err(e) => fail("render_html_to_scene failed: " + e)
+  }
+  assert_true(frame.quad_count >= 2)
+  assert_true(frame.text_count >= 2)
+  assert_true(frame.snapshot.items().length() >= 4)
+
+  // Find #skip-btn in hits and verify hit_test_id hits its center.
+  let mut skip_box : HitEntry? = None
+  for h in frame.hits {
+    if h.id == "skip-btn" {
+      skip_box = Some(h)
+    }
+  }
+  match skip_box {
+    Some(b) => {
+      let cx = b.x + b.width / 2.0
+      let cy = b.y + b.height / 2.0
+      assert_eq(frame.hit_test_id(cx, cy), Some("skip-btn"))
+    }
+    None => fail("skip-btn not found in hit table")
+  }
+}

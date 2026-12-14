@@ -1,0 +1,242 @@
+///|
+/// A laid-out element bounding box recorded during PaintNode traversal for hit testing.
+#derive(Eq)
+pub struct HitEntry {
+  id : String
+  tag : String
+  x : Double
+  y : Double
+  width : Double
+  height : Double
+}
+
+///|
+/// Output of converting a Crater PaintNode tree into a gpui.mbt SceneSnapshot.
+pub struct RenderedFrame {
+  snapshot : @scene.SceneSnapshot
+  hits : Array[HitEntry]
+  quad_count : Int
+  text_count : Int
+}
+
+///|
+/// Render an HTML document (with optional external CSS strings) through Crater
+/// and convert the resulting PaintNode tree into a gpui.mbt SceneSnapshot + HitTable.
+pub fn render_html_to_scene(
+  html : String,
+  external_css : Array[String],
+  viewport_width : Double,
+  viewport_height : Double,
+  scale : Double,
+) -> Result[RenderedFrame, String] {
+  let size = @values.Size::new(viewport_width, viewport_height)
+  let root = if external_css.is_empty() {
+    @crater_renderer.render_html_to_paint_tree(html, size)
+  } else {
+    @crater_renderer.render_html_to_paint_tree_with_external_css(
+      html, size, external_css,
+    )
+  }
+  paint_tree_to_scene(root, viewport_width, viewport_height, scale)
+}
+
+///|
+/// Convert a Crater PaintNode tree into a gpui.mbt SceneSnapshot and hit table.
+pub fn paint_tree_to_scene(
+  root : @model.PaintNode,
+  viewport_width : Double,
+  viewport_height : Double,
+  scale : Double,
+) -> Result[RenderedFrame, String] {
+  let viewport = match
+    @primitives.Rect::new(0.0, 0.0, viewport_width, viewport_height) {
+    Ok(r) => r
+    Err(_) => return Err("invalid viewport rect")
+  }
+  let builder = match @scene.SceneBuilder::new(viewport, scale) {
+    Ok(b) => b
+    Err(_) => return Err("failed to create SceneBuilder")
+  }
+  let hits : Array[HitEntry] = []
+  let quad_count = Ref(0)
+  let text_count = Ref(0)
+  emit_node(root, 0.0, 0.0, 1.0, builder, hits, quad_count, text_count)
+  let snapshot = match builder.snapshot() {
+    Ok(s) => s
+    Err(_) => return Err("failed to build SceneSnapshot")
+  }
+  Ok({
+    snapshot,
+    hits,
+    quad_count: quad_count.val,
+    text_count: text_count.val,
+  })
+}
+
+///|
+/// Hit-test a logical point (x, y) against recorded paint boxes (topmost first).
+/// Prefers elements with a non-empty `id` attribute.
+pub fn RenderedFrame::hit_test_id(
+  self : RenderedFrame,
+  x : Double,
+  y : Double,
+) -> String? {
+  let mut i = self.hits.length() - 1
+  while i >= 0 {
+    let h = self.hits[i]
+    if h.id != "" &&
+      x >= h.x &&
+      x <= h.x + h.width &&
+      y >= h.y &&
+      y <= h.y + h.height {
+      return Some(h.id)
+    }
+    i = i - 1
+  }
+  None
+}
+
+///|
+fn css_color_to_gpui(
+  c : @values.Color,
+  opacity : Double,
+) -> @primitives.Color? {
+  let eff_a = c.a * opacity
+  if eff_a <= 0.001 {
+    return None
+  }
+  let r = clamp_u8(c.r)
+  let g = clamp_u8(c.g)
+  let b = clamp_u8(c.b)
+  let a = clamp_u8((eff_a * 255.0).to_int())
+  match @primitives.Color::rgba(r, g, b, a) {
+    Ok(col) => Some(col)
+    Err(_) => None
+  }
+}
+
+///|
+fn clamp_u8(v : Int) -> Int {
+  if v < 0 {
+    0
+  } else if v > 255 {
+    255
+  } else {
+    v
+  }
+}
+
+///|
+fn emit_node(
+  node : @model.PaintNode,
+  offset_x : Double,
+  offset_y : Double,
+  parent_opacity : Double,
+  builder : @scene.SceneBuilder,
+  hits : Array[HitEntry],
+  quad_count : Ref[Int],
+  text_count : Ref[Int],
+) -> Unit {
+  let props = node.paint
+  if !props.should_render() {
+    return
+  }
+  let opacity = parent_opacity * props.opacity
+  if opacity <= 0.001 {
+    return
+  }
+  let abs_x = offset_x + node.x
+  let abs_y = offset_y + node.y
+
+  if node.width > 0.0 && node.height > 0.0 {
+    hits.push({
+      id: extract_dom_id(node.id),
+      tag: node.tag,
+      x: abs_x,
+      y: abs_y,
+      width: node.width,
+      height: node.height,
+    })
+
+    match @primitives.Rect::new(abs_x, abs_y, node.width, node.height) {
+      Ok(rect) => {
+        match css_color_to_gpui(props.background_color, opacity) {
+          Some(bg) =>
+            match builder.quad(rect, bg) {
+              Ok(_) => quad_count.val = quad_count.val + 1
+              Err(_) => ()
+            }
+          None => ()
+        }
+        let bw = props.border_top_width
+        if bw > 0.0 {
+          match css_color_to_gpui(props.border_top_color, opacity) {
+            Some(bc) =>
+              match builder.border(rect, bw, bc) {
+                Ok(_) => quad_count.val = quad_count.val + 1
+                Err(_) => ()
+              }
+            None => ()
+          }
+        }
+        match node.text {
+          Some(raw_text) => {
+            let trimmed = raw_text.trim().to_owned()
+            if trimmed != "" {
+              let fg = match css_color_to_gpui(props.color, opacity) {
+                Some(c) => c
+                None => @primitives.Color::rgba(240, 240, 240, 255).unwrap()
+              }
+              let font_size = if props.font_size > 1.0 {
+                props.font_size
+              } else {
+                14.0
+              }
+              match
+                builder.text(
+                  rect,
+                  trimmed,
+                  font_size,
+                  fg,
+                  @scene.TextAlign::Left,
+                  @scene.TextVerticalAlign::Top,
+                  0.0,
+                  0.0,
+                  None,
+                ) {
+                Ok(_) => text_count.val = text_count.val + 1
+                Err(_) => ()
+              }
+            }
+          }
+          None => ()
+        }
+      }
+      Err(_) => ()
+    }
+  }
+
+  for child in node.children {
+    emit_node(child, abs_x, abs_y, opacity, builder, hits, quad_count, text_count)
+  }
+}
+
+///|
+/// Extract the HTML `id` attribute from Crater's `PaintNode.id` format
+/// (e.g. `"button#skip-btn"` or `"div#card.active"` -> `"skip-btn"`, `"card"`).
+/// Returns `""` for text nodes (`"#text"`) and elements without an `id`.
+fn extract_dom_id(raw : String) -> String {
+  if raw == "" || raw.has_prefix("#") {
+    return ""
+  }
+  match raw.find("#") {
+    Some(idx) => {
+      let rest = raw[idx + 1:].to_owned()
+      match rest.find(".") {
+        Some(dot) => rest[:dot].to_owned()
+        None => rest
+      }
+    }
+    None => ""
+  }
+}

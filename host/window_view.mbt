@@ -1,0 +1,139 @@
+///|
+/// A gpui.mbt WindowView that drives an ElectronRuntime + Crater PaintBridge.
+pub struct ElectronWindowView {
+  runtime : @electron.ElectronRuntime
+  mut last_frame : @paint_bridge.RenderedFrame?
+  mut render_count : Int
+  mut click_count : Int
+}
+
+///|
+pub fn ElectronWindowView::new(
+  runtime : @electron.ElectronRuntime,
+) -> ElectronWindowView {
+  { runtime, last_frame: None, render_count: 0, click_count: 0 }
+}
+
+///|
+pub fn ElectronWindowView::last_frame(
+  self : ElectronWindowView,
+) -> @paint_bridge.RenderedFrame? {
+  self.last_frame
+}
+
+///|
+pub fn ElectronWindowView::render_count(self : ElectronWindowView) -> Int {
+  self.render_count
+}
+
+///|
+pub fn ElectronWindowView::click_count(self : ElectronWindowView) -> Int {
+  self.click_count
+}
+
+///|
+pub impl @app.WindowView for ElectronWindowView with handle_event(
+  self,
+  event,
+  _metrics,
+) {
+  match event.kind() {
+    @platform.EventKind::CloseRequested => Ok(@app.EventOutcome::close())
+    @platform.EventKind::ExitRequested => Ok(@app.EventOutcome::exit())
+    @platform.EventKind::Resized(_) => Ok(@app.EventOutcome::repaint())
+    @platform.EventKind::Input(input) =>
+      match input {
+        @primitives.InputEvent::PointerButtonPressed(
+          position~,
+          button=@primitives.MouseButton::Primary,
+          modifiers=_
+        ) =>
+          match self.last_frame {
+            Some(frame) =>
+              match frame.hit_test_id(position.x(), position.y()) {
+                Some(target_id) => {
+                  self.click_count = self.click_count + 1
+                  match self.runtime.dispatch_click(target_id) {
+                    Ok(_) =>
+                      if self.runtime.is_quit_requested() {
+                        Ok(@app.EventOutcome::exit())
+                      } else if self.runtime.is_dom_dirty() {
+                        Ok(@app.EventOutcome::repaint())
+                      } else {
+                        Ok(@app.EventOutcome::none())
+                      }
+                    Err(msg) =>
+                      Err(
+                        @diagnostics.FrameworkError::new(
+                          @diagnostics.ErrorCode::CallbackFailure,
+                          "dispatch_click",
+                          message=msg,
+                        ),
+                      )
+                  }
+                }
+                None => Ok(@app.EventOutcome::none())
+              }
+            None => Ok(@app.EventOutcome::none())
+          }
+        _ => Ok(@app.EventOutcome::none())
+      }
+    _ => Ok(@app.EventOutcome::none())
+  }
+}
+
+///|
+pub impl @app.WindowView for ElectronWindowView with scene(self, metrics) {
+  let html = match self.runtime.current_html() {
+    Ok(h) => h
+    Err(msg) =>
+      return Err(
+        @diagnostics.FrameworkError::new(
+          @diagnostics.ErrorCode::NativeFailure,
+          "current_html",
+          message=msg,
+        ),
+      )
+  }
+  let frame = match
+    @paint_bridge.render_html_to_scene(
+      html,
+      self.runtime.css_files(),
+      metrics.width(),
+      metrics.height(),
+      metrics.scale(),
+    ) {
+    Ok(f) => f
+    Err(msg) =>
+      return Err(
+        @diagnostics.FrameworkError::new(
+          @diagnostics.ErrorCode::NativeFailure,
+          "render_html_to_scene",
+          message=msg,
+        ),
+      )
+  }
+  self.runtime.clear_dom_dirty()
+  self.last_frame = Some(frame)
+  self.render_count = self.render_count + 1
+  Ok(frame.snapshot)
+}
+
+///|
+pub impl @app.WindowView for ElectronWindowView with after_present(
+  _self,
+  _metrics,
+) {
+  Ok(@app.EventOutcome::none())
+}
+
+///|
+pub impl @app.WindowView for ElectronWindowView with on_idle(self, _metrics) {
+  if self.runtime.is_quit_requested() {
+    Ok(@app.EventOutcome::exit())
+  } else if self.runtime.is_dom_dirty() {
+    Ok(@app.EventOutcome::repaint())
+  } else {
+    Ok(@app.EventOutcome::none())
+  }
+}

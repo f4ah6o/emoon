@@ -1,0 +1,13 @@
+import {
+  "f4ah6o/emoon/electron",
+  "f4ah6o/emoon/paint_bridge",
+  "f4ah6o/gpui/app",
+  "f4ah6o/gpui/diagnostics",
+  "f4ah6o/gpui/platform",
+  "f4ah6o/gpui/primitives",
+}
+
+import {
+  "f4ah6o/emoon/assets",
+  "f4ah6o/gpui/platform/testing",
+} for "wbtest"

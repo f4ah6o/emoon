@@ -1,0 +1,5 @@
+import {
+  "dowdiness/js_engine",
+  "f4ah6o/emoon/assets",
+  "moonbitlang/core/json",
+}
