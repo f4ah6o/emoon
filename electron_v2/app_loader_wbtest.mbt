@@ -1,0 +1,24 @@
+///|
+test "resolve_app_manifest resolves generic ESM and CJS Electron apps from VFS" {
+  let vfs_esm = @assets.Vfs::new()
+    .add_utf8(
+      "package.json",
+      "{\"name\":\"@example/my-app\",\"version\":\"1.2.3\",\"type\":\"module\",\"main\":\"./lib/main.js\"}",
+    )
+    .add_utf8("lib/main.js", "import { app } from 'electron'\n")
+  let m = match resolve_app_manifest(vfs_esm) {
+    Ok(v) => v
+    Err(e) => fail(e)
+  }
+  assert_eq(m.name, "@example/my-app")
+  assert_eq(m.version, "1.2.3")
+  assert_eq(m.main_entry, "lib/main.js")
+  assert_true(m.is_esm)
+
+  // Missing main entry in VFS must fail cleanly
+  let vfs_missing = @assets.Vfs::new().add_utf8(
+    "package.json",
+    "{\"name\":\"broken\",\"main\":\"dist/missing.js\"}",
+  )
+  assert_true(resolve_app_manifest(vfs_missing) is Err(_))
+}

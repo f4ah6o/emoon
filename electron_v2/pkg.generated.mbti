@@ -29,6 +29,8 @@ pub fn preload_sandbox_runtime_js() -> String
 
 pub fn react19_dom_bootstrap_js() -> String
 
+pub fn resolve_app_manifest(@assets.Vfs) -> Result[AppManifest, String]
+
 pub fn sanitize_outbound_headers(Map[String, String], ScopedSessionAuth?, UInt64, String, Bool) -> Map[String, String]
 
 pub fn sanitize_response_headers(Map[String, String], Bool) -> Map[String, String]
@@ -42,6 +44,14 @@ pub fn unimplemented_electron_api(String, String) -> Result[Unit, String]
 // Errors
 
 // Types and methods
+#derive(Eq)
+pub(all) struct AppManifest {
+  name : String
+  version : String
+  main_entry : String
+  is_esm : Bool
+}
+
 pub struct DomImeState {
   mut composing : Bool
   mut preedit : String
