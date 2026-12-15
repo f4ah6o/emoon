@@ -53,6 +53,30 @@ test "ElectronV2Runtime multi-window lifecycle, dynamic schemes, contextBridge, 
   assert_eq(rt.window_count(), 2)
   assert_true(rt.load_url(w1, "app://index.html") is Ok(_))
   assert_true(
+    rt.window_set_html(
+      w1,
+      "<div id=\"bg\" style=\"width:1280px;height:800px;background:#161b22\"><button id=\"ok\" style=\"width:100px;height:36px;background:#238636\">OK</button></div>",
+    )
+    is Ok(_),
+  )
+  let ok_rect = match rt.window_get_bounding_client_rect(w1, "ok") {
+    Ok(Some(b)) => b
+    _ => fail("expected #ok bounding rect")
+  }
+  assert_eq(ok_rect.width, 100.0)
+  assert_true(rt.window_render_to_gpui(w1) is Ok(_))
+  let rgba = match rt.window_capture_rgba(w1, 1280, 800) {
+    Ok(buf) => buf
+    Err(e) => fail(e)
+  }
+  // Pixel (600, 400) is inside #bg (#161b22)
+  let idx = (400 * 1280 + 600) * 4
+  assert_eq(rgba[idx], b'\x16')
+  assert_eq(rgba[idx + 1], b'\x1b')
+  assert_eq(rgba[idx + 2], b'\x22')
+  assert_eq(rgba[idx + 3], b'\xff')
+
+  assert_true(
     rt.expose_in_main_world(w1, "electronApi", "{\"api\":1}") is Ok(_),
   )
   let auth = rt.bind_scoped_session(w1, "app-session", "launch-cookie")

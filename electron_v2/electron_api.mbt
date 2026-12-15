@@ -8,6 +8,8 @@ pub struct ManagedWindow {
   isolate : @libnode_ffi.V8Isolate
   preload_ctx : @libnode_ffi.V8Context
   renderer_ctx : @libnode_ffi.V8Context
+  layout : @display_list.LiveDomLayout
+  dom_ime : DomImeState
   mut current_url : String
   mut closed : Bool
 }
@@ -121,10 +123,68 @@ pub fn ElectronV2Runtime::create_window(
     isolate,
     preload_ctx,
     renderer_ctx,
+    layout: @display_list.LiveDomLayout::new(width, height),
+    dom_ime: DomImeState::new(),
     current_url: "",
     closed: false,
   })
   Ok(id)
+}
+
+///|
+/// Update a window's rendered HTML/CSS document and mark its Crater layout dirty.
+pub fn ElectronV2Runtime::window_set_html(
+  self : ElectronV2Runtime,
+  window_id : UInt64,
+  html : String,
+  css? : Array[String] = [],
+) -> Result[Unit, String] {
+  match self.windows.get(window_id) {
+    None => Err("unknown BrowserWindow id")
+    Some(win) => {
+      win.layout.set_document(html, css~)
+      Ok(())
+    }
+  }
+}
+
+///|
+/// Synchronous `element.getBoundingClientRect()` backed by Crater dirty-flag layout.
+pub fn ElectronV2Runtime::window_get_bounding_client_rect(
+  self : ElectronV2Runtime,
+  window_id : UInt64,
+  element_id : String,
+) -> Result[@display_list.LayoutBox?, String] {
+  match self.windows.get(window_id) {
+    None => Err("unknown BrowserWindow id")
+    Some(win) => Ok(win.layout.get_bounding_client_rect(element_id))
+  }
+}
+
+///|
+/// Submit the window's Crater DisplayList to its native Rust GPUI window.
+pub fn ElectronV2Runtime::window_render_to_gpui(
+  self : ElectronV2Runtime,
+  window_id : UInt64,
+) -> Result[Int, String] {
+  match self.windows.get(window_id) {
+    None => Err("unknown BrowserWindow id")
+    Some(win) => win.layout.ensure_layout().submit_to_gpui(win.gpui_window)
+  }
+}
+
+///|
+/// Capture the window's rendered RGBA8 framebuffer from Rust GPUI (for headless vlmkit diffing).
+pub fn ElectronV2Runtime::window_capture_rgba(
+  self : ElectronV2Runtime,
+  window_id : UInt64,
+  width : Int,
+  height : Int,
+) -> Result[FixedArray[Byte], String] {
+  match self.windows.get(window_id) {
+    None => Err("unknown BrowserWindow id")
+    Some(win) => win.gpui_window.capture_rgba(width, height)
+  }
 }
 
 ///|

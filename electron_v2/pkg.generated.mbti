@@ -3,6 +3,7 @@ package "f4ah6o/emoon/electron_v2"
 
 import {
   "f4ah6o/emoon/assets",
+  "f4ah6o/emoon/display_list",
   "f4ah6o/emoon/gpui_rs",
   "f4ah6o/emoon/libnode_ffi",
 }
@@ -63,7 +64,11 @@ pub fn ElectronV2Runtime::load_url(Self, UInt64, String) -> Result[Unit, String]
 pub fn ElectronV2Runtime::register_scheme(Self, String) -> Unit
 pub fn ElectronV2Runtime::shutdown(Self) -> Result[Unit, String]
 pub fn ElectronV2Runtime::start(@assets.Vfs, worker_threads? : Int32) -> Result[Self, String]
+pub fn ElectronV2Runtime::window_capture_rgba(Self, UInt64, Int32, Int32) -> Result[FixedArray[Byte], String]
 pub fn ElectronV2Runtime::window_count(Self) -> Int32
+pub fn ElectronV2Runtime::window_get_bounding_client_rect(Self, UInt64, String) -> Result[@display_list.LayoutBox?, String]
+pub fn ElectronV2Runtime::window_render_to_gpui(Self, UInt64) -> Result[Int32, String]
+pub fn ElectronV2Runtime::window_set_html(Self, UInt64, String, css? : Array[String]) -> Result[Unit, String]
 
 pub struct ManagedWindow {
   id : UInt64
@@ -71,6 +76,8 @@ pub struct ManagedWindow {
   isolate : @libnode_ffi.V8Isolate
   preload_ctx : @libnode_ffi.V8Context
   renderer_ctx : @libnode_ffi.V8Context
+  layout : @display_list.LiveDomLayout
+  dom_ime : DomImeState
   mut current_url : String
   mut closed : Bool
 }
