@@ -42,7 +42,8 @@ fn main_bootstrap(
     #|        process.exitCode = 1;
     #|        throw Error('BrowserWindow host unavailable');
     #|      },
-    #|      onLoadFile(id, file, preload, enqueue) {
+    #|      onFileRevoked(id, enqueue) { call(id, enqueue); },
+    #|      onLoadFile(id, file, preload, enqueue, current) {
     #|        function embeddedPath(value) {
     #|          const path = value.replace(/^[/]emoon-app[/]/, '');
     #|          if (path.includes(String.fromCharCode(92)) ||
@@ -54,8 +55,12 @@ fn main_bootstrap(
     #|            (typeof preload !== 'string' || !preload.startsWith('/emoon-app/')))
     #|          throw Error('Invalid preload path');
     #|        const script = preload === undefined ? null : embeddedPath(preload);
-    #|        // Main-only callback. The integer-only shim ignores the second argument.
-    #|        const result = call(JSON.stringify(['loadFile', id, embeddedPath(String(file)), script]), enqueue);
+    #|        // Only the owning Node worker sees enqueue.
+    #|        const request = JSON.stringify(['loadFile', id, embeddedPath(String(file)), script]);
+    #|        // Path conversion can reenter Main and supersede this load.
+    #|        if (!current()) throw Error('Document revoked');
+    #|        const result = call(request, enqueue);
+    #|        if (result === id && id > 0) return;
     #|        if (result === -5) throw Error('Embedded preload failed');
     #|        if (result === -2) throw Error('Missing embedded document');
     #|        if (result === -3) throw Error('Document submission failed');

@@ -61,11 +61,43 @@ struct NodeEnvState {
   node::Environment* env = nullptr;
 };
 
+// Lives on the Node worker stack, never in the shared environment registry.
+// Each load has its own enqueue function, also used as its revocation token.
+struct WindowCalls {
+  NodeEnvState* state;
+  std::unordered_map<int32_t, v8::Global<v8::Function>> documents;
+};
+
+int32_t load_window(v8::Isolate* iso, v8::Local<v8::String> json) {
+  v8::TryCatch caught(iso);
+  auto ctx = iso->GetCurrentContext();
+  v8::Local<v8::Value> value, op, id, path, preload;
+  if (!v8::JSON::Parse(ctx, json).ToLocal(&value) || !value->IsArray()) return 0;
+  auto a = value.As<v8::Array>();
+  if (a->Length() != 4 || !a->Get(ctx, 0).ToLocal(&op) ||
+      !op->StrictEquals(v8::String::NewFromUtf8Literal(iso, "loadFile")) ||
+      !a->Get(ctx, 1).ToLocal(&id) || !id->IsInt32() ||
+      !a->Get(ctx, 2).ToLocal(&path) || !path->IsString() ||
+      !a->Get(ctx, 3).ToLocal(&preload) ||
+      !(preload->IsNull() || preload->IsString())) return 0;
+  return id.As<v8::Int32>()->Value();
+}
+
 void window_call(const v8::FunctionCallbackInfo<v8::Value>& args) {
   auto* iso = args.GetIsolate();
-  auto* state = static_cast<NodeEnvState*>(args.Data().As<v8::External>()->Value());
+  auto* calls = static_cast<WindowCalls*>(args.Data().As<v8::External>()->Value());
+  auto* state = calls->state;
   args.GetReturnValue().Set(0);
+  // Private worker-local invalidation. A stale cancel cannot erase a new load.
+  if (args[0]->IsInt32() && args[1]->IsFunction()) {
+    auto it = calls->documents.find(args[0].As<v8::Int32>()->Value());
+    if (it != calls->documents.end() && it->second == args[1].As<v8::Function>())
+      calls->documents.erase(it);
+    return;
+  }
   if (!args[0]->IsString()) return;
+  const int32_t id = load_window(iso, args[0].As<v8::String>());
+  if (id > 0) calls->documents.erase(id);
   v8::String::Utf8Value json(iso, args[0]);
   if (!*json || !json.length()) return;
   try {
@@ -76,7 +108,13 @@ void window_call(const v8::FunctionCallbackInfo<v8::Value>& args) {
     state->changed.wait(lock, [&] {
       return state->request.empty() || state->stopping.load();
     });
-    if (state->request.empty()) args.GetReturnValue().Set(state->response);
+    if (state->stopping.load()) return;
+    const auto reply = state->response;
+    lock.unlock();
+    // The callback argument stays rooted by V8 throughout synchronous dispatch.
+    if (id > 0 && reply == id && args[1]->IsFunction())
+      calls->documents.emplace(id, v8::Global<v8::Function>(iso, args[1].As<v8::Function>()));
+    args.GetReturnValue().Set(reply);
   } catch (...) {
     // Zero indicates an unavailable host.
   }
@@ -248,6 +286,9 @@ EmoonResult emoon_node_env_start(const EmoonNodeEnvConfig* config) {
       std::vector<std::string> errors;
       std::vector<std::string> args = {exec_path};
       std::vector<std::string> exec_args;
+      // Keep External data valid through setup destruction, but drop all V8
+      // handles inside the isolate scope below.
+      WindowCalls calls{raw, {}};
       auto setup = node::CommonEnvironmentSetup::Create(
           g_platform.get(), &errors, args, exec_args);
       if (!setup) {
@@ -281,7 +322,7 @@ EmoonResult emoon_node_env_start(const EmoonNodeEnvConfig* config) {
         auto ctx = setup->context();
         v8::Local<v8::Function> call;
         if (!raw->stopping.load() &&
-            v8::Function::New(ctx, window_call, v8::External::New(iso, raw)).ToLocal(&call) &&
+            v8::Function::New(ctx, window_call, v8::External::New(iso, &calls)).ToLocal(&call) &&
             ctx->Global()->Set(ctx, v8::String::NewFromUtf8Literal(iso, "__emoonWindowCall"),
                                call).FromMaybe(false) &&
             !node::LoadEnvironment(raw->env, bootstrap.c_str()).IsEmpty()) {
@@ -293,6 +334,7 @@ EmoonResult emoon_node_env_start(const EmoonNodeEnvConfig* config) {
           raw->loop = nullptr;
           raw->stopping.store(true);
         }
+        calls.documents.clear();
         uv_close(reinterpret_cast<uv_handle_t*>(&raw->wakeup), nullptr);
         uv_run(loop, UV_RUN_NOWAIT);
       }

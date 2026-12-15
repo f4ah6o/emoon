@@ -157,8 +157,9 @@ pub fn electron_virtual_module_js() -> String {
     #|    let revoke;
     #|    function invalidate() {
     #|      ++generation;
-    #|      revoke?.();
+    #|      const cancel = revoke;
     #|      revoke = undefined;
+    #|      cancel?.();
     #|    }
     #|    invalidateDocument.set(owner, invalidate);
     #|    // Only the embedding host receives this document-bound entry point.
@@ -176,6 +177,7 @@ pub fn electron_virtual_module_js() -> String {
     #|      function cancel() {
     #|        for (const job of pending) job.reject(Error('IPC denied'));
     #|        pending.clear();
+    #|        hostBridge.onFileRevoked?.(windowId, enqueue);
     #|      }
     #|      async function start(job) {
     #|        const { channel, args: argsJson } = job;
@@ -256,8 +258,9 @@ pub fn electron_virtual_module_js() -> String {
     #|          const { enqueue, commit, cancel } = receiver(document, id);
     #|          revoke = cancel;
     #|          try {
-    #|            const result = await hostBridge.onLoadFile(id, file, owner._preload, enqueue);
-    #|            if (!owner._destroyed && document === generation) {
+    #|            const current = () => !owner._destroyed && document === generation;
+    #|            const result = await hostBridge.onLoadFile(id, file, owner._preload, enqueue, current);
+    #|            if (current()) {
     #|              hostBridge.onFileLoaded?.(id, document, enqueue);
     #|              commit();
     #|            }
