@@ -8,7 +8,7 @@
 /// - Origin allowlists can restrict privileged channels (e.g. `app://` or `dsh-app://`) so
 ///   untrusted or cross-origin documents cannot invoke desktop capabilities.
 #derive(Eq)
-pub struct IpcSender {
+pub(all) struct IpcSender {
   window_id : UInt64
   frame_generation : UInt64
   origin : String

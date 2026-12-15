@@ -225,7 +225,7 @@ pub fn IpcRouter::register_window(Self, UInt64) -> UInt64
 pub fn IpcRouter::revoke_window(Self, UInt64) -> Unit
 
 #derive(Eq)
-pub struct IpcSender {
+pub(all) struct IpcSender {
   window_id : UInt64
   frame_generation : UInt64
   origin : String
