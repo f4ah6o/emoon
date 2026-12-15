@@ -44,6 +44,8 @@ pub struct LiveDomLayout {
   mut css : Array[String]
   mut viewport_w : Double
   mut viewport_h : Double
+  mut scroll_x : Double
+  mut scroll_y : Double
   mut dirty : Bool
   mut layout_count : Int
   mut cached : DisplayList?
@@ -59,6 +61,8 @@ pub fn LiveDomLayout::new(
     css: [],
     viewport_w,
     viewport_h,
+    scroll_x: 0.0,
+    scroll_y: 0.0,
     dirty: true,
     layout_count: 0,
     cached: None,
@@ -74,6 +78,21 @@ pub fn LiveDomLayout::set_document(
   self.html = html
   self.css = css
   self.dirty = true
+}
+
+///|
+pub fn LiveDomLayout::set_scroll(
+  self : LiveDomLayout,
+  scroll_x : Double,
+  scroll_y : Double,
+) -> Unit {
+  let sx = if scroll_x < 0.0 { 0.0 } else { scroll_x }
+  let sy = if scroll_y < 0.0 { 0.0 } else { scroll_y }
+  if self.scroll_x != sx || self.scroll_y != sy {
+    self.scroll_x = sx
+    self.scroll_y = sy
+    self.dirty = true
+  }
 }
 
 ///|
@@ -97,11 +116,13 @@ pub fn LiveDomLayout::ensure_layout(self : LiveDomLayout) -> DisplayList {
       None => ()
     }
   }
-  let dl = render_html_to_display_list(
+  let dl = render_html_to_display_list_scrolled(
     self.html,
     self.css,
     self.viewport_w,
     self.viewport_h,
+    self.scroll_x,
+    self.scroll_y,
   )
   self.layout_count = self.layout_count + 1
   self.dirty = false
@@ -132,6 +153,20 @@ pub fn render_html_to_display_list(
   viewport_width : Double,
   viewport_height : Double,
 ) -> DisplayList {
+  render_html_to_display_list_scrolled(
+    html, external_css, viewport_width, viewport_height, 0.0, 0.0,
+  )
+}
+
+///|
+pub fn render_html_to_display_list_scrolled(
+  html : String,
+  external_css : Array[String],
+  viewport_width : Double,
+  viewport_height : Double,
+  scroll_x : Double,
+  scroll_y : Double,
+) -> DisplayList {
   let size = @values.Size::new(viewport_width, viewport_height)
   let root = @crater_renderer.render_html_to_paint_tree_with_external_css(
     html, size, external_css,
@@ -139,7 +174,36 @@ pub fn render_html_to_display_list(
   let cmds : Array[DrawCmd] = []
   let boxes : Array[LayoutBox] = []
   let text_bytes : Array[Byte] = []
-  collect_node(root, 0.0, 0.0, cmds, boxes, text_bytes)
+  // Push viewport clip rect so scrolled content clips cleanly to viewport bounds
+  cmds.push({
+    op: 3, // EMOON_DRAW_PUSH_CLIP
+    x: 0.0,
+    y: 0.0,
+    w: viewport_width,
+    h: viewport_height,
+    rgba: 0U,
+    radius: 0.0,
+    border_width: 0.0,
+    text_offset: 0U,
+    text_len: 0U,
+    font_size: 0.0,
+    image_id: 0U,
+  })
+  collect_node(root, -scroll_x, -scroll_y, cmds, boxes, text_bytes)
+  cmds.push({
+    op: 4, // EMOON_DRAW_POP_CLIP
+    x: 0.0,
+    y: 0.0,
+    w: 0.0,
+    h: 0.0,
+    rgba: 0U,
+    radius: 0.0,
+    border_width: 0.0,
+    text_offset: 0U,
+    text_len: 0U,
+    font_size: 0.0,
+    image_id: 0U,
+  })
   { cmds, boxes, text_pool: Bytes::from_array(text_bytes) }
 }
 

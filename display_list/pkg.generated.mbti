@@ -8,6 +8,8 @@ import {
 // Values
 pub fn render_html_to_display_list(String, Array[String], Double, Double) -> DisplayList
 
+pub fn render_html_to_display_list_scrolled(String, Array[String], Double, Double, Double, Double) -> DisplayList
+
 // Errors
 
 // Types and methods
@@ -51,6 +53,8 @@ pub struct LiveDomLayout {
   mut css : Array[String]
   mut viewport_w : Double
   mut viewport_h : Double
+  mut scroll_x : Double
+  mut scroll_y : Double
   mut dirty : Bool
   mut layout_count : Int32
   mut cached : DisplayList?
@@ -60,6 +64,7 @@ pub fn LiveDomLayout::get_bounding_client_rect(Self, String) -> LayoutBox?
 pub fn LiveDomLayout::layout_pass_count(Self) -> Int32
 pub fn LiveDomLayout::new(Double, Double) -> Self
 pub fn LiveDomLayout::set_document(Self, String, css? : Array[String]) -> Unit
+pub fn LiveDomLayout::set_scroll(Self, Double, Double) -> Unit
 pub fn LiveDomLayout::set_viewport(Self, Double, Double) -> Unit
 
 // Type aliases

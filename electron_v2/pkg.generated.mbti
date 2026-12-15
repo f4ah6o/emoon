@@ -205,8 +205,11 @@ pub fn ElectronV2Runtime::start(@assets.Vfs, worker_threads? : Int32) -> Result[
 pub fn ElectronV2Runtime::window_capture_rgba(Self, UInt64, Int32, Int32) -> Result[FixedArray[Byte], String]
 pub fn ElectronV2Runtime::window_count(Self) -> Int32
 pub fn ElectronV2Runtime::window_get_bounding_client_rect(Self, UInt64, String) -> Result[@display_list.LayoutBox?, String]
+pub fn ElectronV2Runtime::window_ime_commit(Self, UInt64, String) -> Result[String, String]
+pub fn ElectronV2Runtime::window_ime_update(Self, UInt64, String, Double, Double, Double) -> Result[Unit, String]
 pub fn ElectronV2Runtime::window_render_to_gpui(Self, UInt64) -> Result[Int32, String]
 pub fn ElectronV2Runtime::window_set_html(Self, UInt64, String, css? : Array[String]) -> Result[Unit, String]
+pub fn ElectronV2Runtime::window_set_scroll(Self, UInt64, Double, Double) -> Result[Unit, String]
 
 pub struct IpcRouter {
   active_generations : Map[UInt64, UInt64]

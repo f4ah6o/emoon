@@ -76,6 +76,16 @@ test "ElectronV2Runtime multi-window lifecycle, dynamic schemes, contextBridge, 
   assert_eq(rgba[idx + 2], b'\x22')
   assert_eq(rgba[idx + 3], b'\xff')
 
+  // Scroll & Japanese IME sync through ElectronV2Runtime -> LiveDomLayout + Rust GPUI
+  assert_true(rt.window_set_scroll(w1, 0.0, 20.0) is Ok(_))
+  let scrolled_rect = match rt.window_get_bounding_client_rect(w1, "ok") {
+    Ok(Some(b)) => b
+    _ => fail("expected scrolled #ok bounding rect")
+  }
+  assert_eq(scrolled_rect.y, ok_rect.y - 20.0)
+  assert_true(rt.window_ime_update(w1, "にほんご", 10.0, 20.0, 18.0) is Ok(_))
+  assert_eq(rt.window_ime_commit(w1, "日本語"), Ok("日本語"))
+
   assert_true(
     rt.expose_in_main_world(w1, "electronApi", "{\"api\":1}") is Ok(_),
   )

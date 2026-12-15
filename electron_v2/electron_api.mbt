@@ -188,6 +188,60 @@ pub fn ElectronV2Runtime::window_capture_rgba(
 }
 
 ///|
+/// Update scroll position on both DomImeState and Crater LiveDomLayout.
+pub fn ElectronV2Runtime::window_set_scroll(
+  self : ElectronV2Runtime,
+  window_id : UInt64,
+  scroll_x : Double,
+  scroll_y : Double,
+) -> Result[Unit, String] {
+  match self.windows.get(window_id) {
+    None => Err("unknown BrowserWindow id")
+    Some(win) => {
+      win.dom_ime.scroll_to(scroll_x, scroll_y)
+      win.layout.set_scroll(scroll_x, scroll_y)
+      Ok(())
+    }
+  }
+}
+
+///|
+/// Update active IME preedit text and sync cursor rect with Rust GPUI.
+pub fn ElectronV2Runtime::window_ime_update(
+  self : ElectronV2Runtime,
+  window_id : UInt64,
+  preedit : String,
+  cursor_x : Double,
+  cursor_y : Double,
+  cursor_h : Double,
+) -> Result[Unit, String] {
+  match self.windows.get(window_id) {
+    None => Err("unknown BrowserWindow id")
+    Some(win) => {
+      win.dom_ime.composition_update(preedit)
+      win.gpui_window.set_ime_state(true, cursor_x, cursor_y, cursor_h)
+    }
+  }
+}
+
+///|
+/// Commit IME text and clear GPUI composing state.
+pub fn ElectronV2Runtime::window_ime_commit(
+  self : ElectronV2Runtime,
+  window_id : UInt64,
+  committed : String,
+) -> Result[String, String] {
+  match self.windows.get(window_id) {
+    None => Err("unknown BrowserWindow id")
+    Some(win) => {
+      win.dom_ime.composition_end(committed)
+      let _ = win.gpui_window.set_ime_state(false, 0.0, 0.0, 0.0)
+      Ok(win.dom_ime.text())
+    }
+  }
+}
+
+///|
 /// Navigate a BrowserWindow, revoking previous contextBridge handles before loading the new URL.
 pub fn ElectronV2Runtime::load_url(
   self : ElectronV2Runtime,
