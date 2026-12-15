@@ -112,11 +112,13 @@ pub fn Bundle::from_dir(root_dir : String) -> Result[Bundle, String] {
 
 ///|
 /// Attach minimal emoon main/preload bridge scripts to an existing Stretchly
-/// asset `Bundle` so unmodified Stretchly `miniBreak.html`, CSS stylesheets,
-/// `miniBreak-renderer.js`, and all imported ES modules (`platform.js`,
-/// `utils/htmlTranslate.js`, `utils/breakHealthEffect.js`,
-/// `utils/breakBackground.js`, `utils/runOnce.js`) execute verbatim.
-pub fn attach_stretchly_host_bridge(bundle : Bundle) -> Bundle {
+/// asset `Bundle` so unmodified Stretchly break screens (`miniBreak.html` or
+/// `microbreak.html`), CSS stylesheets, their renderer JS, and all imported
+/// ES modules execute verbatim. `break_html` selects the screen to load.
+pub fn attach_stretchly_host_bridge(
+  bundle : Bundle,
+  break_html? : String = "miniBreak.html",
+) -> Bundle {
   let main_js =
     #|const { app, BrowserWindow, ipcMain } = require('electron');
     #|let postponed = 0;
@@ -125,6 +127,7 @@ pub fn attach_stretchly_host_bridge(bundle : Bundle) -> Bundle {
     #|const startedAt = Date.now();
     #|const settingsMap = {
     #|  miniBreakColor: '#478484',
+    #|  mainColor: '#478484',
     #|  endBreakShortcut: 'CmdOrCtrl+X',
     #|  language: 'en',
     #|  currentTimeInBreaks: false,
@@ -166,11 +169,12 @@ pub fn attach_stretchly_host_bridge(bundle : Bundle) -> Bundle {
     #|    contextIsolation: true,
     #|  },
     #|});
-    #|win.loadFile('miniBreak.html');
+    let main_js = main_js + "win.loadFile('" + break_html + "');\n"
   let preload_js =
     #|const { contextBridge, ipcRenderer } = require('electron');
     #|contextBridge.exposeInMainWorld('breaks', {
     #|  getBreakData: () => ipcRenderer.invoke('send-mini-break-data'),
+    #|  sendBreakData: () => ipcRenderer.invoke('send-mini-break-data'),
     #|  signalLoaded: () => ipcRenderer.invoke('mini-break-loaded'),
     #|  postponeBreak: (src) => ipcRenderer.invoke('postpone-mini-break', src || 'ui'),
     #|  finishBreak: (manual, src) => ipcRenderer.invoke('finish-mini-break', Boolean(manual), src || 'ui'),
@@ -217,8 +221,12 @@ pub fn stretchly_from_dir(app_dir : String) -> Result[Bundle, String] {
     Ok(b) => b
     Err(msg) => return Err(msg)
   }
-  if !bundle.has("miniBreak.html") {
-    return Err("miniBreak.html not found in: " + app_dir)
+  let break_html = if bundle.has("microbreak.html") {
+    "microbreak.html"
+  } else if bundle.has("miniBreak.html") {
+    "miniBreak.html"
+  } else {
+    return Err("microbreak.html or miniBreak.html not found in: " + app_dir)
   }
-  Ok(attach_stretchly_host_bridge(bundle))
+  Ok(attach_stretchly_host_bridge(bundle, break_html~))
 }

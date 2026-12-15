@@ -315,8 +315,8 @@ fn emit_node(
                   fg,
                   @scene.TextAlign::Left,
                   @scene.TextVerticalAlign::Top,
-                  0.0,
-                  0.0,
+                  rect.size().width(),
+                  rect.size().height(),
                   None,
                 ) {
                 Ok(_) => text_count.val = text_count.val + 1

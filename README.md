@@ -51,7 +51,18 @@ moon run --target native cmd/demo_macos    # macOS (AppKit + Metal)
 moon run --target native cmd/demo_linux    # Linux (Wayland + EGL/GLESv2)
 moon run --target native cmd/demo_x11      # Linux (X11 + EGL/GLESv2)
 moon run --target native cmd/demo_windows  # Windows (Win32 + D3D11)
+
+# Run the current Stretchly break screen (v1.22.1 `microbreak.html`) from disk
+# in a Linux X11 window instead of the embedded demo bundle
+moon run --target native --release cmd/demo_x11 -- --stretchly-dir /path/to/stretchly/app
 ```
+
+`stretchly_from_dir` loads Stretchly's unmodified HTML/CSS/ES module files and
+attaches emoon's main/preload bridge in memory. Both the current
+`microbreak.html` layout and the older `miniBreak.html` layout are accepted.
+The break screen still goes through emoon's Crater/gpui rendering path, so
+known upstream visual gaps (for example wrapping long break ideas and SVG icon
+rasterization) remain.
 
 ## Verified Results (`x86_64-linux`, `moon 0.1.20261207`)
 

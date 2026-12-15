@@ -6,6 +6,9 @@ pub struct ElectronWindowView {
   mut last_frame : @paint_bridge.RenderedFrame?
   mut render_count : Int
   mut click_count : Int
+  mut last_width : Double
+  mut last_height : Double
+  mut last_scale : Double
 }
 
 ///|
@@ -13,7 +16,16 @@ pub fn ElectronWindowView::new(
   runtime : @electron.ElectronRuntime,
   tick_ms? : Int = 16,
 ) -> ElectronWindowView {
-  { runtime, tick_ms, last_frame: None, render_count: 0, click_count: 0 }
+  {
+    runtime,
+    tick_ms,
+    last_frame: None,
+    render_count: 0,
+    click_count: 0,
+    last_width: 0.0,
+    last_height: 0.0,
+    last_scale: 0.0,
+  }
 }
 
 ///|
@@ -58,13 +70,19 @@ pub fn[B : @platform.Backend] run_on_backend(
 pub impl @app.WindowView for ElectronWindowView with handle_event(
   self,
   event,
-  _metrics,
+  metrics,
 ) {
   match event.kind() {
     @platform.EventKind::CloseRequested => Ok(@app.EventOutcome::close())
     @platform.EventKind::ExitRequested => Ok(@app.EventOutcome::exit())
-    @platform.EventKind::Resized(_) | @platform.EventKind::ScaleChanged =>
-      Ok(@app.EventOutcome::repaint())
+    @platform.EventKind::Resized(_) =>
+      if metrics.width() != self.last_width ||
+        metrics.height() != self.last_height {
+        Ok(@app.EventOutcome::repaint())
+      } else {
+        Ok(@app.EventOutcome::none())
+      }
+    @platform.EventKind::ScaleChanged => Ok(@app.EventOutcome::repaint())
     @platform.EventKind::Input(input) =>
       match input {
         @primitives.InputEvent::KeyPressed(
@@ -144,6 +162,9 @@ pub impl @app.WindowView for ElectronWindowView with scene(self, metrics) {
   }
   self.runtime.clear_dom_dirty()
   self.last_frame = Some(frame)
+  self.last_width = metrics.width()
+  self.last_height = metrics.height()
+  self.last_scale = metrics.scale()
   self.render_count = self.render_count + 1
   Ok(frame.snapshot)
 }

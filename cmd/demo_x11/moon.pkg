@@ -7,3 +7,14 @@ import {
 supported_targets = "native"
 
 pkgtype(kind: "executable")
+
+options(
+  link: {
+    "native": {
+      "cc": "script/linux_text_cc.sh",
+      "cc-flags": "-O2 -std=c11 -Wall -Wextra",
+      "cc-link-flags": "-lX11 -lEGL -lGLESv2 -lxkbcommon -lpthread -lm",
+      "stub-cc": "script/linux_text_cc.sh",
+    },
+  },
+)
