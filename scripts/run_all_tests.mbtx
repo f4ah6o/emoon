@@ -49,8 +49,8 @@ fn main {
   run_or_die("node targets/deepseek-harness/gate2_host_ipc.mjs")
   run_or_die("node targets/deepseek-harness/audit_api_coverage.mjs")
   run_or_die("node scripts/rgba_to_png.mjs --self-test")
-  run_or_die("node scripts/vlmkit_diff.mjs --self-test")
-  run_or_die("node scripts/size_report.mjs")
+  run_or_die("moon run scripts/vlmkit_diff.mbtx --target native -- --self-test")
+  run_or_die("moon run scripts/size_report.mbtx --target native")
 
   println("=== ALL EMOON CHECKS PASSED ===")
 }

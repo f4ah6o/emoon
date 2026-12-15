@@ -73,7 +73,7 @@ fn main {
   println("=== 6. Linking static libnode.a into single-binary cmd/emoon ===")
   run_or_die("moon build --target native --release cmd/emoon")
   run_or_die("_build/native/release/build/cmd/emoon/emoon.exe --self-test")
-  run_or_die("node scripts/size_report.mjs")
+  run_or_die("moon run scripts/size_report.mbtx --target native")
 
   println("=== Gate 2 Static libnode Verification: PASS ===")
 }

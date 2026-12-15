@@ -1,0 +1,142 @@
+----
+import {
+  "moonbitlang/core/encoding/utf8",
+  "moonbitlang/core/env",
+  "moonbitlang/x/fs",
+}
+----
+
+///|
+#borrow(cmd)
+extern "C" fn c_system(cmd : Bytes) -> Int = "system"
+
+///|
+struct LayerSize {
+  file_path : String
+  unstripped_bytes : Int
+  stripped_bytes : Int
+  gzip9_bytes : Int
+}
+
+///|
+fn measure_file(file_path : String, can_strip : Bool) -> LayerSize? {
+  if !@fs.path_exists(file_path) {
+    return None
+  }
+  let raw = try {
+    @fs.read_file_to_bytes(file_path)
+  } catch {
+    _ => return None
+  }
+  let unstripped_bytes = raw.length()
+  let mut stripped_bytes = unstripped_bytes
+  let tmp_bin = "/tmp/emoon-size-mbtx.bin"
+  let tmp_gz = "/tmp/emoon-size-mbtx.gz"
+  if can_strip {
+    let _ = c_system(
+      @utf8.encode(
+        "cp '" + file_path + "' '" + tmp_bin + "' && strip '" + tmp_bin + "' && gzip -9 -c '" + tmp_bin + "' > '" + tmp_gz + "'\u0000",
+      ),
+    )
+    stripped_bytes = try {
+      @fs.read_file_to_bytes(tmp_bin).length()
+    } catch {
+      _ => unstripped_bytes
+    }
+  } else {
+    let _ = c_system(
+      @utf8.encode("gzip -9 -c '" + file_path + "' > '" + tmp_gz + "'\u0000"),
+    )
+  }
+  let gzip9_bytes = try {
+    @fs.read_file_to_bytes(tmp_gz).length()
+  } catch {
+    _ => 0
+  }
+  let _ = c_system(@utf8.encode("rm -f '" + tmp_bin + "' '" + tmp_gz + "'\u0000"))
+  Some({ file_path, unstripped_bytes, stripped_bytes, gzip9_bytes })
+}
+
+///|
+fn layer_to_json(opt : LayerSize?) -> String {
+  match opt {
+    None => "null"
+    Some(l) =>
+      "{\"filePath\":\"" +
+      l.file_path +
+      "\",\"unstrippedBytes\":" +
+      l.unstripped_bytes.to_string() +
+      ",\"strippedBytes\":" +
+      l.stripped_bytes.to_string() +
+      ",\"gzip9Bytes\":" +
+      l.gzip9_bytes.to_string() +
+      "}"
+  }
+}
+
+///|
+fn parse_int_or(s : String, fallback : Int) -> Int {
+  if s.length() == 0 {
+    return fallback
+  }
+  let mut acc = 0
+  for i in 0..<s.length() {
+    let ch = s[i].to_int()
+    if ch < 48 || ch > 57 {
+      return fallback
+    }
+    acc = acc * 10 + (ch - 48)
+  }
+  acc
+}
+
+///|
+/// Layered Binary Size & Reduction Reporter (Spec Section 5 & A09, MoonBit .mbtx).
+/// Usage: `moon run scripts/size_report.mbtx --target native [-- --official-bytes <N>]`
+fn main {
+  let args = @env.args()
+  let mut official_bytes = 0
+  let mut i = 1
+  while i < args.length() {
+    if args[i] == "--official-bytes" && i + 1 < args.length() {
+      official_bytes = parse_int_or(args[i + 1], 0)
+      i = i + 1
+    }
+    i = i + 1
+  }
+
+  let libnode_smoke = measure_file("native/libnode_shim/build/emoon_node_smoke", true)
+  let gpui_staticlib = measure_file("native/gpui_ffi/target/release/libemoon_gpui_ffi.a", false)
+  let emoon_bin = measure_file("_build/native/release/build/cmd/emoon/emoon.exe", true)
+
+  let comp = match emoon_bin {
+    Some(b) if official_bytes > 0 => {
+      let sr = 100.0 * (1.0 - b.stripped_bytes.to_double() / official_bytes.to_double())
+      let gr = 100.0 * (1.0 - b.gzip9_bytes.to_double() / official_bytes.to_double())
+      "{\"officialBytes\":" +
+      official_bytes.to_string() +
+      ",\"emoonStrippedBytes\":" +
+      b.stripped_bytes.to_string() +
+      ",\"emoonGzip9Bytes\":" +
+      b.gzip9_bytes.to_string() +
+      ",\"strippedReductionPct\":" +
+      sr.to_string() +
+      ",\"gzip9ReductionPct\":" +
+      gr.to_string() +
+      "}"
+    }
+    _ => "null"
+  }
+
+  println(
+    "{\"layers\":{\"libnodeSmoke\":" +
+    layer_to_json(libnode_smoke) +
+    ",\"gpuiStaticlib\":" +
+    layer_to_json(gpui_staticlib) +
+    ",\"emoonBinary\":" +
+    layer_to_json(emoon_bin) +
+    "},\"officialComparison\":" +
+    comp +
+    "}",
+  )
+}

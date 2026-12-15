@@ -1,0 +1,235 @@
+----
+import {
+  "moonbitlang/core/env",
+  "moonbitlang/x/fs",
+}
+----
+
+///|
+extern "C" fn c_exit(code : Int) -> Unit = "exit"
+
+///|
+struct MaskRect {
+  x : Int
+  y : Int
+  w : Int
+  h : Int
+}
+
+///|
+struct DiffResult {
+  width : Int
+  height : Int
+  masked_regions : Int
+  compared_pixels : Int
+  diff_pixels : Int
+  mae : Double
+  diff_ratio : Double
+}
+
+///|
+fn is_masked(x : Int, y : Int, masks : Array[MaskRect]) -> Bool {
+  for m in masks {
+    if x >= m.x && x < m.x + m.w && y >= m.y && y < m.y + m.h {
+      return true
+    }
+  }
+  false
+}
+
+///|
+fn compare_masked_rgba(
+  a : Bytes,
+  b : Bytes,
+  width : Int,
+  height : Int,
+  masks : Array[MaskRect],
+) -> DiffResult {
+  let mut sum_abs = 0.0
+  let mut compared = 0
+  let mut diff_pixels = 0
+  for y in 0..<height {
+    for x in 0..<width {
+      if is_masked(x, y, masks) {
+        continue
+      }
+      compared = compared + 1
+      let idx = (y * width + x) * 4
+      let dr = (a[idx].to_int() - b[idx].to_int()).abs()
+      let dg = (a[idx + 1].to_int() - b[idx + 1].to_int()).abs()
+      let db = (a[idx + 2].to_int() - b[idx + 2].to_int()).abs()
+      let da = (a[idx + 3].to_int() - b[idx + 3].to_int()).abs()
+      let delta = dr + dg + db + da
+      if delta > 0 {
+        diff_pixels = diff_pixels + 1
+      }
+      sum_abs = sum_abs + delta.to_double() / 4.0
+    }
+  }
+  let mae = if compared > 0 { sum_abs / compared.to_double() } else { 0.0 }
+  let diff_ratio = if compared > 0 {
+    diff_pixels.to_double() / compared.to_double()
+  } else {
+    0.0
+  }
+  {
+    width,
+    height,
+    masked_regions: masks.length(),
+    compared_pixels: compared,
+    diff_pixels,
+    mae,
+    diff_ratio,
+  }
+}
+
+///|
+fn DiffResult::to_json_string(self : DiffResult) -> String {
+  "{\"width\":" +
+  self.width.to_string() +
+  ",\"height\":" +
+  self.height.to_string() +
+  ",\"maskedRegions\":" +
+  self.masked_regions.to_string() +
+  ",\"comparedPixels\":" +
+  self.compared_pixels.to_string() +
+  ",\"diffPixels\":" +
+  self.diff_pixels.to_string() +
+  ",\"mae\":" +
+  self.mae.to_string() +
+  ",\"diffRatio\":" +
+  self.diff_ratio.to_string() +
+  "}"
+}
+
+///|
+fn parse_int_or(s : String, fallback : Int) -> Int {
+  if s.length() == 0 {
+    return fallback
+  }
+  let mut acc = 0
+  let mut neg = false
+  let mut start = 0
+  if s[0] == '-' {
+    neg = true
+    start = 1
+  }
+  for i in start..<s.length() {
+    let ch = s[i].to_int()
+    if ch < 48 || ch > 57 {
+      return fallback
+    }
+    acc = acc * 10 + (ch - 48)
+  }
+  if neg { -acc } else { acc }
+}
+
+///|
+fn parse_mask(spec : String) -> MaskRect? {
+  let parts : Array[String] = []
+  for sv in spec.split(",") {
+    parts.push(sv.to_owned())
+  }
+  if parts.length() != 4 {
+    return None
+  }
+  Some({
+    x: parse_int_or(parts[0], 0),
+    y: parse_int_or(parts[1], 0),
+    w: parse_int_or(parts[2], 0),
+    h: parse_int_or(parts[3], 0),
+  })
+}
+
+///|
+/// Masked A07 Visual Regression Diff Utility (MoonBit .mbtx).
+/// Usage:
+///   moon run scripts/vlmkit_diff.mbtx --target native -- --self-test
+///   moon run scripts/vlmkit_diff.mbtx --target native -- --a a.rgba --b b.rgba --width 200 --height 100 [--mask x,y,w,h]
+fn main {
+  let args = @env.args()
+  let mut self_test = false
+  let mut a_path = ""
+  let mut b_path = ""
+  let mut width = 0
+  let mut height = 0
+  let masks : Array[MaskRect] = []
+  let mut i = 1
+  while i < args.length() {
+    if args[i] == "--self-test" {
+      self_test = true
+    } else if args[i] == "--a" && i + 1 < args.length() {
+      a_path = args[i + 1]
+      i = i + 1
+    } else if args[i] == "--b" && i + 1 < args.length() {
+      b_path = args[i + 1]
+      i = i + 1
+    } else if args[i] == "--width" && i + 1 < args.length() {
+      width = parse_int_or(args[i + 1], 0)
+      i = i + 1
+    } else if args[i] == "--height" && i + 1 < args.length() {
+      height = parse_int_or(args[i + 1], 0)
+      i = i + 1
+    } else if args[i] == "--mask" && i + 1 < args.length() {
+      match parse_mask(args[i + 1]) {
+        Some(m) => masks.push(m)
+        None => ()
+      }
+      i = i + 1
+    }
+    i = i + 1
+  }
+
+  if self_test {
+    let w = 16
+    let h = 16
+    let a_arr = FixedArray::make(w * h * 4, b'\x14')
+    let b_arr = FixedArray::make(w * h * 4, b'\x14')
+    for y in 0..<4 {
+      for x in 0..<4 {
+        b_arr[(y * w + x) * 4] = b'\xFA'
+      }
+    }
+    let a = Bytes::from_array(a_arr)
+    let b = Bytes::from_array(b_arr)
+    let unmasked = compare_masked_rgba(a, b, w, h, [])
+    let masked = compare_masked_rgba(a, b, w, h, [{ x: 0, y: 0, w: 4, h: 4 }])
+    if unmasked.diff_pixels != 16 || masked.diff_pixels != 0 || masked.mae != 0.0 {
+      println("Masked A07 Visual Diff self-test FAILED")
+      c_exit(1)
+    }
+    println(
+      "Masked A07 Visual Diff self-test PASS: {\"unmasked\":" +
+      unmasked.to_json_string() +
+      ",\"masked\":" +
+      masked.to_json_string() +
+      "}",
+    )
+    return
+  }
+
+  if a_path == "" || b_path == "" || width <= 0 || height <= 0 {
+    println("Usage: moon run scripts/vlmkit_diff.mbtx --target native -- --a <fileA> --b <fileB> --width <W> --height <H> [--mask x,y,w,h]")
+    c_exit(1)
+  }
+  let a = try {
+    @fs.read_file_to_bytes(a_path)
+  } catch {
+    _ => {
+      println("Failed to read " + a_path)
+      c_exit(1)
+      b""
+    }
+  }
+  let b = try {
+    @fs.read_file_to_bytes(b_path)
+  } catch {
+    _ => {
+      println("Failed to read " + b_path)
+      c_exit(1)
+      b""
+    }
+  }
+  let res = compare_masked_rgba(a, b, width, height, masks)
+  println(res.to_json_string())
+}

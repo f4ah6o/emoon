@@ -69,6 +69,6 @@ jobs:
           node tests/acceptance/host_crash_recovery.mjs
           node targets/deepseek-harness/gate2_host_ipc.mjs
           node targets/deepseek-harness/audit_api_coverage.mjs
-          node scripts/vlmkit_diff.mjs --self-test
-          node scripts/size_report.mjs
+          moon run scripts/vlmkit_diff.mbtx --target native -- --self-test
+          moon run scripts/size_report.mbtx --target native
           node scripts/bench_compare.mjs --runs 3

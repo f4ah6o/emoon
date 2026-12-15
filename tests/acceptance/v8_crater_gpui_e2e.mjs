@@ -123,14 +123,18 @@ try {
   ], {
     stdio: 'pipe',
   })
-  const diffOut = execFileSync('node', [
-    resolve(REPO_ROOT, 'scripts/vlmkit_diff.mjs'),
+  const diffOut = execFileSync('moon', [
+    'run',
+    resolve(REPO_ROOT, 'scripts/vlmkit_diff.mbtx'),
+    '--target', 'native',
+    '--',
     '--a', rgbaPath,
     '--b', rgbaPath,
     '--width', '200',
     '--height', '100',
   ], {
     encoding: 'utf8',
+    cwd: REPO_ROOT,
   })
   const diff = JSON.parse(diffOut)
   if (diff.mae !== 0 || diff.diffPixels !== 0) {
