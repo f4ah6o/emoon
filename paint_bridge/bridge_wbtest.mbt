@@ -52,3 +52,31 @@ test "render_html_to_visual_snapshot exports SVG and layout JSON" {
   assert_true(snap.layout_json.contains("\"viewport\""))
   assert_true(snap.layout_json.contains("\"id\":\"hero\""))
 }
+
+///|
+test "resolve_viewport_units converts vh and vw to px and single-side border/radius emit in snapshot" {
+  assert_eq(
+    resolve_viewport_units(
+      "grid-template: 85vh 10vh / 100px auto 100px; width: 50vw;",
+      640.0,
+      400.0,
+    ),
+    "grid-template: 340px 40px / 100px auto 100px; width: 320px;",
+  )
+  let html =
+    #|<!doctype html>
+    #|<html>
+    #|  <body style="margin: 0; background: #0d1117;">
+    #|    <div id="hdr" style="width: 200px; height: 32px; border-bottom: 1px solid #30363d;">Header</div>
+    #|    <div id="pill" style="width: 80px; height: 24px; background: #1f6feb; border-radius: 12px;">3 unread</div>
+    #|  </body>
+    #|</html>
+  let snap = render_html_to_visual_snapshot(html, [], 320.0, 200.0)
+  assert_true(snap.svg.contains("rx=\"12\""))
+  assert_true(snap.svg.contains("fill=\"rgb(48,54,61)\""))
+  let frame = match render_html_to_scene(html, [], 320.0, 200.0, 1.0) {
+    Ok(f) => f
+    Err(e) => fail("render_html_to_scene failed: " + e)
+  }
+  assert_true(frame.quad_count >= 3)
+}
