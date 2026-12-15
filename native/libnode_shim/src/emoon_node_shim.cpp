@@ -94,9 +94,48 @@ struct WindowCalls {
   struct Document {
     uint64_t token;
     v8::Global<v8::Function> enqueue;
+    uint64_t last_observed = 0;
+    std::unordered_map<uint64_t, v8::Global<v8::Promise>> observed{};
   };
   std::unordered_map<int32_t, Document> documents;
   std::list<Invoke> ready;
+
+  const std::thread::id owner = std::this_thread::get_id();
+  v8::Isolate* worker_isolate = v8::Isolate::GetCurrent();
+
+  bool on_worker() const {
+    return owner == std::this_thread::get_id() && worker_isolate &&
+           worker_isolate == v8::Isolate::GetCurrent();
+  }
+
+  // Bind once in native dispatch order. The caller handles rejection as in
+  // drain. No JS continuation holds a pointer to this stack or the recipient.
+  bool observe(const Invoke& job, v8::Local<v8::Promise> promise) {
+    if (!on_worker() || state->stopping.load() || job.window <= 0 ||
+        !job.document || promise.IsEmpty() || promise->GetIsolate() != worker_isolate)
+      return false;
+    auto it = documents.find(job.window);
+    if (it == documents.end() || it->second.token != job.document) return false;
+    auto& doc = it->second;
+    if (job.request <= doc.last_observed || doc.observed.size() >= 64) return false;
+    doc.observed.emplace(job.request, v8::Global<v8::Promise>(worker_isolate, promise));
+    doc.last_observed = job.request;
+    return true;
+  }
+
+  std::optional<InvokeReply> take_reply(const Invoke& job) {
+    if (!on_worker() || state->stopping.load()) return {};
+    auto it = documents.find(job.window);
+    if (it == documents.end() || it->second.token != job.document) return {};
+    auto& observed = it->second.observed;
+    auto slot = observed.find(job.request);
+    if (slot == observed.end()) return {};
+    v8::HandleScope scope(worker_isolate);
+    auto promise = slot->second.Get(worker_isolate);
+    if (promise->State() == v8::Promise::kPending) return {};
+    observed.erase(slot);
+    return snapshot(job, promise);
+  }
 
   void revoke(int32_t id) {
     documents.erase(id);
@@ -120,6 +159,7 @@ struct WindowCalls {
   // inspect a rejection reason, coerce an object or retain a V8 handle here.
   std::optional<InvokeReply> snapshot(const Invoke& job,
                                       v8::Local<v8::Promise> promise) const {
+    if (!on_worker() || promise.IsEmpty() || promise->GetIsolate() != worker_isolate) return {};
     auto it = documents.find(job.window);
     if (state->stopping.load() || job.window <= 0 || !job.document || !job.request ||
         it == documents.end() || it->second.token != job.document ||
@@ -504,6 +544,7 @@ EmoonResult emoon_node_env_start(const EmoonNodeEnvConfig* config) {
       }
       {
         v8::Isolate* iso = setup->isolate();
+        calls.worker_isolate = iso;
         v8::Locker locker(iso);
         v8::Isolate::Scope iso_scope(iso);
         v8::HandleScope handle_scope(iso);

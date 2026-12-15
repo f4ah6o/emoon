@@ -109,9 +109,25 @@ reading its reason. Only primitive strings up to 65536 UTF-16 units that
 round-trip through UTF-8 succeed. Main already JSON-encodes handler results.
 The snapshot copies those bytes and never parses them or grants authority.
 
-main_reply.mjs runs the extracted Main queue on Node 24 with a synthetic
-load host. The addon samples its actual Promises using fixture IDs and
-checks revocation, replacement and shutdown against worker-local test state.
-The production drain still discards replies. A future bounded observer must
-pair each Promise with its native job, handle rejection and release pending
-handles on revocation and shutdown. There is no renderer round trip.
+## Hosted delivery checkpoint
+
+WindowCalls::observe binds a Promise to an increasing native request ID
+on the worker thread and isolate, up to 64 per live document. The caller
+must handle rejection. take_reply polls by window, document and request,
+leaves pending work intact and consumes a settled binding once. Revocation
+and worker teardown drop the document's handles. No asynchronous callback
+retains a pointer to a worker or recipient.
+
+main_reply.mjs supplies already settled Promises from the extracted Main
+queue to the addon with fixture IDs. It moves owned replies out of worker
+state, destroys that state, then calls settle in a separate recipient
+context on the same hosted isolate. It checks out-of-order success and
+failure, default denial and cancellation after capture. A separate native
+Promise exercises pending-to-ready polling. The positive authorization
+exists only in the test.
+
+The normal drain still discards results. Integrating it requires a live
+recipient registered during a successful load and an owner-loop wakeup
+that can deliver after dispatch returns and cancel on teardown. The normal
+entry still fails load and has no such pump. No renderer round trip or
+cross-isolate delivery has been demonstrated.

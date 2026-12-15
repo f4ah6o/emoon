@@ -178,6 +178,77 @@ void recipient(v8::Local<v8::Context> host) {
   assert(!target.settle({42, 7, 10, "late", true}, true));
   assert(stale->State() == v8::Promise::kPending);
 }
+// Same hosted isolate, separate recipient realm. Only the envelope leaves
+// the worker scope. All permissions and identities here are fixture-local.
+void deliver_replies(const v8::FunctionCallbackInfo<v8::Value>& args) {
+  auto* iso = args.GetIsolate();
+  V8ContextState target;
+  target.isolate = iso;
+  target.context.Reset(iso, v8::Context::New(iso));
+  auto good = target.track(1, 17, 1).ToLocalChecked();
+  auto bad = target.track(1, 17, 2).ToLocalChecked();
+  auto denied = target.track(1, 17, 3).ToLocalChecked();
+  auto cancelled = target.track(1, 17, 4).ToLocalChecked();
+  bad->MarkAsHandled();
+  denied->MarkAsHandled();
+  Invoke jobs[] = {{1,17,1,"read","[false]"}, {1,17,2,"read","[true]"},
+                   {1,17,3,"read","[]"}, {1,17,4,"read","[]"}};
+  std::vector<InvokeReply> replies;
+  {
+    NodeEnvState state;
+    WindowCalls calls{&state, {}, {}};
+    calls.documents.emplace(1, WindowCalls::Document{17, {}});
+    for (int i = 0; i < 4; ++i) {
+      assert(args[i]->IsPromise());
+      auto promise = args[i].As<v8::Promise>();
+      assert(calls.observe(jobs[i], promise));
+      assert(!calls.observe(jobs[i], promise));
+    }
+    std::thread wrong_owner([&] {
+      assert(!calls.take_reply(jobs[0]));
+      assert(!target.settle({1, 17, 1, "wrong owner", true}, true));
+    });
+    wrong_owner.join();
+    assert(!calls.take_reply({2,17,1,"",""}));
+    assert(!calls.take_reply({1,18,1,"",""}));
+    assert(!calls.take_reply({1,17,5,"",""}));
+    for (int i : {1, 0, 2, 3}) {
+      auto reply = calls.take_reply(jobs[i]);
+      assert(reply && !calls.take_reply(jobs[i]));
+      replies.push_back(std::move(*reply));
+    }
+    auto pending = v8::Promise::Resolver::New(iso->GetCurrentContext()).ToLocalChecked();
+    Invoke next{1,17,5,"read","[]"};
+    assert(calls.observe(next, pending->GetPromise()));
+    assert(!calls.take_reply(next));
+    pending->Resolve(iso->GetCurrentContext(),
+                     v8::String::NewFromUtf8Literal(iso, "ready")).Check();
+    auto ready = calls.take_reply(next);
+    assert(ready && ready->success && ready->bytes == "ready");
+    for (int i = 6; i < 70; ++i) {
+      next.request = i;
+      assert(calls.observe(next, args[0].As<v8::Promise>()));
+    }
+    next.request = 70;
+    assert(!calls.observe(next, args[0].As<v8::Promise>()));
+    calls.revoke(1);
+    next.request = 6;
+    assert(!calls.take_reply(next));
+  }
+  assert(target.settle(std::move(replies[0]), true));
+  assert(target.settle(std::move(replies[1]), true));
+  assert(target.settle(std::move(replies[2])));
+  assert(denied->State() == v8::Promise::kRejected);
+  target.revoke();
+  assert(!target.settle(std::move(replies[3]), true));
+  assert(cancelled->State() == v8::Promise::kPending && target.pending.empty());
+  assert(good->State() == v8::Promise::kFulfilled && bad->State() == v8::Promise::kRejected);
+  auto results = v8::Array::New(iso, 2);
+  results->Set(iso->GetCurrentContext(), 0, good->Result()).Check();
+  results->Set(iso->GetCurrentContext(), 1, bad->Result()).Check();
+  args.GetReturnValue().Set(results);
+}
+
 // Test-only worker state. IDs come from native fixtures, never the Promise.
 void capture(const v8::FunctionCallbackInfo<v8::Value>& args) {
   assert(args[0]->IsPromise());
@@ -209,6 +280,7 @@ void capture(const v8::FunctionCallbackInfo<v8::Value>& args) {
 
 NODE_MODULE_INIT() {
   NODE_SET_METHOD(exports, "capture", capture);
+  NODE_SET_METHOD(exports, "delivery", deliver_replies);
   recipient(context);
   inspect(context);
   g_platform.reset(node::GetMultiIsolatePlatform(node::GetCurrentEnvironment(context)));

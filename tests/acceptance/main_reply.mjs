@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 
-const { capture } = createRequire(import.meta.url)(process.argv[2])
+const { capture, delivery } = createRequire(import.meta.url)(process.argv[2])
 const src = readFileSync(new URL('../../electron_v2/electron_module_js.mbt', import.meta.url), 'utf8')
 const js = src.split('\n').filter(line => line.trimStart().startsWith('#|'))
   .map(line => line.replace(/^\s*#\|/, '')).join('\n')
@@ -28,6 +28,11 @@ assert.equal(capture(good), JSON.stringify('雪\0🌙'))
 const bad = enqueue('read', '[true]')
 await assert.rejects(bad, reason => reason === poison)
 assert.equal(capture(bad), false)
+const denied = enqueue('read', '[]')
+const cancelled = enqueue('read', '[]')
+await Promise.all([denied, cancelled])
+assert.deepEqual(delivery(good, bad, denied, cancelled),
+  [JSON.stringify('雪\0🌙'), 'emoon: invoke failed'])
 const late = enqueue('read', '[]')
 win.destroy()
 await assert.rejects(late, /IPC denied/)
