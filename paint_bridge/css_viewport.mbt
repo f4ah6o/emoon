@@ -56,7 +56,6 @@ pub fn resolve_viewport_units(
           break
         }
       }
-      // Check if immediately followed by `vh` or `vw` (and not a longer ident)
       if i + 1 < n && (chars[i] == 'v' || chars[i] == 'V') {
         let u2 = chars[i + 1]
         let next_is_ident = if i + 2 < n {
@@ -83,7 +82,6 @@ pub fn resolve_viewport_units(
           continue
         }
       }
-      // Not vh/vw — emit original slice verbatim
       for k = start; k < i; k = k + 1 {
         buf.write_char(chars[k])
       }
@@ -96,18 +94,129 @@ pub fn resolve_viewport_units(
 }
 
 ///|
+/// Constrain `auto` tracks inside `grid-template` column lists (`... / ... auto ...`)
+/// to `1fr` so Crater wraps long inline text within the remaining viewport track
+/// instead of expanding the grid column to unbounded `max-content`.
+fn normalize_grid_auto_tracks(css : String) -> String {
+  let lines = css.split("\n")
+  let buf = StringBuilder()
+  let mut first = true
+  for line_view in lines {
+    if !first {
+      buf.write_char('\n')
+    }
+    first = false
+    let line = line_view.to_owned()
+    if line.contains("grid-template") && line.contains("/") && line.contains(" auto ") {
+      buf.write_string(line.replace(old=" auto ", new=" 1fr "))
+    } else {
+      buf.write_string(line)
+    }
+  }
+  buf.to_string()
+}
+
+///|
+/// Extract a `<progress value="..." max="...">` fill ratio in `[0.0, 1.0]`
+/// from the serialized HTML document, defaulting to `0.0` when absent.
+fn extract_progress_ratio(html : String) -> Double {
+  match html.find("<progress") {
+    Some(start) => {
+      let rest = html[start:].to_owned()
+      let tag = match rest.find(">") {
+        Some(end) => rest[:end].to_owned()
+        None => rest
+      }
+      let val = parse_attr_double(tag, "value")
+      let max = parse_attr_double(tag, "max")
+      match (val, max) {
+        (Some(v), Some(m)) =>
+          if m > 0.0 {
+            let r = v / m
+            if r < 0.0 {
+              0.0
+            } else if r > 1.0 {
+              1.0
+            } else {
+              r
+            }
+          } else {
+            0.0
+          }
+        (Some(v), None) =>
+          if v < 0.0 {
+            0.0
+          } else if v > 1.0 {
+            1.0
+          } else {
+            v
+          }
+        _ => 0.0
+      }
+    }
+    None => 0.0
+  }
+}
+
+///|
+fn parse_attr_double(tag : String, attr : String) -> Double? {
+  let needle = attr + "=\""
+  match tag.find(needle) {
+    Some(idx) => {
+      let rest = tag[idx + needle.length():].to_owned()
+      let raw = match rest.find("\"") {
+        Some(end) => rest[:end].to_owned()
+        None => rest
+      }
+      let mut val = 0.0
+      let mut has_dot = false
+      let mut frac = 0.1
+      let mut any = false
+      for ch in raw {
+        if ch >= '0' && ch <= '9' {
+          let d = (ch.to_int() - '0'.to_int()).to_double()
+          if !has_dot {
+            val = val * 10.0 + d
+          } else {
+            val = val + d * frac
+            frac = frac * 0.1
+          }
+          any = true
+        } else if ch == '.' && !has_dot {
+          has_dot = true
+        } else {
+          break
+        }
+      }
+      if any {
+        Some(val)
+      } else {
+        None
+      }
+    }
+    None => None
+  }
+}
+
+///|
 /// Prepare external stylesheets for Crater: resolve `vh`/`vw` units against the
-/// active viewport dimensions and prepend a minimal UA rule for `<progress>`.
+/// active viewport dimensions, constrain `grid-template` `auto` columns to `1fr`,
+/// and prepend minimal UA rules for `<progress>`, `<a>`, and `<img>`.
 fn prepare_external_css(
   external_css : Array[String],
   viewport_width : Double,
   viewport_height : Double,
 ) -> Array[String] {
   let out : Array[String] = [
-    "progress { display: inline-block; width: 200px; height: 6px; background-color: rgba(255,255,255,0.35); border-radius: 3px; }",
+    "a { color: inherit; text-decoration: none; } img { background-color: transparent; } progress { display: inline-block; width: 200px; height: 6px; background-color: rgba(255,255,255,0.28); border-radius: 3px; }",
   ]
   for sheet in external_css {
-    out.push(resolve_viewport_units(sheet, viewport_width, viewport_height))
+    let resolved = resolve_viewport_units(
+      sheet,
+      viewport_width,
+      viewport_height,
+    )
+    out.push(normalize_grid_auto_tracks(resolved))
   }
   out
 }

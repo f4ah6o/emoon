@@ -143,6 +143,7 @@ fn emit_svg_node(
   offset_x : Double,
   offset_y : Double,
   parent_opacity : Double,
+  progress_ratio : Double,
   svg_buf : StringBuilder,
   nodes_json : Array[String],
   quad_count : Ref[Int],
@@ -171,24 +172,54 @@ fn emit_svg_node(
       ""
     }
 
-    match rgba_css(props.background_color, opacity) {
-      Some(bg) => {
+    if node.tag == "img" {
+      // Draw a subtle circular icon indicator instead of Crater's opaque gray box
+      let cx = abs_x + node.width / 2.0
+      let cy = abs_y + node.height / 2.0
+      let r = if node.height < node.width { node.height * 0.42 } else { node.width * 0.42 }
+      svg_buf.write_string("  <circle cx=\"")
+      svg_buf.write_string(fmt_num(cx))
+      svg_buf.write_string("\" cy=\"")
+      svg_buf.write_string(fmt_num(cy))
+      svg_buf.write_string("\" r=\"")
+      svg_buf.write_string(fmt_num(r))
+      svg_buf.write_string("\" fill=\"none\" stroke=\"rgba(255,255,255,0.85)\" stroke-width=\"1.2\" />\n")
+      quad_count.val = quad_count.val + 1
+    } else {
+      match rgba_css(props.background_color, opacity) {
+        Some(bg) => {
+          svg_buf.write_string("  <rect x=\"")
+          svg_buf.write_string(fmt_num(abs_x))
+          svg_buf.write_string("\" y=\"")
+          svg_buf.write_string(fmt_num(abs_y))
+          svg_buf.write_string("\" width=\"")
+          svg_buf.write_string(fmt_num(node.width))
+          svg_buf.write_string("\" height=\"")
+          svg_buf.write_string(fmt_num(node.height))
+          svg_buf.write_string("\"")
+          svg_buf.write_string(rx_attr)
+          svg_buf.write_string(" fill=\"")
+          svg_buf.write_string(bg)
+          svg_buf.write_string("\" />\n")
+          quad_count.val = quad_count.val + 1
+        }
+        None => ()
+      }
+      if node.tag == "progress" && progress_ratio > 0.0 {
+        let fill_w = node.width * progress_ratio
         svg_buf.write_string("  <rect x=\"")
         svg_buf.write_string(fmt_num(abs_x))
         svg_buf.write_string("\" y=\"")
         svg_buf.write_string(fmt_num(abs_y))
         svg_buf.write_string("\" width=\"")
-        svg_buf.write_string(fmt_num(node.width))
+        svg_buf.write_string(fmt_num(fill_w))
         svg_buf.write_string("\" height=\"")
         svg_buf.write_string(fmt_num(node.height))
         svg_buf.write_string("\"")
         svg_buf.write_string(rx_attr)
-        svg_buf.write_string(" fill=\"")
-        svg_buf.write_string(bg)
-        svg_buf.write_string("\" />\n")
+        svg_buf.write_string(" fill=\"rgb(235,235,235)\" />\n")
         quad_count.val = quad_count.val + 1
       }
-      None => ()
     }
 
     let bt = props.border_top_width
@@ -329,6 +360,7 @@ fn emit_svg_node(
       abs_x,
       abs_y,
       opacity,
+      progress_ratio,
       svg_buf,
       nodes_json,
       quad_count,
@@ -370,11 +402,13 @@ pub fn render_html_to_visual_snapshot(
   let quad_count = Ref(0)
   let text_count = Ref(0)
   let hit_count = Ref(0)
+  let progress_ratio = extract_progress_ratio(html)
   emit_svg_node(
     root,
     0.0,
     0.0,
     1.0,
+    progress_ratio,
     svg_buf,
     nodes_json,
     quad_count,

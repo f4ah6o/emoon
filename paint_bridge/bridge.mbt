@@ -38,7 +38,10 @@ pub fn render_html_to_scene(
   let root = @crater_renderer.render_html_to_paint_tree_with_external_css(
     html, size, prepared,
   )
-  paint_tree_to_scene(root, viewport_width, viewport_height, scale)
+  let progress_ratio = extract_progress_ratio(html)
+  paint_tree_to_scene_with_progress(
+    root, viewport_width, viewport_height, scale, progress_ratio,
+  )
 }
 
 ///|
@@ -48,6 +51,19 @@ pub fn paint_tree_to_scene(
   viewport_width : Double,
   viewport_height : Double,
   scale : Double,
+) -> Result[RenderedFrame, String] {
+  paint_tree_to_scene_with_progress(
+    root, viewport_width, viewport_height, scale, 0.0,
+  )
+}
+
+///|
+fn paint_tree_to_scene_with_progress(
+  root : @model.PaintNode,
+  viewport_width : Double,
+  viewport_height : Double,
+  scale : Double,
+  progress_ratio : Double,
 ) -> Result[RenderedFrame, String] {
   let viewport = match
     @primitives.Rect::new(0.0, 0.0, viewport_width, viewport_height) {
@@ -61,7 +77,7 @@ pub fn paint_tree_to_scene(
   let hits : Array[HitEntry] = []
   let quad_count = Ref(0)
   let text_count = Ref(0)
-  emit_node(root, 0.0, 0.0, 1.0, builder, hits, quad_count, text_count)
+  emit_node(root, 0.0, 0.0, 1.0, progress_ratio, builder, hits, quad_count, text_count)
   let snapshot = match builder.snapshot() {
     Ok(s) => s
     Err(_) => return Err("failed to build SceneSnapshot")
@@ -161,6 +177,7 @@ fn emit_node(
   offset_x : Double,
   offset_y : Double,
   parent_opacity : Double,
+  progress_ratio : Double,
   builder : @scene.SceneBuilder,
   hits : Array[HitEntry],
   quad_count : Ref[Int],
@@ -189,13 +206,30 @@ fn emit_node(
 
     match @primitives.Rect::new(abs_x, abs_y, node.width, node.height) {
       Ok(rect) => {
-        match css_color_to_gpui(props.background_color, opacity) {
-          Some(bg) =>
-            match builder.quad(rect, bg) {
-              Ok(_) => quad_count.val = quad_count.val + 1
+        if node.tag != "img" {
+          match css_color_to_gpui(props.background_color, opacity) {
+            Some(bg) =>
+              match builder.quad(rect, bg) {
+                Ok(_) => quad_count.val = quad_count.val + 1
+                Err(_) => ()
+              }
+            None => ()
+          }
+          if node.tag == "progress" && progress_ratio > 0.0 {
+            let fill_w = node.width * progress_ratio
+            match @primitives.Rect::new(abs_x, abs_y, fill_w, node.height) {
+              Ok(fill_rect) =>
+                match @primitives.Color::rgba(235, 235, 235, 255) {
+                  Ok(fc) =>
+                    match builder.quad(fill_rect, fc) {
+                      Ok(_) => quad_count.val = quad_count.val + 1
+                      Err(_) => ()
+                    }
+                  Err(_) => ()
+                }
               Err(_) => ()
             }
-          None => ()
+          }
         }
         let bt = props.border_top_width
         let br = props.border_right_width
@@ -298,7 +332,7 @@ fn emit_node(
   }
 
   for child in node.children {
-    emit_node(child, abs_x, abs_y, opacity, builder, hits, quad_count, text_count)
+    emit_node(child, abs_x, abs_y, opacity, progress_ratio, builder, hits, quad_count, text_count)
   }
 }
 
