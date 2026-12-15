@@ -19,6 +19,9 @@ fn main_bootstrap(
     #|  const { registerHooks, createRequire } = require('module');
     #|  const { pathToFileURL } = require('url');
     #|  const root = 'file:///emoon-app/';
+    #|  // Canonical file URLs keep CJS and ESM on the same module instance.
+    #|  const moduleURL = 'file:///emoon-internal/module.mjs';
+    #|  const electronURL = 'file:///emoon-internal/electron.mjs';
     #|  const modules = new Map();
     #|  for (const [path, source] of Object.entries(files)) {
     #|    if (path.includes('\\') || path.split('/').some(p => !p || p === '.' || p === '..'))
@@ -27,7 +30,7 @@ fn main_bootstrap(
     #|  }
     #|  const main = pathToFileURL('/emoon-app/' + entry).href;
     #|  if (!Object.hasOwn(files, entry)) throw Error('Missing embedded ESM entry');
-    #|  modules.set('emoon:electron', factory + `
+    #|  modules.set(electronURL, factory + `
     #|    const call = globalThis.__emoonWindowCall;
     #|    delete globalThis.__emoonWindowCall;
     #|    const api = createElectronModule({
@@ -74,23 +77,71 @@ fn main_bootstrap(
     #|    export const { app, BrowserWindow, ipcMain } = api;
     #|    export default api;
     #|  `);
+    #|  modules.set(moduleURL, `
+    #|    const api = globalThis.__emoonModule;
+    #|    delete globalThis.__emoonModule;
+    #|    export const { createRequire } = api;
+    #|    export default api;
+    #|  `);
+    #|  function describe(id) {
+    #|    // Never echo arbitrary URLs, absolute host paths, queries or control bytes.
+    #|    if (typeof id !== 'string' || id.length > 160 ||
+    #|        !/^(?:node:)?[a-zA-Z0-9_@.-][a-zA-Z0-9_@./-]*$/.test(id))
+    #|      return '<redacted>';
+    #|    return JSON.stringify(id);
+    #|  }
+    #|  function allowedBuiltin(id) {
+    #|    return id === 'node:path' || id === 'node:events' || id === 'node:os';
+    #|  }
+    #|  function resolveEmbedded(id, parent) {
+    #|    if (id === 'electron') return electronURL;
+    #|    if (id === 'node:module') return moduleURL;
+    #|    if (allowedBuiltin(id)) return id;
+    #|    const local = parent?.startsWith(root) && modules.has(parent);
+    #|    if (local && typeof id === 'string' && /^\.\.?\//.test(id)) {
+    #|      const url = URL.parse(id, parent)?.href;
+    #|      if (url?.startsWith(root) && modules.has(url)) return url;
+    #|    }
+    #|    const from = local ? describe(parent.slice(root.length)) : '<bootstrap>';
+    #|    throw Error('Unsupported or missing embedded import: ' + describe(id) + ' from ' + from);
+    #|  }
+    #|  // Validate before calling Node: CJS builtin/cache fast paths can bypass hooks.
+    #|  const facade = Object.freeze({
+    #|    createRequire(base) {
+    #|      const parent = base instanceof URL ? base.href :
+    #|        typeof base === 'string' && base.startsWith('/') ? pathToFileURL(base).href : base;
+    #|      if (typeof parent !== 'string' || !parent.startsWith(root) || !modules.has(parent))
+    #|        throw Error('Expected an embedded module as createRequire base');
+    #|      const load = createRequire(parent);
+    #|      return id => {
+    #|        const target = resolveEmbedded(id, parent);
+    #|        if (target === moduleURL) return facade;
+    #|        const value = load(id);
+    #|        return target === electronURL ? value.default : value;
+    #|      };
+    #|    }
+    #|  });
     #|  registerHooks({
     #|    resolve(id, ctx, next) {
-    #|      if (['node:path', 'node:events', 'node:os'].includes(id)) return next(id, ctx);
-    #|      let url;
-    #|      if (id === 'electron') url = 'emoon:electron';
-    #|      else if (id === main) url = main;
-    #|      else if (ctx.parentURL?.startsWith(root) && /^\.\.?\//.test(id))
-    #|        url = new URL(id, ctx.parentURL).href;
-    #|      if (!modules.has(url)) throw Error('Unsupported or missing embedded import');
+    #|      const url = id === main ? main : resolveEmbedded(id, ctx.parentURL);
+    #|      if (url.startsWith('node:')) return next(id, ctx);
     #|      return { url, format: 'module', shortCircuit: true };
     #|    },
     #|    load(url, ctx, next) {
-    #|      if (!modules.has(url)) return next(url, ctx);
+    #|      if (allowedBuiltin(url)) return next(url, ctx);
+    #|      if (!modules.has(url)) throw Error('Unknown embedded module URL');
     #|      return { format: 'module', source: modules.get(url), shortCircuit: true };
     #|    }
     #|  });
-    #|  createRequire('/emoon-app/bootstrap.cjs')(main);
+    #|  globalThis.__emoonModule = facade;
+    #|  try {
+    #|    const start = createRequire('/emoon-app/bootstrap.cjs');
+    #|    // Consume the temporary bridge before any app code, even for late imports.
+    #|    start('node:module');
+    #|    start(main);
+    #|  } finally {
+    #|    delete globalThis.__emoonModule;
+    #|  }
     #|})
   let options = {
     "appName": manifest.name,

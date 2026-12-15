@@ -61,5 +61,6 @@ run_test() {
 run_test main_reply.mjs "$addon"
 run_test electron_virtual_module.mjs
 run_test main_loader_ipc.mjs
+run_test main_loader_authority.mjs
 run_test preload_sandbox_isolation.mjs
 printf 'Hosted Node IPC smoke PASS (not static libnode, normal entry, or native GUI).\n'
