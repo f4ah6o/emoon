@@ -13,6 +13,7 @@ preferred_target = "native"
 description = "Lightweight single-binary Electron-compatible runtime built on crater, gpui.mbt, and embedded MoonBit JS."
 
 import {
+  "mizchi/crater-dom@0.19.3",
   "mizchi/crater-renderer@0.19.3",
   "mizchi/crater-painter@0.19.3",
   "mizchi/css@0.8.2",

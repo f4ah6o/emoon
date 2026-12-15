@@ -58,7 +58,10 @@ fn main_bootstrap(
     #|        if (result === -5) throw Error('Embedded preload failed');
     #|        if (result === -2) throw Error('Missing embedded document');
     #|        if (result === -3) throw Error('Document submission failed');
-    #|        if (result === -4) throw Error('emoon: renderer execution unavailable');
+    #|        if (result === -4) throw Error('emoon: expected one local classic renderer script');
+    #|        if (result === -6) throw Error('Missing embedded renderer script');
+    #|        if (result === -7) throw Error('Renderer script failed');
+    #|        if (result === -8) throw Error('Interactive GUI unavailable');
     #|        throw Error('Invalid BrowserWindow host request');
     #|      }
     #|    });

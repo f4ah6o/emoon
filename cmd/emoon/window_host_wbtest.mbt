@@ -20,3 +20,25 @@ test "dispatch returns runtime IDs, propagates create failure and never invents 
   assert_eq(dispatch_window(rt, request), -1)
   assert_eq(rt.window_count(), 0)
 }
+
+///|
+test "local classic renderer path is relative to document and limited to one script" {
+  let page = "pages/index.html"
+  assert_eq(
+    renderer_path(page, "<body><script src='./js/app.js'></script></body>"),
+    Some("pages/js/app.js"),
+  )
+  for
+    src in [
+      "../app.js", "/app.js", "https://example.org/app.js", "file:///app.js", "a%2fb.js",
+    ] {
+    assert_eq(renderer_path(page, "<script src='\{src}'></script>"), None)
+  }
+  for
+    html in [
+      "<!-- <script src='x.js'></script> -->", "<script>foo()</script>", "<script type='module' src='a.js'></script>",
+      "<base href='/'><script src='a.js'></script>", "<script src='x.js'></script><script src='y.js'></script>",
+    ] {
+    assert_eq(renderer_path(page, html), None)
+  }
+}
