@@ -304,6 +304,42 @@ pub fn ElectronRuntime::dispatch_click(
 }
 
 ///|
+/// Set an input element's value and dispatch bubbling `input` + `change` events.
+pub fn ElectronRuntime::dispatch_input(
+  self : ElectronRuntime,
+  element_id : String,
+  value : String,
+) -> Result[Bool, String] {
+  let esc_id = js_escape_string(element_id)
+  let esc_val = js_escape_string(value)
+  let script = "globalThis.__emoon_dispatch_input(\"" + esc_id + "\", \"" + esc_val + "\")"
+  let handled : Bool = try {
+    self.page_realm.eval_as(script, name="<input>")
+  } catch {
+    e => return Err("input dispatch failed: " + e.to_string())
+  }
+  self.drain_all()
+  Ok(handled)
+}
+
+///|
+/// Dispatch a bubbling cancelable `submit` event on the form element with `id`.
+pub fn ElectronRuntime::dispatch_submit(
+  self : ElectronRuntime,
+  element_id : String,
+) -> Result[Bool, String] {
+  let esc_id = js_escape_string(element_id)
+  let script = "globalThis.__emoon_dispatch_submit(\"" + esc_id + "\")"
+  let handled : Bool = try {
+    self.page_realm.eval_as(script, name="<submit>")
+  } catch {
+    e => return Err("submit dispatch failed: " + e.to_string())
+  }
+  self.drain_all()
+  Ok(handled)
+}
+
+///|
 /// Evaluate an expression in `page_realm` and return its string representation.
 pub fn ElectronRuntime::eval_page(
   self : ElectronRuntime,
@@ -381,7 +417,7 @@ fn ElectronRuntime::install_main_bindings(
         let ch = args[0].as_string()
         let payload_json : Array[@json.Json] = []
         for i = 1; i < args.length(); i = i + 1 {
-          payload_json.push(args[i].to_json())
+          payload_json.push(value_to_json(rt.main_realm, args[i]))
         }
         rt.pending_renderer_events.push((ch, payload_json))
       }
@@ -396,7 +432,15 @@ fn ElectronRuntime::install_main_bindings(
       #|  globalThis.console = { log() {}, warn() {}, error() {}, info() {}, debug() {} };
       #|}
       #|if (typeof globalThis.process === 'undefined') {
-      #|  globalThis.process = { platform: 'linux', env: { NODE_ENV: 'production' } };
+      #|  globalThis.process = {
+      #|    platform: 'linux',
+      #|    env: { NODE_ENV: 'production' },
+      #|    once(ev, fn) { if (ev === 'loaded' && typeof fn === 'function') fn(); },
+      #|    on(ev, fn) { if (ev === 'loaded' && typeof fn === 'function') fn(); },
+      #|  };
+      #|}
+      #|if (typeof globalThis.BigInt === 'undefined') {
+      #|  globalThis.BigInt = (v) => Number(v);
       #|}
       #|if (typeof globalThis.Buffer === 'undefined') {
       #|  const _B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
@@ -529,6 +573,38 @@ fn ElectronRuntime::install_main_bindings(
 }
 
 ///|
+/// Convert a `js_engine.Value` to `@json.Json`, falling back to `JSON.stringify`
+/// when `dowdiness/js_engine`'s strict `to_json()` rejects arrays produced by
+/// `JSON.parse`, `Array.prototype.sort`, or `Object.freeze`.
+fn value_to_json(
+  realm : @js_engine.Realm,
+  val : @js_engine.Value,
+) -> @json.Json raise @js_engine.EngineError {
+  match val.kind() {
+    @js_engine.ValueKind::Undefined => return @json.Json::null()
+    @js_engine.ValueKind::Null => return @json.Json::null()
+    _ => ()
+  }
+  try {
+    val.to_json()
+  } catch {
+    _ => {
+      let json_obj = realm.get("JSON")
+      let str_val = json_obj.call_method("stringify", [val])
+      match str_val.kind() {
+        @js_engine.ValueKind::String =>
+          try {
+            @json.parse(str_val.as_string())
+          } catch {
+            _ => @json.Json::null()
+          }
+        _ => @json.Json::null()
+      }
+    }
+  }
+}
+
+///|
 fn ElectronRuntime::install_preload_bindings(
   self : ElectronRuntime,
 ) -> Result[Unit, String] {
@@ -567,7 +643,7 @@ fn ElectronRuntime::install_preload_bindings(
             match args[i].kind() {
               @js_engine.ValueKind::Undefined =>
                 call_args.push(rt.main_realm.undefined())
-              _ => call_args.push(args[i].to_json())
+              _ => call_args.push(value_to_json(rt.preload_realm, args[i]))
             }
           }
           try {
@@ -590,7 +666,7 @@ fn ElectronRuntime::install_preload_bindings(
                     match r_args[0].kind() {
                       @js_engine.ValueKind::Undefined =>
                         resolved_json.val = Some(@json.Json::null())
-                      _ => resolved_json.val = Some(r_args[0].to_json())
+                      _ => resolved_json.val = Some(value_to_json(rt.main_realm, r_args[0]))
                     }
                   } else {
                     resolved_json.val = Some(@json.Json::null())
@@ -632,7 +708,7 @@ fn ElectronRuntime::install_preload_bindings(
               match res.kind() {
                 @js_engine.ValueKind::Undefined =>
                   box.set("ok", rt.preload_realm.undefined())
-                _ => box.set("ok", res.to_json())
+                _ => box.set("ok", value_to_json(rt.main_realm, res))
               }
               box
             }
@@ -657,7 +733,7 @@ fn ElectronRuntime::install_preload_bindings(
           Some(listeners) => {
             let payload : Array[@json.Json] = []
             for i = 1; i < args.length(); i = i + 1 {
-              payload.push(args[i].to_json())
+              payload.push(value_to_json(rt.preload_realm, args[i]))
             }
             for listener in listeners {
               let call_args : Array[&@js_engine.IntoValue] = [
@@ -715,7 +791,12 @@ fn ElectronRuntime::install_preload_bindings(
       #|  globalThis.console = { log() {}, warn() {}, error() {}, info() {}, debug() {} };
       #|}
       #|if (typeof globalThis.process === 'undefined') {
-      #|  globalThis.process = { platform: 'linux', env: { NODE_ENV: 'production' } };
+      #|  globalThis.process = {
+      #|    platform: 'linux',
+      #|    env: { NODE_ENV: 'production' },
+      #|    once(ev, fn) { if (ev === 'loaded' && typeof fn === 'function') fn(); },
+      #|    on(ev, fn) { if (ev === 'loaded' && typeof fn === 'function') fn(); },
+      #|  };
       #|}
       #|let _zoomLevel = 0;
       #|const _electronPreload = {
@@ -797,7 +878,7 @@ fn ElectronRuntime::clone_or_proxy_to_page(
               preload_args.push(rt.preload_realm.undefined())
             @js_engine.ValueKind::Null =>
               preload_args.push(rt.preload_realm.null())
-            _ => preload_args.push(a.to_json())
+            _ => preload_args.push(value_to_json(rt.page_realm, a))
           }
         }
         try {
@@ -903,7 +984,7 @@ fn ElectronRuntime::clone_or_proxy_to_page(
     }
     @js_engine.ValueKind::Object => {
       let maybe_arr_json : @json.Json? = try {
-        match val.to_json() {
+        match value_to_json(rt.preload_realm, val) {
           Array(_) as j => Some(j)
           _ => None
         }
@@ -942,392 +1023,8 @@ fn ElectronRuntime::clone_or_proxy_to_page(
 fn ElectronRuntime::install_page_dom(
   self : ElectronRuntime,
 ) -> Result[Unit, String] {
-  let dom_js =
-    #|(() => {
-    #|  globalThis.__emoon_dirty = true;
-    #|  const byId = Object.create(null);
-    #|  function escapeHtml(s) {
-    #|    return String(s)
-    #|      .replace(/&/g, '&amp;')
-    #|      .replace(/</g, '&lt;')
-    #|      .replace(/>/g, '&gt;')
-    #|      .replace(/"/g, '&quot;');
-    #|  }
-    #|  function stripTags(s) {
-    #|    return String(s).replace(/<[^>]*>/g, '');
-    #|  }
-    #|  class EmoonClassList {
-    #|    constructor(el) { this._el = el; }
-    #|    _tokens() {
-    #|      const raw = this._el.attrs['class'] || '';
-    #|      return raw.split(/\s+/).filter(Boolean);
-    #|    }
-    #|    _save(list) {
-    #|      if (list.length === 0) {
-    #|        delete this._el.attrs['class'];
-    #|      } else {
-    #|        this._el.attrs['class'] = list.join(' ');
-    #|      }
-    #|      globalThis.__emoon_dirty = true;
-    #|    }
-    #|    contains(cls) { return this._tokens().indexOf(String(cls)) !== -1; }
-    #|    add(...classes) {
-    #|      const list = this._tokens();
-    #|      for (const c of classes) {
-    #|        const s = String(c);
-    #|        if (s && list.indexOf(s) === -1) list.push(s);
-    #|      }
-    #|      this._save(list);
-    #|    }
-    #|    remove(...classes) {
-    #|      const rm = new Set(classes.map(String));
-    #|      this._save(this._tokens().filter(t => !rm.has(t)));
-    #|    }
-    #|    toggle(cls) {
-    #|      const s = String(cls);
-    #|      if (this.contains(s)) { this.remove(s); return false; }
-    #|      this.add(s); return true;
-    #|    }
-    #|  }
-    #|  class EmoonElement {
-    #|    constructor(tag, attrs, text) {
-    #|      this.tagName = String(tag).toLowerCase();
-    #|      this.attrs = Object.assign(Object.create(null), attrs || {});
-    #|      this.children = [];
-    #|      this._text = text || '';
-    #|      this._listeners = Object.create(null);
-    #|      this._onclick = null;
-    #|      this.parentNode = null;
-    #|      this.style = Object.create(null);
-    #|      Object.defineProperty(this.style, 'setProperty', {
-    #|        enumerable: false,
-    #|        value: (k, v) => {
-    #|          this.style[String(k)] = String(v);
-    #|          globalThis.__emoon_dirty = true;
-    #|        },
-    #|      });
-    #|      this.classList = new EmoonClassList(this);
-    #|      if (this.attrs.id) {
-    #|        byId[this.attrs.id] = this;
-    #|      }
-    #|    }
-    #|    get id() { return this.attrs.id || ''; }
-    #|    get dir() { return this.attrs.dir || ''; }
-    #|    set dir(v) {
-    #|      this.attrs.dir = String(v);
-    #|      globalThis.__emoon_dirty = true;
-    #|    }
-    #|    get dataset() {
-    #|      const ds = Object.create(null);
-    #|      for (const k of Object.keys(this.attrs)) {
-    #|        if (k.startsWith('data-')) {
-    #|          const camel = k.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase());
-    #|          ds[camel] = this.attrs[k];
-    #|        }
-    #|      }
-    #|      return ds;
-    #|    }
-    #|    set id(v) {
-    #|      this.attrs.id = String(v);
-    #|      byId[this.attrs.id] = this;
-    #|      globalThis.__emoon_dirty = true;
-    #|    }
-    #|    get value() {
-    #|      return 'value' in this.attrs ? Number(this.attrs.value) : 0;
-    #|    }
-    #|    set value(v) {
-    #|      this.attrs.value = String(v);
-    #|      globalThis.__emoon_dirty = true;
-    #|    }
-    #|    get max() {
-    #|      return 'max' in this.attrs ? Number(this.attrs.max) : 100;
-    #|    }
-    #|    set max(v) {
-    #|      this.attrs.max = String(v);
-    #|      globalThis.__emoon_dirty = true;
-    #|    }
-    #|    get onclick() { return this._onclick; }
-    #|    set onclick(fn) {
-    #|      this._onclick = typeof fn === 'function' ? fn : null;
-    #|    }
-    #|    get textContent() { return this._text; }
-    #|    set textContent(v) {
-    #|      this._text = String(v);
-    #|      this.children = [];
-    #|      globalThis.__emoon_dirty = true;
-    #|    }
-    #|    get innerHTML() { return this._text; }
-    #|    set innerHTML(v) {
-    #|      this._text = stripTags(v);
-    #|      this.children = [];
-    #|      globalThis.__emoon_dirty = true;
-    #|    }
-    #|    setAttribute(k, v) {
-    #|      this.attrs[k] = String(v);
-    #|      if (k === 'id') byId[String(v)] = this;
-    #|      globalThis.__emoon_dirty = true;
-    #|    }
-    #|    getAttribute(k) {
-    #|      return k in this.attrs ? this.attrs[k] : null;
-    #|    }
-    #|    remove() {
-    #|      if (this.parentNode) {
-    #|        const idx = this.parentNode.children.indexOf(this);
-    #|        if (idx !== -1) this.parentNode.children.splice(idx, 1);
-    #|        this.parentNode = null;
-    #|        globalThis.__emoon_dirty = true;
-    #|      }
-    #|    }
-    #|    appendChild(child) {
-    #|      child.parentNode = this;
-    #|      this.children.push(child);
-    #|      globalThis.__emoon_dirty = true;
-    #|      return child;
-    #|    }
-    #|    addEventListener(type, fn) {
-    #|      if (!this._listeners[type]) this._listeners[type] = [];
-    #|      this._listeners[type].push(fn);
-    #|    }
-    #|    _matchesSimple(sel) {
-    #|      const s = sel.trim();
-    #|      if (!s) return false;
-    #|      if (s.startsWith('#')) return this.id === s.slice(1);
-    #|      if (s.startsWith('.')) return this.classList.contains(s.slice(1));
-    #|      if (s.startsWith('[') && s.endsWith(']')) {
-    #|        const inner = s.slice(1, -1);
-    #|        const eq = inner.indexOf('=');
-    #|        if (eq === -1) return inner in this.attrs;
-    #|        const k = inner.slice(0, eq).trim();
-    #|        const v = inner.slice(eq + 1).trim().replace(/^['"]|['"]$/g, '');
-    #|        return this.attrs[k] === v;
-    #|      }
-    #|      return this.tagName === s.toLowerCase();
-    #|    }
-    #|    _collectAll(out) {
-    #|      for (const ch of this.children) {
-    #|        out.push(ch);
-    #|        ch._collectAll(out);
-    #|      }
-    #|    }
-    #|    _serialize() {
-    #|      let styleStr = this.attrs.style || '';
-    #|      const dynKeys = Object.keys(this.style);
-    #|      if (dynKeys.length > 0) {
-    #|        let extra = '';
-    #|        for (let i = 0; i < dynKeys.length; i++) {
-    #|          const k = dynKeys[i];
-    #|          const cssKey = k.replace(/[A-Z]/g, m => '-' + m.toLowerCase());
-    #|          if (i > 0) extra += ';';
-    #|          extra += cssKey + ':' + this.style[k];
-    #|        }
-    #|        styleStr = styleStr ? (styleStr + ';' + extra) : extra;
-    #|      }
-    #|      let attrStr = '';
-    #|      const attrKeys = Object.keys(this.attrs);
-    #|      for (let i = 0; i < attrKeys.length; i++) {
-    #|        const k = attrKeys[i];
-    #|        if (k === 'style') continue;
-    #|        attrStr += ' ' + k + '="' + escapeHtml(this.attrs[k]) + '"';
-    #|      }
-    #|      if (styleStr) {
-    #|        attrStr += ' style="' + escapeHtml(styleStr) + '"';
-    #|      }
-    #|      let inner = '';
-    #|      if (this.children.length > 0) {
-    #|        for (let i = 0; i < this.children.length; i++) {
-    #|          inner += this.children[i]._serialize();
-    #|        }
-    #|      } else {
-    #|        inner = escapeHtml(this._text);
-    #|      }
-    #|      return '<' + this.tagName + attrStr + '>' + inner + '</' + this.tagName + '>';
-    #|    }
-    #|  }
-    #|  const body = new EmoonElement('body', { style: 'margin:0;' }, '');
-    #|  const VOID_TAGS = new Set(['img', 'br', 'hr', 'input', 'meta', 'link', 'source']);
-    #|  function isWs(ch) {
-    #|    return ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r';
-    #|  }
-    #|  function parseAttrs(raw) {
-    #|    const attrs = Object.create(null);
-    #|    let i = 0;
-    #|    const n = raw.length;
-    #|    while (i < n) {
-    #|      while (i < n && (isWs(raw[i]) || raw[i] === '/')) i++;
-    #|      if (i >= n) break;
-    #|      let kStart = i;
-    #|      while (i < n && !isWs(raw[i]) && raw[i] !== '=' && raw[i] !== '/') i++;
-    #|      const key = raw.slice(kStart, i);
-    #|      if (!key) { i++; continue; }
-    #|      while (i < n && isWs(raw[i])) i++;
-    #|      let val = '';
-    #|      if (i < n && raw[i] === '=') {
-    #|        i++;
-    #|        while (i < n && isWs(raw[i])) i++;
-    #|        if (i < n && (raw[i] === '"' || raw[i] === "'")) {
-    #|          const q = raw[i++];
-    #|          let vStart = i;
-    #|          while (i < n && raw[i] !== q) i++;
-    #|          val = raw.slice(vStart, i);
-    #|          if (i < n) i++;
-    #|        } else {
-    #|          let vStart = i;
-    #|          while (i < n && !isWs(raw[i]) && raw[i] !== '>') i++;
-    #|          val = raw.slice(vStart, i);
-    #|        }
-    #|      }
-    #|      attrs[key] = val;
-    #|    }
-    #|    return attrs;
-    #|  }
-    #|  function loadBodyHtml(html) {
-    #|    body.children = [];
-    #|    body._text = '';
-    #|    const stack = [body];
-    #|    let i = 0;
-    #|    const n = html.length;
-    #|    while (i < n) {
-    #|      if (html[i] === '<') {
-    #|        if (html.slice(i, i + 4) === '<!--') {
-    #|          const endC = html.indexOf('-->', i + 4);
-    #|          i = endC === -1 ? n : endC + 3;
-    #|          continue;
-    #|        }
-    #|        const gt = html.indexOf('>', i + 1);
-    #|        if (gt === -1) break;
-    #|        const inside = html.slice(i + 1, gt).trim();
-    #|        i = gt + 1;
-    #|        if (!inside) continue;
-    #|        if (inside[0] === '/') {
-    #|          const closeTag = inside.slice(1).trim().toLowerCase();
-    #|          for (let k = stack.length - 1; k >= 1; k--) {
-    #|            if (stack[k].tagName === closeTag) {
-    #|              stack.length = k;
-    #|              break;
-    #|            }
-    #|          }
-    #|        } else {
-    #|          let selfClose = false;
-    #|          let bodyPart = inside;
-    #|          if (bodyPart.endsWith('/')) {
-    #|            selfClose = true;
-    #|            bodyPart = bodyPart.slice(0, -1).trim();
-    #|          }
-    #|          let sp = 0;
-    #|          while (sp < bodyPart.length && !isWs(bodyPart[sp])) sp++;
-    #|          const tag = bodyPart.slice(0, sp).toLowerCase();
-    #|          const attrRaw = bodyPart.slice(sp);
-    #|          const attrs = parseAttrs(attrRaw);
-    #|          if (VOID_TAGS.has(tag)) selfClose = true;
-    #|          const el = new EmoonElement(tag, attrs, '');
-    #|          stack[stack.length - 1].appendChild(el);
-    #|          if (!selfClose) stack.push(el);
-    #|        }
-    #|      } else {
-    #|        const nextLt = html.indexOf('<', i);
-    #|        const rawText = nextLt === -1 ? html.slice(i) : html.slice(i, nextLt);
-    #|        i = nextLt === -1 ? n : nextLt;
-    #|        const txt = rawText.replace(/\s+/g, ' ').trim();
-    #|        if (txt) {
-    #|          const top = stack[stack.length - 1];
-    #|          top._text = top._text ? (top._text + ' ' + txt) : txt;
-    #|        }
-    #|      }
-    #|    }
-    #|    globalThis.__emoon_dirty = true;
-    #|  }
-    #|  function querySelectorAll(sel) {
-    #|    const s = String(sel || '').trim();
-    #|    if (!s) return [];
-    #|    if (s.startsWith('#') && !/\s/.test(s)) {
-    #|      const hit = byId[s.slice(1)];
-    #|      return hit ? [hit] : [];
-    #|    }
-    #|    const all = [];
-    #|    body._collectAll(all);
-    #|    if (s.includes('>')) {
-    #|      const parts = s.split('>').map(p => p.trim());
-    #|      if (parts.length === 2 && parts[1] === ':last-child') {
-    #|        const out = [];
-    #|        for (const el of all) {
-    #|          if (el._matchesSimple(parts[0]) && el.children.length > 0) {
-    #|            out.push(el.children[el.children.length - 1]);
-    #|          }
-    #|        }
-    #|        return out;
-    #|      }
-    #|    }
-    #|    const parts = s.split(/\s+/).filter(Boolean);
-    #|    if (parts.length === 1) {
-    #|      return all.filter(el => el._matchesSimple(parts[0]));
-    #|    }
-    #|    if (parts.length === 2) {
-    #|      const out = [];
-    #|      for (const el of all) {
-    #|        if (!el._matchesSimple(parts[1])) continue;
-    #|        let p = el.parentNode;
-    #|        while (p) {
-    #|          if (p._matchesSimple(parts[0])) { out.push(el); break; }
-    #|          p = p.parentNode;
-    #|        }
-    #|      }
-    #|      return out;
-    #|    }
-    #|    return [];
-    #|  }
-    #|  globalThis.document = {
-    #|    body,
-    #|    createElement(tag) { return new EmoonElement(tag, {}, ''); },
-    #|    getElementById(id) { return byId[String(id)] || null; },
-    #|    querySelector(sel) {
-    #|      const list = querySelectorAll(sel);
-    #|      return list.length > 0 ? list[0] : null;
-    #|    },
-    #|    querySelectorAll,
-    #|  };
-    #|  globalThis.window = globalThis;
-    #|  globalThis.location = { search: '', href: 'emoon://app/' };
-    #|  globalThis.URLSearchParams = class URLSearchParams {
-    #|    constructor(init) {
-    #|      this._map = Object.create(null);
-    #|      const raw = String(init || '').replace(/^\?/, '');
-    #|      if (raw) {
-    #|        for (const pair of raw.split('&')) {
-    #|          const eq = pair.indexOf('=');
-    #|          if (eq === -1) this._map[decodeURIComponent(pair)] = '';
-    #|          else this._map[decodeURIComponent(pair.slice(0, eq))] = decodeURIComponent(pair.slice(eq + 1));
-    #|        }
-    #|      }
-    #|    }
-    #|    get(k) { return k in this._map ? this._map[k] : null; }
-    #|  };
-    #|  globalThis.__electronLog = { info() {}, warn() {}, error() {}, debug() {} };
-    #|  globalThis.__emoon_load_body_html = loadBodyHtml;
-    #|  globalThis.__emoon_serialize_html = function() {
-    #|    return '<!doctype html><html>' + body._serialize() + '</html>';
-    #|  };
-    #|  globalThis.__emoon_dispatch_click = function(id) {
-    #|    let cur = byId[String(id)] || null;
-    #|    let handled = false;
-    #|    while (cur) {
-    #|      if (typeof cur._onclick === 'function') {
-    #|        cur._onclick({ type: 'click', target: cur, preventDefault() {} });
-    #|        handled = true;
-    #|      }
-    #|      const list = cur._listeners['click'];
-    #|      if (list && list.length > 0) {
-    #|        for (const fn of list) {
-    #|          fn({ type: 'click', target: cur, preventDefault() {} });
-    #|          handled = true;
-    #|        }
-    #|      }
-    #|      cur = cur.parentNode;
-    #|    }
-    #|    return handled;
-    #|  };
-    #|})();
   try {
-    let _ = self.page_realm.eval(dom_js, name="<page-dom>")
+    let _ = self.page_realm.eval(page_dom_bootstrap_js(), name="<page-dom>")
     Ok(())
   } catch {
     e => Err("install_page_dom failed: " + e.to_string())

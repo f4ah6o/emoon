@@ -231,7 +231,7 @@ test "real Stretchly miniBreak.html markup, linked CSS, classList, onclick, and 
     Ok(h) => h
     Err(e) => fail("current_html failed: " + e)
   }
-  assert_true(html0.contains("Rest your eyes"))
+  assert_true(html0.contains("<b>Rest</b> your eyes"))
   assert_true(html0.contains("20s"))
   assert_true(!html0.contains("hidden"))
 
@@ -383,4 +383,153 @@ test "real upstream Gitify v8.3.0 ESM main+preload+shared bundle runs end-to-end
   }
   assert_true(html1.contains("2 unread"))
   assert_true(html1.contains("notif-read"))
+}
+
+///|
+test "React 19 DOM, Event delegation, fetch, URL, localStorage, and MessageChannel" {
+  let main_js =
+    #|const { BrowserWindow } = require('electron');
+    #|const win = new BrowserWindow({ width: 400, height: 300, title: 'DOM Test' });
+    #|win.loadFile('index.html');
+  let html =
+    #|<!doctype html><html><body><div id="root"></div><script src="app.js"></script></body></html>
+  let app_js =
+    #|window.onload = async () => {
+    #|  const root = document.getElementById('root');
+    #|  // DocumentFragment + TextNode + Comment + insertBefore + replaceChild
+    #|  const frag = document.createDocumentFragment();
+    #|  const a = document.createElement('div');
+    #|  a.id = 'a';
+    #|  a.appendChild(document.createTextNode('first'));
+    #|  const b = document.createElement('div');
+    #|  b.id = 'b';
+    #|  b.appendChild(document.createTextNode('second'));
+    #|  frag.appendChild(a);
+    #|  frag.appendChild(b);
+    #|  frag.appendChild(document.createComment('react-marker'));
+    #|  root.appendChild(frag);
+    #|  const c = document.createElement('div');
+    #|  c.id = 'c';
+    #|  c.textContent = 'inserted';
+    #|  root.insertBefore(c, b);
+    #|  const r = document.createElement('button');
+    #|  r.id = 'btn';
+    #|  r.textContent = 'Click';
+    #|  root.replaceChild(r, b);
+    #|
+    #|  // Root-level delegated event listener (capture + bubble)
+    #|  const log = [];
+    #|  root.addEventListener('click', (ev) => { log.push('root-cap:' + ev.target.id); }, true);
+    #|  r.addEventListener('click', (ev) => { log.push('target:' + ev.target.id); });
+    #|  root.addEventListener('click', (ev) => { log.push('root-bub:' + ev.target.id); });
+    #|  globalThis.__emoon_ev_log = log;
+    #|
+    #|  // fetch + Headers + Response + URL + localStorage + MessageChannel
+    #|  globalThis.__emoon_fetch_handler = (url, init) => {
+    #|    const u = new URL(url);
+    #|    const h = new Headers(init.headers);
+    #|    return new Response(JSON.stringify({ path: u.pathname, q: u.searchParams.get('k'), auth: h.get('authorization') }), { status: 200 });
+    #|  };
+    #|  const res = await fetch('https://example.test/api/v1?k=42', { headers: { Authorization: 'Bearer tok' } });
+    #|  const data = await res.json();
+    #|  localStorage.setItem('fetch_result', JSON.stringify(data));
+    #|  const mc = new MessageChannel();
+    #|  globalThis.__emoon_mc_msg = '';
+    #|  mc.port2.onmessage = (e) => { globalThis.__emoon_mc_msg = e.data; };
+    #|  mc.port1.postMessage('scheduled');
+    #|};
+  let bundle = @assets.Bundle::new()
+    .add("main.js", main_js)
+    .add("index.html", html)
+    .add("app.js", app_js)
+  let rt = match ElectronRuntime::boot(bundle, "main.js") {
+    Ok(r) => r
+    Err(e) => fail("boot failed: " + e)
+  }
+  let order = match rt.eval_page("Array.from(document.getElementById('root').children).map(e => e.id).join(',')") {
+    Ok(v) => v
+    Err(e) => fail(e)
+  }
+  assert_eq(order, "a,c,btn")
+  let clicked = match rt.dispatch_click("btn") {
+    Ok(v) => v
+    Err(e) => fail(e)
+  }
+  assert_true(clicked)
+  let ev_log = match rt.eval_page("globalThis.__emoon_ev_log.join('|')") {
+    Ok(v) => v
+    Err(e) => fail(e)
+  }
+  assert_eq(ev_log, "root-cap:btn|target:btn|root-bub:btn")
+  let stored = match rt.eval_page("localStorage.getItem('fetch_result')") {
+    Ok(v) => v
+    Err(e) => fail(e)
+  }
+  assert_true(stored.contains("/api/v1"))
+  assert_true(stored.contains("Bearer tok"))
+  let mc = match rt.eval_page("globalThis.__emoon_mc_msg") {
+    Ok(v) => v
+    Err(e) => fail(e)
+  }
+  assert_eq(mc, "scheduled")
+}
+
+///|
+test "real upstream todometer v3.0.3 unmodified db.js + preload/index.js E2E" {
+  let bundle = @assets.todometer_real_bundle()
+  let rt = match ElectronRuntime::boot(bundle, "emoon-todometer-main.mjs") {
+    Ok(r) => r
+    Err(e) => fail("todometer boot failed: " + e)
+  }
+  let html0 = match rt.current_html() {
+    Ok(h) => h
+    Err(e) => fail("current_html failed: " + e)
+  }
+  assert_true(html0.contains("Ship emoon React 19 DOM layer"))
+  assert_true(html0.contains("Bundle real todometer SQLite db.js"))
+  assert_true(html0.contains("todometer v3.0.3 | sqlite=ok | 1/4 completed | 1 paused"))
+  // Verify localStorage legacy state was cleared after migration
+  let legacy_cleared = match rt.eval_page("localStorage.getItem('state') === null && localStorage.getItem('todometer:migrated') === 'true'") {
+    Ok(v) => v
+    Err(e) => fail(e)
+  }
+  assert_eq(legacy_cleared, "true")
+
+  // Add a new task via input + form submit -> unmodified db.js addItem()
+  let _ = match rt.dispatch_input("new-item-input", "Benchmark todometer startup") {
+    Ok(v) => v
+    Err(e) => fail(e)
+  }
+  let _ = match rt.dispatch_submit("add-form") {
+    Ok(v) => v
+    Err(e) => fail(e)
+  }
+  let html1 = match rt.current_html() {
+    Ok(h) => h
+    Err(e) => fail(e)
+  }
+  assert_true(html1.contains("Benchmark todometer startup"))
+  assert_true(html1.contains("1/5 completed"))
+
+  // Mark item #1 completed via delegated click -> unmodified db.js updateItem()
+  let _ = match rt.dispatch_click("todo-1-done") {
+    Ok(v) => v
+    Err(e) => fail(e)
+  }
+  let html2 = match rt.current_html() {
+    Ok(h) => h
+    Err(e) => fail(e)
+  }
+  assert_true(html2.contains("2/5 completed"))
+
+  // Delete item #3 via delegated click -> unmodified db.js deleteItem()
+  let _ = match rt.dispatch_click("todo-3-del") {
+    Ok(v) => v
+    Err(e) => fail(e)
+  }
+  let html3 = match rt.current_html() {
+    Ok(h) => h
+    Err(e) => fail(e)
+  }
+  assert_true(html3.contains("2/4 completed"))
 }
