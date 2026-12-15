@@ -556,22 +556,68 @@ EmoonResult emoon_v8_context_bridge_expose(
     EmoonV8ContextHandle renderer_ctx,
     EmoonSlice api_key,
     EmoonSlice descriptor_json) {
-  std::lock_guard<std::mutex> lock(g_state_mu);
-  (void)api_key;
-  (void)descriptor_json;
+  try {
+    std::lock_guard<std::mutex> lock(g_state_mu);
 #ifdef EMOON_HAS_LIBNODE
-  if (g_contexts.find(preload_ctx) == g_contexts.end() ||
-      g_contexts.find(renderer_ctx) == g_contexts.end()) {
-    return make_err(EMOON_ERR_HANDLE_REVOKED, "preload or renderer context invalid");
-  }
-  return make_ok(0);
+    auto pit = g_contexts.find(preload_ctx);
+    auto rit = g_contexts.find(renderer_ctx);
+    if (pit == g_contexts.end() || rit == g_contexts.end() ||
+        pit->second->revoked || rit->second->revoked) {
+      return make_err(EMOON_ERR_HANDLE_REVOKED, "preload or renderer context invalid/revoked");
+    }
+    v8::Isolate* iso = rit->second->isolate;
+    v8::Locker locker(iso);
+    v8::Isolate::Scope iso_scope(iso);
+    v8::HandleScope hs(iso);
+    v8::Local<v8::Context> r_ctx = rit->second->context.Get(iso);
+    v8::Context::Scope ctx_scope(r_ctx);
+    v8::TryCatch try_catch(iso);
+
+    std::string key(reinterpret_cast<const char*>(api_key.ptr), api_key.len);
+    std::string desc(reinterpret_cast<const char*>(descriptor_json.ptr), descriptor_json.len);
+    v8::Local<v8::String> json_v8 =
+        v8::String::NewFromUtf8(iso, desc.data(), v8::NewStringType::kNormal, static_cast<int>(desc.size()))
+            .ToLocalChecked();
+    v8::Local<v8::Value> parsed;
+    if (!v8::JSON::Parse(r_ctx, json_v8).ToLocal(&parsed)) {
+      v8::String::Utf8Value err(iso, try_catch.Exception());
+      return make_err(EMOON_ERR_JS_EXCEPTION, *err ? *err : "invalid contextBridge descriptor JSON");
+    }
+    // Deep-freeze the cloned object inside the Renderer Realm so no prototype/reference leaks.
+    const char* freeze_src =
+        "(function deepFreeze(v){if(v&&typeof v==='object'){Object.freeze(v);"
+        "for(const k of Object.keys(v))deepFreeze(v[k]);}return v;})";
+    v8::Local<v8::String> fn_str =
+        v8::String::NewFromUtf8(iso, freeze_src).ToLocalChecked();
+    v8::Local<v8::Script> fn_script = v8::Script::Compile(r_ctx, fn_str).ToLocalChecked();
+    v8::Local<v8::Function> freeze_fn = fn_script->Run(r_ctx).ToLocalChecked().As<v8::Function>();
+    v8::Local<v8::Value> argv[1] = {parsed};
+    v8::Local<v8::Value> frozen;
+    if (!freeze_fn->Call(r_ctx, v8::Undefined(iso), 1, argv).ToLocal(&frozen)) {
+      v8::String::Utf8Value err(iso, try_catch.Exception());
+      return make_err(EMOON_ERR_JS_EXCEPTION, *err ? *err : "contextBridge freeze failed");
+    }
+    v8::Local<v8::String> key_v8 =
+        v8::String::NewFromUtf8(iso, key.data(), v8::NewStringType::kNormal, static_cast<int>(key.size()))
+            .ToLocalChecked();
+    if (!r_ctx->Global()->Set(r_ctx, key_v8, frozen).FromMaybe(false)) {
+      return make_err(EMOON_ERR_JS_EXCEPTION, "failed to define exposed API on Renderer global");
+    }
+    return make_ok(0);
 #else
-  if (g_stub_contexts.find(preload_ctx) == g_stub_contexts.end() ||
-      g_stub_contexts.find(renderer_ctx) == g_stub_contexts.end()) {
-    return make_err(EMOON_ERR_HANDLE_REVOKED, "preload or renderer context invalid");
-  }
-  return make_ok(0);
+    (void)api_key;
+    (void)descriptor_json;
+    if (g_stub_contexts.find(preload_ctx) == g_stub_contexts.end() ||
+        g_stub_contexts.find(renderer_ctx) == g_stub_contexts.end()) {
+      return make_err(EMOON_ERR_HANDLE_REVOKED, "preload or renderer context invalid");
+    }
+    return make_ok(0);
 #endif
+  } catch (const std::exception& e) {
+    return make_err(EMOON_ERR_INTERNAL, e.what());
+  } catch (...) {
+    return make_err(EMOON_ERR_INTERNAL, "unknown C++ exception in emoon_v8_context_bridge_expose");
+  }
 }
 
 EmoonResult emoon_v8_perform_microtask_checkpoint(EmoonV8IsolateHandle iso) {

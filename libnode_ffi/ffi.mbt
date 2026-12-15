@@ -189,3 +189,35 @@ pub fn context_bridge_expose(
     Err("emoon_v8_context_bridge_expose failed with status " + code.to_string())
   }
 }
+
+///|
+#borrow(source, filename)
+extern "C" fn c_eval_script(
+  ctx : UInt64,
+  source : Bytes,
+  source_len : Int,
+  filename : Bytes,
+  filename_len : Int,
+) -> Int = "emoon_ffi_eval_script"
+
+///|
+pub fn V8Context::eval_script(
+  self : V8Context,
+  source : String,
+  filename : String,
+) -> Result[Unit, String] {
+  let src_bytes = @utf8.encode(source)
+  let name_bytes = @utf8.encode(filename)
+  let code = c_eval_script(
+    self.raw,
+    src_bytes,
+    src_bytes.length(),
+    name_bytes,
+    name_bytes.length(),
+  )
+  if code == 0 {
+    Ok(())
+  } else {
+    Err("emoon_v8_eval_script failed with status " + code.to_string())
+  }
+}

@@ -77,3 +77,18 @@ moonbit_bytes_t emoon_ffi_shim_version(void) {
   }
   return out;
 }
+
+int32_t emoon_ffi_eval_script(
+    uint64_t ctx,
+    moonbit_bytes_t source,
+    int32_t source_len,
+    moonbit_bytes_t filename,
+    int32_t filename_len) {
+  EmoonSlice s = {(const uint8_t*)source, (size_t)source_len};
+  EmoonSlice f = {(const uint8_t*)filename, (size_t)filename_len};
+  EmoonOwnedBuf out = {NULL, 0};
+  EmoonResult r = emoon_v8_eval_script(ctx, s, f, &out);
+  emoon_buf_free(out);
+  emoon_buf_free(r.error);
+  return r.status;
+}
