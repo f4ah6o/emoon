@@ -15,7 +15,7 @@ import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 
 const rawArg = process.argv[2]
 if (!rawArg) {
@@ -24,7 +24,7 @@ if (!rawArg) {
   process.exit(1)
 }
 const isOracle = rawArg === '--oracle-node'
-const binary = isOracle ? process.execPath : rawArg
+const binary = isOracle ? process.execPath : resolve(rawArg)
 
 const tmp = mkdtempSync(join(tmpdir(), 'emoon-gate2-host-'))
 const hostEntry = join(tmp, 'mock-host.mjs')

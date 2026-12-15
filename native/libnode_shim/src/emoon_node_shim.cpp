@@ -59,6 +59,8 @@ struct NodeEnvState {
 struct V8IsolateState {
   v8::Isolate* isolate = nullptr;
   v8::ArrayBuffer::Allocator* allocator = nullptr;
+  uv_loop_t loop{};
+  bool loop_initialized = false;
 };
 
 struct V8ContextState {
@@ -344,10 +346,14 @@ EmoonResult emoon_v8_isolate_create(void) {
     uint64_t handle = g_next_handle.fetch_add(1);
 #ifdef EMOON_HAS_LIBNODE
     auto state = std::make_unique<V8IsolateState>();
+    uv_loop_init(&state->loop);
+    state->loop_initialized = true;
     state->allocator = v8::ArrayBuffer::Allocator::NewDefaultAllocator();
     v8::Isolate::CreateParams params;
     params.array_buffer_allocator = state->allocator;
-    state->isolate = v8::Isolate::New(params);
+    state->isolate = v8::Isolate::Allocate();
+    g_platform->RegisterIsolate(state->isolate, &state->loop);
+    v8::Isolate::Initialize(state->isolate, params);
     g_isolates.emplace(handle, std::move(state));
 #else
     auto state = std::make_unique<StubIsolate>();
@@ -378,7 +384,13 @@ EmoonResult emoon_v8_isolate_destroy(EmoonV8IsolateHandle iso) {
         ++cit;
       }
     }
-    it->second->isolate->Dispose();
+    v8::Isolate* v8_iso = it->second->isolate;
+    v8_iso->Dispose();
+    g_platform->UnregisterIsolate(v8_iso);
+    if (it->second->loop_initialized) {
+      uv_run(&it->second->loop, UV_RUN_NOWAIT);
+      uv_loop_close(&it->second->loop);
+    }
     delete it->second->allocator;
     g_isolates.erase(it);
 #else
