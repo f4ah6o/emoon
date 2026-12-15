@@ -182,3 +182,17 @@ int32_t emoon_ffi_wait_dispatch(uint64_t env, void* handler,
   emoon_buf_free(r.error);
   return r.status;
 }
+
+// Empty bytes signal failure or an absent JSON result.
+moonbit_bytes_t emoon_ffi_eval_json(uint64_t ctx, moonbit_bytes_t source,
+                                   int32_t len, moonbit_bytes_t name, int32_t n) {
+  EmoonOwnedBuf out = {NULL, 0};
+  EmoonResult r = emoon_v8_eval_script(ctx, (EmoonSlice){source, (size_t)len},
+                                      (EmoonSlice){name, (size_t)n}, &out);
+  int32_t size = r.status == 0 && out.len <= INT32_MAX ? (int32_t)out.len : 0;
+  moonbit_bytes_t result = moonbit_make_bytes(size, 0);
+  if (size) memcpy(result, out.ptr, size);
+  emoon_buf_free(out);
+  emoon_buf_free(r.error);
+  return result;
+}

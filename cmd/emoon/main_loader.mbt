@@ -42,15 +42,23 @@ fn main_bootstrap(
     #|        process.exitCode = 1;
     #|        throw Error('BrowserWindow host unavailable');
     #|      },
-    #|      onLoadFile(id, file) {
-    #|        const path = String(file).replace(/^[/]emoon-app[/]/, '');
-    #|        if (path.includes(String.fromCharCode(92)) ||
-    #|            path.split('/').some(part => !part || part === '..' || part === '.'))
-    #|          throw Error('Invalid embedded document path');
-    #|        const result = call(JSON.stringify(['loadFile', id, path]));
+    #|      onLoadFile(id, file, preload) {
+    #|        function embeddedPath(value) {
+    #|          const path = value.replace(/^[/]emoon-app[/]/, '');
+    #|          if (path.includes(String.fromCharCode(92)) ||
+    #|              path.split('/').some(part => !part || part === '..' || part === '.'))
+    #|            throw Error('Invalid embedded path');
+    #|          return path;
+    #|        }
+    #|        if (preload !== undefined &&
+    #|            (typeof preload !== 'string' || !preload.startsWith('/emoon-app/')))
+    #|          throw Error('Invalid preload path');
+    #|        const script = preload === undefined ? null : embeddedPath(preload);
+    #|        const result = call(JSON.stringify(['loadFile', id, embeddedPath(String(file)), script]));
+    #|        if (result === -5) throw Error('Embedded preload failed');
     #|        if (result === -2) throw Error('Missing embedded document');
     #|        if (result === -3) throw Error('Document submission failed');
-    #|        if (result === -4) throw Error('emoon: preload/renderer execution unavailable');
+    #|        if (result === -4) throw Error('emoon: renderer execution unavailable');
     #|        throw Error('Invalid BrowserWindow host request');
     #|      }
     #|    });

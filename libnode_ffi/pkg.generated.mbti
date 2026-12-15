@@ -29,6 +29,7 @@ pub struct V8Context {
   kind : ContextKind
 }
 pub fn V8Context::destroy(Self) -> Result[Unit, String]
+pub fn V8Context::eval_json(Self, String, String) -> String?
 pub fn V8Context::eval_script(Self, String, String) -> Result[Unit, String]
 pub fn V8Context::revoke_handles(Self) -> Result[Unit, String]
 

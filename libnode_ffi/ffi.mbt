@@ -330,3 +330,26 @@ extern "C" fn c_wait_dispatch(
 pub fn NodeEnv::wait_dispatch(self : NodeEnv, handler : (String) -> Int) -> Int {
   c_wait_dispatch(self.raw, handler, (f, b) => f(@utf8.decode_lossy(b[:])))
 }
+
+///|
+#borrow(source, filename)
+extern "C" fn c_eval_json(
+  ctx : UInt64,
+  source : Bytes,
+  len : Int,
+  filename : Bytes,
+  n : Int,
+) -> Bytes = "emoon_ffi_eval_json"
+
+///|
+/// Returns None on failure or when the result has no JSON representation.
+pub fn V8Context::eval_json(
+  self : V8Context,
+  source : String,
+  filename : String,
+) -> String? {
+  let src = @utf8.encode(source)
+  let name = @utf8.encode(filename)
+  let bytes = c_eval_json(self.raw, src, src.length(), name, name.length())
+  if bytes.length() == 0 { None } else { Some(@utf8.decode_lossy(bytes[:])) }
+}

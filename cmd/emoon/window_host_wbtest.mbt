@@ -10,8 +10,11 @@ test "dispatch returns runtime IDs, propagates create failure and never invents 
     #|["create","new",320,240]
   assert_eq(dispatch_window(rt, request), 2)
   assert_true(rt.windows.get(2UL) is Some(_))
-  assert_eq(dispatch_window(rt, "[\"loadFile\",2,\"missing.html\"]"), -2)
-  assert_eq(dispatch_window(rt, "[\"loadFile\",3,\"page.html\"]"), -1)
+  assert_eq(dispatch_window(rt, "[\"loadFile\",2,\"missing.html\",null]"), -2)
+  assert_eq(dispatch_window(rt, "[\"loadFile\",3,\"page.html\",null]"), -1)
+  let missing_preload =
+    #|["loadFile",2,"page.html","missing.js"]
+  assert_eq(dispatch_window(rt, missing_preload), -5)
   assert_eq(rt.window_count(), 2)
   assert_true(rt.shutdown() is Ok(_))
   assert_eq(dispatch_window(rt, request), -1)

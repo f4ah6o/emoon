@@ -184,7 +184,7 @@ pub fn electron_virtual_module_js() -> String {
     #|        wcEmitter.emit('did-finish-load');
     #|      },
     #|      loadFile: async (file) => {
-    #|        if (hostBridge.onLoadFile) return hostBridge.onLoadFile(owner.id, file);
+    #|        if (hostBridge.onLoadFile) return hostBridge.onLoadFile(owner.id, file, owner._preload);
     #|        loading = true;
     #|        currentUrl = 'file://' + String(file);
     #|        wc.mainFrame.url = currentUrl;
@@ -232,6 +232,7 @@ pub fn electron_virtual_module_js() -> String {
     #|    constructor(opts = {}) {
     #|      super();
     #|      const { title = '', width = 1280, height = 800 } = opts;
+    #|      this._preload = opts.webPreferences?.preload;
     #|      this.id = hostBridge.onCreateWindow
     #|        ? hostBridge.onCreateWindow({ title, width, height })
     #|        : nextWinId++;

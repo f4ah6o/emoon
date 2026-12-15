@@ -46,11 +46,11 @@ function launch(env) {
 
 {
   const { result, errors, output } = launch({})
-  assert.equal(result.status, 1, 'expected controlled failure at preload/renderer')
-  assert.match(errors, /emoon: ipcMain\.handle registered[\s\S]*Error: emoon: preload\/renderer execution unavailable/)
+  assert.equal(result.status, 1, 'expected controlled failure at renderer')
+  assert.match(errors, /emoon: ipcMain\.handle registered[\s\S]*Error: emoon: renderer execution unavailable/)
   assert.match(errors, /at BrowserWindow\.loadFile[\s\S]*at file:\/\/\/emoon-app\/main\.js:\d+:\d+/)
   assert.doesNotMatch(errors, /BrowserWindow host unavailable/)
-  assert.match(output, /emoon: managed window id=1 size=640x400 count=1\s+emoon: submitted document id=1 commands=[1-9]\d*\s+emoon: app execution or teardown failed/)
+  assert.match(output, /emoon: managed window id=1 size=640x400 count=1\s+emoon: executed preload id=1 exposed=1\s+emoon: submitted document id=1 commands=[1-9]\d*\s+emoon: app execution or teardown failed/)
   assert.doesNotMatch(output, /exited cleanly/)
 }
-console.log('Disconnected host rejected. Managed window and document submission verified. Preload/renderer unavailable.')
+console.log('Disconnected host rejected. Managed window and document submission verified. Preload exposed one API. Renderer unavailable.')
