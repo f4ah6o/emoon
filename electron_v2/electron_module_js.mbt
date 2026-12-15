@@ -39,16 +39,23 @@ pub fn electron_virtual_module_js() -> String {
     #|  };
     #|  queueMicrotask(markReady);
     #|
+    #|  let appName = String(hostBridge.appName || 'emoon');
+    #|  const appPath = String(hostBridge.appPath || userDataDir);
+    #|  let loginItemSettings = { openAtLogin: false, openAsHidden: false };
+    #|  const cmdSwitches = new Map();
     #|  const app = makeUnimplementedProxy('app', {
     #|    on: (...a) => appEmitter.on(...a),
     #|    once: (...a) => appEmitter.once(...a),
     #|    off: (...a) => appEmitter.off(...a),
+    #|    removeListener: (...a) => appEmitter.removeListener(...a),
     #|    emit: (...a) => appEmitter.emit(...a),
     #|    whenReady: () => readyPromise,
     #|    isReady: () => readyResolved,
     #|    isPackaged: Boolean(hostBridge.isPackaged ?? true),
     #|    getVersion: () => String(hostBridge.appVersion || '0.0.0'),
-    #|    getName: () => String(hostBridge.appName || 'emoon'),
+    #|    getName: () => appName,
+    #|    setName(n) { appName = String(n); },
+    #|    getAppPath: () => appPath,
     #|    getLocale: () => String(hostBridge.locale || 'en-US'),
     #|    getPath(name) {
     #|      switch (name) {
@@ -56,11 +63,29 @@ pub fn electron_virtual_module_js() -> String {
     #|        case 'logs': return logsDir;
     #|        case 'temp': return tmpdir();
     #|        case 'home': return homedir();
+    #|        case 'appData': return userDataDir;
     #|        default: return join(userDataDir, String(name));
     #|      }
     #|    },
     #|    setAppLogsPath() {},
+    #|    setAsDefaultProtocolClient: () => true,
+    #|    removeAsDefaultProtocolClient: () => true,
+    #|    getLoginItemSettings: () => ({ ...loginItemSettings }),
+    #|    setLoginItemSettings(s) { Object.assign(loginItemSettings, s || {}); },
     #|    requestSingleInstanceLock: () => true,
+    #|    commandLine: {
+    #|      appendSwitch(k, v = '') { cmdSwitches.set(String(k), String(v)); },
+    #|      hasSwitch: (k) => cmdSwitches.has(String(k)),
+    #|      getSwitchValue: (k) => cmdSwitches.get(String(k)) || '',
+    #|    },
+    #|    dock: {
+    #|      show: async () => {},
+    #|      hide() {},
+    #|      setBadge() {},
+    #|      getBadge: () => '',
+    #|      setMenu() {},
+    #|      setIcon() {},
+    #|    },
     #|    quit() { appEmitter.emit('before-quit'); appEmitter.emit('will-quit'); },
     #|    exit(code = 0) { if (typeof hostBridge.onExit === 'function') hostBridge.onExit(code); },
     #|    relaunch() {},
@@ -104,7 +129,10 @@ pub fn electron_virtual_module_js() -> String {
     #|    webRequest: {
     #|      onBeforeSendHeaders() {},
     #|      onHeadersReceived() {},
+    #|      onBeforeRequest() {},
     #|    },
+    #|    setPermissionRequestHandler() {},
+    #|    setPermissionCheckHandler() {},
     #|    cookies: makeUnimplementedProxy('session.cookies', {
     #|      get: async () => [],
     #|      set: async () => {},
@@ -117,7 +145,86 @@ pub fn electron_virtual_module_js() -> String {
     #|    fromPartition: () => defaultSession,
     #|  });
     #|
+    #|  let nextWcId = 1;
+    #|  function createWebContents(owner) {
+    #|    const wcId = nextWcId++;
+    #|    const wcEmitter = new EventEmitter();
+    #|    let currentUrl = 'about:blank';
+    #|    let loading = false;
+    #|    let zoomFactor = 1.0;
+    #|    let windowOpenHandler = null;
+    #|    const wc = makeUnimplementedProxy('webContents', {
+    #|      id: wcId,
+    #|      session: defaultSession,
+    #|      mainFrame: { routingId: wcId, url: currentUrl, origin: 'null' },
+    #|      on: (...a) => wcEmitter.on(...a),
+    #|      once: (...a) => wcEmitter.once(...a),
+    #|      off: (...a) => wcEmitter.off(...a),
+    #|      removeListener: (...a) => wcEmitter.removeListener(...a),
+    #|      send(channel, ...args) { wcEmitter.emit('ipc-send', channel, args); },
+    #|      isDestroyed: () => owner._destroyed,
+    #|      isLoading: () => loading,
+    #|      getURL: () => currentUrl,
+    #|      setZoomFactor(f) { zoomFactor = Number(f) || 1.0; },
+    #|      getZoomFactor: () => zoomFactor,
+    #|      setWindowOpenHandler(fn) { windowOpenHandler = fn; },
+    #|      _invokeWindowOpenHandler(details) {
+    #|        return typeof windowOpenHandler === 'function' ? windowOpenHandler(details) : { action: 'deny' };
+    #|      },
+    #|      openDevTools() {},
+    #|      closeDevTools() {},
+    #|      reload() { wcEmitter.emit('did-finish-load'); },
+    #|      executeJavaScript: async (code) => (typeof hostBridge.executeJavaScript === 'function' ? hostBridge.executeJavaScript(wcId, code) : undefined),
+    #|      loadURL: async (url) => {
+    #|        loading = true;
+    #|        currentUrl = String(url);
+    #|        wc.mainFrame.url = currentUrl;
+    #|        loading = false;
+    #|        wcEmitter.emit('did-finish-load');
+    #|      },
+    #|      loadFile: async (file) => {
+    #|        loading = true;
+    #|        currentUrl = 'file://' + String(file);
+    #|        wc.mainFrame.url = currentUrl;
+    #|        loading = false;
+    #|        wcEmitter.emit('did-finish-load');
+    #|      },
+    #|    });
+    #|    return wc;
+    #|  }
+    #|
+    #|  class View extends EventEmitter {
+    #|    constructor() {
+    #|      super();
+    #|      this._bounds = { x: 0, y: 0, width: 0, height: 0 };
+    #|      this._visible = true;
+    #|      this.children = [];
+    #|    }
+    #|    setBounds(b) { Object.assign(this._bounds, b); }
+    #|    getBounds() { return { ...this._bounds }; }
+    #|    setVisible(v) { this._visible = Boolean(v); }
+    #|    getVisible() { return this._visible; }
+    #|    addChildView(child) {
+    #|      if (!this.children.includes(child)) this.children.push(child);
+    #|    }
+    #|    removeChildView(child) {
+    #|      const idx = this.children.indexOf(child);
+    #|      if (idx >= 0) this.children.splice(idx, 1);
+    #|    }
+    #|  }
+    #|
+    #|  class WebContentsView extends View {
+    #|    constructor(opts = {}) {
+    #|      super();
+    #|      this._destroyed = false;
+    #|      this._opts = opts;
+    #|      this.webContents = createWebContents(this);
+    #|    }
+    #|  }
+    #|
     #|  const windows = new Set();
+    #|  const wcToWindow = new WeakMap();
+    #|  let focusedWindow = null;
     #|  let nextWinId = 1;
     #|  class BrowserWindow extends EventEmitter {
     #|    constructor(opts = {}) {
@@ -126,26 +233,34 @@ pub fn electron_virtual_module_js() -> String {
     #|      this._bounds = { x: 0, y: 0, width: opts.width || 1280, height: opts.height || 800 };
     #|      this._title = opts.title || '';
     #|      this._destroyed = false;
-    #|      const wcEmitter = new EventEmitter();
-    #|      this.webContents = makeUnimplementedProxy('webContents', {
-    #|        id: this.id,
-    #|        session: defaultSession,
-    #|        on: (...a) => wcEmitter.on(...a),
-    #|        once: (...a) => wcEmitter.once(...a),
-    #|        off: (...a) => wcEmitter.off(...a),
-    #|        send(channel, ...args) { wcEmitter.emit('ipc-send', channel, args); },
-    #|        isDestroyed: () => this._destroyed,
-    #|        loadURL: async (url) => { this._url = String(url); wcEmitter.emit('did-finish-load'); },
-    #|        loadFile: async (file) => { this._url = 'file://' + String(file); wcEmitter.emit('did-finish-load'); },
-    #|      });
+    #|      this._visible = opts.show !== false;
+    #|      this._minimized = false;
+    #|      this._maximized = false;
+    #|      this._menu = null;
+    #|      this.contentView = new View();
+    #|      this.webContents = createWebContents(this);
+    #|      wcToWindow.set(this.webContents, this);
     #|      windows.add(this);
+    #|      if (this._visible) focusedWindow = this;
     #|    }
     #|    static getAllWindows() { return [...windows]; }
+    #|    static getFocusedWindow() { return focusedWindow && !focusedWindow._destroyed ? focusedWindow : null; }
+    #|    static fromWebContents(wc) { return wcToWindow.get(wc) || null; }
     #|    loadURL(url) { return this.webContents.loadURL(url); }
     #|    loadFile(file) { return this.webContents.loadFile(file); }
-    #|    show() { this.emit('show'); }
-    #|    hide() { this.emit('hide'); }
-    #|    focus() { this.emit('focus'); }
+    #|    show() { this._visible = true; focusedWindow = this; this.emit('show'); }
+    #|    hide() { this._visible = false; this.emit('hide'); }
+    #|    focus() { focusedWindow = this; this.emit('focus'); }
+    #|    minimize() { this._minimized = true; this.emit('minimize'); }
+    #|    maximize() { this._maximized = true; this.emit('maximize'); }
+    #|    unmaximize() { this._maximized = false; this.emit('unmaximize'); }
+    #|    restore() { this._minimized = false; this.emit('restore'); }
+    #|    isMinimized() { return this._minimized; }
+    #|    isMaximized() { return this._maximized; }
+    #|    isVisible() { return this._visible; }
+    #|    setMinimumSize() {}
+    #|    setMenu(m) { this._menu = m; }
+    #|    setContentView(v) { this.contentView = v; }
     #|    setTitle(t) { this._title = String(t); }
     #|    getTitle() { return this._title; }
     #|    getBounds() { return { ...this._bounds }; }
@@ -156,6 +271,7 @@ pub fn electron_virtual_module_js() -> String {
     #|      if (this._destroyed) return;
     #|      this._destroyed = true;
     #|      windows.delete(this);
+    #|      if (focusedWindow === this) focusedWindow = null;
     #|      this.emit('closed');
     #|    }
     #|  }
@@ -164,13 +280,151 @@ pub fn electron_virtual_module_js() -> String {
     #|  const clipboard = makeUnimplementedProxy('clipboard', {
     #|    readText: () => clipboardText,
     #|    writeText(t) { clipboardText = String(t); },
+    #|    clear() { clipboardText = ''; },
     #|  });
     #|
+    #|  const themeEmitter = new EventEmitter();
     #|  const nativeTheme = makeUnimplementedProxy('nativeTheme', {
     #|    shouldUseDarkColors: true,
     #|    themeSource: 'system',
-    #|    on() {},
-    #|    off() {},
+    #|    on: (...a) => themeEmitter.on(...a),
+    #|    once: (...a) => themeEmitter.once(...a),
+    #|    off: (...a) => themeEmitter.off(...a),
+    #|  });
+    #|
+    #|  const dialog = makeUnimplementedProxy('dialog', {
+    #|    async showOpenDialog(winOrOpts, maybeOpts) {
+    #|      const opts = maybeOpts || winOrOpts || {};
+    #|      if (typeof hostBridge.showOpenDialog === 'function') return hostBridge.showOpenDialog(opts);
+    #|      return { canceled: true, filePaths: [] };
+    #|    },
+    #|    async showSaveDialog(winOrOpts, maybeOpts) {
+    #|      const opts = maybeOpts || winOrOpts || {};
+    #|      if (typeof hostBridge.showSaveDialog === 'function') return hostBridge.showSaveDialog(opts);
+    #|      return { canceled: true, filePath: undefined };
+    #|    },
+    #|    async showMessageBox(winOrOpts, maybeOpts) {
+    #|      const opts = maybeOpts || winOrOpts || {};
+    #|      if (typeof hostBridge.showMessageBox === 'function') return hostBridge.showMessageBox(opts);
+    #|      return { response: 0, checkboxChecked: false };
+    #|    },
+    #|    showErrorBox(title, content) {
+    #|      if (typeof hostBridge.showErrorBox === 'function') hostBridge.showErrorBox(title, content);
+    #|    },
+    #|  });
+    #|
+    #|  const shell = makeUnimplementedProxy('shell', {
+    #|    async openExternal(url) {
+    #|      const parsed = new URL(String(url));
+    #|      if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:' && parsed.protocol !== 'mailto:') {
+    #|        throw new Error(`emoon: shell.openExternal blocked disallowed protocol '${parsed.protocol}'`);
+    #|      }
+    #|      if (typeof hostBridge.openExternal === 'function') return hostBridge.openExternal(parsed.toString());
+    #|    },
+    #|    async openPath(fullPath) {
+    #|      if (typeof hostBridge.openPath === 'function') return hostBridge.openPath(String(fullPath));
+    #|      return '';
+    #|    },
+    #|    showItemInFolder(fullPath) {
+    #|      if (typeof hostBridge.showItemInFolder === 'function') hostBridge.showItemInFolder(String(fullPath));
+    #|    },
+    #|    async trashItem(fullPath) {
+    #|      if (typeof hostBridge.trashItem === 'function') return hostBridge.trashItem(String(fullPath));
+    #|    },
+    #|  });
+    #|
+    #|  let appMenu = null;
+    #|  class Menu {
+    #|    constructor(items = []) {
+    #|      this.items = items;
+    #|    }
+    #|    popup() {}
+    #|    static buildFromTemplate(template = []) {
+    #|      return new Menu(Array.isArray(template) ? [...template] : []);
+    #|    }
+    #|    static setApplicationMenu(menu) { appMenu = menu; }
+    #|    static getApplicationMenu() { return appMenu; }
+    #|  }
+    #|
+    #|  function makeNativeImage(width = 0, height = 0, buf = new Uint8Array(0)) {
+    #|    return {
+    #|      isEmpty: () => width === 0 || height === 0,
+    #|      getSize: () => ({ width, height }),
+    #|      toPNG: () => buf,
+    #|      toDataURL: () => 'data:image/png;base64,',
+    #|      resize: (opts = {}) => makeNativeImage(opts.width || width, opts.height || height, buf),
+    #|    };
+    #|  }
+    #|  const nativeImage = makeUnimplementedProxy('nativeImage', {
+    #|    createEmpty: () => makeNativeImage(0, 0),
+    #|    createFromPath: () => makeNativeImage(16, 16),
+    #|    createFromBuffer: (buf) => makeNativeImage(16, 16, buf),
+    #|    createFromDataURL: () => makeNativeImage(16, 16),
+    #|  });
+    #|
+    #|  const powerEmitter = new EventEmitter();
+    #|  const powerMonitor = makeUnimplementedProxy('powerMonitor', {
+    #|    on: (...a) => powerEmitter.on(...a),
+    #|    once: (...a) => powerEmitter.once(...a),
+    #|    off: (...a) => powerEmitter.off(...a),
+    #|    getSystemIdleState: () => 'active',
+    #|    getSystemIdleTime: () => 0,
+    #|    isOnBatteryPower: () => false,
+    #|  });
+    #|
+    #|  class Tray extends EventEmitter {
+    #|    constructor(image) {
+    #|      super();
+    #|      this._image = image;
+    #|      this._tooltip = '';
+    #|      this._menu = null;
+    #|      this._destroyed = false;
+    #|    }
+    #|    setToolTip(t) { this._tooltip = String(t); }
+    #|    setContextMenu(m) { this._menu = m; }
+    #|    setImage(img) { this._image = img; }
+    #|    isDestroyed() { return this._destroyed; }
+    #|    destroy() { this._destroyed = true; }
+    #|  }
+    #|
+    #|  class Notification extends EventEmitter {
+    #|    constructor(opts = {}) {
+    #|      super();
+    #|      this.title = opts.title || '';
+    #|      this.body = opts.body || '';
+    #|    }
+    #|    static isSupported() { return true; }
+    #|    show() { this.emit('show'); }
+    #|    close() { this.emit('close'); }
+    #|  }
+    #|
+    #|  const systemPreferences = makeUnimplementedProxy('systemPreferences', {
+    #|    getMediaAccessStatus: () => 'granted',
+    #|    isDarkMode: () => nativeTheme.shouldUseDarkColors,
+    #|    getAccentColor: () => '58a6ffff',
+    #|    subscribeNotification: () => 0,
+    #|    unsubscribeNotification() {},
+    #|  });
+    #|
+    #|  const webUtils = makeUnimplementedProxy('webUtils', {
+    #|    getPathForFile(file) {
+    #|      return file && typeof file.path === 'string' ? file.path : '';
+    #|    },
+    #|  });
+    #|
+    #|  const screenEmitter = new EventEmitter();
+    #|  const primaryDisplay = {
+    #|    id: 1,
+    #|    bounds: { x: 0, y: 0, width: 1920, height: 1080 },
+    #|    workArea: { x: 0, y: 0, width: 1920, height: 1040 },
+    #|    scaleFactor: 1,
+    #|  };
+    #|  const screen = makeUnimplementedProxy('screen', {
+    #|    on: (...a) => screenEmitter.on(...a),
+    #|    off: (...a) => screenEmitter.off(...a),
+    #|    getPrimaryDisplay: () => ({ ...primaryDisplay }),
+    #|    getAllDisplays: () => [{ ...primaryDisplay }],
+    #|    getCursorScreenPoint: () => ({ x: 0, y: 0 }),
     #|  });
     #|
     #|  return {
@@ -181,18 +435,19 @@ pub fn electron_virtual_module_js() -> String {
     #|    session,
     #|    clipboard,
     #|    nativeTheme,
-    #|    dialog: makeUnimplementedProxy('dialog'),
-    #|    shell: makeUnimplementedProxy('shell'),
-    #|    Menu: makeUnimplementedProxy('Menu'),
-    #|    nativeImage: makeUnimplementedProxy('nativeImage'),
-    #|    powerMonitor: makeUnimplementedProxy('powerMonitor'),
-    #|    Tray: makeUnimplementedProxy('Tray'),
-    #|    Notification: makeUnimplementedProxy('Notification'),
-    #|    systemPreferences: makeUnimplementedProxy('systemPreferences'),
+    #|    dialog,
+    #|    shell,
+    #|    Menu,
+    #|    nativeImage,
+    #|    powerMonitor,
+    #|    Tray,
+    #|    Notification,
+    #|    systemPreferences,
     #|    sharedTexture: makeUnimplementedProxy('sharedTexture'),
-    #|    webUtils: makeUnimplementedProxy('webUtils'),
-    #|    WebContentsView: makeUnimplementedProxy('WebContentsView'),
-    #|    View: makeUnimplementedProxy('View'),
+    #|    webUtils,
+    #|    WebContentsView,
+    #|    View,
+    #|    screen,
     #|  };
     #|}
     #|

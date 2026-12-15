@@ -69,6 +69,54 @@ if (cjsElectron.BrowserWindow.getAllWindows().length !== 1) {
   throw new Error('Expected 1 open BrowserWindow')
 }
 
+// Verify BrowserWindow.fromWebContents, View, WebContentsView, and P1 APIs
+if (esmElectron.BrowserWindow.fromWebContents(win.webContents) !== win) {
+  throw new Error('BrowserWindow.fromWebContents did not return owning window')
+}
+const childView = new esmElectron.WebContentsView()
+win.contentView.addChildView(childView)
+if (win.contentView.children.length !== 1) {
+  throw new Error('Expected 1 child view on contentView')
+}
+await childView.webContents.loadURL('app://sidebar.html')
+if (childView.webContents.getURL() !== 'app://sidebar.html') {
+  throw new Error(`Unexpected childView URL: ${childView.webContents.getURL()}`)
+}
+
+const openRes = await esmElectron.dialog.showOpenDialog(win, { properties: ['openFile'] })
+if (openRes.canceled !== true) throw new Error('Expected default dialog canceled=true')
+
+await esmElectron.shell.openExternal('https://example.com')
+let blockedShell = false
+try {
+  await esmElectron.shell.openExternal('javascript:alert(1)')
+} catch {
+  blockedShell = true
+}
+if (!blockedShell) throw new Error('Expected shell.openExternal to reject javascript: URL')
+
+const menu = esmElectron.Menu.buildFromTemplate([{ label: 'File' }])
+esmElectron.Menu.setApplicationMenu(menu)
+if (esmElectron.Menu.getApplicationMenu() !== menu) throw new Error('Menu mismatch')
+
+const img = esmElectron.nativeImage.createEmpty()
+if (!img.isEmpty()) throw new Error('Expected empty nativeImage')
+const tray = new esmElectron.Tray(img)
+tray.setToolTip('emoon')
+tray.destroy()
+if (!tray.isDestroyed()) throw new Error('Expected destroyed Tray')
+
+const notif = new esmElectron.Notification({ title: 'hi', body: 'ok' })
+let notifShown = false
+notif.on('show', () => { notifShown = true })
+notif.show()
+if (!notifShown || !esmElectron.Notification.isSupported()) throw new Error('Notification failed')
+
+if (esmElectron.powerMonitor.getSystemIdleState() !== 'active') throw new Error('powerMonitor failed')
+if (esmElectron.systemPreferences.isDarkMode() !== true) throw new Error('systemPreferences failed')
+if (esmElectron.webUtils.getPathForFile({ path: '/tmp/a.txt' }) !== '/tmp/a.txt') throw new Error('webUtils failed')
+if (esmElectron.screen.getPrimaryDisplay().bounds.width !== 1920) throw new Error('screen failed')
+
 // Verify unimplemented API throws explicit error with module name and stack trace
 let caught = null
 try {
@@ -88,5 +136,6 @@ if (esmElectron.BrowserWindow.getAllWindows().length !== 0) {
 console.log('Virtual electron ESM+CJS PASS:', JSON.stringify({
   appName: esmElectron.app.getName(),
   pong,
+  p1Verified: true,
   unimplementedError: caught.message,
 }))
