@@ -107,8 +107,14 @@ fn main {
           rgba[idx + 1] == b'\x11' &&
           rgba[idx + 2] == b'\x17' &&
           rgba[idx + 3] == b'\xff'
+        let backend = match rt.gpui_backend_name() {
+          Ok(b) => b
+          Err(_) => "unknown"
+        }
         println(
-          "emoon: self_test rect_ok=" +
+          "emoon: self_test backend=" +
+          backend +
+          " rect_ok=" +
           rect_ok.to_string() +
           " cmd_count=" +
           cmd_count.to_string() +
@@ -119,7 +125,18 @@ fn main {
       Err(e) => println("emoon: capture_rgba error: " + e)
     }
   } else {
-    println("emoon: runtime=" + @libnode_ffi.shim_version() + " vfs_files=" + vfs.file_count().to_string())
+    let backend = match rt.gpui_backend_name() {
+      Ok(b) => b
+      Err(_) => "unknown"
+    }
+    println(
+      "emoon: runtime=" +
+      @libnode_ffi.shim_version() +
+      " backend=" +
+      backend +
+      " vfs_files=" +
+      vfs.file_count().to_string(),
+    )
   }
 
   let _ = rt.shutdown()

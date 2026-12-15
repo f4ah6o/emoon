@@ -311,6 +311,29 @@ pub fn ElectronV2Runtime::window_count(self : ElectronV2Runtime) -> Int {
 }
 
 ///|
+/// Return the active native Rust GPUI backend name (`"headless-rgba8"` or `"zed-gpui"`).
+pub fn ElectronV2Runtime::gpui_backend_name(
+  self : ElectronV2Runtime,
+) -> Result[String, String] {
+  ignore(self)
+  @gpui_rs.backend_name()
+}
+
+///|
+/// Register an RGBA8 image buffer in the native Rust GPUI texture registry.
+pub fn ElectronV2Runtime::register_image(
+  self : ElectronV2Runtime,
+  rgba : Bytes,
+  width : Int,
+  height : Int,
+) -> Result[UInt, String] {
+  if self.shutting_down {
+    return Err("runtime is shutting down")
+  }
+  @gpui_rs.image_register(rgba, width, height)
+}
+
+///|
 /// Ordered teardown:
 /// 1. Reject new requests (`shutting_down = true`)
 /// 2. Invalidate scoped session credentials
