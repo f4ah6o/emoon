@@ -1,0 +1,8 @@
+import {
+  "f4ah6o/emoon/assets",
+  "f4ah6o/emoon/electron",
+  "f4ah6o/emoon/paint_bridge",
+  "moonbitlang/core/env",
+}
+
+pkgtype(kind: "executable")
