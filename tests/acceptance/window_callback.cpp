@@ -340,6 +340,29 @@ void capture(const v8::FunctionCallbackInfo<v8::Value>& args) {
   args.GetReturnValue().Set(value);
 }
 
+void check_reply_queue() {
+  InvokeReplyQueue<2> queue;
+  assert(!queue.try_pop());
+  const std::string bytes("a\0b", 3);
+  InvokeReply last{2, 9, 1, bytes, true};
+  std::thread producer([&] {
+    assert(queue.try_push({1, 7, 1, "first", true}));
+    assert(queue.try_push({1, 7, 2, {}, false}));
+    assert(!queue.try_push(std::move(last)));
+  });
+  producer.join();  // No recipient was needed to finish publication.
+  assert(last.bytes == bytes);
+  auto first = queue.try_pop();
+  assert(first && first->bytes == "first" && first->success);
+  assert(queue.try_push(std::move(last)));  // Reuse the vacated slot.
+  auto second = queue.try_pop();
+  assert(second && second->request == 2 && !second->success);
+  auto third = queue.try_pop();
+  assert(third && third->window == 2 && third->document == 9 &&
+         third->request == 1 && third->bytes == bytes && third->success);
+  assert(queue.empty() && !queue.try_pop());
+}
+
 void hosted_owner_turn(void* data, InvokeReply reply) {
   auto& p = *static_cast<DocumentProbe*>(data);
   assert(!emoon_node_current_document() && p.calls == 2 * p.turns + 1);
@@ -366,6 +389,7 @@ void hosted_owner_turn(void* data, InvokeReply reply) {
 NODE_MODULE_INIT() {
   NODE_SET_METHOD(exports, "capture", capture);
   NODE_SET_METHOD(exports, "delivery", deliver_replies);
+  check_reply_queue();
   recipient(context);
   inspect(context);
   g_platform.reset(node::GetMultiIsolatePlatform(node::GetCurrentEnvironment(context)));

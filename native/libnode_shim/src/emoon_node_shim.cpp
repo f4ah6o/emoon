@@ -1,5 +1,6 @@
 #include "emoon_node_shim.h"
 
+#include <array>
 #include <atomic>
 #include <condition_variable>
 #include <cstdlib>
@@ -62,6 +63,35 @@ struct InvokeReply {
   bool success = false;
 };
 
+// Caller serializes access (queue_mu for dispatch). Neither side waits for
+// the other to consume or produce. A full queue leaves the reply with its
+// producer. The recipient must still check document authority after dequeue.
+template <size_t Capacity>
+class InvokeReplyQueue {
+  static_assert(Capacity > 0);
+  std::array<std::optional<InvokeReply>, Capacity> slots;
+  size_t head = 0, count = 0;
+
+ public:
+  bool empty() const noexcept { return count == 0; }
+
+  bool try_push(InvokeReply&& reply) noexcept {
+    if (count == Capacity) return false;
+    slots[(head + count) % Capacity].emplace(std::move(reply));
+    ++count;
+    return true;
+  }
+
+  std::optional<InvokeReply> try_pop() noexcept {
+    if (empty()) return {};
+    auto reply = std::move(slots[head]);
+    slots[head].reset();
+    head = (head + 1) % Capacity;
+    --count;
+    return reply;
+  }
+};
+
 // Handed to the owner only while window_call sleeps on the reply.
 struct LoadBatch {
   int32_t window = 0;
@@ -74,9 +104,8 @@ thread_local LoadBatch* current_load = nullptr;
 struct NodeEnvState {
   LoadBatch batch;
 #ifdef EMOON_HOSTED_REPLY_TEST
-  // Single-slot rendezvous for the hosted lifecycle test only.
   void (*hosted_turn)(void*, InvokeReply) = nullptr;
-  std::optional<InvokeReply> hosted_reply;
+  InvokeReplyQueue<64> hosted_replies;
 #endif
   // One synchronous caller (Main JS), one consumer (the runtime owner).
   std::condition_variable changed;
@@ -234,12 +263,12 @@ struct WindowCalls {
     // One probe per load. CallbackScope has run Main's microtasks.
     if (hosted_job) {
       if (auto reply = take_reply(*hosted_job)) {
-        std::unique_lock lock(state->queue_mu);
-        state->hosted_reply = std::move(reply);
-        state->changed.notify_one();
-        state->changed.wait(lock, [&] {
-          return !state->hosted_reply || state->stopping.load();
-        });
+        std::lock_guard lock(state->queue_mu);
+        if (!state->stopping.load()) {
+          // A lost probe must fail the hosted test, never stall Main.
+          if (!state->hosted_replies.try_push(std::move(*reply))) std::abort();
+          state->changed.notify_one();
+        }
       }
     }
 #endif
@@ -707,19 +736,17 @@ static EmoonResult finish_node_env(EmoonNodeEnvHandle env, bool cancel,
       while (true) {
         owned->changed.wait(lock, [&] {
 #ifdef EMOON_HOSTED_REPLY_TEST
-          if (owned->hosted_reply) return true;
+          if (!owned->hosted_replies.empty()) return true;
 #endif
           return owned->stopping.load() || !owned->request.empty();
         });
         if (owned->stopping.load()) break;
 #ifdef EMOON_HOSTED_REPLY_TEST
-        if (owned->hosted_reply) {
-          auto reply = std::move(*owned->hosted_reply);
+        // Preserve publication order with a subsequent synchronous check.
+        if (auto reply = owned->hosted_replies.try_pop()) {
           lock.unlock();
-          owned->hosted_turn(context, std::move(reply));
+          owned->hosted_turn(context, std::move(*reply));
           lock.lock();
-          owned->hosted_reply.reset();
-          owned->changed.notify_one();
           continue;
         }
 #endif
