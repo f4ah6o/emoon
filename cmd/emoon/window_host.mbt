@@ -98,8 +98,24 @@ fn run_renderer(rt : @electron_v2.ElectronV2Runtime, id : UInt64, page : String,
   guard renderer_path(page, source) is Some(path) else { return -4 }
   guard rt.vfs.get_utf8(path) is Some(code) else { return -6 }
   guard rt.windows.get(id) is Some(win) else { return -1 }
-  guard win.renderer_ctx.eval_script("globalThis.window = globalThis;", page) is Ok(_) else { return -7 }
-  guard win.renderer_ctx.eval_script(code, path) is Ok(_) else { return -7 }
+  // The shim's document is separate from the submitted Crater layout.
+  let setup = @electron_v2.react19_dom_bootstrap_js() +
+    "document.readyState = 'loading';"
+  guard win.renderer_ctx.eval_script(setup, path) is Ok(_) else { return -7 }
+  // wait_dispatch owns this document until we return. Main is still
+  // waiting for loadFile, so never wait for IPC or retain a continuation.
+  let interactive =
+    #|document.readyState = 'interactive';
+    #|document.dispatchEvent(new Event('readystatechange'));
+    #|document.dispatchEvent(new Event('DOMContentLoaded', { bubbles: true }));
+  let complete =
+    #|document.readyState = 'complete';
+    #|document.dispatchEvent(new Event('readystatechange'));
+    #|window.dispatchEvent(new Event('load'));
+  for task in [code, interactive, complete] {
+    guard win.renderer_ctx.eval_script(task, path) is Ok(_) else { return -7 }
+    guard win.isolate.perform_microtask_checkpoint() is Ok(_) else { return -7 }
+  }
   println("emoon: executed renderer id=\{id} path=\{path}")
   -8
 }

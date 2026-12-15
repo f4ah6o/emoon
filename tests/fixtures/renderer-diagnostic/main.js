@@ -18,5 +18,9 @@ app.whenReady().then(() => {
     if (!Number.isSafeInteger(value)) throw Error('Invalid diagnostic value')
     return value + 1
   })
-  win.loadFile('pages/index.html')
+  // Reuse the same native window after the host discards the failed document.
+  win.loadFile('pages/index.html').catch(error => {
+    console.error('First load rejected:', error.message)
+    return win.loadFile('pages/index.html')
+  })
 })

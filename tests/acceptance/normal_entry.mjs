@@ -45,12 +45,16 @@ if (mode !== '--minimal') {
   assert.match(errors, /at BrowserWindow\.loadFile[\s\S]*at file:\/\/\/emoon-app\/main\.js:\d+:\d+/)
   assert.match(output, /emoon: app execution or teardown failed/)
   assert.doesNotMatch(output, /exited cleanly/)
+  assert.equal(output.match(/executed preload id=1 exposed=1/g)?.length, 2)
+  assert.equal(output.match(/submitted document id=1 commands=[1-9]\d*/g)?.length, 2)
   if (mode === '--renderer-failure') {
+    assert.match(errors, /^First load rejected: Renderer script failed$/m)
     assert.match(errors, /^Error: Renderer script failed$/m)
     assert.doesNotMatch(output, /executed renderer/)
     console.log('Renderer exception propagated through loadFile.')
   } else {
-    assert.match(output, /^emoon: executed renderer id=1 path=pages\/renderer\.js$/m)
+    assert.match(errors, /^First load rejected: Interactive GUI unavailable$/m)
+    assert.equal(output.match(/^emoon: executed renderer id=1 path=pages\/renderer\.js$/gm)?.length, 2)
     assert.match(errors, /^Error: Interactive GUI unavailable$/m)
     console.log('Renderer and preload bridge verified. Interactive GUI unavailable.')
   }
