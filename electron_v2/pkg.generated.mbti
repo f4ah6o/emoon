@@ -41,6 +41,8 @@ pub fn tray_create() -> Result[Unit, String]
 
 pub fn unimplemented_electron_api(String, String) -> Result[Unit, String]
 
+pub fn verify_manifest_json(@assets.Vfs, String) -> Result[Int32, Array[String]]
+
 // Errors
 
 // Types and methods

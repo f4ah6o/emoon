@@ -64,3 +64,16 @@ moon run --target native cmd/demo_windows  # Windows (Win32 + D3D11)
 > **Upstream `f4ah6o/gpui@0.10.6` notes**:
 > 1. On `moon 0.1.20261207`, `f4ah6o/gpui/script/macos_text_prebuild.mbtx` needs `----` frontmatter around its `import { ... }` block.
 > 2. Building the Linux Wayland/X11 native binaries links `f4ah6o/gpui/platform/linux_text`, which expects `pangoft2 >= 1.50`, `fontconfig`, `wayland`/`x11` + `EGL`/`GLESv2`/`xkbcommon` dev libraries and `gpui`'s `script/linux_text_cc.sh` wrapper.
+
+## v0.2 Architecture (Generic Electron Runtime: `libnode` + Crater + Rust GPUI)
+
+For running full, unmodified Electron applications (using DeepSeek Harness Desktop as a reference PoC while keeping the runtime 100% app-agnostic), `emoon` v0.2 adds a clean, zero-double-link product stack alongside the legacy Pure MoonBit comparison packages:
+
+- `native/libnode_shim/` & `libnode_ffi/` — C ABI shim for statically linked `libnode` (`v24.22.3` via `scripts/build_libnode.sh` or `flake.nix`), supporting `ELECTRON_RUN_AS_NODE=1` CLI child mode, dedicated Main Node thread, and per-window V8-only Isolates (`Preload` / `Renderer` contexts + `contextBridge`).
+- `native/gpui_ffi/` & `gpui_rs/` — Panic-safe Rust C ABI staticlib for native windowing, 48-byte `DisplayList` + UTF-8 text pool submission, IME state, clipboard, nativeTheme, and headless RGBA8 capture.
+- `display_list/` — Backend-agnostic Crater → Rust GPUI `DisplayList` encoder and dirty-flag synchronous `LiveDomLayout::get_bounding_client_rect` (zero `gpui.mbt` dependency).
+- `electron_v2/` — Generic Electron runtime (`resolve_app_manifest`, `verify_manifest_json`, `ScopedSessionAuth`, `IpcRouter`, `protocol_router`, `network_guard`, `DomImeState`, virtual `electron` ESM/CJS module, sandboxed Preload CJS runtime, and React 19 Renderer DOM bootstrap).
+- `cmd/emoon/` — Generic single-binary entrypoint (`--self-test`, `--dump-rgba <path>`, `--verify-manifest <manifest.json>`, and pre-GUI `ELECTRON_RUN_AS_NODE=1` dispatch).
+- `targets/deepseek-harness/` — Isolated DeepSeek Harness Desktop PoC baseline & Host IPC contract suite (`pin_baseline.mjs`, `gate2_host_ipc.mjs`).
+- `flake.nix` — Reproducible Nix `devShell` and cacheable `packages.libnode-static` derivation.
+

@@ -42,15 +42,17 @@ jobs:
       - name: MoonBit check & unit tests (all 8 packages)
         run: |
           moon update
-          python3 -c '
-          p = ".mooncakes/f4ah6o/gpui/script/macos_text_prebuild.mbtx"
-          s = open(p).read()
-          if not s.startswith("----"):
-              idx = s.index("}\n") + 2
-              s = "----\n" + s[:idx] + "----\n" + s[idx:]
-              open(p, "w").write(s)
-          '
           moon check --target native
+          python3 -c '
+          import os
+          p = ".mooncakes/f4ah6o/gpui/script/macos_text_prebuild.mbtx"
+          if os.path.exists(p):
+              s = open(p).read()
+              if not s.startswith("----"):
+                  idx = s.index("}\n") + 2
+                  s = "----\n" + s[:idx] + "----\n" + s[idx:]
+                  open(p, "w").write(s)
+          '
           moon test --target native \
             -p f4ah6o/emoon/assets \
             -p f4ah6o/emoon/paint_bridge \

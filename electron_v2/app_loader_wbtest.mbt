@@ -22,3 +22,13 @@ test "resolve_app_manifest resolves generic ESM and CJS Electron apps from VFS" 
   )
   assert_true(resolve_app_manifest(vfs_missing) is Err(_))
 }
+
+///|
+test "verify_manifest_json validates unmodified SHA-256 manifest and catches tampering" {
+  let vfs = @assets.Vfs::new().add_utf8("main.js", "abc")
+  let ok_json = "{\"files\":[{\"relativePath\":\"main.js\",\"byteLength\":3,\"sha256\":\"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\"}]}"
+  assert_eq(verify_manifest_json(vfs, ok_json), Ok(1))
+
+  let tampered_json = "{\"files\":[{\"relativePath\":\"main.js\",\"byteLength\":3,\"sha256\":\"0000000000000000000000000000000000000000000000000000000000000000\"}]}"
+  assert_true(verify_manifest_json(vfs, tampered_json) is Err(_))
+}

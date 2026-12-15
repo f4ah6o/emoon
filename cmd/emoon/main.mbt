@@ -16,12 +16,16 @@ fn main {
   let args = @env.args()
   let mut self_test = false
   let mut dump_rgba_path = ""
+  let mut verify_manifest_path = ""
   let mut i = 1
   while i < args.length() {
     if args[i] == "--self-test" {
       self_test = true
     } else if args[i] == "--dump-rgba" && i + 1 < args.length() {
       dump_rgba_path = args[i + 1]
+      i = i + 1
+    } else if args[i] == "--verify-manifest" && i + 1 < args.length() {
+      verify_manifest_path = args[i + 1]
       i = i + 1
     }
     i = i + 1
@@ -30,6 +34,33 @@ fn main {
   let vfs = @assets.Vfs::new()
     .add_utf8("package.json", "{\"name\":\"emoon-app\",\"version\":\"0.1.0\",\"type\":\"module\",\"main\":\"main.js\"}\n")
     .add_utf8("main.js", "// Embedded Electron app main entry slot\n")
+
+  if verify_manifest_path != "" {
+    let manifest_text = try {
+      @fs.read_file_to_string(verify_manifest_path)
+    } catch {
+      _ => {
+        println("emoon: failed to read manifest: " + verify_manifest_path)
+        return
+      }
+    }
+    match @electron_v2.verify_manifest_json(vfs, manifest_text) {
+      Ok(count) => println("emoon: manifest_verified files=" + count.to_string())
+      Err(errs) => {
+        println("emoon: manifest_verification_failed count=" + errs.length().to_string())
+        return
+      }
+    }
+  }
+
+  let app_manifest = match @electron_v2.resolve_app_manifest(vfs) {
+    Ok(m) => m
+    Err(e) => {
+      println("emoon: manifest resolve error: " + e)
+      return
+    }
+  }
+  ignore(app_manifest)
 
   let rt = match @electron_v2.ElectronV2Runtime::start(vfs, worker_threads=2) {
     Ok(r) => r
