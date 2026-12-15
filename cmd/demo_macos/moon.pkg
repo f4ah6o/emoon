@@ -1,6 +1,7 @@
 import {
-  "f4ah6o/emoon/assets",
+  "f4ah6o/emoon/host",
   "f4ah6o/emoon/host/macos",
+  "moonbitlang/core/env",
 }
 
 supported_targets = "native"

@@ -201,3 +201,27 @@ test "WindowView::on_idle advances setInterval timers and repaints dirty DOM" {
   assert_true(html.contains("tick="))
   assert_true(!html.contains("tick=0"))
 }
+
+///|
+test "resolve_bundle_from_args selects unmodified Stretchly by default and supports --gitify and --demo" {
+  let def = match resolve_bundle_from_args(["emoon"]) {
+    Ok(s) => s
+    Err(e) => fail("default resolve failed: " + e)
+  }
+  assert_eq(def.label, "stretchly-v1.22.1-unmodified")
+  assert_eq(def.main_entry, "emoon-stretchly-main.js")
+
+  let gitify = match resolve_bundle_from_args(["emoon", "--gitify"]) {
+    Ok(s) => s
+    Err(e) => fail("--gitify resolve failed: " + e)
+  }
+  assert_eq(gitify.label, "gitify-v8.3.0-compat")
+  assert_eq(gitify.default_click_id, "notif-0")
+
+  let demo = match resolve_bundle_from_args(["emoon", "--demo"]) {
+    Ok(s) => s
+    Err(e) => fail("--demo resolve failed: " + e)
+  }
+  assert_eq(demo.label, "stretchly-demo")
+  assert_eq(demo.main_entry, "main.js")
+}

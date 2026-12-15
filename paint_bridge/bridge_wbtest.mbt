@@ -34,3 +34,21 @@ test "render_html_to_scene produces quads, text, and working hit test" {
     None => fail("skip-btn not found in hit table")
   }
 }
+
+///|
+test "render_html_to_visual_snapshot exports SVG and layout JSON" {
+  let html =
+    #|<!doctype html>
+    #|<html>
+    #|  <body style="margin: 0; padding: 12px; background: #1e1e2e;">
+    #|    <div id="hero" style="width: 240px; height: 60px; background: #89b4fa; color: #11111b; font-size: 18px;">Hello Snapshot</div>
+    #|  </body>
+    #|</html>
+  let snap = render_html_to_visual_snapshot(html, [], 320.0, 200.0)
+  assert_true(snap.quad_count >= 1)
+  assert_true(snap.text_count >= 1)
+  assert_true(snap.svg.contains("<svg"))
+  assert_true(snap.svg.contains("Hello Snapshot"))
+  assert_true(snap.layout_json.contains("\"viewport\""))
+  assert_true(snap.layout_json.contains("\"id\":\"hero\""))
+}

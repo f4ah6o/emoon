@@ -297,3 +297,43 @@ test "unmodified Stretchly v1.22.1 miniBreak ESM bundle runs end-to-end" {
   }
   assert_true(clicked)
 }
+
+///|
+test "Gitify v8.3.0 window.gitify contextBridge + IPC contract runs end-to-end" {
+  let bundle = @assets.gitify_compat_bundle()
+  let rt = match ElectronRuntime::boot(bundle, "emoon-gitify-main.js") {
+    Ok(r) => r
+    Err(e) => fail("gitify_compat_bundle boot failed: " + e)
+  }
+  assert_eq(rt.window_title(), "Gitify (3 unread)")
+  assert_eq(rt.css_files().length(), 1)
+  let html0 = match rt.current_html() {
+    Ok(h) => h
+    Err(e) => fail("current_html failed: " + e)
+  }
+  assert_true(html0.contains("Gitify v8.3.0 | linux=true | safeStorage=ok"))
+  assert_true(html0.contains("PR #4 merged: unmodified Stretchly ESM bundle"))
+  assert_true(html0.contains("3 unread"))
+  assert_eq(
+    rt.eval_page("String(window.gitify.platform.isLinux())"),
+    Ok("true"),
+  )
+  assert_eq(
+    rt.eval_page("String(Object.isFrozen(window.gitify))"),
+    Ok("true"),
+  )
+
+  // Click #notif-0 -> markAsRead + openExternalLink + updateTitle
+  let clicked = match rt.dispatch_click("notif-0") {
+    Ok(v) => v
+    Err(e) => fail("click notif-0 failed: " + e)
+  }
+  assert_true(clicked)
+  assert_eq(rt.window_title(), "Gitify (2 unread)")
+  let html1 = match rt.current_html() {
+    Ok(h) => h
+    Err(e) => fail("current_html after click failed: " + e)
+  }
+  assert_true(html1.contains("2 unread"))
+  assert_true(html1.contains("notif-read"))
+}
