@@ -55,16 +55,23 @@ the entry in a disposable copy was replaced with that bundle. Running
 `scripts/pack_vfs.mjs` on the copy yielded 395 files. This checkpoint contains
 documentation only, with no DSH binaries, app data or generated artifacts.
 
-**Both the stock and experimental profiles stopped at `node:process`** in
-the rebuilt sandbox probe. Bundling changed the import order relative to
-the stock run with the original entry. The changed first blocker does not
-show that the earlier imports work. This variant is a packaging experiment,
-not the original production package. ESM/CommonJS interoperability, dynamic
-`require` calls, asset paths and external Node built-ins remain limitations.
+Bundling changed the import order relative to the stock run with the
+original entry. The changed first blocker does not show that the earlier
+imports work. This variant is a packaging experiment, not the original
+production package.
+
+A follow-up native release build used the same bundle and a temporary
+`node:process` facade under the experimental profile. It supplied only a
+frozen synthetic `argv` and the platform string, without exposing the real
+process object or changing global `process`. The default profile still
+stopped at `node:process`; the opt-in run stopped at `node:tty`. Both exited
+with status 1 before a window appeared. This only checks import resolution:
+it does not show that the application's color detection or startup ran.
+The facade is not included in the checked-in runtime.
 
 ## Remaining startup contracts
 
-1. Define the scoped `process` API available to the application.
+1. Decide what process and TTY behavior the app can use without exposing host state.
 2. Resolve dependencies and runtime imports under isolation.
 3. Provide the real named exports required from `electron`.
 4. Verify asset and renderer loading with DSH itself.
