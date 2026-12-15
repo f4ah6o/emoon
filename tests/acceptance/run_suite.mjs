@@ -14,7 +14,7 @@ import { resolve } from 'node:path'
 import { gzipSync } from 'node:zlib'
 
 const REPO_ROOT = resolve(import.meta.dirname, '../..')
-const DEFAULT_BIN = resolve(REPO_ROOT, '_build/native/release/build/cmd/emoon_dsh/emoon_dsh.exe')
+const DEFAULT_BIN = resolve(REPO_ROOT, '_build/native/release/build/cmd/emoon/emoon.exe')
 
 function readProcessMemoryKb(pid) {
   try {

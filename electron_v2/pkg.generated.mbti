@@ -12,7 +12,7 @@ pub fn clipboard_write_text(String) -> Result[Unit, String]
 
 pub fn dialog_show_open_dialog() -> Result[Unit, String]
 
-pub fn is_owned_host_url(String) -> Bool
+pub fn is_owned_loopback_url(String) -> Bool
 
 pub fn native_theme_should_use_dark_colors() -> Bool
 
@@ -25,19 +25,6 @@ pub fn unimplemented_electron_api(String, String) -> Result[Unit, String]
 // Errors
 
 // Types and methods
-pub struct DesktopSessionAuth {
-  owner_window_id : UInt64
-  mut owned_host_origin : String
-  mut session_cookie : String
-  mut ready_accepted : Bool
-  mut active : Bool
-}
-pub fn DesktopSessionAuth::accept_ready_once(Self, String) -> Result[String, String]
-pub fn DesktopSessionAuth::cookie_for_request(Self, UInt64, String, Bool) -> String?
-pub fn DesktopSessionAuth::invalidate_on_host_disconnect(Self) -> Unit
-pub fn DesktopSessionAuth::is_active(Self) -> Bool
-pub fn DesktopSessionAuth::new(UInt64, String) -> Self
-
 pub struct DomImeState {
   mut composing : Bool
   mut preedit : String
@@ -64,12 +51,14 @@ pub struct ElectronV2Runtime {
   registered_schemes : Array[String]
   mut next_window_id : UInt64
   mut shutting_down : Bool
-  mut session_auth : DesktopSessionAuth?
+  mut session_auth : ScopedSessionAuth?
 }
-pub fn ElectronV2Runtime::bind_host_session(Self, UInt64, String) -> DesktopSessionAuth
+pub fn ElectronV2Runtime::bind_scoped_session(Self, UInt64, String, String) -> ScopedSessionAuth
 pub fn ElectronV2Runtime::create_window(Self, String, Double, Double) -> Result[UInt64, String]
 pub fn ElectronV2Runtime::expose_in_main_world(Self, UInt64, String, String) -> Result[Unit, String]
+pub fn ElectronV2Runtime::has_scheme(Self, String) -> Bool
 pub fn ElectronV2Runtime::load_url(Self, UInt64, String) -> Result[Unit, String]
+pub fn ElectronV2Runtime::register_scheme(Self, String) -> Unit
 pub fn ElectronV2Runtime::shutdown(Self) -> Result[Unit, String]
 pub fn ElectronV2Runtime::start(@assets.Vfs, worker_threads? : Int32) -> Result[Self, String]
 pub fn ElectronV2Runtime::window_count(Self) -> Int32
@@ -83,6 +72,20 @@ pub struct ManagedWindow {
   mut current_url : String
   mut closed : Bool
 }
+
+pub struct ScopedSessionAuth {
+  owner_window_id : UInt64
+  cookie_name : String
+  mut owned_host_origin : String
+  mut session_cookie : String
+  mut ready_accepted : Bool
+  mut active : Bool
+}
+pub fn ScopedSessionAuth::accept_ready_once(Self, String) -> Result[String, String]
+pub fn ScopedSessionAuth::cookie_for_request(Self, UInt64, String, Bool) -> String?
+pub fn ScopedSessionAuth::invalidate_on_disconnect(Self) -> Unit
+pub fn ScopedSessionAuth::is_active(Self) -> Bool
+pub fn ScopedSessionAuth::new(UInt64, String, String) -> Self
 
 // Type aliases
 

@@ -13,7 +13,9 @@ pub struct ManagedWindow {
 }
 
 ///|
-/// Product Electron v2 Runtime built on libnode + Crater + Rust GPUI.
+/// Generic Electron-compatible runtime built on libnode + Crater + Rust GPUI.
+/// App-agnostic: boots any Electron app from its VFS `package.json` and registers
+/// custom schemes / scoped sessions on demand via standard Electron APIs.
 /// Does NOT link dowdiness/js_engine or gpui.mbt.
 pub struct ElectronV2Runtime {
   vfs : @assets.Vfs
@@ -21,7 +23,7 @@ pub struct ElectronV2Runtime {
   registered_schemes : Array[String]
   mut next_window_id : UInt64
   mut shutting_down : Bool
-  mut session_auth : DesktopSessionAuth?
+  mut session_auth : ScopedSessionAuth?
 }
 
 ///|
@@ -43,12 +45,31 @@ pub fn ElectronV2Runtime::start(
   }
   Ok({
     vfs,
-    windows: {},
-    registered_schemes: ["dsh-app"],
+    windows: Map([]),
+    registered_schemes: [],
     next_window_id: 1UL,
     shutting_down: false,
     session_auth: None,
   })
+}
+
+///|
+/// Register a custom protocol scheme (equivalent to `protocol.registerSchemesAsPrivileged`).
+pub fn ElectronV2Runtime::register_scheme(
+  self : ElectronV2Runtime,
+  scheme : String,
+) -> Unit {
+  if !self.registered_schemes.contains(scheme) {
+    self.registered_schemes.push(scheme)
+  }
+}
+
+///|
+pub fn ElectronV2Runtime::has_scheme(
+  self : ElectronV2Runtime,
+  scheme : String,
+) -> Bool {
+  self.registered_schemes.contains(scheme)
 }
 
 ///|
@@ -148,31 +169,26 @@ pub fn ElectronV2Runtime::expose_in_main_world(
 }
 
 ///|
-/// Bind a Host session credential to a specific owning window.
-pub fn ElectronV2Runtime::bind_host_session(
+/// Bind a scoped loopback session credential to a specific owning window.
+pub fn ElectronV2Runtime::bind_scoped_session(
   self : ElectronV2Runtime,
   owner_window_id : UInt64,
+  cookie_name : String,
   session_cookie : String,
-) -> DesktopSessionAuth {
-  let auth = DesktopSessionAuth::new(owner_window_id, session_cookie)
+) -> ScopedSessionAuth {
+  let auth = ScopedSessionAuth::new(owner_window_id, cookie_name, session_cookie)
   self.session_auth = Some(auth)
   auth
 }
 
 ///|
-/// Explicit diagnostic failure for unimplemented Electron APIs (Spec Section 4).
+/// Explicit diagnostic failure for unimplemented Electron APIs.
 /// Never silently succeeds and never includes secret values.
 pub fn unimplemented_electron_api(
   module_name : String,
   api_name : String,
 ) -> Result[Unit, String] {
-  Err(
-    "emoon: unimplemented Electron API '" +
-    module_name +
-    "." +
-    api_name +
-    "' (tracked in docs/dsh-desktop-baseline.md)",
-  )
+  Err("emoon: unimplemented Electron API '" + module_name + "." + api_name + "'")
 }
 
 ///|
@@ -181,15 +197,15 @@ pub fn ElectronV2Runtime::window_count(self : ElectronV2Runtime) -> Int {
 }
 
 ///|
-/// Ordered teardown (Spec Section 2.4):
+/// Ordered teardown:
 /// 1. Reject new requests (`shutting_down = true`)
-/// 2. Invalidate Host session credentials
+/// 2. Invalidate scoped session credentials
 /// 3. Revoke Preload/Renderer handles & destroy window contexts/isolates/GPUI windows
 /// 4. Shut down Rust GPUI and shared V8/Node platform
 pub fn ElectronV2Runtime::shutdown(self : ElectronV2Runtime) -> Result[Unit, String] {
   self.shutting_down = true
   match self.session_auth {
-    Some(auth) => auth.invalidate_on_host_disconnect()
+    Some(auth) => auth.invalidate_on_disconnect()
     None => ()
   }
   self.session_auth = None

@@ -1,11 +1,11 @@
 ///|
-test "DesktopSessionAuth enforces single-accept ready, window/origin scoping, redirect strip, and disconnect wipe" {
-  let auth = DesktopSessionAuth::new(1UL, "secret-token-xyz")
+test "ScopedSessionAuth enforces single-accept ready, window/origin scoping, redirect strip, and disconnect wipe" {
+  let auth = ScopedSessionAuth::new(1UL, "app-session", "secret-token-xyz")
   assert_true(!auth.is_active())
 
   // Reject non-loopback origin
   assert_true(auth.accept_ready_once("https://evil.example.com/") is Err(_))
-  // Accept valid loopback Host URL once
+  // Accept valid loopback URL once
   assert_eq(
     auth.accept_ready_once("http://127.0.0.1:43210/"),
     Ok("http://127.0.0.1:43210"),
@@ -16,42 +16,46 @@ test "DesktopSessionAuth enforces single-accept ready, window/origin scoping, re
   // Owning window + owning origin + non-redirect -> authorized
   assert_eq(
     auth.cookie_for_request(1UL, "http://127.0.0.1:43210", false),
-    Some("dsh-desktop-session=secret-token-xyz"),
+    Some("app-session=secret-token-xyz"),
   )
-  // Different window -> denied (A06)
+  // Different window -> denied
   assert_eq(auth.cookie_for_request(2UL, "http://127.0.0.1:43210", false), None)
-  // Different origin -> denied (A06)
+  // Different origin -> denied
   assert_eq(auth.cookie_for_request(1UL, "http://127.0.0.1:9999", false), None)
-  // Redirect -> stripped (Section 3.5)
+  // Redirect -> stripped
   assert_eq(auth.cookie_for_request(1UL, "http://127.0.0.1:43210", true), None)
 
-  // Host disconnect wipes credential immediately (A02)
-  auth.invalidate_on_host_disconnect()
+  // Disconnect wipes credential immediately
+  auth.invalidate_on_disconnect()
   assert_true(!auth.is_active())
   assert_eq(auth.cookie_for_request(1UL, "http://127.0.0.1:43210", false), None)
 }
 
 ///|
-test "ElectronV2Runtime multi-window lifecycle, contextBridge, and ordered shutdown" {
+test "ElectronV2Runtime multi-window lifecycle, dynamic schemes, contextBridge, and ordered shutdown" {
   let vfs = @assets.Vfs::new().add_utf8("lib/main.js", "export {}\n")
   let rt = match ElectronV2Runtime::start(vfs, worker_threads=2) {
     Ok(r) => r
     Err(e) => fail(e)
   }
+  rt.register_scheme("app")
+  assert_true(rt.has_scheme("app"))
+  assert_true(!rt.has_scheme("other"))
+
   let w1 = match rt.create_window("Main", 1280.0, 800.0) {
     Ok(id) => id
     Err(e) => fail(e)
   }
-  let _w2 = match rt.create_window("Welcome", 800.0, 600.0) {
+  let _w2 = match rt.create_window("Secondary", 800.0, 600.0) {
     Ok(id) => id
     Err(e) => fail(e)
   }
   assert_eq(rt.window_count(), 2)
-  assert_true(rt.load_url(w1, "dsh-app://app/") is Ok(_))
+  assert_true(rt.load_url(w1, "app://index.html") is Ok(_))
   assert_true(
-    rt.expose_in_main_world(w1, "dshDesktop", "{\"api\":1}") is Ok(_),
+    rt.expose_in_main_world(w1, "electronApi", "{\"api\":1}") is Ok(_),
   )
-  let auth = rt.bind_host_session(w1, "launch-cookie")
+  let auth = rt.bind_scoped_session(w1, "app-session", "launch-cookie")
   assert_true(auth.accept_ready_once("http://127.0.0.1:50000/") is Ok(_))
   assert_true(unimplemented_electron_api("electron", "sharedTexture") is Err(_))
   assert_true(rt.shutdown() is Ok(_))
