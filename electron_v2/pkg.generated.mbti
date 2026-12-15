@@ -13,6 +13,8 @@ pub fn clipboard_write_text(String) -> Result[Unit, String]
 
 pub fn dialog_show_open_dialog() -> Result[Unit, String]
 
+pub fn electron_virtual_module_js() -> String
+
 pub fn is_owned_loopback_url(String) -> Bool
 
 pub fn native_theme_should_use_dark_colors() -> Bool
@@ -69,6 +71,26 @@ pub fn ElectronV2Runtime::window_count(Self) -> Int32
 pub fn ElectronV2Runtime::window_get_bounding_client_rect(Self, UInt64, String) -> Result[@display_list.LayoutBox?, String]
 pub fn ElectronV2Runtime::window_render_to_gpui(Self, UInt64) -> Result[Int32, String]
 pub fn ElectronV2Runtime::window_set_html(Self, UInt64, String, css? : Array[String]) -> Result[Unit, String]
+
+pub struct IpcRouter {
+  active_generations : Map[UInt64, UInt64]
+  revoked_windows : Map[UInt64, Bool]
+  channel_allowed_origins : Map[String, Array[String]]
+  handlers : Map[String, (IpcSender, String) -> Result[String, String]]
+}
+pub fn IpcRouter::advance_navigation(Self, UInt64) -> UInt64
+pub fn IpcRouter::handle(Self, String, allowed_origins? : Array[String], (IpcSender, String) -> Result[String, String]) -> Unit
+pub fn IpcRouter::invoke(Self, IpcSender, String, String) -> Result[String, String]
+pub fn IpcRouter::new() -> Self
+pub fn IpcRouter::register_window(Self, UInt64) -> UInt64
+pub fn IpcRouter::revoke_window(Self, UInt64) -> Unit
+
+#derive(Eq)
+pub struct IpcSender {
+  window_id : UInt64
+  frame_generation : UInt64
+  origin : String
+}
 
 pub struct ManagedWindow {
   id : UInt64
