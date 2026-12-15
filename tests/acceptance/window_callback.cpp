@@ -10,12 +10,26 @@ int32_t dispatch(void*, EmoonSlice request) {
   return 1;
 }
 
+thread_local bool allow_once = false;
+
 // Real bare V8 realms on the dispatch owner. Only the integer host reply
 // is synthetic. The worker never receives a context or an isolate handle.
 struct DocumentProbe {
   uint64_t isolate = 0, preload = 0, renderer = 0;
   int calls = 0, turns = 0, denials = 0;
-  uint64_t denied = 0;
+  uint64_t denied = 0, withdrawn = 0;
+  InvokeReply late{};
+  void discard() {
+    auto& target = *g_contexts.at(renderer);
+    v8::Locker lock(target.isolate);
+    v8::Isolate::Scope scope(target.isolate);
+    v8::HandleScope handles(target.isolate);
+    assert(late.success && late.bytes == "deferred");
+    assert(target.pending.size() == 1);
+    auto promise = target.pending.at(late.request).resolver.Get(target.isolate)->GetPromise();
+    assert(!target.settle(late, true));
+    assert(target.pending.empty() && promise->State() == v8::Promise::kPending);
+  }
   std::thread::id owner = std::this_thread::get_id();
 };
 
@@ -34,7 +48,7 @@ int32_t document_dispatch(void* data, EmoonSlice request) {
     return 1;
   }
   if (p.isolate) {
-    assert(g_contexts.at(p.renderer)->pending.size() == 1);
+    p.discard();
     auto revoked = g_contexts.at(p.renderer)->revoked;
     assert(emoon_v8_isolate_destroy(p.isolate).status == EMOON_OK);
     assert(revoked->load());
@@ -42,6 +56,7 @@ int32_t document_dispatch(void* data, EmoonSlice request) {
     auto stale = eval("count");
     assert(stale.status == EMOON_ERR_HANDLE_REVOKED);
     emoon_buf_free(stale.error);
+    p.isolate = 0;
     if (message == "cancel") return 1;
   }
   assert(emoon_node_current_document());
@@ -54,17 +69,34 @@ int32_t document_dispatch(void* data, EmoonSlice request) {
     v8::Isolate::Scope scope(target.isolate);
     v8::HandleScope handles(target.isolate);
     auto doc = emoon_node_current_document();
+    auto& preload = *g_contexts.at(p.preload);
+    assert(preload.bind_load());
+    assert(preload.stage(bytes("hosted.read"), bytes("[]")).IsEmpty());
     p.denied = emoon_node_stage_invoke(doc, bytes("hosted.deny"), bytes("[]"));
     assert(p.denied);
+    assert(target.bind_load([](int32_t window, uint64_t token, std::string_view name) noexcept {
+      return window == 1 && token && (name == "hosted.defer" ||
+          name == "hosted.read" || (allow_once && name == "hosted.once"));
+    }));
+    assert(!target.bind_load());
+    assert(target.stage(bytes("unknown"), bytes("[]")).IsEmpty());
+    assert(target.track(1, doc, p.denied).IsEmpty());
     assert(emoon_node_stage_invoke(doc, bytes("hosted.pending"), bytes("[]")));
-    auto id = emoon_node_stage_invoke(doc, bytes("hosted.read"), bytes("[]"));
-    assert(id);
+    assert(!target.stage(bytes("hosted.defer"), bytes("[]")).IsEmpty());
+    if (p.late.request) assert(!target.settle(p.late, true));
+    p.late = {1, doc, target.last_request, {}, false};
+    assert(!target.settle(p.late, true));  // No settlement during load.
+    allow_once = true;
+    auto once = target.stage(bytes("hosted.once"), bytes("[]")).ToLocalChecked();
+    once->MarkAsHandled();
+    p.withdrawn = target.last_request;
+    allow_once = false;
     auto ctx = target.context.Get(target.isolate);
     v8::Context::Scope entered(ctx);
-    auto promise = target.track(1, doc, id).ToLocalChecked();
+    auto promise = target.stage(bytes("hosted.read"), bytes("[]")).ToLocalChecked();
     assert(ctx->Global()->Set(ctx, v8::String::NewFromUtf8Literal(target.isolate, "reply"),
                               promise).FromMaybe(false));
-    assert(!target.track(1, doc, id + 1).IsEmpty());  // Cancel on navigation.
+    assert(target.pending.size() == 3 && current_load->jobs.size() == 5);
   }
   assert(emoon_v8_context_bridge_expose(p.preload, p.renderer, bytes("api"),
       bytes("({read: async () => 42, pending: () => new Promise(() => {})})")).status == EMOON_OK);
@@ -378,7 +410,7 @@ void hosted_owner_turn(void* data, int32_t window, uint64_t document,
       std::string(reinterpret_cast<const char*>(bytes.ptr), bytes.len), success == 1};
   auto& p = *static_cast<DocumentProbe*>(data);
   assert(p.owner == std::this_thread::get_id());
-  assert(!emoon_node_current_document() && p.calls == 2 * p.turns + 1);
+  assert(!emoon_node_current_document() && p.calls == 2 * p.turns + 1 + (p.turns == 2));
   auto& target = *g_contexts.at(p.renderer);
   assert(window == 1 && document == target.document);
   if (request == p.denied) {
@@ -387,18 +419,29 @@ void hosted_owner_turn(void* data, int32_t window, uint64_t document,
     return;
   }
   assert(success == 1 && p.denials == p.turns + 1);
+  if (request == p.late.request) {
+    p.late = std::move(reply);  // Hold a dequeued reply across invalidation.
+    return;
+  }
   auto* iso = target.isolate;
   v8::Locker lock(iso);
   v8::Isolate::Scope scope(iso);
   v8::HandleScope handles(iso);
   auto ctx = target.context.Get(iso);
   v8::Context::Scope entered(ctx);
+  if (request == p.withdrawn) {
+    auto once = target.pending.at(request).resolver.Get(iso)->GetPromise();
+    assert(target.settle(reply, true));
+    assert(once->State() == v8::Promise::kRejected);
+    return;
+  }
   auto received = [&] {
     return ctx->Global()->Get(ctx, v8::String::NewFromUtf8Literal(iso, "received"))
         .ToLocalChecked();
   };
   iso->SetMicrotasksPolicy(v8::MicrotasksPolicy::kExplicit);
-  assert(target.settle(std::move(reply), true));  // Test recipient only.
+  assert(target.settle(reply));
+  assert(!target.settle(reply));
   assert(received()->IsUndefined());
   iso->PerformMicrotaskCheckpoint();
   assert(received()->StrictEquals(v8::String::NewFromUtf8Literal(iso, "42")));
@@ -440,12 +483,18 @@ NODE_MODULE_INIT() {
       let returned = false;
       const read = async (channel, args) => {
         if (channel === 'hosted.deny') throw Error('private');
+        if (channel === 'hosted.defer') return 'deferred';
+        if (channel === 'hosted.once') return 'private';
         if (channel === 'hosted.pending') return new Promise(() => {});
         if (!returned || channel !== 'hosted.read' || args !== '[]') process.abort();
         setImmediate(() => {
           if (call('check') !== 1) throw Error('document lifetime');
           if (++loads < 2) load();
-          else if (call('cancel') !== 1) throw Error('cancel');
+          else if (loads === 2) {
+            call(1, read);
+            if (call('cancel') !== 1) throw Error('cancel');
+            load();
+          }
         });
         await Promise.resolve();
         return '42';
@@ -461,7 +510,10 @@ NODE_MODULE_INIT() {
   assert(hosted.status == EMOON_OK);
   assert(emoon_node_env_wait_dispatch_replies(hosted.handle, document_dispatch,
       hosted_owner_turn, &document).status == EMOON_OK);
-  assert(document.calls == 5 && document.turns == 2 && !g_isolates.count(document.isolate));
+  assert(document.calls == 7 && document.turns == 3);
+  document.discard();  // Worker exit with a live recipient and outstanding request.
+  assert(emoon_v8_isolate_destroy(document.isolate).status == EMOON_OK);
+  assert(!g_isolates.count(document.isolate));
   Probe probe;
   config.bootstrap = {reinterpret_cast<const uint8_t*>(delivery), sizeof(delivery) - 1};
   auto env = emoon_node_env_start(&config);

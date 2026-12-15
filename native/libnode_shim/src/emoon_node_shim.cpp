@@ -9,6 +9,8 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <string_view>
+#include <iterator>
 #include <thread>
 #include <unordered_map>
 #include <vector>
@@ -99,12 +101,30 @@ class InvokeReplyQueue {
   }
 };
 
+// One per native load token. No V8 handles cross threads. Serialize the
+// final recipient turn with Main cancellation, never under queue_mu.
+// Recipient turns must not wait on Main or pump application microtasks.
+struct DocumentAuthority {
+  enum Phase { Loading, Live, Revoked };
+  std::recursive_mutex mu;  // Resolver hooks may reenter on the owner.
+  Phase phase = Loading;
+  void commit() {
+    std::lock_guard lock(mu);
+    if (phase == Loading) phase = Live;
+  }
+  void revoke() {
+    std::lock_guard lock(mu);
+    phase = Revoked;
+  }
+};
+
 // Handed to the owner only while window_call sleeps on the reply.
 struct LoadBatch {
   int32_t window = 0;
   uint64_t document = 0;
   size_t capacity = 0;
   std::list<Invoke> jobs;
+  std::shared_ptr<DocumentAuthority> authority;
 };
 thread_local LoadBatch* current_load = nullptr;
 
@@ -134,6 +154,7 @@ struct WindowCalls {
   struct Document {
     uint64_t token;
     v8::Global<v8::Function> enqueue;
+    std::shared_ptr<DocumentAuthority> authority{};
     uint64_t last_observed = 0;
     std::unordered_map<uint64_t, v8::Global<v8::Promise>> observed{};
   };
@@ -179,6 +200,9 @@ struct WindowCalls {
   }
 
   void revoke(int32_t id) {
+    auto it = documents.find(id);
+    if (it != documents.end() && it->second.authority)
+      it->second.authority->revoke();
     {
       std::lock_guard lock(state->queue_mu);
       state->replies.discard_window(id);
@@ -321,6 +345,7 @@ void window_call(const v8::FunctionCallbackInfo<v8::Value>& args) {
     auto& batch = state->batch;
     batch = {};
     if (id > 0 && args[1]->IsFunction()) {
+      batch.authority = std::make_shared<DocumentAuthority>();
       batch.window = id;
       batch.document = g_next_handle.fetch_add(1);
       // The owner drains previously published replies before dispatch.
@@ -340,11 +365,14 @@ void window_call(const v8::FunctionCallbackInfo<v8::Value>& args) {
     // The callback argument stays rooted by V8 throughout synchronous dispatch.
     if (batch.document && reply == id) {
       calls->documents.emplace(id, WindowCalls::Document{batch.document,
-          v8::Global<v8::Function>(iso, args[1].As<v8::Function>())});
+          v8::Global<v8::Function>(iso, args[1].As<v8::Function>()), batch.authority});
+      batch.authority->commit();
       if (!batch.jobs.empty() && uv_async_send(&state->wakeup) == 0) {
         calls->ready.splice(calls->ready.end(), batch.jobs);
         uv_ref(reinterpret_cast<uv_handle_t*>(&state->wakeup));
       }
+    } else if (batch.authority) {
+      batch.authority->revoke();
     }
     batch.jobs.clear();
     args.GetReturnValue().Set(reply);
@@ -387,7 +415,14 @@ struct V8ContextState {
   const std::thread::id owner = std::this_thread::get_id();
   int32_t source_window = 0;
   uint64_t document = 0, last_request = 0;
-  std::unordered_map<uint64_t, v8::Global<v8::Promise::Resolver>> pending;
+  using Policy = bool (*)(int32_t, uint64_t, std::string_view) noexcept;
+  struct Pending {
+    v8::Global<v8::Promise::Resolver> resolver;
+    std::string channel;
+  };
+  std::unordered_map<uint64_t, Pending> pending;
+  std::shared_ptr<DocumentAuthority> authority;
+  Policy policy = nullptr;
 
   void revoke() {
     revoked->store(true);
@@ -399,9 +434,46 @@ struct V8ContextState {
            isolate && isolate == v8::Isolate::GetCurrent() && !context.IsEmpty();
   }
 
+  // Bind before evaluating a fresh recipient. Only the trusted owner can
+  // supply a policy. The channel is copied from the actual staged job.
+  bool bind_load(Policy allow = nullptr) {
+    if (!active() || document || !current_load || !current_load->authority)
+      return false;
+    source_window = current_load->window;
+    document = current_load->document;
+    authority = current_load->authority;
+    policy = allow;
+    return true;
+  }
+
+  v8::MaybeLocal<v8::Promise> stage(EmoonSlice channel, EmoonSlice args) {
+    if (!active() || !authority || !current_load ||
+        current_load->authority != authority || !policy || pending.size() >= 64 ||
+        !channel.ptr || !channel.len || channel.len > 256 * 3) return {};
+    std::string name(reinterpret_cast<const char*>(channel.ptr), channel.len);
+    v8::Local<v8::String> decoded;
+    if (!WindowCalls::decode(isolate, name, 256, &decoded) ||
+        !policy(source_window, document, name)) return {};
+    auto id = emoon_node_stage_invoke(document, channel, args);
+    if (!id) return {};
+    auto& jobs = current_load->jobs;
+    auto job = std::prev(jobs.end());
+    auto promise = register_request(source_window, document, id, std::move(name));
+    if (promise.IsEmpty()) jobs.erase(job);
+    return promise;
+  }
+
   v8::MaybeLocal<v8::Promise> track(int32_t window, uint64_t token, uint64_t request) {
+    if (authority) return {};
+    return register_request(window, token, request, {});
+  }
+
+ private:
+  v8::MaybeLocal<v8::Promise> register_request(
+      int32_t window, uint64_t token, uint64_t request, std::string channel) {
     auto eligible = [&] {
-      return active() && window > 0 && (!source_window || window == source_window) &&
+      return active() && (authority ? !channel.empty() : channel.empty()) &&
+             window > 0 && (!source_window || window == source_window) &&
              token && (!document || document == token) &&
              request > last_request && pending.size() < 64;
     };
@@ -414,22 +486,36 @@ struct V8ContextState {
     source_window = window;
     document = token;
     last_request = request;
-    pending.emplace(request, v8::Global<v8::Promise::Resolver>(isolate, resolver));
+    pending.emplace(request, Pending{v8::Global<v8::Promise::Resolver>(isolate, resolver),
+                                     std::move(channel)});
     return resolver->GetPromise();
   }
 
+ public:
   // Called outside the registry lock. Authorization belongs to the trusted
   // recipient, never the wire. Resolve only primitive text to avoid thenables.
   bool settle(InvokeReply reply, bool authorized = false) {
     if (!active() || reply.window != source_window || !document ||
         reply.document != document) return false;
+    std::unique_lock<std::recursive_mutex> turn;
+    if (authority) {
+      turn = std::unique_lock(authority->mu);
+      if (authority->phase == DocumentAuthority::Loading) return false;
+      if (authority->phase == DocumentAuthority::Revoked) {
+        pending.clear();
+        return false;
+      }
+    }
+    auto slot = pending.extract(reply.request);
+    if (slot.empty()) return false;
+    if (authority)
+      authorized = policy && policy(source_window, document, slot.mapped().channel);
     v8::HandleScope handles(isolate);
     auto ctx = context.Get(isolate);
     v8::Context::Scope scope(ctx);
-    auto slot = pending.extract(reply.request);
-    if (slot.empty()) return false;
-    auto resolver = slot.mapped().Get(isolate);
-    slot.mapped().Reset();
+    v8::MicrotasksScope defer(ctx, v8::MicrotasksScope::kDoNotRunMicrotasks);
+    auto resolver = slot.mapped().resolver.Get(isolate);
+    slot.mapped().resolver.Reset();
     v8::Local<v8::String> value;
     bool ok = authorized && reply.success && reply.bytes.size() <= 3 * 65536 &&
               WindowCalls::decode(isolate, reply.bytes, 65536, &value);
@@ -632,6 +718,8 @@ EmoonResult emoon_node_env_start(const EmoonNodeEnvConfig* config) {
           raw->exit_code = node::SpinEventLoop(raw->env).FromMaybe(1);
         }
         if (caught.HasCaught()) raw->exit_code = 1;
+        for (auto& [id, doc] : calls.documents)
+          doc.authority->revoke();
         {
           std::lock_guard<std::mutex> lock(raw->queue_mu);
           raw->loop = nullptr;

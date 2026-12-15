@@ -145,7 +145,7 @@ It releases queue_mu and clears the current load during each callback.
 The byte slice expires on return. Revocation purges queued replies for the
 window and shutdown drops undelivered turns. An already dequeued turn can
 race invalidation. The recipient must check the live document, request and
-authority again. Forwarding Main invalidation to the owner is still open.
+authority again. Bound native recipients now share the load lifetime described below.
 
 The hosted addon exercises this C API with a synthetic successful load,
 a rejection, a pending Promise and a successful string per document.
@@ -156,8 +156,8 @@ Only the fixture authorizes settlement on a separate renderer isolate.
 `NodeEnv::wait_dispatch_replies` copies each borrowed payload into MoonBit
 `Bytes` and delivers an owned `InvokeReply` on the waiting thread. The two
 closures are borrowed for the wait and retained separately for each call.
-The normal entry still uses `wait_dispatch`. No live recipient can check
-Main invalidation yet, and no channel is enabled by the binding.
+The normal entry still uses `wait_dispatch`. It has no bound recipient
+and no channel is enabled by the binding.
 
 Run `bash scripts/test_owner_reply.sh` on Linux for the stub smoke and
 native MoonBit test. Only its temporary test link substitutes a synthetic
@@ -185,6 +185,31 @@ reply. A second worker call reads real renderer state and a bridge result.
 Replacement and a test-only cancel call destroy the owner-side isolate with
 a pending recipient and verify stale handles fail. This exercises the native
 lifetime independently of the MoonBit dispatch tests. No new production
-cancel message or successful load mode exists. Visible presentation, an
-owner event pump and forwarding Main invalidation to a live owner remain
-unimplemented. The normal loader still reports Interactive GUI unavailable.
+cancel message or successful load mode exists. Visible presentation and an
+owner event pump remain unimplemented. The normal loader still reports Interactive GUI unavailable.
+
+
+## Native owner gate
+
+During synchronous dispatch, V8ContextState::bind_load captures the window,
+native token and lifetime from the current load once. The token identifies
+a single attempt, independent of URL or window reuse. Only a matching host
+reply activates that lifetime. Main replacement, matching enqueue cancellation
+and worker exit revoke it. This native check does not replace Main's own
+generation check or authorize a channel.
+
+The owner calls stage with a trusted local policy installed at binding.
+Absent policy denies all requests. Each accepted request stores its exact
+channel and resolver in the context's 64-entry table. A bound context refuses
+raw track calls and ignores the legacy authorization flag at settlement.
+A withdrawn grant rejects the live Promise. For a revoked document the next
+matching settlement drops all roots without entering that context. Otherwise
+context teardown releases them. There is no proactive owner wakeup.
+
+The per-load lock serializes revocation with final settlement outside the
+registry and queue locks. Policies and resolver hooks must never wait on
+Main. Run microtasks separately on the owner. The hosted fixture holds an
+actual dequeued successful reply across reload, explicit cancellation and
+worker exit. Only the fixture supplies grants and positive load replies.
+Normal entry still needs a live window after load, an approved policy,
+a preload producer and owner delivery before this gate can be used there.
