@@ -1,4 +1,5 @@
 // Node addon test. Borrow the running Node platform, never dispose it.
+#define EMOON_HOSTED_REPLY_TEST 1
 #include "emoon_node_shim.cpp"
 #include <cassert>
 
@@ -14,7 +15,7 @@ int32_t dispatch(void*, EmoonSlice request) {
 // is synthetic. The worker never receives a context or an isolate handle.
 struct DocumentProbe {
   uint64_t isolate = 0, preload = 0, renderer = 0;
-  int calls = 0;
+  int calls = 0, turns = 0;
 };
 
 int32_t document_dispatch(void* data, EmoonSlice request) {
@@ -28,7 +29,7 @@ int32_t document_dispatch(void* data, EmoonSlice request) {
   std::string_view message(reinterpret_cast<const char*>(request.ptr), request.len);
   ++p.calls;
   if (message == "check") {
-    assert(eval("if (++count !== 42 || answer !== 42) throw Error()").status == EMOON_OK);
+    assert(eval("if (++count !== 42 || answer !== 42 || received !== '42') throw Error()").status == EMOON_OK);
     return 1;
   }
   if (p.isolate) {
@@ -51,11 +52,24 @@ int32_t document_dispatch(void* data, EmoonSlice request) {
     v8::Locker lock(target.isolate);
     v8::Isolate::Scope scope(target.isolate);
     v8::HandleScope handles(target.isolate);
-    assert(!target.track(1, emoon_node_current_document(), 1).IsEmpty());
+    auto doc = emoon_node_current_document();
+    auto id = emoon_node_stage_invoke(doc, bytes("hosted.read"), bytes("[]"));
+    assert(id);
+    auto ctx = target.context.Get(target.isolate);
+    v8::Context::Scope entered(ctx);
+    auto promise = target.track(1, doc, id).ToLocalChecked();
+    assert(ctx->Global()->Set(ctx, v8::String::NewFromUtf8Literal(target.isolate, "reply"),
+                              promise).FromMaybe(false));
+    assert(!target.track(1, doc, id + 1).IsEmpty());  // Cancel on navigation.
   }
   assert(emoon_v8_context_bridge_expose(p.preload, p.renderer, bytes("api"),
       bytes("({read: async () => 42, pending: () => new Promise(() => {})})")).status == EMOON_OK);
-  assert(eval("let count = 41, answer; api.read().then(v => answer = v); api.pending()").status == EMOON_OK);
+  assert(eval(R"JS(
+    let count = 41, answer;
+    reply.then(v => globalThis.received = v);
+    api.read().then(v => answer = v);
+    api.pending();
+  )JS").status == EMOON_OK);
   return 1;
 }
 
@@ -325,6 +339,28 @@ void capture(const v8::FunctionCallbackInfo<v8::Value>& args) {
   assert(WindowCalls::decode(args.GetIsolate(), reply->bytes, 65536, &value));
   args.GetReturnValue().Set(value);
 }
+
+void hosted_owner_turn(void* data, InvokeReply reply) {
+  auto& p = *static_cast<DocumentProbe*>(data);
+  assert(!emoon_node_current_document() && p.calls == 2 * p.turns + 1);
+  auto& target = *g_contexts.at(p.renderer);
+  auto* iso = target.isolate;
+  v8::Locker lock(iso);
+  v8::Isolate::Scope scope(iso);
+  v8::HandleScope handles(iso);
+  auto ctx = target.context.Get(iso);
+  v8::Context::Scope entered(ctx);
+  auto received = [&] {
+    return ctx->Global()->Get(ctx, v8::String::NewFromUtf8Literal(iso, "received"))
+        .ToLocalChecked();
+  };
+  iso->SetMicrotasksPolicy(v8::MicrotasksPolicy::kExplicit);
+  assert(target.settle(std::move(reply), true));  // Test recipient only.
+  assert(received()->IsUndefined());
+  iso->PerformMicrotaskCheckpoint();
+  assert(received()->StrictEquals(v8::String::NewFromUtf8Literal(iso, "42")));
+  ++p.turns;
+}
 }  // namespace
 
 NODE_MODULE_INIT() {
@@ -355,18 +391,32 @@ NODE_MODULE_INIT() {
   }
   constexpr char lifetime[] = R"JS(
     const call = __emoonWindowCall;
-    for (let i = 0; i < 2; ++i) {
-      if (call('["loadFile",1,"ok",null]', () => {}) !== 1 || call('check') !== 1)
-        throw Error('document lifetime');
+    let loads = 0;
+    function load() {
+      let returned = false;
+      const read = async (channel, args) => {
+        if (!returned || channel !== 'hosted.read' || args !== '[]') process.abort();
+        setImmediate(() => {
+          if (call('check') !== 1) throw Error('document lifetime');
+          if (++loads < 2) load();
+          else if (call('cancel') !== 1) throw Error('cancel');
+        });
+        await Promise.resolve();
+        return '42';
+      };
+      if (call('["loadFile",1,"ok",null]', read) !== 1) throw Error('load');
+      returned = true;
     }
-    if (call('cancel') !== 1) throw Error('cancel');
+    load();
   )JS";
   DocumentProbe document;
   config.bootstrap = {reinterpret_cast<const uint8_t*>(lifetime), sizeof(lifetime) - 1};
   auto hosted = emoon_node_env_start(&config);
   assert(hosted.status == EMOON_OK);
+  // Installed before the first synchronous load can return to the worker.
+  g_node_envs.at(hosted.handle)->hosted_turn = hosted_owner_turn;
   assert(emoon_node_env_wait_dispatch(hosted.handle, document_dispatch, &document).status == EMOON_OK);
-  assert(document.calls == 5 && !g_isolates.count(document.isolate));
+  assert(document.calls == 5 && document.turns == 2 && !g_isolates.count(document.isolate));
   Probe probe;
   config.bootstrap = {reinterpret_cast<const uint8_t*>(delivery), sizeof(delivery) - 1};
   auto env = emoon_node_env_start(&config);

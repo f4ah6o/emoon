@@ -73,6 +73,11 @@ thread_local LoadBatch* current_load = nullptr;
 
 struct NodeEnvState {
   LoadBatch batch;
+#ifdef EMOON_HOSTED_REPLY_TEST
+  // Single-slot rendezvous for the hosted lifecycle test only.
+  void (*hosted_turn)(void*, InvokeReply) = nullptr;
+  std::optional<InvokeReply> hosted_reply;
+#endif
   // One synchronous caller (Main JS), one consumer (the runtime owner).
   std::condition_variable changed;
   std::string request;
@@ -189,6 +194,9 @@ struct WindowCalls {
     auto* iso = v8::Isolate::GetCurrent();
     // Reentrant loads can refill the queue. Yield to libuv after one batch.
     size_t budget = ready.size();
+#ifdef EMOON_HOSTED_REPLY_TEST
+    std::optional<Invoke> hosted_job;
+#endif
     while (budget && !ready.empty() && !state->stopping.load()) {
       --budget;
       auto job = std::move(ready.front());
@@ -212,12 +220,29 @@ struct WindowCalls {
           !fn->Call(ctx, ctx->Global(), 4, argv).ToLocal(&result)) continue;
       // One-way transport for now. Consume denial before the microtask checkpoint.
       if (result->IsPromise()) {
+#ifdef EMOON_HOSTED_REPLY_TEST
+        if (state->hosted_turn && !hosted_job && observe(job, result.As<v8::Promise>()))
+          hosted_job = std::move(job);
+#endif
         v8::Local<v8::Function> discard;
         if (v8::Function::New(ctx, [](const v8::FunctionCallbackInfo<v8::Value>&) {})
                 .ToLocal(&discard))
           (void)result.As<v8::Promise>()->Catch(ctx, discard).IsEmpty();
       }
     }
+#ifdef EMOON_HOSTED_REPLY_TEST
+    // One probe per load. CallbackScope has run Main's microtasks.
+    if (hosted_job) {
+      if (auto reply = take_reply(*hosted_job)) {
+        std::unique_lock lock(state->queue_mu);
+        state->hosted_reply = std::move(reply);
+        state->changed.notify_one();
+        state->changed.wait(lock, [&] {
+          return !state->hosted_reply || state->stopping.load();
+        });
+      }
+    }
+#endif
     if (!ready.empty() && !state->stopping.load() &&
         uv_async_send(&state->wakeup) == 0) return;
     ready.clear();
@@ -681,9 +706,23 @@ static EmoonResult finish_node_env(EmoonNodeEnvHandle env, bool cancel,
       std::unique_lock lock(owned->queue_mu);
       while (true) {
         owned->changed.wait(lock, [&] {
+#ifdef EMOON_HOSTED_REPLY_TEST
+          if (owned->hosted_reply) return true;
+#endif
           return owned->stopping.load() || !owned->request.empty();
         });
         if (owned->stopping.load()) break;
+#ifdef EMOON_HOSTED_REPLY_TEST
+        if (owned->hosted_reply) {
+          auto reply = std::move(*owned->hosted_reply);
+          lock.unlock();
+          owned->hosted_turn(context, std::move(reply));
+          lock.lock();
+          owned->hosted_reply.reset();
+          owned->changed.notify_one();
+          continue;
+        }
+#endif
         // The worker cannot change the request until it receives the reply.
         // Never hold a registry or queue lock while entering MoonBit.
         EmoonSlice request{reinterpret_cast<const uint8_t*>(owned->request.data()),
