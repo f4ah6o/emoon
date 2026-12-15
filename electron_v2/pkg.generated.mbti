@@ -16,6 +16,8 @@ pub fn is_owned_loopback_url(String) -> Bool
 
 pub fn native_theme_should_use_dark_colors() -> Bool
 
+pub fn react19_dom_bootstrap_js() -> String
+
 pub fn shell_open_external(String) -> Result[Unit, String]
 
 pub fn tray_create() -> Result[Unit, String]

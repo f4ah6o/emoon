@@ -15,9 +15,14 @@ typedef enum EmoonDrawOp {
   EMOON_DRAW_BORDER_RECT = 2,
   EMOON_DRAW_PUSH_CLIP = 3,
   EMOON_DRAW_POP_CLIP = 4,
-  EMOON_DRAW_TEXT = 5
+  EMOON_DRAW_TEXT = 5,
+  EMOON_DRAW_IMAGE = 6
 } EmoonDrawOp;
 
+/**
+ * 48-byte packed C ABI draw command emitted by Crater -> DisplayList.
+ * Text commands reference UTF-8 slices inside the accompanying text_pool buffer.
+ */
 typedef struct EmoonDrawCmd {
   int32_t op;
   float x;
@@ -27,6 +32,10 @@ typedef struct EmoonDrawCmd {
   uint32_t rgba;
   float radius;
   float border_width;
+  uint32_t text_offset;
+  uint32_t text_len;
+  float font_size;
+  uint32_t image_id;
 } EmoonDrawCmd;
 
 typedef struct EmoonImeState {
@@ -52,10 +61,22 @@ int32_t emoon_gpui_window_set_title(
 int32_t emoon_gpui_window_submit_display_list(
     EmoonWindowHandle win,
     const EmoonDrawCmd* cmds,
-    size_t count);
+    size_t count,
+    const uint8_t* text_pool_ptr,
+    size_t text_pool_len);
 int32_t emoon_gpui_window_set_ime_state(
     EmoonWindowHandle win,
     const EmoonImeState* state);
+
+/**
+ * Rasterize the window's latest submitted DisplayList into a caller-provided
+ * RGBA8 buffer (size >= width * height * 4) for headless vlmkit visual diffing.
+ * Returns number of bytes written on success, or negative error code.
+ */
+int32_t emoon_gpui_window_capture_rgba(
+    EmoonWindowHandle win,
+    uint8_t* out_rgba,
+    size_t out_len);
 
 /** Thread-safe wakeup from Node/libuv thread to GPUI OS main thread. */
 int32_t emoon_gpui_wakeup(void);

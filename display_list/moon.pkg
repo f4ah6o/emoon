@@ -2,6 +2,7 @@ import {
   "mizchi/crater-renderer" @crater_renderer,
   "mizchi/crater-painter/paint/model",
   "mizchi/css/values",
+  "moonbitlang/core/encoding/utf8",
   "f4ah6o/emoon/gpui_rs",
 }
 

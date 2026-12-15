@@ -23,10 +23,11 @@ pub fn window_create(String, Double, Double) -> Result[GpuiWindow, String]
 pub struct GpuiWindow {
   raw : UInt64
 }
+pub fn GpuiWindow::capture_rgba(Self, Int32, Int32) -> Result[FixedArray[Byte], String]
 pub fn GpuiWindow::destroy(Self) -> Result[Unit, String]
 pub fn GpuiWindow::set_ime_state(Self, Bool, Double, Double, Double) -> Result[Unit, String]
 pub fn GpuiWindow::set_title(Self, String) -> Result[Unit, String]
-pub fn GpuiWindow::submit_display_list_bytes(Self, Bytes, Int32) -> Result[Unit, String]
+pub fn GpuiWindow::submit_display_list_bytes(Self, Bytes, Int32, Bytes) -> Result[Unit, String]
 
 // Type aliases
 

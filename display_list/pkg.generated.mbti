@@ -14,6 +14,7 @@ pub fn render_html_to_display_list(String, Array[String], Double, Double) -> Dis
 pub struct DisplayList {
   cmds : Array[DrawCmd]
   boxes : Array[LayoutBox]
+  text_pool : Bytes
 }
 pub fn DisplayList::bounding_rect_by_id(Self, String) -> LayoutBox?
 pub fn DisplayList::hit_test_id(Self, Double, Double) -> String?
@@ -29,6 +30,10 @@ pub(all) struct DrawCmd {
   rgba : UInt32
   radius : Double
   border_width : Double
+  text_offset : UInt32
+  text_len : UInt32
+  font_size : Double
+  image_id : UInt32
 }
 
 #derive(Eq)
@@ -40,6 +45,22 @@ pub(all) struct LayoutBox {
   width : Double
   height : Double
 }
+
+pub struct LiveDomLayout {
+  mut html : String
+  mut css : Array[String]
+  mut viewport_w : Double
+  mut viewport_h : Double
+  mut dirty : Bool
+  mut layout_count : Int32
+  mut cached : DisplayList?
+}
+pub fn LiveDomLayout::ensure_layout(Self) -> DisplayList
+pub fn LiveDomLayout::get_bounding_client_rect(Self, String) -> LayoutBox?
+pub fn LiveDomLayout::layout_pass_count(Self) -> Int32
+pub fn LiveDomLayout::new(Double, Double) -> Self
+pub fn LiveDomLayout::set_document(Self, String, css? : Array[String]) -> Unit
+pub fn LiveDomLayout::set_viewport(Self, Double, Double) -> Unit
 
 // Type aliases
 

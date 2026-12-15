@@ -129,11 +129,13 @@ pub fn native_theme_is_dark() -> Bool {
 }
 
 ///|
-#borrow(cmds_buf)
+#borrow(cmds_buf, text_pool)
 extern "C" fn c_gpui_window_submit_display_list(
   win : UInt64,
   cmds_buf : Bytes,
   count : Int,
+  text_pool : Bytes,
+  text_pool_len : Int,
 ) -> Int = "emoon_mbt_gpui_window_submit_display_list"
 
 ///|
@@ -146,12 +148,27 @@ extern "C" fn c_gpui_window_set_ime_state(
 ) -> Int = "emoon_mbt_gpui_window_set_ime_state"
 
 ///|
+#borrow(out_rgba)
+extern "C" fn c_gpui_window_capture_rgba(
+  win : UInt64,
+  out_rgba : FixedArray[Byte],
+  out_len : Int,
+) -> Int = "emoon_mbt_gpui_window_capture_rgba"
+
+///|
 pub fn GpuiWindow::submit_display_list_bytes(
   self : GpuiWindow,
   cmds_buf : Bytes,
   count : Int,
+  text_pool : Bytes,
 ) -> Result[Unit, String] {
-  if c_gpui_window_submit_display_list(self.raw, cmds_buf, count) == 0 {
+  if c_gpui_window_submit_display_list(
+      self.raw,
+      cmds_buf,
+      count,
+      text_pool,
+      text_pool.length(),
+    ) == 0 {
     Ok(())
   } else {
     Err("emoon_gpui_window_submit_display_list failed")
@@ -171,5 +188,23 @@ pub fn GpuiWindow::set_ime_state(
     Ok(())
   } else {
     Err("emoon_gpui_window_set_ime_state failed")
+  }
+}
+
+///|
+/// Capture the latest rendered DisplayList into an RGBA8 buffer (`width * height * 4` bytes)
+/// for headless visual regression testing (`vlmkit`).
+pub fn GpuiWindow::capture_rgba(
+  self : GpuiWindow,
+  width : Int,
+  height : Int,
+) -> Result[FixedArray[Byte], String] {
+  let size = width * height * 4
+  let buf = FixedArray::make(size, b'\x00')
+  let written = c_gpui_window_capture_rgba(self.raw, buf, size)
+  if written == size {
+    Ok(buf)
+  } else {
+    Err("emoon_gpui_window_capture_rgba failed with code " + written.to_string())
   }
 }

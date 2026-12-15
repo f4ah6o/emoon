@@ -48,9 +48,15 @@ int32_t emoon_mbt_gpui_native_theme_is_dark(void) {
 int32_t emoon_mbt_gpui_window_submit_display_list(
     uint64_t win,
     moonbit_bytes_t cmds_buf,
-    int32_t count) {
+    int32_t count,
+    moonbit_bytes_t text_pool,
+    int32_t text_pool_len) {
   return emoon_gpui_window_submit_display_list(
-      win, (const EmoonDrawCmd*)cmds_buf, (size_t)count);
+      win,
+      (const EmoonDrawCmd*)cmds_buf,
+      (size_t)count,
+      (const uint8_t*)text_pool,
+      (size_t)text_pool_len);
 }
 
 int32_t emoon_mbt_gpui_window_set_ime_state(
@@ -62,4 +68,11 @@ int32_t emoon_mbt_gpui_window_set_ime_state(
   EmoonImeState st = {
       composing, (float)cursor_x, (float)cursor_y, (float)cursor_h};
   return emoon_gpui_window_set_ime_state(win, &st);
+}
+
+int32_t emoon_mbt_gpui_window_capture_rgba(
+    uint64_t win,
+    moonbit_bytes_t out_rgba,
+    int32_t out_len) {
+  return emoon_gpui_window_capture_rgba(win, (uint8_t*)out_rgba, (size_t)out_len);
 }
