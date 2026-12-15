@@ -107,6 +107,36 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    }
     #|    get firstChild() { return this.childNodes[0] || null; }
     #|    get lastChild() { return this.childNodes[this.childNodes.length - 1] || null; }
+    #|    get nextSibling() {
+    #|      if (!this.parentNode) return null;
+    #|      const idx = this.parentNode.childNodes.indexOf(this);
+    #|      return idx >= 0 ? (this.parentNode.childNodes[idx + 1] || null) : null;
+    #|    }
+    #|    get previousSibling() {
+    #|      if (!this.parentNode) return null;
+    #|      const idx = this.parentNode.childNodes.indexOf(this);
+    #|      return idx > 0 ? this.parentNode.childNodes[idx - 1] : null;
+    #|    }
+    #|    get ownerDocument() { return this.nodeType === 9 ? null : document; }
+    #|    contains(other) {
+    #|      let cur = other;
+    #|      while (cur) { if (cur === this) return true; cur = cur.parentNode; }
+    #|      return false;
+    #|    }
+    #|    insertBefore(child, refNode) {
+    #|      if (!refNode) return this.appendChild(child);
+    #|      if (child.nodeType === 11) {
+    #|        for (const c of child.childNodes.slice()) this.insertBefore(c, refNode);
+    #|        return child;
+    #|      }
+    #|      if (child.parentNode) child.parentNode.removeChild(child);
+    #|      const idx = this.childNodes.indexOf(refNode);
+    #|      if (idx < 0) return this.appendChild(child);
+    #|      child.parentNode = this;
+    #|      this.childNodes.splice(idx, 0, child);
+    #|      if (typeof g.__emoonMarkDirty === 'function') g.__emoonMarkDirty();
+    #|      return child;
+    #|    }
     #|    appendChild(child) {
     #|      if (child.nodeType === 11) {
     #|        for (const c of child.childNodes.slice()) this.appendChild(c);
@@ -141,20 +171,92 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|  }
     #|  class Comment extends Node { constructor(data) { super(8, '#comment'); this.data = String(data); } }
     #|  class DocumentFragment extends Node { constructor() { super(11, '#document-fragment'); } }
+    #|  function createStyleObject(el) {
+    #|    const map = new Map();
+    #|    const toKebab = (k) => String(k).replace(/[A-Z]/g, (m) => '-' + m.toLowerCase());
+    #|    const target = {
+    #|      setProperty(k, v) { map.set(toKebab(k), String(v)); if (typeof g.__emoonMarkDirty === 'function') g.__emoonMarkDirty(); },
+    #|      getPropertyValue(k) { return map.get(toKebab(k)) || ''; },
+    #|      removeProperty(k) { const key = toKebab(k); const prev = map.get(key) || ''; map.delete(key); if (typeof g.__emoonMarkDirty === 'function') g.__emoonMarkDirty(); return prev; },
+    #|      get cssText() { return [...map.entries()].map(([k, v]) => `${k}:${v}`).join(';'); },
+    #|      set cssText(v) {
+    #|        map.clear();
+    #|        for (const part of String(v || '').split(';')) {
+    #|          const idx = part.indexOf(':');
+    #|          if (idx > 0) map.set(part.slice(0, idx).trim(), part.slice(idx + 1).trim());
+    #|        }
+    #|        if (typeof g.__emoonMarkDirty === 'function') g.__emoonMarkDirty();
+    #|      },
+    #|    };
+    #|    return new Proxy(target, {
+    #|      get(t, prop) { return prop in t ? t[prop] : (map.get(toKebab(prop)) || ''); },
+    #|      set(t, prop, val) {
+    #|        if (prop === 'cssText') { t.cssText = val; return true; }
+    #|        if (val === '' || val == null) map.delete(toKebab(prop));
+    #|        else map.set(toKebab(prop), String(val));
+    #|        if (typeof g.__emoonMarkDirty === 'function') g.__emoonMarkDirty();
+    #|        return true;
+    #|      },
+    #|    });
+    #|  }
     #|  class Element extends Node {
-    #|    constructor(tag) {
+    #|    constructor(tag, namespaceURI = 'http://www.w3.org/1999/xhtml') {
     #|      super(1, String(tag).toUpperCase());
     #|      this.tagName = this.nodeName;
+    #|      this.localName = String(tag).toLowerCase();
+    #|      this.namespaceURI = namespaceURI;
     #|      this.attributes = new Map();
-    #|      this.style = {};
+    #|      this.style = createStyleObject(this);
     #|      this.scrollTop = 0;
     #|      this.scrollLeft = 0;
+    #|      const selfEl = this;
+    #|      this.classList = {
+    #|        _set() { return new Set((selfEl.attributes.get('class') || '').split(/\s+/).filter(Boolean)); },
+    #|        add(...cls) { const s = this._set(); for (const c of cls) s.add(c); selfEl.setAttribute('class', [...s].join(' ')); },
+    #|        remove(...cls) { const s = this._set(); for (const c of cls) s.delete(c); selfEl.setAttribute('class', [...s].join(' ')); },
+    #|        contains(c) { return this._set().has(c); },
+    #|        toggle(c, force) {
+    #|          const has = this.contains(c);
+    #|          const shouldAdd = force === undefined ? !has : Boolean(force);
+    #|          if (shouldAdd) this.add(c); else this.remove(c);
+    #|          return shouldAdd;
+    #|        },
+    #|      };
     #|    }
     #|    get id() { return this.attributes.get('id') || ''; }
-    #|    set id(v) { this.attributes.set('id', String(v)); }
-    #|    setAttribute(k, v) { this.attributes.set(String(k), String(v)); if (typeof g.__emoonMarkDirty === 'function') g.__emoonMarkDirty(); }
+    #|    set id(v) { this.setAttribute('id', String(v)); }
+    #|    get className() { return this.attributes.get('class') || ''; }
+    #|    set className(v) { this.setAttribute('class', String(v)); }
+    #|    get children() { return this.childNodes.filter(c => c.nodeType === 1); }
+    #|    hasAttribute(k) { return this.attributes.has(String(k)); }
+    #|    setAttribute(k, v) {
+    #|      const key = String(k);
+    #|      const val = String(v);
+    #|      if (key === 'style') this.style.cssText = val;
+    #|      this.attributes.set(key, val);
+    #|      if (typeof g.__emoonMarkDirty === 'function') g.__emoonMarkDirty();
+    #|    }
     #|    getAttribute(k) { return this.attributes.has(String(k)) ? this.attributes.get(String(k)) : null; }
     #|    removeAttribute(k) { this.attributes.delete(String(k)); if (typeof g.__emoonMarkDirty === 'function') g.__emoonMarkDirty(); }
+    #|    querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
+    #|    querySelectorAll(sel) {
+    #|      const s = String(sel).trim();
+    #|      const out = [];
+    #|      const walk = (n) => {
+    #|        for (const c of n.childNodes) {
+    #|          if (c.nodeType === 1) {
+    #|            if (
+    #|              (s.startsWith('#') && c.id === s.slice(1)) ||
+    #|              (s.startsWith('.') && c.classList.contains(s.slice(1))) ||
+    #|              c.localName === s.toLowerCase()
+    #|            ) out.push(c);
+    #|            walk(c);
+    #|          }
+    #|        }
+    #|      };
+    #|      walk(this);
+    #|      return out;
+    #|    }
     #|    getBoundingClientRect() {
     #|      if (typeof g.__emoonSyncRect === 'function') {
     #|        const r = g.__emoonSyncRect(this.id || String(this._uid));
@@ -182,7 +284,16 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|  }
     #|  class HTMLElement extends Element {}
     #|  class HTMLInputElement extends HTMLElement {
-    #|    constructor() { super('input'); this._value = ''; }
+    #|    constructor() {
+    #|      super('input');
+    #|      this._value = '';
+    #|      this._checked = false;
+    #|      this.type = 'text';
+    #|      this.disabled = false;
+    #|      this.selectionStart = 0;
+    #|      this.selectionEnd = 0;
+    #|    }
+    #|    setSelectionRange(start, end) { this.selectionStart = start; this.selectionEnd = end; }
     #|  }
     #|  Object.defineProperty(HTMLInputElement.prototype, 'value', {
     #|    configurable: true,
@@ -190,8 +301,15 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    get() { return this._value; },
     #|    set(v) { this._value = String(v); if (typeof g.__emoonMarkDirty === 'function') g.__emoonMarkDirty(); }
     #|  });
+    #|  Object.defineProperty(HTMLInputElement.prototype, 'checked', {
+    #|    configurable: true,
+    #|    enumerable: true,
+    #|    get() { return this._checked; },
+    #|    set(v) { this._checked = Boolean(v); if (typeof g.__emoonMarkDirty === 'function') g.__emoonMarkDirty(); }
+    #|  });
     #|  class HTMLTextAreaElement extends HTMLElement {
-    #|    constructor() { super('textarea'); this._value = ''; }
+    #|    constructor() { super('textarea'); this._value = ''; this.selectionStart = 0; this.selectionEnd = 0; }
+    #|    setSelectionRange(start, end) { this.selectionStart = start; this.selectionEnd = end; }
     #|  }
     #|  Object.defineProperty(HTMLTextAreaElement.prototype, 'value', {
     #|    configurable: true,
@@ -209,6 +327,7 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|      this.documentElement.appendChild(this.body);
     #|      this.appendChild(this.documentElement);
     #|      this.activeElement = this.body;
+    #|      this.readyState = 'complete';
     #|    }
     #|    createElement(tag) {
     #|      const t = String(tag).toLowerCase();
@@ -216,6 +335,7 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|      if (t === 'textarea') return new HTMLTextAreaElement();
     #|      return new HTMLElement(t);
     #|    }
+    #|    createElementNS(ns, tag) { return new Element(tag, ns); }
     #|    createTextNode(t) { return new Text(t); }
     #|    createComment(t) { return new Comment(t); }
     #|    createDocumentFragment() { return new DocumentFragment(); }
@@ -227,6 +347,8 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|      };
     #|      return walk(this.documentElement);
     #|    }
+    #|    querySelector(sel) { return this.documentElement.querySelector(sel); }
+    #|    querySelectorAll(sel) { return this.documentElement.querySelectorAll(sel); }
     #|  }
     #|  class MessagePort {
     #|    constructor() { this.onmessage = null; this._peer = null; }
@@ -247,6 +369,34 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|  }
     #|  class MutationObserver { constructor(cb) { this._cb = cb; } observe() {} disconnect() {} takeRecords() { return []; } }
     #|  class ResizeObserver { constructor(cb) { this._cb = cb; } observe() {} unobserve() {} disconnect() {} }
+    #|  class IntersectionObserver { constructor(cb) { this._cb = cb; } observe() {} unobserve() {} disconnect() {} takeRecords() { return []; } }
+    #|  function createStorage() {
+    #|    const m = new Map();
+    #|    return {
+    #|      get length() { return m.size; },
+    #|      key: (i) => [...m.keys()][i] ?? null,
+    #|      getItem: (k) => (m.has(String(k)) ? m.get(String(k)) : null),
+    #|      setItem: (k, v) => { m.set(String(k), String(v)); },
+    #|      removeItem: (k) => { m.delete(String(k)); },
+    #|      clear: () => { m.clear(); },
+    #|    };
+    #|  }
+    #|  function escapeAttr(s) { return String(s).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;'); }
+    #|  function escapeHtml(s) { return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
+    #|  function serializeNode(n) {
+    #|    if (n.nodeType === 3) return escapeHtml(n.data);
+    #|    if (n.nodeType !== 1) return '';
+    #|    let attrs = '';
+    #|    for (const [k, v] of n.attributes.entries()) {
+    #|      if (k !== 'style') attrs += ` ${k}="${escapeAttr(v)}"`;
+    #|    }
+    #|    const css = n.style.cssText;
+    #|    if (css) attrs += ` style="${escapeAttr(css)}"`;
+    #|    if (n.localName === 'input' || n.localName === 'textarea') {
+    #|      return `<${n.localName}${attrs}>${escapeHtml(n.value)}</${n.localName}>`;
+    #|    }
+    #|    return `<${n.localName}${attrs}>${n.childNodes.map(serializeNode).join('')}</${n.localName}>`;
+    #|  }
     #|
     #|  const document = new Document();
     #|  g._listeners = new Map();
@@ -277,8 +427,16 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|  g.MessagePort = MessagePort;
     #|  g.MutationObserver = MutationObserver;
     #|  g.ResizeObserver = ResizeObserver;
+    #|  g.IntersectionObserver = IntersectionObserver;
+    #|  g.localStorage = createStorage();
+    #|  g.sessionStorage = createStorage();
+    #|  g.navigator = { userAgent: 'emoon/0.2', language: 'en-US', languages: ['en-US'], platform: 'Linux' };
+    #|  g.location = { href: 'about:blank', origin: 'null', protocol: 'about:', pathname: 'blank', search: '', hash: '' };
+    #|  g.matchMedia = (query) => ({ matches: String(query).includes('dark'), media: String(query), addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} });
+    #|  g.getComputedStyle = (el) => el.style;
     #|  g.requestAnimationFrame = (cb) => { Promise.resolve().then(() => cb(Date.now())); return 1; };
     #|  g.cancelAnimationFrame = () => {};
+    #|  g.__emoonSerializeDocument = () => document.body.childNodes.map(serializeNode).join('');
     #|})();
     #|
   s

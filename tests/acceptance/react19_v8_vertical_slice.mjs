@@ -89,7 +89,28 @@ const result = await vm.runInContext(
       throw new Error('sync getBoundingClientRect mismatch: ' + JSON.stringify(rect));
     }
 
-    return { scheduled, events, value: input.value, rect };
+    // 5. React reconciliation primitives: insertBefore, siblings, classList, style proxy, SVG, matchMedia, __emoonSerializeDocument
+    const header = document.createElement('div');
+    header.id = 'hdr';
+    header.classList.add('bar', 'dark');
+    header.style.backgroundColor = '#0d1117';
+    header.textContent = 'Header';
+    root.insertBefore(header, input);
+    if (header.nextSibling !== input || input.previousSibling !== header || !root.contains(header)) {
+      throw new Error('insertBefore / sibling / contains mismatch');
+    }
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    if (svg.namespaceURI !== 'http://www.w3.org/2000/svg') throw new Error('createElementNS failed');
+    localStorage.setItem('theme', 'dark');
+    if (localStorage.getItem('theme') !== 'dark' || !matchMedia('(prefers-color-scheme: dark)').matches) {
+      throw new Error('localStorage or matchMedia failed');
+    }
+    const serializedHtml = __emoonSerializeDocument();
+    if (!serializedHtml.includes('id="hdr"') || !serializedHtml.includes('background-color:#0d1117') || !serializedHtml.includes('日本語')) {
+      throw new Error('__emoonSerializeDocument mismatch: ' + serializedHtml);
+    }
+
+    return { scheduled, events, value: input.value, rect, serializedLen: serializedHtml.length };
   })()
   `,
   sandbox,
