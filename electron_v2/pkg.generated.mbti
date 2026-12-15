@@ -10,6 +10,8 @@ import {
 }
 
 // Values
+pub fn allow_tool_for_runtime_role(String, String) -> Result[Unit, String]
+
 pub fn authorize_network_request(ScopedSessionAuth?, UInt64, String, Bool, Bool) -> Result[String?, String]
 
 pub fn clipboard_write_text(String) -> Result[Unit, String]
@@ -108,6 +110,30 @@ pub(all) enum BackendLifecycleState {
   Stopping
   Stopped
   Failed
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum BuildCompatibilityLabel {
+  Prototype
+  CompleteCompat
+}
+
+pub struct BundledToolRegistry {
+  tools : Array[BundledToolSpec]
+}
+pub fn BundledToolRegistry::add(Self, BundledToolSpec) -> Unit
+pub fn BundledToolRegistry::compatibility_label(Self) -> BuildCompatibilityLabel
+pub fn BundledToolRegistry::new() -> Self
+pub fn BundledToolRegistry::total_unpacked_bytes(Self) -> Int32
+
+#derive(Eq, @debug.Debug)
+pub(all) struct BundledToolSpec {
+  name : String
+  version : String
+  role : ToolRole
+  packed_bytes : Int32
+  unpacked_bytes : Int32
+  present : Bool
 }
 
 pub struct DesktopP1Services {
@@ -266,6 +292,12 @@ pub fn ScopedSessionAuth::cookie_for_request(Self, UInt64, String, Bool) -> Stri
 pub fn ScopedSessionAuth::invalidate_on_disconnect(Self) -> Unit
 pub fn ScopedSessionAuth::is_active(Self) -> Bool
 pub fn ScopedSessionAuth::new(UInt64, String, String) -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) enum ToolRole {
+  UserToolOnly
+  PackageManager
+}
 
 #derive(Eq, @debug.Debug)
 pub(all) struct UpdateCandidate {
