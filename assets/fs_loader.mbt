@@ -111,42 +111,56 @@ pub fn Bundle::from_dir(root_dir : String) -> Result[Bundle, String] {
 }
 
 ///|
-/// Load real Stretchly app assets from `app_dir` (e.g. `stretchly/app`) and
-/// attach a minimal emoon host `main.js` + `preload.js` + `stretchly-emoon-runner.js`
-/// that drives `miniBreak.html` and its 4 real stylesheets (`normalize.css`,
-/// `color-scheme.css`, `commons.css`, `break.css`) with a live `setInterval`
-/// countdown and synchronous `contextBridge` APIs.
-pub fn stretchly_from_dir(app_dir : String) -> Result[Bundle, String] {
-  let bundle = match Bundle::from_dir(app_dir) {
-    Ok(b) => b
-    Err(msg) => return Err(msg)
-  }
-  if !bundle.has("miniBreak.html") {
-    return Err("miniBreak.html not found in: " + app_dir)
-  }
+/// Attach minimal emoon main/preload bridge scripts to an existing Stretchly
+/// asset `Bundle` so unmodified Stretchly `miniBreak.html`, CSS stylesheets,
+/// `miniBreak-renderer.js`, and all imported ES modules (`platform.js`,
+/// `utils/htmlTranslate.js`, `utils/breakHealthEffect.js`,
+/// `utils/breakBackground.js`, `utils/runOnce.js`) execute verbatim.
+pub fn attach_stretchly_host_bridge(bundle : Bundle) -> Bundle {
   let main_js =
     #|const { app, BrowserWindow, ipcMain } = require('electron');
     #|let postponed = 0;
+    #|let loaded = false;
     #|const durationMs = 20000;
     #|const startedAt = Date.now();
-    #|ipcMain.handle('get-break-data', () => ({
-    #|  idea: 'Look away from the screen and focus on something 20 feet away.',
-    #|  started: startedAt,
-    #|  duration: durationMs,
-    #|  postponed,
-    #|}));
-    #|ipcMain.handle('postpone-break', () => {
-    #|  postponed += 1;
-    #|  return { postponed, message: 'Postponed #' + postponed };
-    #|});
-    #|ipcMain.handle('finish-break', () => {
-    #|  app.quit();
-    #|  return true;
-    #|});
+    #|const settingsMap = {
+    #|  miniBreakColor: '#478484',
+    #|  endBreakShortcut: 'CmdOrCtrl+X',
+    #|  language: 'en',
+    #|  currentTimeInBreaks: false,
+    #|  currentTimeInBreaksFormat: 'HH:mm',
+    #|  currentTimeInBreaksFontSize: 14,
+    #|};
+    #|const translations = {
+    #|  'break.title': 'Time to take a break!',
+    #|  'break.postpone': 'Postpone this break',
+    #|  'break.skip': 'Skip to the next',
+    #|  'break.finish': 'Finish',
+    #|};
+    #|ipcMain.handle('send-mini-break-data', () => [
+    #|  'Look away from the screen and focus on something 20 feet away.',
+    #|  startedAt,
+    #|  durationMs,
+    #|  false,
+    #|  true,
+    #|  30,
+    #|  '#478484',
+    #|  0,
+    #|  false,
+    #|  null,
+    #|]);
+    #|ipcMain.handle('get-setting', (_ev, key) => settingsMap[key]);
+    #|ipcMain.handle('i18next-translate', (_ev, key) => translations[key] || key);
+    #|ipcMain.handle('i18next-dir', () => 'ltr');
+    #|ipcMain.handle('mini-break-loaded', () => { loaded = true; return true; });
+    #|ipcMain.handle('postpone-mini-break', () => { postponed += 1; return postponed; });
+    #|ipcMain.handle('finish-mini-break', () => { app.quit(); return true; });
+    #|ipcMain.handle('get-postponed-count', () => postponed);
+    #|ipcMain.handle('is-loaded', () => loaded);
     #|const win = new BrowserWindow({
     #|  width: 640,
     #|  height: 400,
-    #|  title: 'Stretchly Mini Break (Real Assets)',
+    #|  title: 'Stretchly Mini Break (Unmodified Renderer)',
     #|  webPreferences: {
     #|    preload: 'emoon-stretchly-preload.js',
     #|    contextIsolation: true,
@@ -156,48 +170,55 @@ pub fn stretchly_from_dir(app_dir : String) -> Result[Bundle, String] {
   let preload_js =
     #|const { contextBridge, ipcRenderer } = require('electron');
     #|contextBridge.exposeInMainWorld('breaks', {
-    #|  getBreakData: () => ipcRenderer.invoke('get-break-data'),
-    #|  postponeBreak: () => ipcRenderer.invoke('postpone-break'),
-    #|  finishBreak: () => ipcRenderer.invoke('finish-break'),
+    #|  getBreakData: () => ipcRenderer.invoke('send-mini-break-data'),
+    #|  signalLoaded: () => ipcRenderer.invoke('mini-break-loaded'),
+    #|  postponeBreak: (src) => ipcRenderer.invoke('postpone-mini-break', src || 'ui'),
+    #|  finishBreak: (manual, src) => ipcRenderer.invoke('finish-mini-break', Boolean(manual), src || 'ui'),
+    #|  sanitizeIdea: (v) => String(v),
+    #|  onEnterManualAwait: (cb) => ipcRenderer.on('enter-manual-await', (_e, which) => cb(which)),
+    #|  onPostponeRequest: (cb) => ipcRenderer.on('request-postpone-break', () => cb()),
+    #|  onSkipRequest: (cb) => ipcRenderer.on('request-skip-break', () => cb()),
+    #|  onFinishRequest: (cb) => ipcRenderer.on('request-finish-break', () => cb()),
     #|});
-  let shim_renderer_js =
-    #|window.onload = async () => {
-    #|  const data = await window.breaks.getBreakData();
-    #|  const ideaEl = document.querySelector('.mini-break-idea');
-    #|  const progressEl = document.querySelector('#progress');
-    #|  const timeEl = document.querySelector('#progress-time');
-    #|  const postponeEl = document.querySelector('#postpone');
-    #|  const closeEl = document.querySelector('#close');
-    #|  if (ideaEl) ideaEl.textContent = data.idea;
-    #|  if (postponeEl) {
-    #|    postponeEl.classList.remove('hidden');
-    #|    postponeEl.onclick = async () => {
-    #|      const res = await window.breaks.postponeBreak();
-    #|      if (timeEl) timeEl.textContent = res.message;
-    #|    };
-    #|  }
-    #|  if (closeEl) {
-    #|    closeEl.classList.remove('hidden');
-    #|    closeEl.onclick = () => window.breaks.finishBreak();
-    #|  }
-    #|  const updateCountdown = () => {
-    #|    const passed = Date.now() - data.started;
-    #|    const remaining = Math.max(0, data.duration - passed);
-    #|    const secs = Math.ceil(remaining / 1000);
-    #|    if (progressEl) {
-    #|      const pct = Math.max(0, Math.min(100, (1 - passed / data.duration) * 100));
-    #|      progressEl.value = Math.round(pct * 100);
-    #|    }
-    #|    if (timeEl) {
-    #|      timeEl.textContent = secs + 's remaining';
-    #|    }
-    #|  };
-    #|  updateCountdown();
-    #|  setInterval(updateCountdown, 1000);
-    #|};
-  let _ = bundle
+    #|contextBridge.exposeInMainWorld('settings', {
+    #|  get: (key) => ipcRenderer.invoke('get-setting', key),
+    #|});
+    #|contextBridge.exposeInMainWorld('i18next', {
+    #|  t: (key) => ipcRenderer.invoke('i18next-translate', key),
+    #|  dir: () => ipcRenderer.invoke('i18next-dir'),
+    #|});
+    #|contextBridge.exposeInMainWorld('runtime', {
+    #|  platform: () => 'linux',
+    #|  windowsStore: () => false,
+    #|  windowsPortable: () => false,
+    #|});
+    #|contextBridge.exposeInMainWorld('utils', {
+    #|  formatKeyboardShortcut: (s) => String(s || ''),
+    #|  formatCurrentTime: () => '12:00',
+    #|  canPostpone: (postpone, passedPct, postponePct) => Boolean(postpone) && passedPct <= postponePct,
+    #|  canSkip: (strictMode, _postpone, passedPct) => !strictMode && passedPct >= 0,
+    #|  formatTimeRemaining: (ms) => Promise.resolve(Math.ceil(Math.max(0, ms) / 1000) + ' seconds left'),
+    #|  formatElapsedDuration: (ms) => Promise.resolve(Math.floor(Math.max(0, ms) / 1000) + ' seconds'),
+    #|});
+    #|contextBridge.exposeInMainWorld('electronApi', {
+    #|  openExternal: () => {},
+    #|  resolveLocalImage: () => Promise.resolve(null),
+    #|});
+  bundle
     .add("emoon-stretchly-main.js", main_js)
     .add("emoon-stretchly-preload.js", preload_js)
-    .add("miniBreak-renderer.js", shim_renderer_js)
-  Ok(bundle)
+}
+
+///|
+/// Load real Stretchly app assets from `app_dir` (e.g. `stretchly/app`) without
+/// modifying any Stretchly HTML, CSS, or renderer ES module files.
+pub fn stretchly_from_dir(app_dir : String) -> Result[Bundle, String] {
+  let bundle = match Bundle::from_dir(app_dir) {
+    Ok(b) => b
+    Err(msg) => return Err(msg)
+  }
+  if !bundle.has("miniBreak.html") {
+    return Err("miniBreak.html not found in: " + app_dir)
+  }
+  Ok(attach_stretchly_host_bridge(bundle))
 }
