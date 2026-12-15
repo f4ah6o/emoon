@@ -10,24 +10,26 @@ Instead of bundling Chromium (~120–150+ MB uncompressed / ~80–100 MB zipped)
 
 ## Package Layout
 
-- `assets/` — In-memory embedded asset bundle, filesystem directory loader (`fs_loader.mbt`), `stretchly_demo_bundle()`, and unmodified Stretchly v1.22.1 `miniBreak` bundle (`stretchly_real_bundle.mbt`).
+- `assets/` — In-memory embedded asset bundle, filesystem directory loader (`fs_loader.mbt`), `stretchly_demo_bundle()`, unmodified Stretchly v1.22.1 `miniBreak` bundle (`stretchly_real_bundle.mbt`), and Gitify v8.3.0 `window.gitify` compatibility bundle (`gitify_compat_bundle.mbt`).
 - `electron/` — 3-realm Electron runtime (`app`, `BrowserWindow`, `ipcMain`, `ipcRenderer`, `contextBridge.exposeInMainWorld`, multi-realm `TimerScheduler`, HTML/ESM loader `html_loader.mbt`, and live DOM bridge).
-- `paint_bridge/` — Converts Crater `PaintNode` trees into `gpui.mbt` `SceneSnapshot` primitives (quads, borders, text) and a logical-coordinate `HitEntry` table (`hit_test_id`).
-- `host/` — Portable `gpui.mbt` `@app.WindowView` (`ElectronWindowView`) and `run_on_backend` helper wiring clicks, timers, `Resized`, `ScaleChanged`, and `Escape` close into Crater → GPUI repaints.
+- `paint_bridge/` — Converts Crater `PaintNode` trees into `gpui.mbt` `SceneSnapshot` primitives (quads, borders, text), logical-coordinate `HitEntry` tables (`hit_test_id`), and standalone SVG + layout JSON visual snapshots (`snapshot_svg.mbt`).
+- `host/` — Portable `gpui.mbt` `@app.WindowView` (`ElectronWindowView`), `run_on_backend`, and shared CLI bundle selector (`cli.mbt`: default `--stretchly-real`, `--stretchly-dir <path>`, `--gitify`, `--demo`).
   - `host/macos/` — Native macOS AppKit + Metal runner (`@macos_app.run_main_window`).
   - `host/linux_wayland/` — Native Linux Wayland + EGL/GLESv2 runner (`@ubuntu.Host`).
   - `host/linux_x11/` — Native Linux X11 + EGL/GLESv2 runner (`@x11.Host`).
   - `host/windows/` — Native Windows Win32 + D3D11 runner (`@windows_app.run_main_window`).
 - `cmd/` — Single-binary executables:
-  - `cmd/demo/` — Headless cross-platform scripted smoke binary (supports `--stretchly-dir <path>` to load unmodified Stretchly assets from disk).
+  - `cmd/demo/` — Headless cross-platform scripted smoke binary (supports `--stretchly-real`, `--stretchly-dir <path>`, `--gitify`, `--demo`).
   - `cmd/pack/` — Pure MoonBit single-binary asset packer (packs an app directory into an embedded `.mbt` bundle).
   - `cmd/bench/` — Single-binary benchmark embedding unmodified Stretchly v1.22.1 `miniBreak` HTML/CSS/ESM assets.
-  - `cmd/demo_macos/` — Real macOS GPU window binary.
+  - `cmd/snapshot/` — Pure MoonBit visual snapshot CLI exporting `.svg`, `.json` (layout/a11y tree), and `.html` for VRT / `mizchi/vlmkit`.
+  - `cmd/demo_macos/` — Real macOS GPU window binary (defaults to unmodified Stretchly v1.22.1; supports `--gitify`, `--stretchly-dir`, `--demo`).
   - `cmd/demo_linux/` — Real Linux Wayland GPU window binary.
   - `cmd/demo_x11/` — Real Linux X11 GPU window binary.
   - `cmd/demo_windows/` — Real Windows GPU window binary.
 - `docs/target-app-audit.md` — Verified source-code API audit of `cassidoo/todometer` v3.0.3, `hovancik/stretchly` v1.22.1, and `gitify-app/gitify` v8.3.0.
 - `docs/benchmark-vs-electron.md` — Bundle size and performance comparison of emoon (unmodified Stretchly v1.22.1 `miniBreak`) vs. Electron baselines.
+- `docs/visual-comparison.md` — Visual screen comparison (`emoon` vs. headless Chromium 156) and `mizchi/vlmkit` integration guide.
 
 ## Build, Test & Run
 
@@ -38,12 +40,13 @@ moon check --target native
 # Run portable unit & end-to-end tests (works on any OS without GUI headers)
 moon test --target native -p f4ah6o/emoon/assets -p f4ah6o/emoon/paint_bridge -p f4ah6o/emoon/electron -p f4ah6o/emoon/host
 
-# Build & run headless single-binary PoC or unmodified Stretchly benchmark
+# Build & run headless single-binary benchmark or visual snapshot exporter
 moon build --target native --release cmd/bench
 moon run --target native --release cmd/bench
-moon run --target native cmd/demo -- --stretchly-dir /path/to/stretchly/app
+moon run --target native cmd/snapshot -- --stretchly-real --tick-ms 2000 --out /tmp/emoon-stretchly
+moon run --target native cmd/snapshot -- --gitify --out /tmp/emoon-gitify
 
-# Run in a real OS GPU window on your host OS
+# Run in a real OS GPU window on your host OS (default: unmodified Stretchly v1.22.1; pass --gitify for Gitify)
 moon run --target native cmd/demo_macos    # macOS (AppKit + Metal)
 moon run --target native cmd/demo_linux    # Linux (Wayland + EGL/GLESv2)
 moon run --target native cmd/demo_x11      # Linux (X11 + EGL/GLESv2)
@@ -53,9 +56,10 @@ moon run --target native cmd/demo_windows  # Windows (Win32 + D3D11)
 ## Verified Results (`x86_64-linux`, `moon 0.1.20261207`)
 
 - **Check**: `moon check --target native` passes with **0 errors / 0 warnings** across all packages.
-- **Tests**: **11/11 passed** (`assets`, `paint_bridge`, `electron` including unmodified Stretchly v1.22.1 ESM end-to-end test, and `host`).
+- **Tests**: **14/14 passed** (`assets`, `paint_bridge`, `electron` including unmodified Stretchly v1.22.1 ESM & Gitify v8.3.0 `window.gitify` E2E tests, and `host`).
 - **Single native binary size** (`cmd/bench`, unmodified Stretchly v1.22.1 `miniBreak` embedded): **8.96 MiB** unstripped / **7.44 MiB** stripped / **2.88 MiB** `gzip -9` (`ldd`: `libc.so.6` and `libm.so.6` only).
-- **Performance & Memory (`--release --once`)**: **80.34 ms** cold startup to first frame (`73 ms` boot + `2 ms` render), **0.60 ms/frame** steady-state Crater+GPUI render, **15.42 MiB** single-instance peak RSS. See [`docs/benchmark-vs-electron.md`](docs/benchmark-vs-electron.md) for full details.
+- **Performance & Memory (`--release --once`)**: **80.34 ms** cold startup to first frame (`73 ms` boot + `2 ms` render), **0.60 ms/frame** steady-state Crater+GPUI render, **15.42 MiB** single-instance peak RSS. See [`docs/benchmark-vs-electron.md`](docs/benchmark-vs-electron.md).
+- **Visual Comparison vs. Chromium 156**: Gitify v8.3.0 aligns within 1–4 px (`7.24%` pixel diff, MAE `3.12/255`, exact `#0d1117` BG); unmodified Stretchly v1.22.1 matches `#478484` BG (`4.73%` pixel diff) while visual/a11y inspection caught a Crater `85vh`/`10vh` CSS Grid scaling bug clipping lower controls. See [`docs/visual-comparison.md`](docs/visual-comparison.md).
 
 > **Upstream `f4ah6o/gpui@0.10.6` notes**:
 > 1. On `moon 0.1.20261207`, `f4ah6o/gpui/script/macos_text_prebuild.mbtx` needs `----` frontmatter around its `import { ... }` block.
