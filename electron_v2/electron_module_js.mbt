@@ -152,6 +152,30 @@ pub fn electron_virtual_module_js() -> String {
     #|    const wcEmitter = new EventEmitter();
     #|    let currentUrl = 'about:blank';
     #|    let loading = false;
+    #|    let generation = 0;
+    #|    // Only the embedding host receives this document-bound entry point.
+    #|    // Sender identity never comes from the serialized renderer arguments.
+    #|    function receiver(document, windowId) {
+    #|      function check(channel) {
+    #|        if (owner._destroyed || document !== generation ||
+    #|            typeof channel !== 'string' || !channel ||
+    #|            hostBridge.allowInvoke?.(windowId, document, channel) !== true)
+    #|          throw Error('IPC denied');
+    #|      }
+    #|      return async (channel, argsJson) => {
+    #|        // Unwind host dispatch before entering application code.
+    #|        await Promise.resolve();
+    #|        check(channel);
+    #|        const args = typeof argsJson === 'string' && JSON.parse(argsJson);
+    #|        if (!Array.isArray(args)) throw TypeError('Invalid IPC arguments');
+    #|        const event = { sender: wc, senderFrame: wc.mainFrame };
+    #|        const value = await ipcMain._invoke(channel, event, ...args);
+    #|        const reply = JSON.stringify(value);
+    #|        check(channel);
+    #|        if (reply === undefined) throw TypeError('Invalid IPC reply');
+    #|        return reply;
+    #|      };
+    #|    }
     #|    let zoomFactor = 1.0;
     #|    let windowOpenHandler = null;
     #|    const wc = makeUnimplementedProxy('webContents', {
@@ -174,9 +198,10 @@ pub fn electron_virtual_module_js() -> String {
     #|      },
     #|      openDevTools() {},
     #|      closeDevTools() {},
-    #|      reload() { wcEmitter.emit('did-finish-load'); },
+    #|      reload() { ++generation; wcEmitter.emit('did-finish-load'); },
     #|      executeJavaScript: async (code) => (typeof hostBridge.executeJavaScript === 'function' ? hostBridge.executeJavaScript(wcId, code) : undefined),
     #|      loadURL: async (url) => {
+    #|        ++generation;
     #|        loading = true;
     #|        currentUrl = String(url);
     #|        wc.mainFrame.url = currentUrl;
@@ -184,7 +209,14 @@ pub fn electron_virtual_module_js() -> String {
     #|        wcEmitter.emit('did-finish-load');
     #|      },
     #|      loadFile: async (file) => {
-    #|        if (hostBridge.onLoadFile) return hostBridge.onLoadFile(owner.id, file, owner._preload);
+    #|        const document = ++generation;
+    #|        if (hostBridge.onLoadFile) {
+    #|          const id = owner.id;
+    #|          const result = await hostBridge.onLoadFile(id, file, owner._preload);
+    #|          if (!owner._destroyed && document === generation)
+    #|            hostBridge.onFileLoaded?.(id, document, receiver(document, id));
+    #|          return result;
+    #|        }
     #|        loading = true;
     #|        currentUrl = 'file://' + String(file);
     #|        wc.mainFrame.url = currentUrl;

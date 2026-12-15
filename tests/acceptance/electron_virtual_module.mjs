@@ -41,7 +41,8 @@ const factoryMod = await import(`data:text/javascript;base64,${Buffer.from(facto
   assert.equal(finished, false)
 }
 
-const electronImpl = factoryMod.createElectronModule({ appName: 'emoon-test', appVersion: '0.2.0' })
+const host = { appName: 'emoon-test', appVersion: '0.2.0' }
+const electronImpl = factoryMod.createElectronModule(host)
 globalThis.__emoonVirtualElectron = electronImpl
 
 // 1. Register ESM hook for `import ... from 'electron'`
@@ -162,3 +163,42 @@ console.log('Virtual electron ESM+CJS PASS:', JSON.stringify({
   p1Verified: true,
   unimplementedError: caught.message,
 }))
+
+// Main-side handoff only. Use the diagnostic app's actual registration.
+// The host supplies serialized input here, without a renderer or native loop.
+let receive
+let loadReturned = false
+host.onLoadFile = () => {
+  loadReturned = false
+  queueMicrotask(() => { loadReturned = true })
+}
+host.onFileLoaded = (id, generation, dispatch) => {
+  assert.ok(loadReturned)
+  receive = dispatch
+}
+await import('../fixtures/renderer-diagnostic/main.js')
+const [diagnostic] = esmElectron.BrowserWindow.getAllWindows()
+const channel = 'diagnostic:increment'
+await assert.rejects(receive(channel, '[41]'), /IPC denied/)
+host.allowInvoke = (id, generation, name) =>
+  id === diagnostic.id && generation === 1 && name === channel
+await assert.rejects(receive('ping', '[]'), /IPC denied/)
+await assert.rejects(receive(channel, '{}'), /Invalid IPC arguments/)
+await assert.rejects(receive(channel, '[null]'), /Invalid diagnostic value/)
+assert.equal(await receive(channel, '[41]'), '42')
+const pending = receive(channel, '[41]')
+await Promise.resolve()
+diagnostic.webContents.reload()
+await assert.rejects(pending, /IPC denied/)
+host.allowInvoke = (id, generation, name) => id === diagnostic.id && name === channel
+await assert.rejects(receive(channel, '[41]'), /IPC denied/)
+const stale = receive
+const load = diagnostic.loadFile('pages/index.html')
+assert.equal(receive, stale)
+await load
+assert.notEqual(receive, stale)
+assert.equal(await receive(channel, '[41]'), '42')
+const queued = receive(channel, '[41]')
+diagnostic.close()
+await assert.rejects(queued, /IPC denied/)
+console.log('Diagnostic Main handler and document revocation PASS')
