@@ -31,6 +31,7 @@ fn has_cli_flag(args : Array[String], flag : String) -> Bool {
 ///|
 /// Resolve which embedded or filesystem Electron app bundle to boot from CLI flags:
 /// - `--stretchly-dir <path>`: load unmodified Stretchly assets from disk
+/// - `--gitify-real`: boot the real upstream Gitify v8.3.0 ESM modules (main handlers + preload + shared)
 /// - `--gitify`: boot the Gitify v8.3.0 `window.gitify` compatibility bundle
 /// - `--demo`: boot the minimal built-in Stretchly PoC bundle
 /// - default / `--stretchly-real`: boot the embedded unmodified Stretchly v1.22.1 `miniBreak` bundle
@@ -50,7 +51,14 @@ pub fn resolve_bundle_from_args(
         Err(msg) => Err(msg)
       }
     None =>
-      if has_cli_flag(args, "--gitify") {
+      if has_cli_flag(args, "--gitify-real") {
+        Ok({
+          bundle: @assets.gitify_real_bundle(),
+          main_entry: "emoon-gitify-real-main.mjs",
+          default_click_id: "notif-0",
+          label: "gitify-v8.3.0-real-esm",
+        })
+      } else if has_cli_flag(args, "--gitify") {
         Ok({
           bundle: @assets.gitify_compat_bundle(),
           main_entry: "emoon-gitify-main.js",
