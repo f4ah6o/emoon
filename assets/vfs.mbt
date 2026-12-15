@@ -197,14 +197,28 @@ pub fn Vfs::unique_blob_count(self : Vfs) -> Int {
 }
 
 ///|
-/// Verify every expected manifest entry matches the VFS by relative path, length, and SHA-256.
+/// Verify strict bidirectional manifest integrity:
+/// 1. Rejects empty manifests (`files: []`)
+/// 2. Rejects duplicate normalized paths inside the manifest
+/// 3. Verifies every manifest entry exists in VFS with exact byte length and SHA-256
+/// 4. Rejects any unexpected extra file present in VFS that is absent from the manifest
 pub fn Vfs::verify_manifest(
   self : Vfs,
   expected : Array[ManifestEntry],
 ) -> Result[Unit, Array[String]] {
   let mismatches : Array[String] = []
+  if expected.is_empty() {
+    mismatches.push("empty manifest rejected")
+    return Err(mismatches)
+  }
+  let seen : Map[String, Bool] = Map([])
   for item in expected {
     let norm = normalize_path(item.relative_path)
+    if seen.contains(norm) {
+      mismatches.push("duplicate normalized path in manifest: " + norm)
+      continue
+    }
+    seen.set(norm, true)
     match self.entries.get(norm) {
       None => mismatches.push("missing: " + norm)
       Some(actual) => {
@@ -229,6 +243,11 @@ pub fn Vfs::verify_manifest(
           )
         }
       }
+    }
+  }
+  for path, _ in self.entries {
+    if !seen.contains(path) {
+      mismatches.push("unexpected extra file in VFS: " + path)
     }
   }
   if mismatches.is_empty() {

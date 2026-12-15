@@ -17,7 +17,14 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-const binary = process.argv[2] ?? process.execPath
+const rawArg = process.argv[2]
+if (!rawArg) {
+  console.error('Usage: node targets/deepseek-harness/gate2_host_ipc.mjs <target-emoon-binary | --oracle-node>')
+  console.error('Refusing to silently fall back to system Node.js (pass --oracle-node explicitly for oracle baseline).')
+  process.exit(1)
+}
+const isOracle = rawArg === '--oracle-node'
+const binary = isOracle ? process.execPath : rawArg
 
 const tmp = mkdtempSync(join(tmpdir(), 'emoon-gate2-host-'))
 const hostEntry = join(tmp, 'mock-host.mjs')

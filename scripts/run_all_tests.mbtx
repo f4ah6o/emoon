@@ -46,7 +46,7 @@ fn main {
   run_or_die("node tests/acceptance/react19_v8_vertical_slice.mjs")
   run_or_die("node tests/acceptance/v8_crater_gpui_e2e.mjs")
   run_or_die("node tests/acceptance/host_crash_recovery.mjs")
-  run_or_die("node targets/deepseek-harness/gate2_host_ipc.mjs")
+  run_or_die("node targets/deepseek-harness/gate2_host_ipc.mjs --oracle-node")
   run_or_die("node targets/deepseek-harness/audit_api_coverage.mjs")
   run_or_die("node scripts/rgba_to_png.mjs --self-test")
   run_or_die("moon run scripts/vlmkit_diff.mbtx --target native -- --self-test")

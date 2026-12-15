@@ -21,12 +21,18 @@ test "Vfs deduplicates identical blobs and verifies manifest" {
   assert_eq(vfs.get_utf8("./lib/main.js"), Some("export const ok = true;\n"))
 
   let main_stat = vfs.stat("lib/main.js").unwrap()
+  let dup_stat = vfs.stat("lib/dup.js").unwrap()
   let bin_stat = vfs.stat("assets/icon.bin").unwrap()
   let expected : Array[ManifestEntry] = [
     {
       relative_path: "lib/main.js",
       byte_length: main_stat.byte_length,
       sha256: main_stat.sha256,
+    },
+    {
+      relative_path: "lib/dup.js",
+      byte_length: dup_stat.byte_length,
+      sha256: dup_stat.sha256,
     },
     {
       relative_path: "assets/icon.bin",
@@ -36,11 +42,60 @@ test "Vfs deduplicates identical blobs and verifies manifest" {
   ]
   assert_true(vfs.verify_manifest(expected) is Ok(_))
 
+  // M02: Empty manifest must be rejected
+  assert_true(vfs.verify_manifest([]) is Err(_))
+
+  // M02: Missing entry in manifest (extra file in VFS) must be rejected
+  let partial : Array[ManifestEntry] = [
+    {
+      relative_path: "lib/main.js",
+      byte_length: main_stat.byte_length,
+      sha256: main_stat.sha256,
+    },
+  ]
+  assert_true(vfs.verify_manifest(partial) is Err(_))
+
+  // M02: Duplicate normalized paths must be rejected
+  let dup_paths : Array[ManifestEntry] = [
+    {
+      relative_path: "lib/main.js",
+      byte_length: main_stat.byte_length,
+      sha256: main_stat.sha256,
+    },
+    {
+      relative_path: "./lib/main.js",
+      byte_length: main_stat.byte_length,
+      sha256: main_stat.sha256,
+    },
+    {
+      relative_path: "lib/dup.js",
+      byte_length: dup_stat.byte_length,
+      sha256: dup_stat.sha256,
+    },
+    {
+      relative_path: "assets/icon.bin",
+      byte_length: bin_stat.byte_length,
+      sha256: bin_stat.sha256,
+    },
+  ]
+  assert_true(vfs.verify_manifest(dup_paths) is Err(_))
+
+  // SHA-256 mismatch must be rejected
   let bad : Array[ManifestEntry] = [
     {
       relative_path: "lib/main.js",
       byte_length: main_stat.byte_length,
       sha256: "0000000000000000000000000000000000000000000000000000000000000000",
+    },
+    {
+      relative_path: "lib/dup.js",
+      byte_length: dup_stat.byte_length,
+      sha256: dup_stat.sha256,
+    },
+    {
+      relative_path: "assets/icon.bin",
+      byte_length: bin_stat.byte_length,
+      sha256: bin_stat.sha256,
     },
   ]
   assert_true(vfs.verify_manifest(bad) is Err(_))

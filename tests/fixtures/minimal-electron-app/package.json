@@ -1,0 +1,6 @@
+{
+  "name": "emoon-minimal-electron-app",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "main.js"
+}

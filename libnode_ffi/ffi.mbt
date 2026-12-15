@@ -33,6 +33,14 @@ pub struct V8Context {
 extern "C" fn c_should_run_as_node() -> Int = "emoon_ffi_should_run_as_node"
 
 ///|
+#borrow(packed_argv)
+extern "C" fn c_run_as_node_cli(
+  packed_argv : Bytes,
+  packed_len : Int,
+  argc : Int,
+) -> Int = "emoon_ffi_run_as_node_cli"
+
+///|
 extern "C" fn c_platform_init(threads : Int) -> Int = "emoon_ffi_platform_init"
 
 ///|
@@ -73,6 +81,22 @@ extern "C" fn c_shim_version() -> Bytes = "emoon_ffi_shim_version"
 ///|
 pub fn should_run_as_node() -> Bool {
   c_should_run_as_node() != 0
+}
+
+///|
+/// Execute embedded libnode in Node CLI mode (`node::Start(argc, argv)`),
+/// preserving empty-string arguments and returning the exact process exit code.
+pub fn run_as_node_cli(args : Array[String]) -> Int {
+  let buf : Array[Byte] = []
+  for arg in args {
+    let encoded = @utf8.encode(arg)
+    for b in encoded {
+      buf.push(b)
+    }
+    buf.push(b'\x00')
+  }
+  let packed = Bytes::from_array(buf)
+  c_run_as_node_cli(packed, packed.length(), args.length())
 }
 
 ///|
@@ -219,5 +243,61 @@ pub fn V8Context::eval_script(
     Ok(())
   } else {
     Err("emoon_v8_eval_script failed with status " + code.to_string())
+  }
+}
+
+///|
+/// Opaque handle to a running Main Node.js Environment on the dedicated Node thread.
+#derive(Eq)
+pub struct NodeEnv {
+  raw : UInt64
+}
+
+///|
+#borrow(exec_path, entry, user_data)
+extern "C" fn c_node_env_start(
+  exec_path : Bytes,
+  exec_path_len : Int,
+  entry : Bytes,
+  entry_len : Int,
+  user_data : Bytes,
+  user_data_len : Int,
+) -> UInt64 = "emoon_ffi_node_env_start"
+
+///|
+extern "C" fn c_node_env_shutdown(env : UInt64) -> Int = "emoon_ffi_node_env_shutdown"
+
+///|
+/// Start the embedded libnode Main Environment executing `entry_specifier` (e.g. `package.json.main`).
+pub fn node_env_start(
+  exec_path : String,
+  entry_specifier : String,
+  user_data_dir : String,
+) -> Result[NodeEnv, String] {
+  let exec_b = @utf8.encode(exec_path)
+  let entry_b = @utf8.encode(entry_specifier)
+  let ud_b = @utf8.encode(user_data_dir)
+  let raw = c_node_env_start(
+    exec_b,
+    exec_b.length(),
+    entry_b,
+    entry_b.length(),
+    ud_b,
+    ud_b.length(),
+  )
+  if raw == 0UL {
+    Err("emoon_node_env_start failed (static libnode.a not linked or entry execution failed)")
+  } else {
+    Ok({ raw, })
+  }
+}
+
+///|
+pub fn NodeEnv::shutdown(self : NodeEnv) -> Result[Unit, String] {
+  let code = c_node_env_shutdown(self.raw)
+  if code == 0 {
+    Ok(())
+  } else {
+    Err("emoon_node_env_shutdown failed with status " + code.to_string())
   }
 }

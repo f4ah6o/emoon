@@ -551,6 +551,196 @@ EmoonResult emoon_v8_eval_module(
   return emoon_v8_eval_script(ctx, source, specifier, out_json);
 }
 
+#ifdef EMOON_HAS_LIBNODE
+namespace {
+
+struct BridgeFnBinding {
+  v8::Isolate* isolate = nullptr;
+  EmoonV8ContextHandle source_ctx_handle = 0;
+  v8::Global<v8::Context> source_ctx;
+  v8::Global<v8::Context> target_ctx;
+  v8::Global<v8::Function> target_fn;
+};
+
+static v8::Local<v8::Value> clone_value_across_realms(
+    v8::Isolate* iso,
+    EmoonV8ContextHandle src_handle,
+    v8::Local<v8::Context> src_ctx,
+    v8::Local<v8::Context> dst_ctx,
+    v8::Local<v8::Value> val,
+    int depth);
+
+static void bridge_proxy_callback(const v8::FunctionCallbackInfo<v8::Value>& info) {
+  v8::Isolate* iso = info.GetIsolate();
+  v8::HandleScope hs(iso);
+  auto* binding = reinterpret_cast<BridgeFnBinding*>(
+      info.Data().As<v8::External>()->Value());
+  v8::Local<v8::Context> caller_ctx = iso->GetCurrentContext();
+
+  // Enforce handle revocation (navigation / teardown)
+  {
+    std::lock_guard<std::mutex> lock(g_state_mu);
+    auto it = g_contexts.find(binding->source_ctx_handle);
+    if (it == g_contexts.end() || it->second->revoked) {
+      iso->ThrowException(v8::Exception::Error(
+          v8::String::NewFromUtf8Literal(iso, "emoon: contextBridge handle revoked")));
+      return;
+    }
+  }
+
+  v8::Local<v8::Context> src_ctx = binding->source_ctx.Get(iso);
+  v8::Local<v8::Function> fn = binding->target_fn.Get(iso);
+
+  // Clone arguments from caller_ctx into src_ctx (including callback functions!)
+  std::vector<v8::Local<v8::Value>> args;
+  args.reserve(static_cast<size_t>(info.Length()));
+  for (int i = 0; i < info.Length(); ++i) {
+    args.push_back(clone_value_across_realms(
+        iso, binding->source_ctx_handle, caller_ctx, src_ctx, info[i], 0));
+  }
+
+  v8::Local<v8::Value> raw_ret;
+  std::string err_msg;
+  bool threw = false;
+  {
+    v8::Context::Scope src_scope(src_ctx);
+    v8::TryCatch tc(iso);
+    if (!fn->Call(src_ctx, v8::Undefined(iso), static_cast<int>(args.size()),
+                  args.empty() ? nullptr : args.data())
+             .ToLocal(&raw_ret)) {
+      threw = true;
+      v8::String::Utf8Value utf8(iso, tc.Exception());
+      err_msg = *utf8 ? *utf8 : "contextBridge invocation failed";
+    }
+  }
+
+  // Reconstruct thrown exceptions inside the caller's Realm (zero prototype leakage)
+  if (threw) {
+    v8::Local<v8::String> msg_v8 =
+        v8::String::NewFromUtf8(iso, err_msg.data(), v8::NewStringType::kNormal,
+                                static_cast<int>(err_msg.size()))
+            .ToLocalChecked();
+    iso->ThrowException(v8::Exception::Error(msg_v8));
+    return;
+  }
+
+  // Bridge Promises across Realms via caller-Realm Promise::Resolver
+  if (raw_ret->IsPromise()) {
+    v8::Local<v8::Promise::Resolver> resolver =
+        v8::Promise::Resolver::New(caller_ctx).ToLocalChecked();
+    v8::Local<v8::Promise> src_promise = raw_ret.As<v8::Promise>();
+    auto* p_state = new BridgeFnBinding();
+    p_state->isolate = iso;
+    p_state->source_ctx_handle = binding->source_ctx_handle;
+    p_state->source_ctx.Reset(iso, src_ctx);
+    p_state->target_ctx.Reset(iso, caller_ctx);
+
+    v8::Context::Scope src_scope(src_ctx);
+    // Attach minimal pass-through fulfillment/rejection forwarding
+    auto on_ok = v8::Function::New(
+        caller_ctx,
+        [](const v8::FunctionCallbackInfo<v8::Value>& cb_info) {
+          v8::Isolate* i = cb_info.GetIsolate();
+          auto* r = reinterpret_cast<v8::Global<v8::Promise::Resolver>*>(
+              cb_info.Data().As<v8::External>()->Value());
+          v8::Local<v8::Context> c = i->GetCurrentContext();
+          v8::Local<v8::Value> v = cb_info.Length() > 0 ? cb_info[0] : v8::Undefined(i).As<v8::Value>();
+          (void)r->Get(i)->Resolve(c, v).FromMaybe(false);
+        },
+        v8::External::New(iso, new v8::Global<v8::Promise::Resolver>(iso, resolver)))
+        .ToLocalChecked();
+    auto on_err = v8::Function::New(
+        caller_ctx,
+        [](const v8::FunctionCallbackInfo<v8::Value>& cb_info) {
+          v8::Isolate* i = cb_info.GetIsolate();
+          auto* r = reinterpret_cast<v8::Global<v8::Promise::Resolver>*>(
+              cb_info.Data().As<v8::External>()->Value());
+          v8::Local<v8::Context> c = i->GetCurrentContext();
+          v8::String::Utf8Value utf8(i, cb_info.Length() > 0 ? cb_info[0] : v8::Undefined(i).As<v8::Value>());
+          std::string m = *utf8 ? *utf8 : "contextBridge promise rejected";
+          v8::Local<v8::String> ms =
+              v8::String::NewFromUtf8(i, m.data(), v8::NewStringType::kNormal, static_cast<int>(m.size()))
+                  .ToLocalChecked();
+          (void)r->Get(i)->Reject(c, v8::Exception::Error(ms)).FromMaybe(false);
+        },
+        v8::External::New(iso, new v8::Global<v8::Promise::Resolver>(iso, resolver)))
+        .ToLocalChecked();
+    (void)src_promise->Then(src_ctx, on_ok, on_err).IsEmpty();
+    info.GetReturnValue().Set(resolver->GetPromise());
+    return;
+  }
+
+  info.GetReturnValue().Set(clone_value_across_realms(
+      iso, binding->source_ctx_handle, src_ctx, caller_ctx, raw_ret, 0));
+}
+
+static v8::Local<v8::Value> clone_value_across_realms(
+    v8::Isolate* iso,
+    EmoonV8ContextHandle src_handle,
+    v8::Local<v8::Context> src_ctx,
+    v8::Local<v8::Context> dst_ctx,
+    v8::Local<v8::Value> val,
+    int depth) {
+  if (depth > 32 || val.IsEmpty() || val->IsUndefined() || val->IsNull()) {
+    return v8::Undefined(iso);
+  }
+  if (val->IsBoolean() || val->IsNumber() || val->IsString() || val->IsBigInt()) {
+    return val;
+  }
+  if (val->IsFunction()) {
+    auto* binding = new BridgeFnBinding();
+    binding->isolate = iso;
+    binding->source_ctx_handle = src_handle;
+    binding->source_ctx.Reset(iso, src_ctx);
+    binding->target_ctx.Reset(iso, dst_ctx);
+    binding->target_fn.Reset(iso, val.As<v8::Function>());
+    v8::Context::Scope dst_scope(dst_ctx);
+    return v8::Function::New(dst_ctx, bridge_proxy_callback,
+                             v8::External::New(iso, binding))
+        .ToLocalChecked();
+  }
+  if (val->IsArray()) {
+    v8::Local<v8::Array> src_arr = val.As<v8::Array>();
+    uint32_t len = src_arr->Length();
+    v8::Context::Scope dst_scope(dst_ctx);
+    v8::Local<v8::Array> dst_arr = v8::Array::New(iso, static_cast<int>(len));
+    for (uint32_t i = 0; i < len; ++i) {
+      v8::Local<v8::Value> elem;
+      if (src_arr->Get(src_ctx, i).ToLocal(&elem)) {
+        v8::Local<v8::Value> cloned =
+            clone_value_across_realms(iso, src_handle, src_ctx, dst_ctx, elem, depth + 1);
+        (void)dst_arr->Set(dst_ctx, i, cloned).FromMaybe(false);
+      }
+    }
+    (void)dst_arr->SetIntegrityLevel(dst_ctx, v8::IntegrityLevel::kFrozen).FromMaybe(false);
+    return dst_arr;
+  }
+  if (val->IsObject()) {
+    v8::Local<v8::Object> src_obj = val.As<v8::Object>();
+    v8::Local<v8::Array> keys;
+    if (!src_obj->GetOwnPropertyNames(src_ctx).ToLocal(&keys)) {
+      return v8::Object::New(iso);
+    }
+    v8::Context::Scope dst_scope(dst_ctx);
+    v8::Local<v8::Object> dst_obj = v8::Object::New(iso);
+    for (uint32_t i = 0; i < keys->Length(); ++i) {
+      v8::Local<v8::Value> k;
+      v8::Local<v8::Value> v;
+      if (keys->Get(src_ctx, i).ToLocal(&k) && src_obj->Get(src_ctx, k).ToLocal(&v)) {
+        v8::Local<v8::Value> cloned =
+            clone_value_across_realms(iso, src_handle, src_ctx, dst_ctx, v, depth + 1);
+        (void)dst_obj->Set(dst_ctx, k, cloned).FromMaybe(false);
+      }
+    }
+    (void)dst_obj->SetIntegrityLevel(dst_ctx, v8::IntegrityLevel::kFrozen).FromMaybe(false);
+    return dst_obj;
+  }
+  return v8::Undefined(iso);
+}
+
+}  // namespace
+#endif
+
 EmoonResult emoon_v8_context_bridge_expose(
     EmoonV8ContextHandle preload_ctx,
     EmoonV8ContextHandle renderer_ctx,
@@ -569,38 +759,40 @@ EmoonResult emoon_v8_context_bridge_expose(
     v8::Locker locker(iso);
     v8::Isolate::Scope iso_scope(iso);
     v8::HandleScope hs(iso);
+    v8::Local<v8::Context> p_ctx = pit->second->context.Get(iso);
     v8::Local<v8::Context> r_ctx = rit->second->context.Get(iso);
-    v8::Context::Scope ctx_scope(r_ctx);
-    v8::TryCatch try_catch(iso);
 
     std::string key(reinterpret_cast<const char*>(api_key.ptr), api_key.len);
     std::string desc(reinterpret_cast<const char*>(descriptor_json.ptr), descriptor_json.len);
-    v8::Local<v8::String> json_v8 =
-        v8::String::NewFromUtf8(iso, desc.data(), v8::NewStringType::kNormal, static_cast<int>(desc.size()))
-            .ToLocalChecked();
-    v8::Local<v8::Value> parsed;
-    if (!v8::JSON::Parse(r_ctx, json_v8).ToLocal(&parsed)) {
-      v8::String::Utf8Value err(iso, try_catch.Exception());
-      return make_err(EMOON_ERR_JS_EXCEPTION, *err ? *err : "invalid contextBridge descriptor JSON");
+
+    // Evaluate descriptor expression in Preload Context (supports both JSON objects
+    // AND real Preload objects containing functions, closures, Promises, callbacks).
+    v8::Local<v8::Value> preload_val;
+    {
+      v8::Context::Scope p_scope(p_ctx);
+      v8::TryCatch tc(iso);
+      std::string expr = "(" + desc + ")";
+      v8::Local<v8::String> expr_v8 =
+          v8::String::NewFromUtf8(iso, expr.data(), v8::NewStringType::kNormal,
+                                  static_cast<int>(expr.size()))
+              .ToLocalChecked();
+      v8::Local<v8::Script> script;
+      if (!v8::Script::Compile(p_ctx, expr_v8).ToLocal(&script) ||
+          !script->Run(p_ctx).ToLocal(&preload_val)) {
+        v8::String::Utf8Value err(iso, tc.Exception());
+        return make_err(EMOON_ERR_JS_EXCEPTION, *err ? *err : "invalid contextBridge descriptor");
+      }
     }
-    // Deep-freeze the cloned object inside the Renderer Realm so no prototype/reference leaks.
-    const char* freeze_src =
-        "(function deepFreeze(v){if(v&&typeof v==='object'){Object.freeze(v);"
-        "for(const k of Object.keys(v))deepFreeze(v[k]);}return v;})";
-    v8::Local<v8::String> fn_str =
-        v8::String::NewFromUtf8(iso, freeze_src).ToLocalChecked();
-    v8::Local<v8::Script> fn_script = v8::Script::Compile(r_ctx, fn_str).ToLocalChecked();
-    v8::Local<v8::Function> freeze_fn = fn_script->Run(r_ctx).ToLocalChecked().As<v8::Function>();
-    v8::Local<v8::Value> argv[1] = {parsed};
-    v8::Local<v8::Value> frozen;
-    if (!freeze_fn->Call(r_ctx, v8::Undefined(iso), 1, argv).ToLocal(&frozen)) {
-      v8::String::Utf8Value err(iso, try_catch.Exception());
-      return make_err(EMOON_ERR_JS_EXCEPTION, *err ? *err : "contextBridge freeze failed");
-    }
+
+    // Recursively clone & freeze data AND wrap functions as revocable cross-Realm proxies
+    v8::Local<v8::Value> exposed =
+        clone_value_across_realms(iso, preload_ctx, p_ctx, r_ctx, preload_val, 0);
+
+    v8::Context::Scope r_scope(r_ctx);
     v8::Local<v8::String> key_v8 =
         v8::String::NewFromUtf8(iso, key.data(), v8::NewStringType::kNormal, static_cast<int>(key.size()))
             .ToLocalChecked();
-    if (!r_ctx->Global()->Set(r_ctx, key_v8, frozen).FromMaybe(false)) {
+    if (!r_ctx->Global()->Set(r_ctx, key_v8, exposed).FromMaybe(false)) {
       return make_err(EMOON_ERR_JS_EXCEPTION, "failed to define exposed API on Renderer global");
     }
     return make_ok(0);

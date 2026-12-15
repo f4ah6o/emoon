@@ -1,0 +1,31 @@
+{
+  "generatedAt": "2026-12-15T07:51:32.437Z",
+  "sourceDir": "/home/antigravity/f4ah6o/emoon/tests/fixtures/minimal-electron-app",
+  "fileCount": 4,
+  "uniqueBlobCount": 4,
+  "rawTotalBytes": 1120,
+  "dedupRawBytes": 1120,
+  "dedupGzip9Bytes": 790,
+  "files": [
+    {
+      "relativePath": "index.html",
+      "byteLength": 380,
+      "sha256": "d789878a02188a0e9aa859ea4c100a0c6a38c2400262e1aab55add53652564b3"
+    },
+    {
+      "relativePath": "main.js",
+      "byteLength": 473,
+      "sha256": "8a016205234f16647907891fdafa231bc95f42c3cee337a9235f728a96a7ef49"
+    },
+    {
+      "relativePath": "package.json",
+      "byteLength": 106,
+      "sha256": "41bf7d37b45db8d7a364d3554e2316107d5d3948c5a96d47fcac378f2a22aeb6"
+    },
+    {
+      "relativePath": "preload.js",
+      "byteLength": 161,
+      "sha256": "4dbcaea404e89b8cfbf3e4ed0ddcd6716ed421a9e8c5bccefc54a0e149f666a6"
+    }
+  ]
+}

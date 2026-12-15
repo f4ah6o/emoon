@@ -72,7 +72,9 @@ fn main {
 
   println("=== 6. Linking static libnode.a into single-binary cmd/emoon ===")
   run_or_die("moon build --target native --release cmd/emoon")
-  run_or_die("_build/native/release/build/cmd/emoon/emoon.exe --self-test")
+  run_or_die("_build/native/release/build/cmd/emoon/emoon.exe --verify-manifest tests/fixtures/minimal-electron-app-vfs.manifest.json --self-test")
+  println("=== 7. Running Gate 2 Host Process IPC handshake on distribution binary emoon.exe (B03) ===")
+  run_or_die("node targets/deepseek-harness/gate2_host_ipc.mjs _build/native/release/build/cmd/emoon/emoon.exe")
   run_or_die("moon run scripts/size_report.mbtx --target native")
 
   println("=== Gate 2 Static libnode Verification: PASS ===")

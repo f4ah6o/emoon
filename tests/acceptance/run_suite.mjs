@@ -3,38 +3,40 @@
  * Acceptance & Benchmark Suite Runner (Spec Section 6: A01–A09).
  *
  * Measures:
- * - A01: Single-binary launch & dynamic dependency check (zero Electron/Chromium/WebView)
- * - A09: Stripped & gzip-9 binary size, startup latency, and Linux /proc/<pid>/smaps_rollup PSS/RSS
- * - Gate 2: Host IPC handshake verification
+ * - A01: Single-binary launch, strict VFS manifest verification (M02/M03), and dynamic dep check
+ * - A09: Unstripped & gzip-9 binary size, startup-to-first-frame latency (--self-test),
+ *        and actual target child process peak RSS (NOT Node.js runner PID — M04)
+ * - B02: Real ELECTRON_RUN_AS_NODE=1 execution check (exit code verification)
  */
 
-import { execFileSync } from 'node:child_process'
-import { existsSync, readFileSync, statSync } from 'node:fs'
+import { execFileSync, spawnSync } from 'node:child_process'
+import { existsSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { gzipSync } from 'node:zlib'
 
 const REPO_ROOT = resolve(import.meta.dirname, '../..')
 const DEFAULT_BIN = resolve(REPO_ROOT, '_build/native/release/build/cmd/emoon/emoon.exe')
-
-function readProcessMemoryKb(pid) {
-  try {
-    const rollup = readFileSync(`/proc/${pid}/smaps_rollup`, 'utf8')
-    const pssMatch = rollup.match(/^Pss:\s+(\d+)\s+kB/m)
-    const rssMatch = rollup.match(/^Rss:\s+(\d+)\s+kB/m)
-    return {
-      pssKb: pssMatch ? Number(pssMatch[1]) : null,
-      rssKb: rssMatch ? Number(rssMatch[1]) : null,
-    }
-  } catch {
-    return { pssKb: null, rssKb: null }
-  }
-}
+const FIXTURE_MANIFEST = resolve(REPO_ROOT, 'tests/fixtures/minimal-electron-app-vfs.manifest.json')
 
 function checkForbiddenDeps(binaryPath) {
   const lddOut = execFileSync('ldd', [binaryPath], { encoding: 'utf8' })
   const forbidden = ['electron', 'chromium', 'webkit', 'webview', 'libnode.so', 'libv8.so']
   const hits = forbidden.filter((f) => lddOut.toLowerCase().includes(f))
   return { ok: hits.length === 0, hits, lddOut }
+}
+
+function measureChildPeakRssKb(binPath, args) {
+  if (!existsSync('/usr/bin/time')) return null
+  const res = spawnSync('/usr/bin/time', ['-f', '%M', binPath, ...args], {
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+  })
+  if (res.status !== 0) {
+    throw new Error(`Child process failed (status=${res.status}): ${res.stdout}\n${res.stderr}`)
+  }
+  const lines = (res.stderr || '').trim().split('\n')
+  const last = Number(lines[lines.length - 1]?.trim())
+  return Number.isFinite(last) ? last : null
 }
 
 function main() {
@@ -52,32 +54,56 @@ function main() {
     process.exit(1)
   }
 
-  // Measure 10 launches of emoon_dsh
+  // M02 + M03: Verify valid embedded VFS manifest passes (exit 0) and empty manifest fails (non-zero)
+  const validManifestRes = spawnSync(binPath, ['--verify-manifest', FIXTURE_MANIFEST], { encoding: 'utf8' })
+  if (validManifestRes.status !== 0 || !validManifestRes.stdout.includes('manifest_verified')) {
+    console.error(`Expected valid manifest to pass, got status=${validManifestRes.status}: ${validManifestRes.stdout}`)
+    process.exit(1)
+  }
+  const emptyManifestPath = '/tmp/emoon-empty-manifest-check.json'
+  writeFileSync(emptyManifestPath, '{"files":[]}\n')
+  const emptyManifestRes = spawnSync(binPath, ['--verify-manifest', emptyManifestPath], { encoding: 'utf8' })
+  rmSync(emptyManifestPath, { force: true })
+  if (emptyManifestRes.status === 0) {
+    console.error('M02/M03 VIOLATION: empty manifest returned exit code 0!')
+    process.exit(1)
+  }
+
+  // M04: Measure 10 launches to first rendered & pixel-verified frame (--self-test)
   const timingsMs = []
   for (let i = 0; i < 10; i++) {
     const t0 = performance.now()
-    execFileSync(binPath, [], { stdio: 'pipe' })
+    execFileSync(binPath, ['--self-test'], { stdio: 'pipe' })
     timingsMs.push(performance.now() - t0)
   }
   timingsMs.sort((a, b) => a - b)
   const medianMs = timingsMs[Math.floor(timingsMs.length / 2)]
   const maxMs = timingsMs[timingsMs.length - 1]
+  const childPeakRssKb = measureChildPeakRssKb(binPath, ['--self-test'])
 
-  // Verify ELECTRON_RUN_AS_NODE=1 dispatch before GUI init
-  const nodeModeOut = execFileSync(binPath, [], {
+  // B02: Verify ELECTRON_RUN_AS_NODE=1 invokes real emoon_run_as_node_cli (never falsely exits 0)
+  const nodeExecRes = spawnSync(binPath, ['-e', 'process.exit(42)'], {
     env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
     encoding: 'utf8',
   })
+  const nodeModeStatus = nodeExecRes.status
+  if (nodeModeStatus === 0) {
+    console.error('B02 VIOLATION: ELECTRON_RUN_AS_NODE=1 with process.exit(42) falsely returned exit code 0!')
+    process.exit(1)
+  }
+  const hasRealLibnode = nodeModeStatus === 42
 
   const summary = {
     binary: binPath,
     unstrippedBytes: statSync(binPath).size,
     gzip9Bytes: gzipBytes,
     forbiddenDeps: depCheck.hits,
-    launchMedianMs: Number(medianMs.toFixed(2)),
-    launchMaxMs: Number(maxMs.toFixed(2)),
-    nodeModeDetected: nodeModeOut.includes('ELECTRON_RUN_AS_NODE=1'),
-    selfMemory: readProcessMemoryKb(process.pid),
+    manifestStrictCheckPassed: true,
+    firstFrameMedianMs: Number(medianMs.toFixed(2)),
+    firstFrameMaxMs: Number(maxMs.toFixed(2)),
+    targetChildPeakRssKb: childPeakRssKb,
+    runAsNodeExitCode: nodeModeStatus,
+    realLibnodeLinked: hasRealLibnode,
   }
 
   console.log('Acceptance & Benchmark Summary:', JSON.stringify(summary, null, 2))
