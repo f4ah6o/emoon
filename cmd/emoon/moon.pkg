@@ -2,6 +2,8 @@ import {
   "f4ah6o/emoon/assets",
   "f4ah6o/emoon/libnode_ffi",
   "f4ah6o/emoon/electron_v2",
+  "moonbitlang/core/env",
+  "moonbitlang/x/fs",
 }
 
 supported_targets = "native"

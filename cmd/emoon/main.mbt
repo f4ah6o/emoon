@@ -13,11 +13,23 @@ fn main {
     return
   }
 
+  let args = @env.args()
+  let mut self_test = false
+  let mut dump_rgba_path = ""
+  let mut i = 1
+  while i < args.length() {
+    if args[i] == "--self-test" {
+      self_test = true
+    } else if args[i] == "--dump-rgba" && i + 1 < args.length() {
+      dump_rgba_path = args[i + 1]
+      i = i + 1
+    }
+    i = i + 1
+  }
+
   let vfs = @assets.Vfs::new()
     .add_utf8("package.json", "{\"name\":\"emoon-app\",\"version\":\"0.1.0\",\"type\":\"module\",\"main\":\"main.js\"}\n")
     .add_utf8("main.js", "// Embedded Electron app main entry slot\n")
-
-  println("emoon: runtime=" + @libnode_ffi.shim_version() + " vfs_files=" + vfs.file_count().to_string())
 
   let rt = match @electron_v2.ElectronV2Runtime::start(vfs, worker_threads=2) {
     Ok(r) => r
@@ -27,7 +39,9 @@ fn main {
     }
   }
 
-  let win_id = match rt.create_window("emoon", 1280.0, 800.0) {
+  let w = if dump_rgba_path != "" || self_test { 200 } else { 1280 }
+  let h = if dump_rgba_path != "" || self_test { 100 } else { 800 }
+  let win_id = match rt.create_window("emoon", w.to_double(), h.to_double()) {
     Ok(id) => id
     Err(e) => {
       println("emoon: create_window error: " + e)
@@ -36,6 +50,47 @@ fn main {
     }
   }
   let _ = rt.load_url(win_id, "about:blank")
+
+  if self_test || dump_rgba_path != "" {
+    let html = "<div id=\"root\" style=\"width:200px;height:100px;background:#0d1117\"><button id=\"btn\" style=\"width:80px;height:30px;background:#238636;color:#ffffff\">OK</button></div>"
+    let _ = rt.window_set_html(win_id, html)
+    let rect_ok = match rt.window_get_bounding_client_rect(win_id, "btn") {
+      Ok(Some(b)) => b.width == 80.0 && b.height == 30.0
+      _ => false
+    }
+    let cmd_count = match rt.window_render_to_gpui(win_id) {
+      Ok(n) => n
+      Err(_) => -1
+    }
+    match rt.window_capture_rgba(win_id, w, h) {
+      Ok(rgba) => {
+        if dump_rgba_path != "" {
+          try {
+            @fs.write_bytes_to_file(dump_rgba_path, Bytes::from_array(rgba))
+          } catch {
+            _ => println("emoon: failed to write rgba: " + dump_rgba_path)
+          }
+        }
+        let idx = (80 * w + 150) * 4
+        let bg_ok = rgba[idx] == b'\x0d' &&
+          rgba[idx + 1] == b'\x11' &&
+          rgba[idx + 2] == b'\x17' &&
+          rgba[idx + 3] == b'\xff'
+        println(
+          "emoon: self_test rect_ok=" +
+          rect_ok.to_string() +
+          " cmd_count=" +
+          cmd_count.to_string() +
+          " bg_pixel_ok=" +
+          bg_ok.to_string(),
+        )
+      }
+      Err(e) => println("emoon: capture_rgba error: " + e)
+    }
+  } else {
+    println("emoon: runtime=" + @libnode_ffi.shim_version() + " vfs_files=" + vfs.file_count().to_string())
+  }
+
   let _ = rt.shutdown()
   println("emoon: clean ordered shutdown complete")
 }

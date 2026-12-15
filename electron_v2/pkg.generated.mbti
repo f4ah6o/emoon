@@ -9,6 +9,8 @@ import {
 }
 
 // Values
+pub fn authorize_network_request(ScopedSessionAuth?, UInt64, String, Bool, Bool) -> Result[String?, String]
+
 pub fn clipboard_write_text(String) -> Result[Unit, String]
 
 pub fn dialog_show_open_dialog() -> Result[Unit, String]
@@ -20,6 +22,8 @@ pub fn is_hop_by_hop_header(String) -> Bool
 pub fn is_owned_loopback_url(String) -> Bool
 
 pub fn native_theme_should_use_dark_colors() -> Bool
+
+pub fn normalize_ws_to_http_origin(String) -> String
 
 pub fn preload_sandbox_runtime_js() -> String
 

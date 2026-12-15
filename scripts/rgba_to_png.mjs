@@ -4,7 +4,7 @@
  * headless emoon vs Chromium / mizchi/vlmkit visual comparison (Spec A07).
  */
 
-import { writeFileSync } from 'node:fs'
+import { readFileSync, writeFileSync } from 'node:fs'
 import { deflateSync } from 'node:zlib'
 
 const CRC_TABLE = new Uint32Array(256)
@@ -110,4 +110,13 @@ if (process.argv.includes('--self-test')) {
     writeFileSync(outPath, png)
   }
   console.log('RGBA->PNG & MAE self-test PASS:', JSON.stringify({ pngBytes: png.length, mae }))
+} else if (process.argv.includes('--in')) {
+  const inPath = process.argv[process.argv.indexOf('--in') + 1]
+  const width = Number(process.argv[process.argv.indexOf('--width') + 1])
+  const height = Number(process.argv[process.argv.indexOf('--height') + 1])
+  const outPath = process.argv[process.argv.indexOf('--out') + 1]
+  const raw = readFileSync(inPath)
+  const png = encodeRgbaToPng(raw, width, height)
+  writeFileSync(outPath, png)
+  console.log(`Converted ${inPath} (${width}x${height}) -> ${outPath} (${png.length} bytes PNG)`)
 }
