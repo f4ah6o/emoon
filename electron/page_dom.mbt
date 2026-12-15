@@ -504,6 +504,22 @@ fn page_dom_bootstrap_js() -> String {
     #|    click() {
     #|      return this.dispatchEvent(new EmoonMouseEvent('click', { bubbles: true, cancelable: true }));
     #|    }
+    #|    get options() {
+    #|      return this.querySelectorAll('option');
+    #|    }
+    #|    get selected() { return 'selected' in this.attrs; }
+    #|    set selected(v) {
+    #|      if (v) this.attrs.selected = '';
+    #|      else delete this.attrs.selected;
+    #|      globalThis.__emoon_dirty = true;
+    #|    }
+    #|    getRootNode() { return globalThis.document; }
+    #|    getAnimations() { return []; }
+    #|    scrollIntoView() {}
+    #|    compareDocumentPosition() { return 0; }
+    #|    setPointerCapture() {}
+    #|    releasePointerCapture() {}
+    #|    hasPointerCapture() { return false; }
     #|    getBoundingClientRect() {
     #|      return { top: 0, left: 0, right: 0, bottom: 0, width: 0, height: 0, x: 0, y: 0 };
     #|    }
@@ -854,17 +870,65 @@ fn page_dom_bootstrap_js() -> String {
     #|  };
     #|  globalThis.localStorage = createStorage();
     #|  globalThis.sessionStorage = createStorage();
+    #|  EmoonNode.ELEMENT_NODE = 1;
+    #|  EmoonNode.TEXT_NODE = 3;
+    #|  EmoonNode.COMMENT_NODE = 8;
+    #|  EmoonNode.DOCUMENT_NODE = 9;
+    #|  EmoonNode.DOCUMENT_FRAGMENT_NODE = 11;
+    #|  class EmoonHTMLIFrameElement extends EmoonElement {}
+    #|  class EmoonHTMLInputElement extends EmoonElement {}
+    #|  class EmoonHTMLTextAreaElement extends EmoonElement {}
+    #|  class EmoonHTMLSelectElement extends EmoonElement {}
+    #|  class EmoonHTMLButtonElement extends EmoonElement {}
+    #|  class EmoonHTMLFormElement extends EmoonElement {}
+    #|  class EmoonHTMLAnchorElement extends EmoonElement {}
+    #|  class EmoonSVGElement extends EmoonElement {}
+    #|  class EmoonShadowRoot extends EmoonDocumentFragment {}
+    #|  class EmoonWindow {}
+    #|  class EmoonKeyframeEffect {}
+    #|  class EmoonAnimation {}
+    #|  class EmoonDOMException extends Error { constructor(m, n) { super(m); this.name = n || 'DOMException'; } }
+    #|  class EmoonAbortSignal { constructor() { this.aborted = false; this.reason = undefined; } addEventListener() {} removeEventListener() {} }
+    #|  class EmoonAbortController { constructor() { this.signal = new EmoonAbortSignal(); } abort(r) { this.signal.aborted = true; this.signal.reason = r; } }
+    #|  globalThis.EventTarget = EmoonNode;
     #|  globalThis.Node = EmoonNode;
+    #|  globalThis.CharacterData = EmoonTextNode;
+    #|  globalThis.Document = EmoonDocument;
+    #|  globalThis.HTMLDocument = EmoonDocument;
+    #|  globalThis.Window = EmoonWindow;
+    #|  globalThis.ShadowRoot = EmoonShadowRoot;
     #|  globalThis.Element = EmoonElement;
     #|  globalThis.HTMLElement = EmoonElement;
+    #|  globalThis.SVGElement = EmoonSVGElement;
+    #|  globalThis.HTMLIFrameElement = EmoonHTMLIFrameElement;
+    #|  globalThis.HTMLInputElement = EmoonHTMLInputElement;
+    #|  globalThis.HTMLTextAreaElement = EmoonHTMLTextAreaElement;
+    #|  globalThis.HTMLSelectElement = EmoonHTMLSelectElement;
+    #|  globalThis.HTMLButtonElement = EmoonHTMLButtonElement;
+    #|  globalThis.HTMLFormElement = EmoonHTMLFormElement;
+    #|  globalThis.HTMLAnchorElement = EmoonHTMLAnchorElement;
+    #|  globalThis.HTMLDivElement = EmoonElement;
+    #|  globalThis.HTMLSpanElement = EmoonElement;
+    #|  globalThis.HTMLImageElement = EmoonElement;
+    #|  globalThis.HTMLProgressElement = EmoonElement;
     #|  globalThis.Text = EmoonTextNode;
     #|  globalThis.Comment = EmoonCommentNode;
     #|  globalThis.DocumentFragment = EmoonDocumentFragment;
     #|  globalThis.Event = EmoonEvent;
+    #|  globalThis.UIEvent = EmoonEvent;
+    #|  globalThis.FocusEvent = EmoonEvent;
+    #|  globalThis.PointerEvent = EmoonMouseEvent;
     #|  globalThis.CustomEvent = EmoonCustomEvent;
     #|  globalThis.MouseEvent = EmoonMouseEvent;
     #|  globalThis.KeyboardEvent = EmoonKeyboardEvent;
     #|  globalThis.InputEvent = EmoonInputEvent;
+    #|  globalThis.KeyframeEffect = EmoonKeyframeEffect;
+    #|  globalThis.Animation = EmoonAnimation;
+    #|  globalThis.DOMException = EmoonDOMException;
+    #|  globalThis.AbortSignal = EmoonAbortSignal;
+    #|  globalThis.AbortController = EmoonAbortController;
+    #|  globalThis.IntersectionObserver = class IntersectionObserver { constructor(cb) { this._cb = cb; } observe() {} unobserve() {} disconnect() {} };
+    #|  globalThis.CSSStyleSheet = class CSSStyleSheet { constructor() { this.cssRules = []; } replaceSync() {} };
     #|  globalThis.MessageChannel = class MessageChannel {
     #|    constructor() {
     #|      const self = this;
