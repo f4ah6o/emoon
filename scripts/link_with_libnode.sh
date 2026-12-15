@@ -19,8 +19,18 @@ cmake -S "$ROOT_DIR/native/libnode_shim" -B "$BUILD_DIR" -G Ninja \
 cmake --build "$BUILD_DIR"
 
 SMOKE="$BUILD_DIR/emoon_node_smoke"
-echo "=== 2. Running emoon_node_smoke (V8 Isolate + Preload/Renderer Contexts) ==="
+echo "=== 2. Running emoon_node_smoke (V8 Isolate + Preload/Renderer Contexts + contextBridge) ==="
 "$SMOKE"
+
+echo "=== 2b. Evaluating React 19 Renderer DOM bootstrap inside real embedded V8 Isolate ==="
+node -e "
+const fs = require('fs');
+const src = fs.readFileSync('$ROOT_DIR/electron_v2/react_dom_shim.mbt', 'utf8')
+  .split('\n').filter(l => l.trimStart().startsWith('#|')).map(l => l.replace(/^\s*#\|/, '')).join('\n');
+fs.writeFileSync('/tmp/emoon_react19_v8_probe.js', src + '\nconst d = document.createElement(\"div\"); d.id = \"root\"; d.textContent = \"embedded-v8-ok\"; document.body.appendChild(d); typeof process === \"undefined\" && __emoonSerializeDocument().includes(\"embedded-v8-ok\") ? \"REACT19_V8_OK\" : \"FAIL\";\n');
+"
+"$SMOKE" --eval-renderer /tmp/emoon_react19_v8_probe.js
+rm -f /tmp/emoon_react19_v8_probe.js
 
 echo "=== 3. Checking dynamic dependencies (must have ZERO libnode.so / libv8.so / electron) ==="
 ldd "$SMOKE"
