@@ -69,7 +69,7 @@ moon run --target native cmd/demo_windows  # Windows (Win32 + D3D11)
 
 For running full, unmodified Electron applications (using DeepSeek Harness Desktop as a reference PoC while keeping the runtime 100% app-agnostic), `emoon` v0.2 adds a clean, zero-double-link product stack alongside the legacy Pure MoonBit comparison packages:
 
-- `native/libnode_shim/` & `libnode_ffi/` — C ABI shim for statically linked `libnode` (`v24.22.3` via `scripts/build_libnode.sh` or `flake.nix`), supporting `ELECTRON_RUN_AS_NODE=1` CLI child mode, dedicated Main Node thread, and per-window V8-only Isolates (`Preload` / `Renderer` contexts + `contextBridge`).
+- `native/libnode_shim/` & `libnode_ffi/` — C ABI shim for statically linked `libnode` (`v24.22.3` via `scripts/build_libnode.mbtx` or `flake.nix`), supporting `ELECTRON_RUN_AS_NODE=1` CLI child mode, dedicated Main Node thread, and per-window V8-only Isolates (`Preload` / `Renderer` contexts + `contextBridge`).
 - `native/gpui_ffi/` & `gpui_rs/` — Panic-safe Rust C ABI staticlib for native windowing, 48-byte `DisplayList` + UTF-8 text pool submission, IME state, clipboard, nativeTheme, and headless RGBA8 capture.
 - `display_list/` — Backend-agnostic Crater → Rust GPUI `DisplayList` encoder and dirty-flag synchronous `LiveDomLayout::get_bounding_client_rect` (zero `gpui.mbt` dependency).
 - `electron_v2/` — Generic Electron runtime (`resolve_app_manifest`, `verify_manifest_json`, `ScopedSessionAuth`, `IpcRouter`, `protocol_router`, `network_guard`, `DomImeState`, virtual `electron` ESM/CJS module, sandboxed Preload CJS runtime, and React 19 Renderer DOM bootstrap).

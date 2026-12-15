@@ -45,16 +45,7 @@ jobs:
         run: |
           moon update
           moon check --target native
-          python3 -c '
-          import os
-          p = ".mooncakes/f4ah6o/gpui/script/macos_text_prebuild.mbtx"
-          if os.path.exists(p):
-              s = open(p).read()
-              if not s.startswith("----"):
-                  idx = s.index("}\n") + 2
-                  s = "----\n" + s[:idx] + "----\n" + s[idx:]
-                  open(p, "w").write(s)
-          '
+          moon run scripts/patch_gpui_mbtx.mbtx --target native
           moon test --target native \
             -p f4ah6o/emoon/assets \
             -p f4ah6o/emoon/paint_bridge \
@@ -75,7 +66,9 @@ jobs:
           node tests/acceptance/electron_virtual_module.mjs
           node tests/acceptance/react19_v8_vertical_slice.mjs
           node tests/acceptance/v8_crater_gpui_e2e.mjs
+          node tests/acceptance/host_crash_recovery.mjs
           node targets/deepseek-harness/gate2_host_ipc.mjs
+          node targets/deepseek-harness/audit_api_coverage.mjs
           node scripts/vlmkit_diff.mjs --self-test
           node scripts/size_report.mjs
           node scripts/bench_compare.mjs --runs 3

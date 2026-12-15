@@ -1,0 +1,63 @@
+----
+import {
+  "moonbitlang/core/encoding/utf8",
+  "moonbitlang/core/env",
+}
+----
+
+///|
+#borrow(cmd)
+extern "C" fn c_system(cmd : Bytes) -> Int = "system"
+
+///|
+extern "C" fn c_exit(code : Int) -> Unit = "exit"
+
+///|
+fn run_or_die(cmd : String) -> Unit {
+  let rc = c_system(@utf8.encode(cmd + "\u0000"))
+  if rc != 0 {
+    println("ERROR: command failed (rc=" + rc.to_string() + "): " + cmd)
+    c_exit(1)
+  }
+}
+
+///|
+fn env_or(name : String, fallback : String) -> String {
+  match @env.get_env_var(name) {
+    Some(v) => if v != "" { v } else { fallback }
+    None => fallback
+  }
+}
+
+///|
+/// Reproducible static libnode builder pinned to Electron 44.11.5's exact Node.js version (24.22.3).
+/// Usage: `moon run scripts/build_libnode.mbtx --target native`
+fn main {
+  let node_ver = env_or("NODE_VERSION", "24.22.3")
+  let out_dir = env_or("OUT_DIR", "third_party/libnode-v" + node_ver + "-linux-x64")
+  let build_dir = env_or("BUILD_DIR", "/tmp/node-v" + node_ver + "-build")
+  let jobs = env_or("JOBS", "$(nproc)")
+  let tarball = build_dir + "/node-v" + node_ver + ".tar.xz"
+  let src_dir = build_dir + "/node-v" + node_ver
+
+  println("Building static libnode v" + node_ver + " -> " + out_dir)
+  run_or_die("mkdir -p '" + build_dir + "' '" + out_dir + "/lib' '" + out_dir + "/include/node'")
+  run_or_die(
+    "test -f '" + tarball + "' || curl -fsSL 'https://nodejs.org/dist/v" + node_ver + "/node-v" + node_ver + ".tar.xz' -o '" + tarball + "'",
+  )
+  run_or_die("test -d '" + src_dir + "' || tar -xJf '" + tarball + "' -C '" + build_dir + "'")
+  run_or_die(
+    "cd '" + src_dir + "' && ./configure --enable-static --without-npm --without-corepack --without-node-snapshot --with-intl=small-icu && make -j" + jobs,
+  )
+  run_or_die(
+    "find '" + src_dir + "/out/Release/obj.target' -name '*.a' -exec cp -f {} '" + out_dir + "/lib/' \\;",
+  )
+  run_or_die("cp -f '" + src_dir + "/out/Release/libnode.a' '" + out_dir + "/lib/' 2>/dev/null || true")
+  run_or_die(
+    "cp -f '" + src_dir + "/src/node.h' '" + src_dir + "/src/node_version.h' '" + src_dir + "/src/node_api.h' '" + src_dir + "/src/node_api_types.h' '" + src_dir + "/src/js_native_api.h' '" + src_dir + "/src/js_native_api_types.h' '" + out_dir + "/include/node/'",
+  )
+  run_or_die("cp -rf '" + src_dir + "/deps/v8/include/'* '" + out_dir + "/include/node/'")
+  run_or_die("cp -rf '" + src_dir + "/deps/uv/include/'* '" + out_dir + "/include/node/'")
+  println("Static libnode v" + node_ver + " staged in " + out_dir)
+  run_or_die("ls -lh '" + out_dir + "/lib/' | head -n 20")
+}

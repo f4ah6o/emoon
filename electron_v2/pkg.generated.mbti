@@ -197,8 +197,10 @@ pub struct ElectronV2Runtime {
 pub fn ElectronV2Runtime::bind_scoped_session(Self, UInt64, String, String) -> ScopedSessionAuth
 pub fn ElectronV2Runtime::create_window(Self, String, Double, Double) -> Result[UInt64, String]
 pub fn ElectronV2Runtime::expose_in_main_world(Self, UInt64, String, String) -> Result[Unit, String]
+pub fn ElectronV2Runtime::gpui_backend_name(Self) -> Result[String, String]
 pub fn ElectronV2Runtime::has_scheme(Self, String) -> Bool
 pub fn ElectronV2Runtime::load_url(Self, UInt64, String) -> Result[Unit, String]
+pub fn ElectronV2Runtime::register_image(Self, Bytes, Int32, Int32) -> Result[UInt32, String]
 pub fn ElectronV2Runtime::register_scheme(Self, String) -> Unit
 pub fn ElectronV2Runtime::shutdown(Self) -> Result[Unit, String]
 pub fn ElectronV2Runtime::start(@assets.Vfs, worker_threads? : Int32) -> Result[Self, String]

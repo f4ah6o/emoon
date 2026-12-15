@@ -1,0 +1,79 @@
+----
+import {
+  "moonbitlang/core/encoding/utf8",
+  "moonbitlang/core/env",
+}
+----
+
+///|
+#borrow(cmd)
+extern "C" fn c_system(cmd : Bytes) -> Int = "system"
+
+///|
+extern "C" fn c_exit(code : Int) -> Unit = "exit"
+
+///|
+fn run_or_die(cmd : String) -> Unit {
+  let rc = c_system(@utf8.encode(cmd + "\u0000"))
+  if rc != 0 {
+    println("ERROR: command failed (rc=" + rc.to_string() + "): " + cmd)
+    c_exit(1)
+  }
+}
+
+///|
+/// Gate 2 Verification Script (MoonBit .mbtx):
+/// Statically links native/libnode_shim against staged libnode.a, verifies zero
+/// forbidden shared-library deps, runs emoon_node_smoke + embedded V8 React 19
+/// probe + Gate 2 Host IPC handshake, links cmd/emoon, and records sizes.
+/// Usage: `moon run scripts/link_with_libnode.mbtx --target native -- [libnode-dir]`
+fn main {
+  let args = @env.args()
+  let libnode_dir = if args.length() > 1 {
+    args[1]
+  } else {
+    "third_party/libnode-v24.22.3-linux-x64"
+  }
+  let build_dir = "native/libnode_shim/build"
+  let smoke = build_dir + "/emoon_node_smoke"
+
+  if c_system(@utf8.encode("test -f '" + libnode_dir + "/lib/libnode.a'\u0000")) != 0 {
+    println("ERROR: " + libnode_dir + "/lib/libnode.a not found. Run: moon run scripts/build_libnode.mbtx --target native")
+    c_exit(1)
+  }
+
+  println("=== 1. Reconfiguring & building native/libnode_shim with static libnode ===")
+  run_or_die("cmake -S native/libnode_shim -B '" + build_dir + "' -G Ninja -DEMOON_LIBNODE_DIR=\"$(realpath '" + libnode_dir + "')\"")
+  run_or_die("cmake --build '" + build_dir + "'")
+
+  println("=== 2. Running emoon_node_smoke (V8 Isolate + Preload/Renderer Contexts + contextBridge) ===")
+  run_or_die("'" + smoke + "'")
+
+  println("=== 2b. Evaluating React 19 Renderer DOM bootstrap inside real embedded V8 Isolate ===")
+  run_or_die(
+    "node -e \"const fs=require('fs');const src=fs.readFileSync('electron_v2/react_dom_shim.mbt','utf8').split('\\n').filter(l=>l.trimStart().startsWith('#|')).map(l=>l.replace(/^\\s*#\\|/,'')).join('\\n');fs.writeFileSync('/tmp/emoon_react19_v8_probe.js',src+'\\nconst d=document.createElement(\\\"div\\\");d.id=\\\"root\\\";d.textContent=\\\"embedded-v8-ok\\\";document.body.appendChild(d);typeof process===\\\"undefined\\\"&&__emoonSerializeDocument().includes(\\\"embedded-v8-ok\\\")?\\\"REACT19_V8_OK\\\":\\\"FAIL\\\";\\n');\"",
+  )
+  run_or_die("'" + smoke + "' --eval-renderer /tmp/emoon_react19_v8_probe.js && rm -f /tmp/emoon_react19_v8_probe.js")
+
+  println("=== 3. Checking dynamic dependencies (must have ZERO libnode.so / libv8.so / electron) ===")
+  run_or_die("ldd '" + smoke + "'")
+  if c_system(@utf8.encode("ldd '" + smoke + "' | grep -Eqi 'libnode|libv8|electron|chromium|webkit'\u0000")) == 0 {
+    println("ERROR: Forbidden shared library dependency detected!")
+    c_exit(1)
+  }
+
+  println("=== 4. Running Gate 2 Host Process IPC handshake on real static libnode binary ===")
+  run_or_die("node targets/deepseek-harness/gate2_host_ipc.mjs '" + smoke + "'")
+
+  println("=== 5. Recording minimal libnode binary size (unstripped / stripped / gzip-9) ===")
+  run_or_die(
+    "cp '" + smoke + "' /tmp/emoon_node_smoke.stripped && strip /tmp/emoon_node_smoke.stripped && gzip -9 -c /tmp/emoon_node_smoke.stripped > /tmp/emoon_node_smoke.stripped.gz && ls -lh '" + smoke + "' /tmp/emoon_node_smoke.stripped /tmp/emoon_node_smoke.stripped.gz && rm -f /tmp/emoon_node_smoke.stripped /tmp/emoon_node_smoke.stripped.gz",
+  )
+
+  println("=== 6. Linking static libnode.a into single-binary cmd/emoon ===")
+  run_or_die("moon build --target native --release cmd/emoon")
+  run_or_die("_build/native/release/build/cmd/emoon/emoon.exe --self-test")
+  run_or_die("node scripts/size_report.mjs")
+
+  println("=== Gate 2 Static libnode Verification: PASS ===")
+}

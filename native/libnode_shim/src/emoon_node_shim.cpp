@@ -254,7 +254,7 @@ EmoonResult emoon_node_env_start(const EmoonNodeEnvConfig* config) {
     g_stub_envs.emplace(handle, std::move(state));
     return make_err(
         EMOON_ERR_NOT_INITIALIZED,
-        "libnode static library not linked (build via scripts/build_libnode.sh)");
+        "libnode static library not linked (build via moon run scripts/build_libnode.mbtx --target native)");
 #endif
   } catch (const std::exception& e) {
     return make_err(EMOON_ERR_INTERNAL, e.what());
@@ -534,7 +534,7 @@ EmoonResult emoon_v8_eval_script(
     }
     return make_err(
         EMOON_ERR_NOT_INITIALIZED,
-        "libnode static library not linked (build via scripts/build_libnode.sh)");
+        "libnode static library not linked (build via moon run scripts/build_libnode.mbtx --target native)");
 #endif
   } catch (const std::exception& e) {
     return make_err(EMOON_ERR_INTERNAL, e.what());

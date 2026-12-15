@@ -1,0 +1,39 @@
+----
+import {
+  "moonbitlang/x/fs",
+}
+----
+
+///|
+/// Ensures upstream `.mooncakes/f4ah6o/gpui/script/macos_text_prebuild.mbtx`
+/// has `----` frontmatter delimiters required by newer MoonBit toolchains.
+/// Usage: `moon run scripts/patch_gpui_mbtx.mbtx --target native`
+fn main {
+  let path = ".mooncakes/f4ah6o/gpui/script/macos_text_prebuild.mbtx"
+  if !@fs.path_exists(path) {
+    return
+  }
+  let content = try {
+    @fs.read_file_to_string(path)
+  } catch {
+    _ => return
+  }
+  if content.has_prefix("----") {
+    return
+  }
+  match content.find("}\n") {
+    Some(idx) => {
+      let split = idx + 2
+      let head = content.exact_view(end=split).to_owned()
+      let tail = content.exact_view(start=split).to_owned()
+      let patched = "----\n" + head + "----\n" + tail
+      try {
+        @fs.write_string_to_file(path, patched)
+        println("patched " + path)
+      } catch {
+        _ => println("failed to write " + path)
+      }
+    }
+    None => ()
+  }
+}

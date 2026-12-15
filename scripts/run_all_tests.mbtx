@@ -1,0 +1,56 @@
+----
+import {
+  "moonbitlang/core/encoding/utf8",
+}
+----
+
+///|
+#borrow(cmd)
+extern "C" fn c_system(cmd : Bytes) -> Int = "system"
+
+///|
+extern "C" fn c_exit(code : Int) -> Unit = "exit"
+
+///|
+fn run_or_die(cmd : String) -> Unit {
+  let rc = c_system(@utf8.encode(cmd + "\u0000"))
+  if rc != 0 {
+    println("ERROR: command failed (rc=" + rc.to_string() + "): " + cmd)
+    c_exit(1)
+  }
+}
+
+///|
+/// Local 1-command verification mirroring .github/workflows/ci.yml.
+/// Usage: `moon run scripts/run_all_tests.mbtx --target native`
+fn main {
+  println("=== 1. C++ libnode_shim build & smoke ===")
+  run_or_die("cmake -S native/libnode_shim -B native/libnode_shim/build -G Ninja")
+  run_or_die("cmake --build native/libnode_shim/build")
+  run_or_die("./native/libnode_shim/build/emoon_node_smoke")
+
+  println("=== 2. Rust gpui_ffi unit tests & release staticlib ===")
+  run_or_die("cargo check --manifest-path native/gpui_ffi/Cargo.toml --features real-gpui")
+  run_or_die("cargo test --manifest-path native/gpui_ffi/Cargo.toml")
+  run_or_die("cargo build --release --manifest-path native/gpui_ffi/Cargo.toml")
+
+  println("=== 3. MoonBit check & unit tests (all 8 packages) ===")
+  run_or_die("moon check --target native")
+  run_or_die(
+    "moon test --target native -p f4ah6o/emoon/assets -p f4ah6o/emoon/paint_bridge -p f4ah6o/emoon/electron -p f4ah6o/emoon/host -p f4ah6o/emoon/libnode_ffi -p f4ah6o/emoon/gpui_rs -p f4ah6o/emoon/display_list -p f4ah6o/emoon/electron_v2",
+  )
+
+  println("=== 4. V8 isolation, virtual electron, React 19, E2E, A02, API audit, VRT & size suites ===")
+  run_or_die("node tests/acceptance/preload_sandbox_isolation.mjs")
+  run_or_die("node tests/acceptance/electron_virtual_module.mjs")
+  run_or_die("node tests/acceptance/react19_v8_vertical_slice.mjs")
+  run_or_die("node tests/acceptance/v8_crater_gpui_e2e.mjs")
+  run_or_die("node tests/acceptance/host_crash_recovery.mjs")
+  run_or_die("node targets/deepseek-harness/gate2_host_ipc.mjs")
+  run_or_die("node targets/deepseek-harness/audit_api_coverage.mjs")
+  run_or_die("node scripts/rgba_to_png.mjs --self-test")
+  run_or_die("node scripts/vlmkit_diff.mjs --self-test")
+  run_or_die("node scripts/size_report.mjs")
+
+  println("=== ALL EMOON CHECKS PASSED ===")
+}
