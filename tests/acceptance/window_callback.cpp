@@ -132,23 +132,26 @@ void recipient(v8::Local<v8::Context> host) {
   V8ContextState target;
   target.isolate = iso;
   target.context.Reset(iso, local);
-  assert(target.track(0, 1).IsEmpty() && target.track(7, 0).IsEmpty());
-  auto first = target.track(7, 1).ToLocalChecked();
+  assert(target.track(42, 0, 1).IsEmpty() && target.track(42, 7, 0).IsEmpty());
+  assert(target.track(0, 7, 1).IsEmpty());
+  auto first = target.track(42, 7, 1).ToLocalChecked();
   assert(first->GetCreationContextChecked() == local);
-  assert(target.track(7, 1).IsEmpty() && target.track(8, 2).IsEmpty());
-  auto denied = target.track(7, 2).ToLocalChecked();
+  assert(target.track(42, 7, 1).IsEmpty() && target.track(42, 8, 2).IsEmpty());
+  assert(target.track(43, 7, 2).IsEmpty());
+  assert(!target.settle({43, 7, 1, "wrong source", true}, true));
+  auto denied = target.track(42, 7, 2).ToLocalChecked();
   denied->MarkAsHandled();
-  assert(target.settle({7, 2, "secret", true}));
+  assert(target.settle({42, 7, 2, "secret", true}));
   assert(denied->State() == v8::Promise::kRejected);
   assert(denied->Result()->StrictEquals(
       v8::String::NewFromUtf8Literal(iso, "emoon: invoke failed")));
-  assert(!target.settle({8, 1, "wrong", true}, true));
-  assert(!target.settle({7, 3, "unknown", true}, true));
+  assert(!target.settle({42, 8, 1, "wrong", true}, true));
+  assert(!target.settle({42, 7, 3, "unknown", true}, true));
   assert(first->State() == v8::Promise::kPending);
   InvokeReply reply{};
   std::thread producer([&reply] {
     std::string source("a\0b", 3);
-    reply = {7, 1, source, true};
+    reply = {42, 7, 1, source, true};
     source.clear();
   });
   producer.join();
@@ -157,27 +160,55 @@ void recipient(v8::Local<v8::Context> host) {
   assert(first->State() == v8::Promise::kFulfilled);
   v8::String::Utf8Value bytes(iso, first->Result());
   assert(bytes.length() == 3 && !std::memcmp(*bytes, "a\0b", 3));
-  assert(!target.settle({7, 1, "again", true}, true));
-  assert(target.track(7, 1).IsEmpty());
+  assert(!target.settle({42, 7, 1, "again", true}, true));
+  assert(target.track(42, 7, 1).IsEmpty());
   for (auto payload : {std::string("\xff"), std::string(65537, 'x'),
                        std::string(3 * 65536 + 1, 'x')}) {
     auto id = target.last_request + 1;
-    auto bad = target.track(7, id).ToLocalChecked();
+    auto bad = target.track(42, 7, id).ToLocalChecked();
     bad->MarkAsHandled();
-    assert(target.settle({7, id, payload, true}, true));
+    assert(target.settle({42, 7, id, payload, true}, true));
     assert(bad->State() == v8::Promise::kRejected);
   }
-  auto stale = target.track(7, 10).ToLocalChecked();
-  for (int i = 11; i < 74; ++i) assert(!target.track(7, i).IsEmpty());
-  assert(target.track(7, 74).IsEmpty());
+  auto stale = target.track(42, 7, 10).ToLocalChecked();
+  for (int i = 11; i < 74; ++i) assert(!target.track(42, 7, i).IsEmpty());
+  assert(target.track(42, 7, 74).IsEmpty());
   target.revoke();
-  assert(target.pending.empty() && target.track(7, 75).IsEmpty());
-  assert(!target.settle({7, 10, "late", true}, true));
+  assert(target.pending.empty() && target.track(42, 7, 75).IsEmpty());
+  assert(!target.settle({42, 7, 10, "late", true}, true));
   assert(stale->State() == v8::Promise::kPending);
+}
+// Test-only worker state. IDs come from native fixtures, never the Promise.
+void capture(const v8::FunctionCallbackInfo<v8::Value>& args) {
+  assert(args[0]->IsPromise());
+  auto promise = args[0].As<v8::Promise>();
+  NodeEnvState state;
+  WindowCalls calls{&state, {}, {}};
+  Invoke job{1, 17, 23, "read", "[]"};
+  calls.documents.emplace(1, WindowCalls::Document{17, {}});
+  auto reply = calls.snapshot(job, promise);
+  calls.revoke(1);
+  assert(!calls.snapshot(job, promise));
+  calls.documents.emplace(1, WindowCalls::Document{18, {}});
+  assert(!calls.snapshot(job, promise));
+  state.stopping = true;
+  calls.documents.at(1).token = 17;
+  assert(!calls.snapshot(job, promise));
+  if (!reply) return;
+  assert(reply->window == 1 && reply->document == 17 && reply->request == 23);
+  if (!reply->success) {
+    assert(reply->bytes.empty());
+    args.GetReturnValue().Set(false);
+    return;
+  }
+  v8::Local<v8::String> value;
+  assert(WindowCalls::decode(args.GetIsolate(), reply->bytes, 65536, &value));
+  args.GetReturnValue().Set(value);
 }
 }  // namespace
 
 NODE_MODULE_INIT() {
+  NODE_SET_METHOD(exports, "capture", capture);
   recipient(context);
   inspect(context);
   g_platform.reset(node::GetMultiIsolatePlatform(node::GetCurrentEnvironment(context)));

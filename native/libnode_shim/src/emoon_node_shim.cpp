@@ -6,6 +6,7 @@
 #include <cstring>
 #include <list>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <unordered_map>
@@ -51,6 +52,14 @@ struct Invoke {
   int32_t window;
   uint64_t document, request;
   std::string channel, args;
+};
+
+// Only this value may travel from a producer to the recipient.
+struct InvokeReply {
+  int32_t window;
+  uint64_t document, request;
+  std::string bytes;
+  bool success = false;
 };
 
 // Handed to the owner only while window_call sleeps on the reply.
@@ -105,6 +114,35 @@ struct WindowCalls {
     v8::String::Utf8Value encoded(iso, *out);
     return *encoded && static_cast<size_t>(encoded.length()) == bytes.size() &&
            std::memcmp(*encoded, bytes.data(), bytes.size()) == 0;
+  }
+
+  // Worker only. The caller owns the Promise and handles rejection. Never
+  // inspect a rejection reason, coerce an object or retain a V8 handle here.
+  std::optional<InvokeReply> snapshot(const Invoke& job,
+                                      v8::Local<v8::Promise> promise) const {
+    auto it = documents.find(job.window);
+    if (state->stopping.load() || job.window <= 0 || !job.document || !job.request ||
+        it == documents.end() || it->second.token != job.document ||
+        promise->State() == v8::Promise::kPending) return std::nullopt;
+    InvokeReply reply{job.window, job.document, job.request, {}};
+    if (promise->State() == v8::Promise::kRejected) return reply;
+    auto value = promise->Result();
+    if (!value->IsString() || value.As<v8::String>()->Length() > 65536) return reply;
+    auto* iso = v8::Isolate::GetCurrent();
+    v8::String::Utf8Value bytes(iso, value);
+    if (!*bytes || bytes.length() > 3 * 65536) return reply;
+    try {
+      std::string payload(*bytes, bytes.length());
+      // Reject lone surrogates instead of silently replacing them.
+      v8::Local<v8::String> decoded;
+      if (decode(iso, payload, 65536, &decoded) && decoded->StrictEquals(value)) {
+        reply.bytes = std::move(payload);
+        reply.success = true;
+      }
+    } catch (const std::bad_alloc&) {
+      return reply;
+    }
+    return reply;
   }
 
   void drain() {
@@ -220,13 +258,6 @@ struct V8IsolateState {
   bool loop_initialized = false;
 };
 
-// Only this value may travel from a producer to the recipient.
-struct InvokeReply {
-  uint64_t document, request;
-  std::string bytes;
-  bool success = false;
-};
-
 struct V8ContextState {
   uint64_t isolate_handle = 0;
   v8::Isolate* isolate = nullptr;
@@ -242,6 +273,7 @@ struct V8ContextState {
   // One recipient context per document. Only the owner may register or
   // settle. Request IDs come from stage_invoke in increasing order.
   const std::thread::id owner = std::this_thread::get_id();
+  int32_t source_window = 0;
   uint64_t document = 0, last_request = 0;
   std::unordered_map<uint64_t, v8::Global<v8::Promise::Resolver>> pending;
 
@@ -255,9 +287,10 @@ struct V8ContextState {
            isolate && isolate == v8::Isolate::GetCurrent() && !context.IsEmpty();
   }
 
-  v8::MaybeLocal<v8::Promise> track(uint64_t token, uint64_t request) {
+  v8::MaybeLocal<v8::Promise> track(int32_t window, uint64_t token, uint64_t request) {
     auto eligible = [&] {
-      return active() && token && (!document || document == token) &&
+      return active() && window > 0 && (!source_window || window == source_window) &&
+             token && (!document || document == token) &&
              request > last_request && pending.size() < 64;
     };
     if (!eligible()) return {};
@@ -266,6 +299,7 @@ struct V8ContextState {
     v8::Local<v8::Promise::Resolver> resolver;
     // Promise initialization hooks can reenter the embedder.
     if (!v8::Promise::Resolver::New(ctx).ToLocal(&resolver) || !eligible()) return {};
+    source_window = window;
     document = token;
     last_request = request;
     pending.emplace(request, v8::Global<v8::Promise::Resolver>(isolate, resolver));
@@ -275,7 +309,8 @@ struct V8ContextState {
   // Called outside the registry lock. Authorization belongs to the trusted
   // recipient, never the wire. Resolve only primitive text to avoid thenables.
   bool settle(InvokeReply reply, bool authorized = false) {
-    if (!active() || !document || reply.document != document) return false;
+    if (!active() || reply.window != source_window || !document ||
+        reply.document != document) return false;
     v8::HandleScope handles(isolate);
     auto ctx = context.Get(isolate);
     v8::Context::Scope scope(ctx);

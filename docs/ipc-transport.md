@@ -42,6 +42,7 @@ Set NODE24 to its prefix and run from the repository root in a subshell.
     -I native/libnode_shim/include -I native/libnode_shim/src \
     -I "$NODE24/include/node" tests/acceptance/window_callback.cpp -o "$tmp/window.node"
   timeout 15 "$NODE24/bin/node" -e 'require(process.argv[1])' "$tmp/window.node"
+  timeout 15 "$NODE24/bin/node" tests/acceptance/main_reply.mjs "$tmp/window.node"
 )
 ```
 
@@ -86,9 +87,9 @@ realm objects through the existing Promise pass-through.
 V8ContextState can now track up to 64 resolvers for one document on its
 creating thread. A future trusted producer must register staged IDs in
 increasing order and use a fresh recipient context on navigation. Replies
-may arrive out of order. Only InvokeReply (IDs, status and owned UTF-8
-bytes) can travel between threads. The owner must enter the isolate and
-call settle outside the registry lock. It consumes a matching ID once,
+may arrive out of order. Only InvokeReply (source window, document and request IDs,
+status and owned UTF-8 bytes) can travel between threads. The owner must enter the isolate and
+call settle outside the registry lock. It checks all three IDs before consuming a request once,
 enters the recipient context and defaults to rejection. A trusted caller
 would need to reauthorize success independently of the reply. Successful
 payloads remain primitive strings, limited to 65536 UTF-16 units. No JSON
@@ -98,3 +99,19 @@ handles without running script in the discarded document.
 The Node addon above exercises this internal helper in a second context
 with synthetic replies. No production code registers requests or pumps
 replies yet. The existing contextBridge Promise path is unchanged.
+
+## Main reply snapshot prerequisite
+
+WindowCalls::snapshot runs on the worker with a native Invoke and its
+Promise. It returns no envelope while pending, stopping or after document
+revocation or replacement. A rejection becomes an empty failure without
+reading its reason. Only primitive strings up to 65536 UTF-16 units that
+round-trip through UTF-8 succeed. Main already JSON-encodes handler results.
+The snapshot copies those bytes and never parses them or grants authority.
+
+main_reply.mjs runs the extracted Main queue on Node 24 with a synthetic
+load host. The addon samples its actual Promises using fixture IDs and
+checks revocation, replacement and shutdown against worker-local test state.
+The production drain still discards replies. A future bounded observer must
+pair each Promise with its native job, handle rejection and release pending
+handles on revocation and shutdown. There is no renderer round trip.
