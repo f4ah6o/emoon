@@ -1,0 +1,73 @@
+name: emoon CI
+
+on:
+  push:
+    branches: [ main, "feat/**" ]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test-and-verify:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install native build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build pkg-config
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install MoonBit CLI
+        run: |
+          curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
+          echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
+
+      - name: Build native C++ libnode_shim & smoke test
+        run: |
+          cmake -S native/libnode_shim -B native/libnode_shim/build -G Ninja
+          cmake --build native/libnode_shim/build
+          ./native/libnode_shim/build/emoon_node_smoke
+
+      - name: Build native Rust gpui_ffi staticlib
+        run: cargo build --release --manifest-path native/gpui_ffi/Cargo.toml
+
+      - name: MoonBit check & unit tests (all 8 packages)
+        run: |
+          moon update
+          python3 -c '
+          p = ".mooncakes/f4ah6o/gpui/script/macos_text_prebuild.mbtx"
+          s = open(p).read()
+          if not s.startswith("----"):
+              idx = s.index("}\n") + 2
+              s = "----\n" + s[:idx] + "----\n" + s[idx:]
+              open(p, "w").write(s)
+          '
+          moon check --target native
+          moon test --target native \
+            -p f4ah6o/emoon/assets \
+            -p f4ah6o/emoon/paint_bridge \
+            -p f4ah6o/emoon/electron \
+            -p f4ah6o/emoon/host \
+            -p f4ah6o/emoon/libnode_ffi \
+            -p f4ah6o/emoon/gpui_rs \
+            -p f4ah6o/emoon/display_list \
+            -p f4ah6o/emoon/electron_v2
+
+      - name: Build release cmd/emoon & run acceptance/isolation suites
+        run: |
+          moon build --target native --release cmd/emoon
+          _build/native/release/build/cmd/emoon/emoon.exe --dump-rgba /tmp/emoon-ci.rgba
+          node scripts/rgba_to_png.mjs --in /tmp/emoon-ci.rgba --width 200 --height 100 --out /tmp/emoon-ci.png
+          node tests/acceptance/run_suite.mjs
+          node tests/acceptance/preload_sandbox_isolation.mjs
+          node tests/acceptance/electron_virtual_module.mjs
+          node tests/acceptance/react19_v8_vertical_slice.mjs
+          node targets/deepseek-harness/gate2_host_ipc.mjs
