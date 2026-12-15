@@ -10,6 +10,55 @@ int32_t dispatch(void*, EmoonSlice request) {
   return 1;
 }
 
+// Real bare V8 realms on the dispatch owner. Only the integer host reply
+// is synthetic. The worker never receives a context or an isolate handle.
+struct DocumentProbe {
+  uint64_t isolate = 0, preload = 0, renderer = 0;
+  int calls = 0;
+};
+
+int32_t document_dispatch(void* data, EmoonSlice request) {
+  auto& p = *static_cast<DocumentProbe*>(data);
+  auto bytes = [](std::string_view s) {
+    return EmoonSlice{reinterpret_cast<const uint8_t*>(s.data()), s.size()};
+  };
+  auto eval = [&](std::string_view code) {
+    return emoon_v8_eval_script(p.renderer, bytes(code), bytes("page.js"), nullptr);
+  };
+  std::string_view message(reinterpret_cast<const char*>(request.ptr), request.len);
+  ++p.calls;
+  if (message == "check") {
+    assert(eval("if (++count !== 42 || answer !== 42) throw Error()").status == EMOON_OK);
+    return 1;
+  }
+  if (p.isolate) {
+    assert(g_contexts.at(p.renderer)->pending.size() == 1);
+    auto revoked = g_contexts.at(p.renderer)->revoked;
+    assert(emoon_v8_isolate_destroy(p.isolate).status == EMOON_OK);
+    assert(revoked->load());
+    assert(!g_contexts.count(p.preload) && !g_contexts.count(p.renderer));
+    auto stale = eval("count");
+    assert(stale.status == EMOON_ERR_HANDLE_REVOKED);
+    emoon_buf_free(stale.error);
+    if (message == "cancel") return 1;
+  }
+  assert(emoon_node_current_document());
+  p.isolate = emoon_v8_isolate_create().handle;
+  p.preload = emoon_v8_context_create(p.isolate, EMOON_CTX_PRELOAD, nullptr, nullptr).handle;
+  p.renderer = emoon_v8_context_create(p.isolate, EMOON_CTX_RENDERER, nullptr, nullptr).handle;
+  {
+    auto& target = *g_contexts.at(p.renderer);
+    v8::Locker lock(target.isolate);
+    v8::Isolate::Scope scope(target.isolate);
+    v8::HandleScope handles(target.isolate);
+    assert(!target.track(1, emoon_node_current_document(), 1).IsEmpty());
+  }
+  assert(emoon_v8_context_bridge_expose(p.preload, p.renderer, bytes("api"),
+      bytes("({read: async () => 42, pending: () => new Promise(() => {})})")).status == EMOON_OK);
+  assert(eval("let count = 41, answer; api.read().then(v => answer = v); api.pending()").status == EMOON_OK);
+  return 1;
+}
+
 struct Probe {
   uint64_t document = 0, request = 0;
   int loads = 0, deliveries = 0;
@@ -304,6 +353,20 @@ NODE_MODULE_INIT() {
                          : emoon_node_env_wait_dispatch(env.handle, dispatch, nullptr);
     assert(result.status == EMOON_OK);
   }
+  constexpr char lifetime[] = R"JS(
+    const call = __emoonWindowCall;
+    for (let i = 0; i < 2; ++i) {
+      if (call('["loadFile",1,"ok",null]', () => {}) !== 1 || call('check') !== 1)
+        throw Error('document lifetime');
+    }
+    if (call('cancel') !== 1) throw Error('cancel');
+  )JS";
+  DocumentProbe document;
+  config.bootstrap = {reinterpret_cast<const uint8_t*>(lifetime), sizeof(lifetime) - 1};
+  auto hosted = emoon_node_env_start(&config);
+  assert(hosted.status == EMOON_OK);
+  assert(emoon_node_env_wait_dispatch(hosted.handle, document_dispatch, &document).status == EMOON_OK);
+  assert(document.calls == 5 && !g_isolates.count(document.isolate));
   Probe probe;
   config.bootstrap = {reinterpret_cast<const uint8_t*>(delivery), sizeof(delivery) - 1};
   auto env = emoon_node_env_start(&config);

@@ -236,14 +236,17 @@ pub(all) struct IpcSender {
 pub struct ManagedWindow {
   id : UInt64
   gpui_window : @gpui_rs.GpuiWindow
-  isolate : @libnode_ffi.V8Isolate
-  preload_ctx : @libnode_ffi.V8Context
-  renderer_ctx : @libnode_ffi.V8Context
+  mut isolate : @libnode_ffi.V8Isolate
+  mut preload_ctx : @libnode_ffi.V8Context
+  mut renderer_ctx : @libnode_ffi.V8Context
   layout : @display_list.LiveDomLayout
   dom_ime : DomImeState
+  mut document_started : Bool
   mut current_url : String
   mut closed : Bool
 }
+pub fn ManagedWindow::begin_document(Self) -> Result[Unit, String]
+pub fn ManagedWindow::discard_document(Self) -> Result[Unit, String]
 
 #derive(Eq, @debug.Debug)
 pub(all) struct MenuItemSpec {

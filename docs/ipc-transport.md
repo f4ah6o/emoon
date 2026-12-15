@@ -131,3 +131,27 @@ recipient registered during a successful load and an owner-loop wakeup
 that can deliver after dispatch returns and cancel on teardown. The normal
 entry still fails load and has no such pump. No renderer round trip or
 cross-isolate delivery has been demonstrated.
+
+## Document lifetime on the window host
+
+At a2569b9, run_renderer in cmd/emoon/window_host.mbt returned -8 even
+after successful script evaluation. The local win reference went out of
+scope, but rt.windows still owned both contexts. A retry could reuse the
+failed script's globals. Normally cmd/emoon/main.mbt called rt.shutdown()
+after wait_dispatch returned, destroying the contexts and isolate there.
+
+The first loadFile uses the window's initial isolate. Each later attempt
+discards the old isolate before creating fresh preload and renderer realms.
+Every failed attempt, including -8, discards both realms before replying.
+Window identity and GPUI layout survive. This does not roll back submitted
+drawing commands. Bridge proxy bindings live until isolate teardown, and
+Promise forwarding uses V8 callback data instead of leaked persistent roots.
+
+The Node 24 addon runs a headless probe with a synthetic positive dispatch
+reply. A second worker call reads real renderer state and a bridge result.
+Replacement and a test-only cancel call destroy the owner-side isolate with
+a pending recipient and verify stale handles fail. This exercises the native
+lifetime independently of the MoonBit dispatch tests. No new production
+cancel message or successful load mode exists. Visible presentation, an
+owner event pump and forwarding Main invalidation to a live owner remain
+unimplemented. The normal loader still reports Interactive GUI unavailable.

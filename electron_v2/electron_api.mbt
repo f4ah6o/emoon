@@ -5,11 +5,12 @@
 pub struct ManagedWindow {
   id : UInt64
   gpui_window : @gpui_rs.GpuiWindow
-  isolate : @libnode_ffi.V8Isolate
-  preload_ctx : @libnode_ffi.V8Context
-  renderer_ctx : @libnode_ffi.V8Context
+  mut isolate : @libnode_ffi.V8Isolate
+  mut preload_ctx : @libnode_ffi.V8Context
+  mut renderer_ctx : @libnode_ffi.V8Context
   layout : @display_list.LiveDomLayout
   dom_ime : DomImeState
+  mut document_started : Bool
   mut current_url : String
   mut closed : Bool
 }
@@ -75,6 +76,62 @@ pub fn ElectronV2Runtime::has_scheme(
 }
 
 ///|
+fn new_document() -> Result[(@libnode_ffi.V8Isolate, @libnode_ffi.V8Context, @libnode_ffi.V8Context), String] {
+  let isolate = match @libnode_ffi.isolate_create() {
+    Ok(i) => i
+    Err(e) => {
+      return Err(e)
+    }
+  }
+  let preload_ctx = match
+    isolate.create_context(@libnode_ffi.ContextKind::Preload) {
+    Ok(c) => c
+    Err(e) => {
+      let _ = isolate.destroy()
+      return Err(e)
+    }
+  }
+  let renderer_ctx = match
+    isolate.create_context(@libnode_ffi.ContextKind::Renderer) {
+    Ok(c) => c
+    Err(e) => {
+      let _ = preload_ctx.destroy()
+      let _ = isolate.destroy()
+      return Err(e)
+    }
+  }
+  Ok((isolate, preload_ctx, renderer_ctx))
+}
+
+///|
+/// The isolate owns both realms, including queued microtasks and bridge proxies.
+pub fn ManagedWindow::discard_document(self : ManagedWindow) -> Result[Unit, String] {
+  self.document_started = true
+  let _ = self.preload_ctx.destroy()
+  let _ = self.renderer_ctx.destroy()
+  self.isolate.destroy()
+}
+
+///|
+pub fn ManagedWindow::begin_document(self : ManagedWindow) -> Result[Unit, String] {
+  if self.closed { return Err("window closed") }
+  if !self.document_started {
+    self.document_started = true
+    return Ok(())
+  }
+  guard self.discard_document() is Ok(_) else { return Err("document teardown failed") }
+  match new_document() {
+    Err(e) => Err(e)
+    Ok((isolate, preload, renderer)) => {
+      self.isolate = isolate
+      self.preload_ctx = preload
+      self.renderer_ctx = renderer
+      Ok(())
+    }
+  }
+}
+
+///|
 /// Open a BrowserWindow with an isolated V8 Isolate and separate Preload/Renderer Contexts.
 pub fn ElectronV2Runtime::create_window(
   self : ElectronV2Runtime,
@@ -89,28 +146,9 @@ pub fn ElectronV2Runtime::create_window(
     Ok(w) => w
     Err(e) => return Err(e)
   }
-  let isolate = match @libnode_ffi.isolate_create() {
-    Ok(i) => i
+  let (isolate, preload_ctx, renderer_ctx) = match new_document() {
+    Ok(doc) => doc
     Err(e) => {
-      let _ = gpui_window.destroy()
-      return Err(e)
-    }
-  }
-  let preload_ctx = match
-    isolate.create_context(@libnode_ffi.ContextKind::Preload) {
-    Ok(c) => c
-    Err(e) => {
-      let _ = isolate.destroy()
-      let _ = gpui_window.destroy()
-      return Err(e)
-    }
-  }
-  let renderer_ctx = match
-    isolate.create_context(@libnode_ffi.ContextKind::Renderer) {
-    Ok(c) => c
-    Err(e) => {
-      let _ = preload_ctx.destroy()
-      let _ = isolate.destroy()
       let _ = gpui_window.destroy()
       return Err(e)
     }
@@ -125,6 +163,7 @@ pub fn ElectronV2Runtime::create_window(
     renderer_ctx,
     layout: @display_list.LiveDomLayout::new(width, height),
     dom_ime: DomImeState::new(),
+    document_started: false,
     current_url: "",
     closed: false,
   })
@@ -348,10 +387,7 @@ pub fn ElectronV2Runtime::shutdown(self : ElectronV2Runtime) -> Result[Unit, Str
   self.session_auth = None
   for _, win in self.windows {
     if !win.closed {
-      let _ = win.preload_ctx.revoke_handles()
-      let _ = win.preload_ctx.destroy()
-      let _ = win.renderer_ctx.destroy()
-      let _ = win.isolate.destroy()
+      let _ = win.discard_document()
       let _ = win.gpui_window.destroy()
       win.closed = true
     }

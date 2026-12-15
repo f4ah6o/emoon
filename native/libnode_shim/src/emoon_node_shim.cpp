@@ -291,7 +291,17 @@ void window_call(const v8::FunctionCallbackInfo<v8::Value>& args) {
   }
 }
 
+struct V8IsolateState;
+struct BridgeFnBinding {
+  V8IsolateState* owner = nullptr;
+  std::shared_ptr<std::atomic<bool>> revoked;
+  v8::Global<v8::Context> source_ctx;
+  v8::Global<v8::Function> target_fn;
+};
+
 struct V8IsolateState {
+  // External callback data must outlive every proxy in this isolate.
+  std::vector<std::unique_ptr<BridgeFnBinding>> bridges;
   v8::Isolate* isolate = nullptr;
   v8::ArrayBuffer::Allocator* allocator = nullptr;
   uv_loop_t loop{};
@@ -775,10 +785,10 @@ EmoonResult emoon_v8_isolate_destroy(EmoonV8IsolateHandle iso) {
       }
     }
     v8::Isolate* v8_iso = it->second->isolate;
-    v8_iso->Dispose();
-    g_platform->UnregisterIsolate(v8_iso);
+    it->second->bridges.clear();
+    g_platform->DisposeIsolate(v8_iso);
     if (it->second->loop_initialized) {
-      uv_run(&it->second->loop, UV_RUN_NOWAIT);
+      uv_run(&it->second->loop, UV_RUN_DEFAULT);
       uv_loop_close(&it->second->loop);
     }
     delete it->second->allocator;
@@ -957,17 +967,9 @@ EmoonResult emoon_v8_eval_module(
 #ifdef EMOON_HAS_LIBNODE
 namespace {
 
-struct BridgeFnBinding {
-  v8::Isolate* isolate = nullptr;
-  std::shared_ptr<std::atomic<bool>> revoked;
-  v8::Global<v8::Context> source_ctx;
-  v8::Global<v8::Context> target_ctx;
-  v8::Global<v8::Function> target_fn;
-};
-
 static v8::Local<v8::Value> clone_value_across_realms(
     v8::Isolate* iso,
-    const std::shared_ptr<std::atomic<bool>>& revoked,
+    V8IsolateState* owner, const std::shared_ptr<std::atomic<bool>>& revoked,
     v8::Local<v8::Context> src_ctx,
     v8::Local<v8::Context> dst_ctx,
     v8::Local<v8::Value> val,
@@ -996,7 +998,7 @@ static void bridge_proxy_callback(const v8::FunctionCallbackInfo<v8::Value>& inf
   args.reserve(static_cast<size_t>(info.Length()));
   for (int i = 0; i < info.Length(); ++i) {
     args.push_back(clone_value_across_realms(
-        iso, binding->revoked, caller_ctx, src_ctx, info[i], 0));
+        iso, binding->owner, binding->revoked, caller_ctx, src_ctx, info[i], 0));
   }
 
   v8::Local<v8::Value> raw_ret;
@@ -1036,29 +1038,27 @@ static void bridge_proxy_callback(const v8::FunctionCallbackInfo<v8::Value>& inf
         caller_ctx,
         [](const v8::FunctionCallbackInfo<v8::Value>& cb_info) {
           v8::Isolate* i = cb_info.GetIsolate();
-          auto* r = reinterpret_cast<v8::Global<v8::Promise::Resolver>*>(
-              cb_info.Data().As<v8::External>()->Value());
+          auto r = cb_info.Data().As<v8::Promise::Resolver>();
           v8::Local<v8::Context> c = i->GetCurrentContext();
           v8::Local<v8::Value> v = cb_info.Length() > 0 ? cb_info[0] : v8::Undefined(i).As<v8::Value>();
-          (void)r->Get(i)->Resolve(c, v).FromMaybe(false);
+          (void)r->Resolve(c, v).FromMaybe(false);
         },
-        v8::External::New(iso, new v8::Global<v8::Promise::Resolver>(iso, resolver)))
+        resolver)
         .ToLocalChecked();
     auto on_err = v8::Function::New(
         caller_ctx,
         [](const v8::FunctionCallbackInfo<v8::Value>& cb_info) {
           v8::Isolate* i = cb_info.GetIsolate();
-          auto* r = reinterpret_cast<v8::Global<v8::Promise::Resolver>*>(
-              cb_info.Data().As<v8::External>()->Value());
+          auto r = cb_info.Data().As<v8::Promise::Resolver>();
           v8::Local<v8::Context> c = i->GetCurrentContext();
           v8::String::Utf8Value utf8(i, cb_info.Length() > 0 ? cb_info[0] : v8::Undefined(i).As<v8::Value>());
           std::string m = *utf8 ? *utf8 : "contextBridge promise rejected";
           v8::Local<v8::String> ms =
               v8::String::NewFromUtf8(i, m.data(), v8::NewStringType::kNormal, static_cast<int>(m.size()))
                   .ToLocalChecked();
-          (void)r->Get(i)->Reject(c, v8::Exception::Error(ms)).FromMaybe(false);
+          (void)r->Reject(c, v8::Exception::Error(ms)).FromMaybe(false);
         },
-        v8::External::New(iso, new v8::Global<v8::Promise::Resolver>(iso, resolver)))
+        resolver)
         .ToLocalChecked();
     (void)src_promise->Then(src_ctx, on_ok, on_err).IsEmpty();
     info.GetReturnValue().Set(resolver->GetPromise());
@@ -1066,12 +1066,12 @@ static void bridge_proxy_callback(const v8::FunctionCallbackInfo<v8::Value>& inf
   }
 
   info.GetReturnValue().Set(clone_value_across_realms(
-      iso, binding->revoked, src_ctx, caller_ctx, raw_ret, 0));
+      iso, binding->owner, binding->revoked, src_ctx, caller_ctx, raw_ret, 0));
 }
 
 static v8::Local<v8::Value> clone_value_across_realms(
     v8::Isolate* iso,
-    const std::shared_ptr<std::atomic<bool>>& revoked,
+    V8IsolateState* owner, const std::shared_ptr<std::atomic<bool>>& revoked,
     v8::Local<v8::Context> src_ctx,
     v8::Local<v8::Context> dst_ctx,
     v8::Local<v8::Value> val,
@@ -1083,11 +1083,10 @@ static v8::Local<v8::Value> clone_value_across_realms(
     return val;
   }
   if (val->IsFunction()) {
-    auto* binding = new BridgeFnBinding();
-    binding->isolate = iso;
+    auto* binding = owner->bridges.emplace_back(std::make_unique<BridgeFnBinding>()).get();
+    binding->owner = owner;
     binding->revoked = revoked;
     binding->source_ctx.Reset(iso, src_ctx);
-    binding->target_ctx.Reset(iso, dst_ctx);
     binding->target_fn.Reset(iso, val.As<v8::Function>());
     v8::Context::Scope dst_scope(dst_ctx);
     return v8::Function::New(dst_ctx, bridge_proxy_callback,
@@ -1103,7 +1102,7 @@ static v8::Local<v8::Value> clone_value_across_realms(
       v8::Local<v8::Value> elem;
       if (src_arr->Get(src_ctx, i).ToLocal(&elem)) {
         v8::Local<v8::Value> cloned =
-            clone_value_across_realms(iso, revoked, src_ctx, dst_ctx, elem, depth + 1);
+            clone_value_across_realms(iso, owner, revoked, src_ctx, dst_ctx, elem, depth + 1);
         (void)dst_arr->Set(dst_ctx, i, cloned).FromMaybe(false);
       }
     }
@@ -1123,7 +1122,7 @@ static v8::Local<v8::Value> clone_value_across_realms(
       v8::Local<v8::Value> v;
       if (keys->Get(src_ctx, i).ToLocal(&k) && src_obj->Get(src_ctx, k).ToLocal(&v)) {
         v8::Local<v8::Value> cloned =
-            clone_value_across_realms(iso, revoked, src_ctx, dst_ctx, v, depth + 1);
+            clone_value_across_realms(iso, owner, revoked, src_ctx, dst_ctx, v, depth + 1);
         (void)dst_obj->Set(dst_ctx, k, cloned).FromMaybe(false);
       }
     }
@@ -1147,6 +1146,7 @@ EmoonResult emoon_v8_context_bridge_expose(
     auto pit = g_contexts.find(preload_ctx);
     auto rit = g_contexts.find(renderer_ctx);
     if (pit == g_contexts.end() || rit == g_contexts.end() ||
+        pit->second->isolate_handle != rit->second->isolate_handle ||
         pit->second->revoked->load() || rit->second->revoked->load()) {
       return make_err(EMOON_ERR_HANDLE_REVOKED, "preload or renderer context invalid/revoked");
     }
@@ -1181,7 +1181,8 @@ EmoonResult emoon_v8_context_bridge_expose(
 
     // Recursively clone & freeze data AND wrap functions as revocable cross-Realm proxies
     v8::Local<v8::Value> exposed =
-        clone_value_across_realms(iso, pit->second->revoked, p_ctx, r_ctx, preload_val, 0);
+        clone_value_across_realms(iso, g_isolates.at(pit->second->isolate_handle).get(),
+                                  pit->second->revoked, p_ctx, r_ctx, preload_val, 0);
 
     v8::Context::Scope r_scope(r_ctx);
     v8::Local<v8::String> key_v8 =

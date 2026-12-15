@@ -26,22 +26,38 @@ fn dispatch_window(rt : @electron_v2.ElectronV2Runtime, request : String) -> Int
         return -1
       }
       let id = n.to_int().to_uint64()
-      guard rt.vfs.get_utf8(path) is Some(html) else { return -2 }
-      match preload {
-        Null => ()
-        String(script) => {
-          let result = run_preload(rt, id, script)
-          if result != 0 { return result }
-        }
-        _ => return -1
+      guard rt.windows.get(id) is Some(win) else { return -1 }
+      guard win.begin_document() is Ok(_) else { return -1 }
+      let result = load_document(rt, id, path, preload)
+      if result != n.to_int() {
+        guard win.discard_document() is Ok(_) else { return -1 }
       }
-      guard rt.window_set_html(id, html) is Ok(_) else { return -1 }
-      guard rt.window_render_to_gpui(id) is Ok(commands) else { return -3 }
-      println("emoon: submitted document id=\{id} commands=\{commands}")
-      run_renderer(rt, id, path, html)
+      result
     }
     _ => -1
   }
+}
+
+///|
+fn load_document(
+  rt : @electron_v2.ElectronV2Runtime,
+  id : UInt64,
+  path : String,
+  preload : Json,
+) -> Int {
+  guard rt.vfs.get_utf8(path) is Some(html) else { return -2 }
+  match preload {
+    Null => ()
+    String(script) => {
+      let result = run_preload(rt, id, script)
+      if result != 0 { return result }
+    }
+    _ => return -1
+  }
+  guard rt.window_set_html(id, html) is Ok(_) else { return -1 }
+  guard rt.window_render_to_gpui(id) is Ok(commands) else { return -3 }
+  println("emoon: submitted document id=\{id} commands=\{commands}")
+  run_renderer(rt, id, path, html)
 }
 
 ///|
