@@ -80,3 +80,21 @@ the runtime. No production caller stages invokes yet. Settle preload resolvers
 on their owning isolate after rechecking document lifetime. Discard stale
 replies and release handles before isolate teardown. Do not forward foreign
 realm objects through the existing Promise pass-through.
+
+## Recipient settlement prerequisite
+
+V8ContextState can now track up to 64 resolvers for one document on its
+creating thread. A future trusted producer must register staged IDs in
+increasing order and use a fresh recipient context on navigation. Replies
+may arrive out of order. Only InvokeReply (IDs, status and owned UTF-8
+bytes) can travel between threads. The owner must enter the isolate and
+call settle outside the registry lock. It consumes a matching ID once,
+enters the recipient context and defaults to rejection. A trusted caller
+would need to reauthorize success independently of the reply. Successful
+payloads remain primitive strings, limited to 65536 UTF-16 units. No JSON
+objects or foreign Promise values are forwarded. Revocation releases pending
+handles without running script in the discarded document.
+
+The Node addon above exercises this internal helper in a second context
+with synthetic replies. No production code registers requests or pumps
+replies yet. The existing contextBridge Promise path is unchanged.

@@ -126,9 +126,59 @@ void inspect(v8::Local<v8::Context> ctx) {
   }
   host.join();
 }
+void recipient(v8::Local<v8::Context> host) {
+  auto* iso = host->GetIsolate();
+  auto local = v8::Context::New(iso);
+  V8ContextState target;
+  target.isolate = iso;
+  target.context.Reset(iso, local);
+  assert(target.track(0, 1).IsEmpty() && target.track(7, 0).IsEmpty());
+  auto first = target.track(7, 1).ToLocalChecked();
+  assert(first->GetCreationContextChecked() == local);
+  assert(target.track(7, 1).IsEmpty() && target.track(8, 2).IsEmpty());
+  auto denied = target.track(7, 2).ToLocalChecked();
+  denied->MarkAsHandled();
+  assert(target.settle({7, 2, "secret", true}));
+  assert(denied->State() == v8::Promise::kRejected);
+  assert(denied->Result()->StrictEquals(
+      v8::String::NewFromUtf8Literal(iso, "emoon: invoke failed")));
+  assert(!target.settle({8, 1, "wrong", true}, true));
+  assert(!target.settle({7, 3, "unknown", true}, true));
+  assert(first->State() == v8::Promise::kPending);
+  InvokeReply reply{};
+  std::thread producer([&reply] {
+    std::string source("a\0b", 3);
+    reply = {7, 1, source, true};
+    source.clear();
+  });
+  producer.join();
+  assert(target.settle(std::move(reply), true));
+  assert(iso->GetCurrentContext() == host);
+  assert(first->State() == v8::Promise::kFulfilled);
+  v8::String::Utf8Value bytes(iso, first->Result());
+  assert(bytes.length() == 3 && !std::memcmp(*bytes, "a\0b", 3));
+  assert(!target.settle({7, 1, "again", true}, true));
+  assert(target.track(7, 1).IsEmpty());
+  for (auto payload : {std::string("\xff"), std::string(65537, 'x'),
+                       std::string(3 * 65536 + 1, 'x')}) {
+    auto id = target.last_request + 1;
+    auto bad = target.track(7, id).ToLocalChecked();
+    bad->MarkAsHandled();
+    assert(target.settle({7, id, payload, true}, true));
+    assert(bad->State() == v8::Promise::kRejected);
+  }
+  auto stale = target.track(7, 10).ToLocalChecked();
+  for (int i = 11; i < 74; ++i) assert(!target.track(7, i).IsEmpty());
+  assert(target.track(7, 74).IsEmpty());
+  target.revoke();
+  assert(target.pending.empty() && target.track(7, 75).IsEmpty());
+  assert(!target.settle({7, 10, "late", true}, true));
+  assert(stale->State() == v8::Promise::kPending);
+}
 }  // namespace
 
 NODE_MODULE_INIT() {
+  recipient(context);
   inspect(context);
   g_platform.reset(node::GetMultiIsolatePlatform(node::GetCurrentEnvironment(context)));
   g_platform_initialized = true;

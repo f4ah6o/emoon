@@ -220,6 +220,13 @@ struct V8IsolateState {
   bool loop_initialized = false;
 };
 
+// Only this value may travel from a producer to the recipient.
+struct InvokeReply {
+  uint64_t document, request;
+  std::string bytes;
+  bool success = false;
+};
+
 struct V8ContextState {
   uint64_t isolate_handle = 0;
   v8::Isolate* isolate = nullptr;
@@ -231,6 +238,59 @@ struct V8ContextState {
       std::make_shared<std::atomic<bool>>(false);
   EmoonHostCallFn host_dispatch = nullptr;
   void* user_data = nullptr;
+
+  // One recipient context per document. Only the owner may register or
+  // settle. Request IDs come from stage_invoke in increasing order.
+  const std::thread::id owner = std::this_thread::get_id();
+  uint64_t document = 0, last_request = 0;
+  std::unordered_map<uint64_t, v8::Global<v8::Promise::Resolver>> pending;
+
+  void revoke() {
+    revoked->store(true);
+    pending.clear();
+  }
+
+  bool active() const {
+    return owner == std::this_thread::get_id() && !revoked->load() &&
+           isolate && isolate == v8::Isolate::GetCurrent() && !context.IsEmpty();
+  }
+
+  v8::MaybeLocal<v8::Promise> track(uint64_t token, uint64_t request) {
+    auto eligible = [&] {
+      return active() && token && (!document || document == token) &&
+             request > last_request && pending.size() < 64;
+    };
+    if (!eligible()) return {};
+    auto ctx = context.Get(isolate);
+    v8::Context::Scope scope(ctx);
+    v8::Local<v8::Promise::Resolver> resolver;
+    // Promise initialization hooks can reenter the embedder.
+    if (!v8::Promise::Resolver::New(ctx).ToLocal(&resolver) || !eligible()) return {};
+    document = token;
+    last_request = request;
+    pending.emplace(request, v8::Global<v8::Promise::Resolver>(isolate, resolver));
+    return resolver->GetPromise();
+  }
+
+  // Called outside the registry lock. Authorization belongs to the trusted
+  // recipient, never the wire. Resolve only primitive text to avoid thenables.
+  bool settle(InvokeReply reply, bool authorized = false) {
+    if (!active() || !document || reply.document != document) return false;
+    v8::HandleScope handles(isolate);
+    auto ctx = context.Get(isolate);
+    v8::Context::Scope scope(ctx);
+    auto slot = pending.extract(reply.request);
+    if (slot.empty()) return false;
+    auto resolver = slot.mapped().Get(isolate);
+    slot.mapped().Reset();
+    v8::Local<v8::String> value;
+    bool ok = authorized && reply.success && reply.bytes.size() <= 3 * 65536 &&
+              WindowCalls::decode(isolate, reply.bytes, 65536, &value);
+    if (!active()) return false;
+    if (ok) return resolver->Resolve(ctx, value).FromMaybe(false);
+    return resolver->Reject(ctx, v8::String::NewFromUtf8Literal(
+        isolate, "emoon: invoke failed")).FromMaybe(false);
+  }
 };
 
 std::unordered_map<uint64_t, std::unique_ptr<NodeEnvState>> g_node_envs;
@@ -631,7 +691,7 @@ EmoonResult emoon_v8_isolate_destroy(EmoonV8IsolateHandle iso) {
     }
     for (auto cit = g_contexts.begin(); cit != g_contexts.end();) {
       if (cit->second->isolate_handle == iso) {
-        cit->second->revoked->store(true);
+        cit->second->revoke();
         cit->second->context.Reset();
         cit = g_contexts.erase(cit);
       } else {
@@ -708,7 +768,7 @@ EmoonResult emoon_v8_context_revoke_handles(EmoonV8ContextHandle ctx) {
 #ifdef EMOON_HAS_LIBNODE
   auto it = g_contexts.find(ctx);
   if (it != g_contexts.end()) {
-    it->second->revoked->store(true);
+    it->second->revoke();
   }
 #else
   auto it = g_stub_contexts.find(ctx);
@@ -724,7 +784,7 @@ EmoonResult emoon_v8_context_destroy(EmoonV8ContextHandle ctx) {
 #ifdef EMOON_HAS_LIBNODE
   auto it = g_contexts.find(ctx);
   if (it != g_contexts.end()) {
-    it->second->revoked->store(true);
+    it->second->revoke();
     it->second->context.Reset();
     g_contexts.erase(it);
   }
