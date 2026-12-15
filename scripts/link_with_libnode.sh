@@ -49,4 +49,12 @@ gzip -9 -c /tmp/emoon_node_smoke.stripped > /tmp/emoon_node_smoke.stripped.gz
 ls -lh "$SMOKE" /tmp/emoon_node_smoke.stripped /tmp/emoon_node_smoke.stripped.gz
 rm -f /tmp/emoon_node_smoke.stripped /tmp/emoon_node_smoke.stripped.gz
 
+if command -v moon >/dev/null 2>&1; then
+  echo "=== 6. Linking static libnode.a into single-binary cmd/emoon ==="
+  (cd "$ROOT_DIR" && moon build --target native --release cmd/emoon)
+  EMOON_BIN="$ROOT_DIR/_build/native/release/build/cmd/emoon/emoon.exe"
+  "$EMOON_BIN" --self-test
+  node "$ROOT_DIR/scripts/size_report.mjs"
+fi
+
 echo "=== Gate 2 Static libnode Verification: PASS ==="

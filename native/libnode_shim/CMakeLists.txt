@@ -23,6 +23,8 @@ if(EMOON_LIBNODE_DIR AND EXISTS "${EMOON_LIBNODE_DIR}/lib/libnode.a")
     "${EMOON_LIBNODE_DIR}/include"
   )
   file(GLOB LIBNODE_STATIC_LIBS "${EMOON_LIBNODE_DIR}/lib/*.a")
+  string(JOIN " " LIBNODE_RSP_LIBS ${LIBNODE_STATIC_LIBS})
+  file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/libnode.rsp" "-Wl,--start-group ${LIBNODE_RSP_LIBS} -Wl,--end-group\n")
   target_link_libraries(emoon_node_shim PUBLIC
     -Wl,--start-group
     ${LIBNODE_STATIC_LIBS}
@@ -33,6 +35,7 @@ if(EMOON_LIBNODE_DIR AND EXISTS "${EMOON_LIBNODE_DIR}/lib/libnode.a")
   )
 else()
   message(STATUS "EMOON_LIBNODE_DIR not set or libnode.a missing; building ABI-compatible stub shim")
+  file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/libnode.rsp" "\n")
   target_link_libraries(emoon_node_shim PUBLIC pthread)
 endif()
 

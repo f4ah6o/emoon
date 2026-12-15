@@ -9,7 +9,7 @@ options(
   link: {
     "native": {
       "stub-cc-flags": "-O2 -std=c11 -I./native/libnode_shim/include",
-      "cc-link-flags": "-L./native/libnode_shim/build -lemoon_node_shim -lstdc++ -lpthread",
+      "cc-link-flags": "-L./native/libnode_shim/build -lemoon_node_shim @./native/libnode_shim/build/libnode.rsp -lstdc++ -lpthread -ldl -lm",
     },
   },
 )
