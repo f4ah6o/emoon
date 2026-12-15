@@ -29,7 +29,8 @@ fn parse_int_or(s : String, fallback : Int) -> Int {
 
 ///|
 /// Pure MoonBit visual snapshot exporter for VRT and `mizchi/vlmkit` comparisons.
-/// Boots an emoon bundle, optionally advances timers (`--tick-ms`), and writes:
+/// Boots an emoon bundle, optionally advances timers (`--tick-ms`) and dispatches
+/// a click (`--click <element-id>`), and writes:
 /// - `<out>.svg`  (exact Crater -> gpui.mbt SceneSnapshot vector render)
 /// - `<out>.json` (structured layout / quad / text / hit-box metadata)
 /// - `<out>.html` (live serialized DOM after JS/ESM execution)
@@ -43,6 +44,7 @@ fn main {
     Some(s) => parse_int_or(s, 0)
     None => 0
   }
+  let click_id = find_arg(args, "--click")
   let selected = match @host.resolve_bundle_from_args(args) {
     Ok(s) => s
     Err(msg) => {
@@ -60,6 +62,15 @@ fn main {
   }
   if tick_ms > 0 {
     let _ = rt.tick(tick_ms)
+  }
+  match click_id {
+    Some(id) => {
+      let _ = rt.dispatch_click(id)
+      if tick_ms > 0 {
+        let _ = rt.tick(tick_ms)
+      }
+    }
+    None => ()
   }
   let (w, h) = rt.window_size()
   let html = match rt.current_html() {
