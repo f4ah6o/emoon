@@ -52,17 +52,35 @@ int main(int argc, char** argv) {
   }
 
   std::string bridge_key = "emoonBridge";
-  std::string bridge_json = "{\"version\":2,\"frozen\":true}";
+  std::string bridge_expr =
+      "{version:2,frozen:true,"
+      "add:(a,b)=>a+b,"
+      "withCallback:(x,cb)=>cb('cb:'+x),"
+      "fail:()=>{throw new Error('preload-boom');},"
+      "asyncPing:(m)=>Promise.resolve('pong:'+m)}";
   EmoonResult bridge_res = emoon_v8_context_bridge_expose(
       preload_ctx.handle, renderer_ctx.handle,
-      make_slice(bridge_key), make_slice(bridge_json));
+      make_slice(bridge_key), make_slice(bridge_expr));
   if (bridge_res.status != EMOON_OK) {
-    std::fprintf(stderr, "contextBridge expose failed (%d)\n", bridge_res.status);
+    std::fprintf(stderr, "contextBridge expose failed (%d): %.*s\n", bridge_res.status,
+                 static_cast<int>(bridge_res.error.len),
+                 reinterpret_cast<const char*>(bridge_res.error.ptr));
     emoon_buf_free(bridge_res.error);
     return 4;
   }
 
-  std::string src = "typeof process === 'undefined' && typeof emoonBridge === 'object' && Object.isFrozen(emoonBridge) ? 'ok' : 'fail'";
+  std::string src =
+      "(() => {"
+      "if (typeof process !== 'undefined') return 'fail:node-leak';"
+      "if (!Object.isFrozen(emoonBridge) || emoonBridge.version !== 2) return 'fail:freeze';"
+      "if (emoonBridge.add(20, 22) !== 42) return 'fail:add';"
+      "if (emoonBridge.withCallback('hi', (s) => s + '!') !== 'cb:hi!') return 'fail:cb';"
+      "let errOk = false;"
+      "try { emoonBridge.fail(); } catch (e) { errOk = (e instanceof Error) && String(e.message).includes('preload-boom'); }"
+      "if (!errOk) return 'fail:err-realm';"
+      "if (typeof emoonBridge.asyncPing('x')?.then !== 'function') return 'fail:promise';"
+      "return 'ok';"
+      "})()";
   std::string fname = "smoke-check.js";
   if (!eval_renderer_path.empty()) {
     std::ifstream ifs(eval_renderer_path);
@@ -79,7 +97,9 @@ int main(int argc, char** argv) {
   EmoonOwnedBuf eval_out{nullptr, 0};
   EmoonResult eval_res = emoon_v8_eval_script(
       renderer_ctx.handle, make_slice(src), make_slice(fname), &eval_out);
+  bool stub_mode = false;
   if (eval_res.status == EMOON_ERR_NOT_INITIALIZED && eval_renderer_path.empty()) {
+    stub_mode = true;
     std::printf("emoon_node_smoke eval=skipped(stub)\n");
     emoon_buf_free(eval_res.error);
   } else if (eval_res.status != EMOON_OK) {
@@ -89,13 +109,41 @@ int main(int argc, char** argv) {
     emoon_buf_free(eval_res.error);
     return 6;
   } else if (eval_out.ptr && eval_out.len > 0) {
-    std::printf("emoon_node_smoke eval=%.*s\n", static_cast<int>(eval_out.len),
-                reinterpret_cast<const char*>(eval_out.ptr));
+    std::string out_s(reinterpret_cast<const char*>(eval_out.ptr), eval_out.len);
+    std::printf("emoon_node_smoke eval=%s\n", out_s.c_str());
     emoon_buf_free(eval_out);
+    if (eval_renderer_path.empty() && out_s != "\"ok\"") {
+      std::fprintf(stderr, "M01 contextBridge check failed: %s\n", out_s.c_str());
+      return 7;
+    }
   }
 
   (void)emoon_v8_perform_microtask_checkpoint(iso_res.handle);
   (void)emoon_v8_context_revoke_handles(preload_ctx.handle);
+
+  // Verify M01 post-revocation rejection in real V8 mode
+  if (!stub_mode && eval_renderer_path.empty()) {
+    std::string revoke_src =
+        "(() => { try { emoonBridge.add(1, 2); return 'fail:not-revoked'; } "
+        "catch (e) { return (e instanceof Error) && String(e.message).includes('revoked') ? 'revoked-ok' : 'fail:bad-err'; } })()";
+    std::string rname = "revoke-check.js";
+    EmoonOwnedBuf rev_out{nullptr, 0};
+    EmoonResult rev_res = emoon_v8_eval_script(
+        renderer_ctx.handle, make_slice(revoke_src), make_slice(rname), &rev_out);
+    if (rev_res.status != EMOON_OK) {
+      std::fprintf(stderr, "revoke check failed\n");
+      emoon_buf_free(rev_res.error);
+      return 8;
+    }
+    std::string rev_s(reinterpret_cast<const char*>(rev_out.ptr), rev_out.len);
+    emoon_buf_free(rev_out);
+    std::printf("emoon_node_smoke revoke=%s\n", rev_s.c_str());
+    if (rev_s != "\"revoked-ok\"") {
+      std::fprintf(stderr, "M01 revocation check failed: %s\n", rev_s.c_str());
+      return 9;
+    }
+  }
+
   (void)emoon_v8_context_destroy(preload_ctx.handle);
   (void)emoon_v8_context_destroy(renderer_ctx.handle);
   (void)emoon_v8_isolate_destroy(iso_res.handle);
