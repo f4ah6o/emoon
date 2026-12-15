@@ -76,3 +76,15 @@ int32_t emoon_mbt_gpui_window_capture_rgba(
     int32_t out_len) {
   return emoon_gpui_window_capture_rgba(win, (uint8_t*)out_rgba, (size_t)out_len);
 }
+
+uint32_t emoon_mbt_gpui_image_register(
+    moonbit_bytes_t rgba,
+    int32_t rgba_len,
+    uint32_t width,
+    uint32_t height) {
+  return emoon_gpui_image_register((const uint8_t*)rgba, (size_t)rgba_len, width, height);
+}
+
+int32_t emoon_mbt_gpui_backend_name(moonbit_bytes_t out_buf, int32_t out_len) {
+  return emoon_gpui_backend_name((uint8_t*)out_buf, (size_t)out_len);
+}

@@ -51,6 +51,7 @@ struct GpuiState {
     windows: HashMap<u64, WindowRecord>,
     images: HashMap<u32, ImageRecord>,
     clipboard: Vec<u8>,
+    backend: Box<dyn window_backend::WindowBackend>,
 }
 
 static INITIALIZED: AtomicBool = AtomicBool::new(false);
@@ -65,6 +66,7 @@ fn state() -> &'static Mutex<GpuiState> {
             windows: HashMap::new(),
             images: HashMap::new(),
             clipboard: Vec::new(),
+            backend: window_backend::default_backend(),
         })
     })
 }
@@ -161,6 +163,7 @@ pub extern "C" fn emoon_gpui_window_create(
         };
         let id = NEXT_WIN_ID.fetch_add(1, Ordering::SeqCst);
         if let Ok(mut s) = state().lock() {
+            s.backend.on_window_created(id, &title, width, height);
             s.windows.insert(
                 id,
                 WindowRecord {
@@ -185,6 +188,7 @@ pub extern "C" fn emoon_gpui_window_destroy(win: u64) -> i32 {
     guard_i32(|| {
         if let Ok(mut s) = state().lock() {
             if s.windows.remove(&win).is_some() {
+                s.backend.on_window_destroyed(win);
                 0
             } else {
                 1
@@ -209,8 +213,14 @@ pub extern "C" fn emoon_gpui_window_set_title(
             String::new()
         };
         if let Ok(mut s) = state().lock() {
-            if let Some(rec) = s.windows.get_mut(&win) {
-                rec.title = title;
+            let updated = if let Some(rec) = s.windows.get_mut(&win) {
+                rec.title = title.clone();
+                true
+            } else {
+                false
+            };
+            if updated {
+                s.backend.on_title_changed(win, &title);
                 0
             } else {
                 1
@@ -271,10 +281,14 @@ pub extern "C" fn emoon_gpui_window_submit_display_list(
             Vec::new()
         };
         if let Ok(mut s) = state().lock() {
-            if let Some(rec) = s.windows.get_mut(&win) {
-                rec.cmds = cmd_vec;
-                rec.text_pool = pool_vec;
-                let _ = &rec.title;
+            let exists = s.windows.contains_key(&win);
+            if exists {
+                s.backend.on_display_list_submitted(win, &cmd_vec, &pool_vec);
+                if let Some(rec) = s.windows.get_mut(&win) {
+                    rec.cmds = cmd_vec;
+                    rec.text_pool = pool_vec;
+                    let _ = &rec.title;
+                }
                 0
             } else {
                 1
@@ -296,9 +310,13 @@ pub extern "C" fn emoon_gpui_window_set_ime_state(
         }
         let ime = unsafe { *ime_ptr };
         if let Ok(mut s) = state().lock() {
-            if let Some(rec) = s.windows.get_mut(&win) {
-                rec.ime = ime;
-                let _ = rec.ime.composing;
+            let exists = s.windows.contains_key(&win);
+            if exists {
+                s.backend.on_ime_updated(win, ime);
+                if let Some(rec) = s.windows.get_mut(&win) {
+                    rec.ime = ime;
+                    let _ = rec.ime.composing;
+                }
                 0
             } else {
                 1
@@ -459,8 +477,13 @@ pub extern "C" fn emoon_gpui_window_capture_rgba(
 
 #[no_mangle]
 pub extern "C" fn emoon_gpui_wakeup() -> i32 {
-    WAKEUP_COUNT.fetch_add(1, Ordering::SeqCst);
-    0
+    guard_i32(|| {
+        WAKEUP_COUNT.fetch_add(1, Ordering::SeqCst);
+        if let Ok(s) = state().lock() {
+            s.backend.on_wakeup();
+        }
+        0
+    })
 }
 
 #[no_mangle]
@@ -493,9 +516,40 @@ pub extern "C" fn emoon_gpui_native_theme_is_dark() -> i32 {
     guard_i32(|| 1)
 }
 
+#[no_mangle]
+pub extern "C" fn emoon_gpui_backend_name(out_buf: *mut u8, out_len: usize) -> i32 {
+    guard_i32(|| {
+        if out_buf.is_null() {
+            return -2;
+        }
+        let name = if let Ok(s) = state().lock() {
+            s.backend.backend_name()
+        } else {
+            return -1;
+        };
+        let bytes = name.as_bytes();
+        if out_len < bytes.len() {
+            return -4;
+        }
+        let dst = unsafe { slice::from_raw_parts_mut(out_buf, bytes.len()) };
+        dst.copy_from_slice(bytes);
+        bytes.len() as i32
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reports_active_backend_name() {
+        assert_eq!(emoon_gpui_init(), 0);
+        let mut buf = [0u8; 64];
+        let n = emoon_gpui_backend_name(buf.as_mut_ptr(), buf.len());
+        assert!(n > 0);
+        let name = std::str::from_utf8(&buf[..n as usize]).unwrap();
+        assert_eq!(name, "headless-rgba8");
+    }
 
     #[test]
     fn renders_border_clip_bitmap_text_and_image_blit() {

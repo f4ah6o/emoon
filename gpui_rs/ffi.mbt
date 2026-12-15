@@ -208,3 +208,51 @@ pub fn GpuiWindow::capture_rgba(
     Err("emoon_gpui_window_capture_rgba failed with code " + written.to_string())
   }
 }
+
+///|
+#borrow(rgba)
+extern "C" fn c_gpui_image_register(
+  rgba : Bytes,
+  rgba_len : Int,
+  width : UInt,
+  height : UInt,
+) -> UInt = "emoon_mbt_gpui_image_register"
+
+///|
+#borrow(out_buf)
+extern "C" fn c_gpui_backend_name(
+  out_buf : FixedArray[Byte],
+  out_len : Int,
+) -> Int = "emoon_mbt_gpui_backend_name"
+
+///|
+/// Register an RGBA8 image buffer with the GPUI backend and return its non-zero image_id.
+pub fn image_register(
+  rgba : Bytes,
+  width : Int,
+  height : Int,
+) -> Result[UInt, String] {
+  let id = c_gpui_image_register(
+    rgba,
+    rgba.length(),
+    width.reinterpret_as_uint(),
+    height.reinterpret_as_uint(),
+  )
+  if id == 0U {
+    Err("emoon_gpui_image_register failed")
+  } else {
+    Ok(id)
+  }
+}
+
+///|
+/// Return the active WindowBackend name (`"headless-rgba8"` or `"zed-gpui"`).
+pub fn backend_name() -> Result[String, String] {
+  let buf = FixedArray::make(64, b'\x00')
+  let n = c_gpui_backend_name(buf, 64)
+  if n <= 0 {
+    return Err("emoon_gpui_backend_name failed with code " + n.to_string())
+  }
+  let out = Bytes::makei(n, fn(i) { buf[i] })
+  Ok(@utf8.decode_lossy(out[:]))
+}

@@ -7,6 +7,10 @@ description = "Panic-safe C ABI bridge from MoonBit/Crater to native Rust GPUI w
 [lib]
 crate-type = ["staticlib"]
 
+[features]
+default = []
+real-gpui = []
+
 [profile.release]
 opt-level = "z"
 lto = true

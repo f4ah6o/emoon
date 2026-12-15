@@ -93,6 +93,9 @@ uint64_t emoon_gpui_wakeup_count(void);
 int32_t emoon_gpui_clipboard_write(const uint8_t* ptr, size_t len);
 int32_t emoon_gpui_native_theme_is_dark(void);
 
+/** Write active backend name ("headless-rgba8" or "zed-gpui") into out_buf. Returns bytes written or negative error. */
+int32_t emoon_gpui_backend_name(uint8_t* out_buf, size_t out_len);
+
 #ifdef __cplusplus
 }
 #endif

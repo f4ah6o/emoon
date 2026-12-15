@@ -2,9 +2,13 @@
 package "f4ah6o/emoon/gpui_rs"
 
 // Values
+pub fn backend_name() -> Result[String, String]
+
 pub fn clipboard_write(String) -> Result[Unit, String]
 
 pub fn gpui_init() -> Result[Unit, String]
+
+pub fn image_register(Bytes, Int32, Int32) -> Result[UInt32, String]
 
 pub fn native_theme_is_dark() -> Bool
 
