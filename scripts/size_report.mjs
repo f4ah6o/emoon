@@ -14,7 +14,7 @@ import { copyFileSync, existsSync, readFileSync, rmSync, statSync } from 'node:f
 import { resolve } from 'node:path'
 import { gzipSync } from 'node:zlib'
 
-const REPO_ROOT = resolve(import.meta.dirname, '../..')
+const REPO_ROOT = resolve(import.meta.dirname, '..')
 
 function measureFile(filePath, canStrip = false) {
   if (!existsSync(filePath)) return null
