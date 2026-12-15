@@ -30,6 +30,8 @@ pub fn preload_sandbox_runtime_js() -> String
 
 pub fn react19_dom_bootstrap_js() -> String
 
+pub fn redact_sensitive_summary(String) -> String
+
 pub fn resolve_app_manifest(@assets.Vfs) -> Result[AppManifest, String]
 
 pub fn sanitize_outbound_headers(Map[String, String], ScopedSessionAuth?, UInt64, String, Bool) -> Map[String, String]
@@ -52,6 +54,25 @@ pub(all) enum AddonStatus {
   Resolved(String)
   Unresolved(String)
 }
+
+#derive(Eq, @debug.Debug)
+pub(all) struct ApiTraceEntry {
+  seq : Int32
+  module_name : String
+  api_name : String
+  caller : String
+  supported : Bool
+  safe_summary : String
+}
+
+pub struct ApiTraceRecorder {
+  entries : Array[ApiTraceEntry]
+  mut next_seq : Int32
+}
+pub fn ApiTraceRecorder::len(Self) -> Int32
+pub fn ApiTraceRecorder::new() -> Self
+pub fn ApiTraceRecorder::record(Self, String, String, String, Bool, String) -> ApiTraceEntry
+pub fn ApiTraceRecorder::unsupported_count(Self) -> Int32
 
 #derive(Eq)
 pub(all) struct AppManifest {
