@@ -147,12 +147,20 @@ pub fn electron_virtual_module_js() -> String {
     #|  });
     #|
     #|  let nextWcId = 1;
+    #|  const invalidateDocument = new WeakMap();
     #|  function createWebContents(owner) {
     #|    const wcId = nextWcId++;
     #|    const wcEmitter = new EventEmitter();
     #|    let currentUrl = 'about:blank';
     #|    let loading = false;
     #|    let generation = 0;
+    #|    let revoke;
+    #|    function invalidate() {
+    #|      ++generation;
+    #|      revoke?.();
+    #|      revoke = undefined;
+    #|    }
+    #|    invalidateDocument.set(owner, invalidate);
     #|    // Only the embedding host receives this document-bound entry point.
     #|    // Sender identity never comes from the serialized renderer arguments.
     #|    function receiver(document, windowId) {
@@ -162,19 +170,50 @@ pub fn electron_virtual_module_js() -> String {
     #|            hostBridge.allowInvoke?.(windowId, document, channel) !== true)
     #|          throw Error('IPC denied');
     #|      }
-    #|      return async (channel, argsJson) => {
-    #|        // Unwind host dispatch before entering application code.
-    #|        await Promise.resolve();
-    #|        check(channel);
-    #|        const args = typeof argsJson === 'string' && JSON.parse(argsJson);
-    #|        if (!Array.isArray(args)) throw TypeError('Invalid IPC arguments');
-    #|        const event = { sender: wc, senderFrame: wc.mainFrame };
-    #|        const value = await ipcMain._invoke(channel, event, ...args);
-    #|        const reply = JSON.stringify(value);
-    #|        check(channel);
-    #|        if (reply === undefined) throw TypeError('Invalid IPC reply');
-    #|        return reply;
-    #|      };
+    #|      // A host can enqueue during load, but only Main can commit.
+    #|      const pending = new Set();
+    #|      let committed = false;
+    #|      function cancel() {
+    #|        for (const job of pending) job.reject(Error('IPC denied'));
+    #|        pending.clear();
+    #|      }
+    #|      async function start(job) {
+    #|        const { channel, args: argsJson } = job;
+    #|        try {
+    #|          // Unwind host dispatch before entering application code.
+    #|          await Promise.resolve();
+    #|          check(channel);
+    #|          const args = JSON.parse(argsJson);
+    #|          if (!Array.isArray(args)) throw TypeError('Invalid IPC arguments');
+    #|          const event = { sender: wc, senderFrame: wc.mainFrame };
+    #|          const value = await ipcMain._invoke(channel, event, ...args);
+    #|          check(channel);
+    #|          const reply = JSON.stringify(value);
+    #|          check(channel);
+    #|          if (reply === undefined) throw TypeError('Invalid IPC reply');
+    #|          job.resolve(reply);
+    #|        } catch (error) {
+    #|          job.reject(error);
+    #|        } finally {
+    #|          pending.delete(job);
+    #|        }
+    #|      }
+    #|      function enqueue(channel, args) {
+    #|        return new Promise((resolve, reject) => {
+    #|          if (owner._destroyed || generation !== document || revoke !== cancel ||
+    #|              pending.size >= 64 || typeof channel !== 'string' || !channel ||
+    #|              channel.length > 256 || typeof args !== 'string' || args.length > 65536)
+    #|            return reject(Error('IPC denied'));
+    #|          const job = { channel, args, resolve, reject };
+    #|          pending.add(job);
+    #|          if (committed) start(job);
+    #|        });
+    #|      }
+    #|      function commit() {
+    #|        committed = true;
+    #|        for (const job of pending) start(job);
+    #|      }
+    #|      return { enqueue, commit, cancel };
     #|    }
     #|    let zoomFactor = 1.0;
     #|    let windowOpenHandler = null;
@@ -198,10 +237,10 @@ pub fn electron_virtual_module_js() -> String {
     #|      },
     #|      openDevTools() {},
     #|      closeDevTools() {},
-    #|      reload() { ++generation; wcEmitter.emit('did-finish-load'); },
+    #|      reload() { invalidate(); wcEmitter.emit('did-finish-load'); },
     #|      executeJavaScript: async (code) => (typeof hostBridge.executeJavaScript === 'function' ? hostBridge.executeJavaScript(wcId, code) : undefined),
     #|      loadURL: async (url) => {
-    #|        ++generation;
+    #|        invalidate();
     #|        loading = true;
     #|        currentUrl = String(url);
     #|        wc.mainFrame.url = currentUrl;
@@ -209,13 +248,24 @@ pub fn electron_virtual_module_js() -> String {
     #|        wcEmitter.emit('did-finish-load');
     #|      },
     #|      loadFile: async (file) => {
-    #|        const document = ++generation;
+    #|        invalidate();
+    #|        if (owner._destroyed) throw Error('Window destroyed');
     #|        if (hostBridge.onLoadFile) {
+    #|          const document = generation;
     #|          const id = owner.id;
-    #|          const result = await hostBridge.onLoadFile(id, file, owner._preload);
-    #|          if (!owner._destroyed && document === generation)
-    #|            hostBridge.onFileLoaded?.(id, document, receiver(document, id));
-    #|          return result;
+    #|          const { enqueue, commit, cancel } = receiver(document, id);
+    #|          revoke = cancel;
+    #|          try {
+    #|            const result = await hostBridge.onLoadFile(id, file, owner._preload, enqueue);
+    #|            if (!owner._destroyed && document === generation) {
+    #|              hostBridge.onFileLoaded?.(id, document, enqueue);
+    #|              commit();
+    #|            }
+    #|            return result;
+    #|          } catch (error) {
+    #|            if (document === generation) invalidate();
+    #|            throw error;
+    #|          }
     #|        }
     #|        loading = true;
     #|        currentUrl = 'file://' + String(file);
@@ -310,6 +360,7 @@ pub fn electron_virtual_module_js() -> String {
     #|    destroy() {
     #|      if (this._destroyed) return;
     #|      this._destroyed = true;
+    #|      invalidateDocument.get(this)();
     #|      windows.delete(this);
     #|      if (focusedWindow === this) focusedWindow = null;
     #|      this.emit('closed');

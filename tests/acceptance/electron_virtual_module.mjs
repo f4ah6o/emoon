@@ -202,3 +202,60 @@ const queued = receive(channel, '[41]')
 diagnostic.close()
 await assert.rejects(queued, /IPC denied/)
 console.log('Diagnostic Main handler and document revocation PASS')
+
+// Simulate a host retaining a Main-side callback while dispatch is pending.
+{
+  let enqueue, release, early
+  const seen = []
+  const api = factoryMod.createElectronModule({
+    onLoadFile(id, file, preload, send) {
+      enqueue = send
+      early = send('read', '[1]')
+      if (file === 'broken') throw Error('load failed')
+      return new Promise(resolve => { release = resolve })
+    },
+    allowInvoke: (id, document, channel) =>
+      id === 1 && document === 1 && channel === 'read',
+  })
+  const first = new api.BrowserWindow()
+  api.ipcMain.handle('read', (event, value) => {
+    assert.equal(event.sender, first.webContents)
+    seen.push(value)
+    return value === 3 ? new Promise(() => {}) : value
+  })
+  const loading = first.loadFile('one')
+  const second = enqueue('read', '[2]')
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(seen, [])
+  release()
+  await loading
+  assert.deepEqual(await Promise.all([early, second]), ['1', '2'])
+  assert.deepEqual(seen, [1, 2])
+  await assert.rejects(enqueue('read', ' '.repeat(65537)), /IPC denied/)
+  const hanging = enqueue('read', '[3]')
+  await Promise.resolve()
+  assert.deepEqual(seen, [1, 2, 3])
+  first.removeAllListeners()
+  first.destroy()
+  await assert.rejects(hanging, /IPC denied/)
+  await assert.rejects(first.loadFile('again'), /Window destroyed/)
+
+  const other = new api.BrowserWindow()
+  const loaded = other.loadFile('two')
+  release()
+  await loaded
+  await assert.rejects(early, /IPC denied/)
+  const failed = other.loadFile('broken')
+  await assert.rejects(failed, /load failed/)
+  await assert.rejects(early, /IPC denied/)
+  await assert.rejects(enqueue('read', '[]'), /IPC denied/)
+  const staleLoad = other.loadFile('three')
+  const jobs = [early, ...Array.from({length: 63}, () => enqueue('read', '[]'))]
+  await assert.rejects(enqueue('read', '[]'), /IPC denied/)
+  await other.loadURL('about:blank')
+  await Promise.all(jobs.map(job => assert.rejects(job, /IPC denied/)))
+  release()
+  await staleLoad
+  assert.deepEqual(seen, [1, 2, 3])
+}
+console.log('Main host queue and cancellation PASS')
