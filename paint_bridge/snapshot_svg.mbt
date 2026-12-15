@@ -105,6 +105,39 @@ fn fmt_num(v : Double) -> String {
 }
 
 ///|
+fn emit_svg_side_border(
+  svg_buf : StringBuilder,
+  x : Double,
+  y : Double,
+  w : Double,
+  h : Double,
+  color : @values.Color,
+  opacity : Double,
+  quad_count : Ref[Int],
+) -> Unit {
+  if w <= 0.0 || h <= 0.0 {
+    return
+  }
+  match rgba_css(color, opacity) {
+    Some(bc) => {
+      svg_buf.write_string("  <rect x=\"")
+      svg_buf.write_string(fmt_num(x))
+      svg_buf.write_string("\" y=\"")
+      svg_buf.write_string(fmt_num(y))
+      svg_buf.write_string("\" width=\"")
+      svg_buf.write_string(fmt_num(w))
+      svg_buf.write_string("\" height=\"")
+      svg_buf.write_string(fmt_num(h))
+      svg_buf.write_string("\" fill=\"")
+      svg_buf.write_string(bc)
+      svg_buf.write_string("\" />\n")
+      quad_count.val = quad_count.val + 1
+    }
+    None => ()
+  }
+}
+
+///|
 fn emit_svg_node(
   node : @model.PaintNode,
   offset_x : Double,
@@ -131,6 +164,12 @@ fn emit_svg_node(
     let dom_id = extract_dom_id(node.id)
     hit_count.val = hit_count.val + 1
     let mut text_field = ""
+    let rx = props.border_top_left_radius
+    let rx_attr = if rx > 0.0 {
+      " rx=\"" + fmt_num(rx) + "\""
+    } else {
+      ""
+    }
 
     match rgba_css(props.background_color, opacity) {
       Some(bg) => {
@@ -142,7 +181,9 @@ fn emit_svg_node(
         svg_buf.write_string(fmt_num(node.width))
         svg_buf.write_string("\" height=\"")
         svg_buf.write_string(fmt_num(node.height))
-        svg_buf.write_string("\" fill=\"")
+        svg_buf.write_string("\"")
+        svg_buf.write_string(rx_attr)
+        svg_buf.write_string(" fill=\"")
         svg_buf.write_string(bg)
         svg_buf.write_string("\" />\n")
         quad_count.val = quad_count.val + 1
@@ -150,8 +191,11 @@ fn emit_svg_node(
       None => ()
     }
 
-    let bw = props.border_top_width
-    if bw > 0.0 {
+    let bt = props.border_top_width
+    let br = props.border_right_width
+    let bb = props.border_bottom_width
+    let bl = props.border_left_width
+    if bt > 0.0 && bt == br && bt == bb && bt == bl {
       match rgba_css(props.border_top_color, opacity) {
         Some(bc) => {
           svg_buf.write_string("  <rect x=\"")
@@ -162,14 +206,65 @@ fn emit_svg_node(
           svg_buf.write_string(fmt_num(node.width))
           svg_buf.write_string("\" height=\"")
           svg_buf.write_string(fmt_num(node.height))
-          svg_buf.write_string("\" fill=\"none\" stroke=\"")
+          svg_buf.write_string("\"")
+          svg_buf.write_string(rx_attr)
+          svg_buf.write_string(" fill=\"none\" stroke=\"")
           svg_buf.write_string(bc)
           svg_buf.write_string("\" stroke-width=\"")
-          svg_buf.write_string(fmt_num(bw))
+          svg_buf.write_string(fmt_num(bt))
           svg_buf.write_string("\" />\n")
           quad_count.val = quad_count.val + 1
         }
         None => ()
+      }
+    } else {
+      if bt > 0.0 {
+        emit_svg_side_border(
+          svg_buf,
+          abs_x,
+          abs_y,
+          node.width,
+          bt,
+          props.border_top_color,
+          opacity,
+          quad_count,
+        )
+      }
+      if bb > 0.0 {
+        emit_svg_side_border(
+          svg_buf,
+          abs_x,
+          abs_y + node.height - bb,
+          node.width,
+          bb,
+          props.border_bottom_color,
+          opacity,
+          quad_count,
+        )
+      }
+      if bl > 0.0 {
+        emit_svg_side_border(
+          svg_buf,
+          abs_x,
+          abs_y,
+          bl,
+          node.height,
+          props.border_left_color,
+          opacity,
+          quad_count,
+        )
+      }
+      if br > 0.0 {
+        emit_svg_side_border(
+          svg_buf,
+          abs_x + node.width - br,
+          abs_y,
+          br,
+          node.height,
+          props.border_right_color,
+          opacity,
+          quad_count,
+        )
       }
     }
 
@@ -253,13 +348,14 @@ pub fn render_html_to_visual_snapshot(
   viewport_height : Double,
 ) -> VisualSnapshot {
   let size = @values.Size::new(viewport_width, viewport_height)
-  let root = if external_css.is_empty() {
-    @crater_renderer.render_html_to_paint_tree(html, size)
-  } else {
-    @crater_renderer.render_html_to_paint_tree_with_external_css(
-      html, size, external_css,
-    )
-  }
+  let prepared = prepare_external_css(
+    external_css,
+    viewport_width,
+    viewport_height,
+  )
+  let root = @crater_renderer.render_html_to_paint_tree_with_external_css(
+    html, size, prepared,
+  )
   let svg_buf = StringBuilder()
   svg_buf.write_string("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"")
   svg_buf.write_string(fmt_num(viewport_width))

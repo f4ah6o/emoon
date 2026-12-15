@@ -30,13 +30,14 @@ pub fn render_html_to_scene(
   scale : Double,
 ) -> Result[RenderedFrame, String] {
   let size = @values.Size::new(viewport_width, viewport_height)
-  let root = if external_css.is_empty() {
-    @crater_renderer.render_html_to_paint_tree(html, size)
-  } else {
-    @crater_renderer.render_html_to_paint_tree_with_external_css(
-      html, size, external_css,
-    )
-  }
+  let prepared = prepare_external_css(
+    external_css,
+    viewport_width,
+    viewport_height,
+  )
+  let root = @crater_renderer.render_html_to_paint_tree_with_external_css(
+    html, size, prepared,
+  )
   paint_tree_to_scene(root, viewport_width, viewport_height, scale)
 }
 
@@ -127,6 +128,34 @@ fn clamp_u8(v : Int) -> Int {
 }
 
 ///|
+fn emit_side_border(
+  builder : @scene.SceneBuilder,
+  x : Double,
+  y : Double,
+  w : Double,
+  h : Double,
+  color : @values.Color,
+  opacity : Double,
+  quad_count : Ref[Int],
+) -> Unit {
+  if w <= 0.0 || h <= 0.0 {
+    return
+  }
+  match css_color_to_gpui(color, opacity) {
+    Some(bc) =>
+      match @primitives.Rect::new(x, y, w, h) {
+        Ok(r) =>
+          match builder.quad(r, bc) {
+            Ok(_) => quad_count.val = quad_count.val + 1
+            Err(_) => ()
+          }
+        Err(_) => ()
+      }
+    None => ()
+  }
+}
+
+///|
 fn emit_node(
   node : @model.PaintNode,
   offset_x : Double,
@@ -168,15 +197,67 @@ fn emit_node(
             }
           None => ()
         }
-        let bw = props.border_top_width
-        if bw > 0.0 {
+        let bt = props.border_top_width
+        let br = props.border_right_width
+        let bb = props.border_bottom_width
+        let bl = props.border_left_width
+        if bt > 0.0 && bt == br && bt == bb && bt == bl {
           match css_color_to_gpui(props.border_top_color, opacity) {
             Some(bc) =>
-              match builder.border(rect, bw, bc) {
+              match builder.border(rect, bt, bc) {
                 Ok(_) => quad_count.val = quad_count.val + 1
                 Err(_) => ()
               }
             None => ()
+          }
+        } else {
+          if bt > 0.0 {
+            emit_side_border(
+              builder,
+              abs_x,
+              abs_y,
+              node.width,
+              bt,
+              props.border_top_color,
+              opacity,
+              quad_count,
+            )
+          }
+          if bb > 0.0 {
+            emit_side_border(
+              builder,
+              abs_x,
+              abs_y + node.height - bb,
+              node.width,
+              bb,
+              props.border_bottom_color,
+              opacity,
+              quad_count,
+            )
+          }
+          if bl > 0.0 {
+            emit_side_border(
+              builder,
+              abs_x,
+              abs_y,
+              bl,
+              node.height,
+              props.border_left_color,
+              opacity,
+              quad_count,
+            )
+          }
+          if br > 0.0 {
+            emit_side_border(
+              builder,
+              abs_x + node.width - br,
+              abs_y,
+              br,
+              node.height,
+              props.border_right_color,
+              opacity,
+              quad_count,
+            )
           }
         }
         match node.text {
