@@ -533,3 +533,32 @@ test "real upstream todometer v3.0.3 unmodified db.js + preload/index.js E2E" {
   }
   assert_true(html3.contains("2/4 completed"))
 }
+
+///|
+test "React 19.2.4 DOM constructors, select.options, getRootNode, and getAnimations" {
+  let main_js =
+    #|const { BrowserWindow } = require('electron');
+    #|const win = new BrowserWindow({ width: 400, height: 300, title: 'React19 Primitives' });
+    #|win.loadFile('index.html');
+  let html =
+    #|<!doctype html><html><body><select id="sel"><option value="a">A</option><option value="b">B</option></select><script src="app.js"></script></body></html>
+  let app_js =
+    #|const sel = document.getElementById('sel');
+    #|globalThis.__r19_check = [
+    #|  String(document instanceof Document),
+    #|  String(!(sel instanceof window.HTMLIFrameElement)),
+    #|  String(Node.ELEMENT_NODE === 1),
+    #|  String(sel.options.length),
+    #|  String(sel.getRootNode() === document),
+    #|  String(Array.isArray(sel.getAnimations())),
+    #|].join(',');
+  let bundle = @assets.Bundle::new()
+    .add("main.js", main_js)
+    .add("index.html", html)
+    .add("app.js", app_js)
+  let rt = match ElectronRuntime::boot(bundle, "main.js") {
+    Ok(r) => r
+    Err(e) => fail("boot failed: " + e)
+  }
+  assert_eq(rt.eval_page("globalThis.__r19_check"), Ok("true,true,true,2,true,true"))
+}

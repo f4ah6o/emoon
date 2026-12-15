@@ -29,7 +29,26 @@ fn has_cli_flag(args : Array[String], flag : String) -> Bool {
 }
 
 ///|
+fn detect_main_entry(bundle : @assets.Bundle, explicit : String?) -> String? {
+  match explicit {
+    Some(entry) => if bundle.has(entry) { Some(entry) } else { None }
+    None => {
+      let candidates = [
+        "emoon-main.mjs", "emoon-main.js", "main.mjs", "main.js", "index.mjs", "index.js",
+      ]
+      for c in candidates {
+        if bundle.has(c) {
+          return Some(c)
+        }
+      }
+      None
+    }
+  }
+}
+
+///|
 /// Resolve which embedded or filesystem Electron app bundle to boot from CLI flags:
+/// - `--app-dir <path>` (with optional `--main <entry>`): load any prebuilt Electron app directory (including React 19 `dist/` bundles) from disk
 /// - `--stretchly-dir <path>`: load unmodified Stretchly assets from disk
 /// - `--todometer-real`: boot the real upstream todometer v3.0.3 unmodified db.js + preload/index.js
 /// - `--gitify-real`: boot the real upstream Gitify v8.3.0 ESM modules (main handlers + preload + shared)
@@ -39,54 +58,82 @@ fn has_cli_flag(args : Array[String], flag : String) -> Bool {
 pub fn resolve_bundle_from_args(
   args : Array[String],
 ) -> Result[SelectedApp, String] {
-  match find_cli_value(args, "--stretchly-dir") {
+  match find_cli_value(args, "--app-dir") {
     Some(dir) =>
-      match @assets.stretchly_from_dir(dir) {
-        Ok(bundle) =>
-          Ok({
-            bundle,
-            main_entry: "emoon-stretchly-main.js",
-            default_click_id: "postpone",
-            label: "stretchly-dir:" + dir,
-          })
+      match @assets.Bundle::from_dir(dir) {
+        Ok(bundle) => {
+          let explicit = find_cli_value(args, "--main")
+          match detect_main_entry(bundle, explicit) {
+            Some(main_entry) =>
+              Ok({
+                bundle,
+                main_entry,
+                default_click_id: match find_cli_value(args, "--click-id") {
+                  Some(id) => id
+                  None => ""
+                },
+                label: "app-dir:" + dir,
+              })
+            None =>
+              Err(
+                "main entry not found in '" +
+                dir +
+                "' (pass --main <file> or provide main.js / emoon-main.mjs)",
+              )
+          }
+        }
         Err(msg) => Err(msg)
       }
     None =>
-      if has_cli_flag(args, "--todometer-real") {
-        Ok({
-          bundle: @assets.todometer_real_bundle(),
-          main_entry: "emoon-todometer-main.mjs",
-          default_click_id: "todo-1-done",
-          label: "todometer-v3.0.3-real-sqlite",
-        })
-      } else if has_cli_flag(args, "--gitify-real") {
-        Ok({
-          bundle: @assets.gitify_real_bundle(),
-          main_entry: "emoon-gitify-real-main.mjs",
-          default_click_id: "notif-0",
-          label: "gitify-v8.3.0-real-esm",
-        })
-      } else if has_cli_flag(args, "--gitify") {
-        Ok({
-          bundle: @assets.gitify_compat_bundle(),
-          main_entry: "emoon-gitify-main.js",
-          default_click_id: "notif-0",
-          label: "gitify-v8.3.0-compat",
-        })
-      } else if has_cli_flag(args, "--demo") {
-        Ok({
-          bundle: @assets.stretchly_demo_bundle(),
-          main_entry: "main.js",
-          default_click_id: "postpone-btn",
-          label: "stretchly-demo",
-        })
-      } else {
-        Ok({
-          bundle: @assets.stretchly_real_bundle(),
-          main_entry: "emoon-stretchly-main.js",
-          default_click_id: "postpone",
-          label: "stretchly-v1.22.1-unmodified",
-        })
+      match find_cli_value(args, "--stretchly-dir") {
+        Some(dir) =>
+          match @assets.stretchly_from_dir(dir) {
+            Ok(bundle) =>
+              Ok({
+                bundle,
+                main_entry: "emoon-stretchly-main.js",
+                default_click_id: "postpone",
+                label: "stretchly-dir:" + dir,
+              })
+            Err(msg) => Err(msg)
+          }
+        None =>
+          if has_cli_flag(args, "--todometer-real") {
+            Ok({
+              bundle: @assets.todometer_real_bundle(),
+              main_entry: "emoon-todometer-main.mjs",
+              default_click_id: "todo-1-done",
+              label: "todometer-v3.0.3-real-sqlite",
+            })
+          } else if has_cli_flag(args, "--gitify-real") {
+            Ok({
+              bundle: @assets.gitify_real_bundle(),
+              main_entry: "emoon-gitify-real-main.mjs",
+              default_click_id: "notif-0",
+              label: "gitify-v8.3.0-real-esm",
+            })
+          } else if has_cli_flag(args, "--gitify") {
+            Ok({
+              bundle: @assets.gitify_compat_bundle(),
+              main_entry: "emoon-gitify-main.js",
+              default_click_id: "notif-0",
+              label: "gitify-v8.3.0-compat",
+            })
+          } else if has_cli_flag(args, "--demo") {
+            Ok({
+              bundle: @assets.stretchly_demo_bundle(),
+              main_entry: "main.js",
+              default_click_id: "postpone-btn",
+              label: "stretchly-demo",
+            })
+          } else {
+            Ok({
+              bundle: @assets.stretchly_real_bundle(),
+              main_entry: "emoon-stretchly-main.js",
+              default_click_id: "postpone",
+              label: "stretchly-v1.22.1-unmodified",
+            })
+          }
       }
   }
 }

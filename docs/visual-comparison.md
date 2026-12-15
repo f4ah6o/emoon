@@ -17,6 +17,9 @@ moon run --target native cmd/snapshot -- --gitify-real --out /tmp/emoon-gitify-r
 
 # Export todometer v3.0.3 real upstream unmodified db.js + preload/index.js
 moon run --target native cmd/snapshot -- --todometer-real --out /tmp/emoon-todometer-real
+
+# Direct-load any prebuilt Electron / React 19 dist/ directory from disk (with optional --click)
+moon run --target native cmd/snapshot -- --app-dir /path/to/app-dist --tick-ms 100 --click radix-_r_0_ --out /tmp/emoon-dist
 ```
 
 ## 2. Measured Comparison: `emoon` vs. Headless Chromium (`Chrome/156.0.8078.114`)
@@ -32,6 +35,7 @@ Both `emoon` (Crater + `paint_bridge`) and headless Chromium 156 were given the 
 | **Gitify v8.3.0** (`window.gitify` compat dark triage UI) | `520×440` | **After single-side border + `border-radius` fix** | `rgb(13,17,23)` (exact) | **7.34%** | **3.07 / 255** | **`10 / 9 / 25`** (`#header` bottom border + rounded pills/cards) |
 | **Gitify v8.3.0 Real ESM** (`--gitify-real`, upstream `preload` + `main/handlers` + `shared`, `500×400`) | `500×400` | **PR #8–#9 (`WindowConfig` + `#24292e` sidebar + `fetch`/root delegation)** | `rgb(13,17,23)` / `rgb(36,41,46)` (exact) | **9.70%** | **4.76 / 255** | **`13 / 11 / 32`** (sidebar, pill, `#topbar` border, 3 cards, async `safeStorage` footer) |
 | **todometer v3.0.3 Real SQLite** (`--todometer-real`, unmodified `src/main/db.js` + `src/preload/index.js`, `480×560`) | `480×560` | **PR #9 (`better-sqlite3` ESM shim + `localStorage` migration)** | `rgb(64,63,77)` (`#403f4d`, exact) | **18.93%** | **9.86 / 255** | **`26 / 23 / 63`** (date header, dual `#62dca5`/`#f7f879` progress bar, add form, 4 task cards + actions) |
+| **todometer v3.0.3 Prebuilt React 19.2.4 `dist/`** (`--app-dir`, unmodified `main.jsx` + `@radix-ui/react-accordion` + `@dnd-kit/react` + `date-fns` + `db.js` + `preload/index.js`, `480×560`) | `480×560` | **PR #10 (`HTMLIFrameElement` / `select.options` / `:root` CSS `var()` resolution + `--click radix-_r_0_`)** | `rgb(64,63,77)` (`#403f4d`, exact) | **18.37%** | **9.61 / 255** | **`8 / 10 / 47`** (live React 19.2.4 mount, SQLite progress bar, Radix Accordion expanded `aria-expanded="true"`) |
 
 ### Key Findings from Visual + Layout Diff
 
@@ -66,4 +70,4 @@ npx vlmkit diff /tmp/cmp-chromium-stretchly.png /tmp/cmp-emoon-stretchly.png
 | --- | --- | --- |
 | **Stretchly v1.22.1** | **Unmodified** `miniBreak.html` + 4 CSS + 6 ESM files embedded & running (`--stretchly-real`, default in all 4 OS GPU runners); all controls + `<progress>` fill visible in-viewport | `text-align: center` + multi-line idea text wrapping and SVG `<img>` decoding |
 | **Gitify v8.3.0** | **Real upstream ESM** `src/preload/*`, `src/shared/*`, `src/main/handlers/{app,storage}` running E2E (`--gitify-real`, `assets/gitify_real_bundle.mbt`) with `fetch`/`Headers`/`Response`, `DocumentFragment`, root-level event delegation, `localStorage`, and async `safeStorage` | Prebuilt React 19 + Primer + Tailwind `dist/` renderer bundle + live host HTTPS transport for `fetch()` |
-| **todometer v3.0.3** | **Unmodified** upstream `src/main/db.js` + **unmodified** `src/preload/index.js` running E2E (`--todometer-real`, `assets/todometer_real_bundle.mbt`) via virtual `"better-sqlite3"` / `"crypto"` / `"path"` / `"fs"` ESM modules, `localStorage` migration, and `dispatch_input`/`dispatch_submit`/delegated click | Prebuilt React 19 + Radix UI / `@dnd-kit` renderer bundle + disk-backed SQLite persistence |
+| **todometer v3.0.3** | **Unmodified** upstream `src/main/db.js` + **unmodified** `src/preload/index.js` + **prebuilt unmodified React 19.2.4 + `@radix-ui/react-accordion` + `@dnd-kit/react` + `date-fns` `dist/` renderer (`384.5 KB`)** verified end-to-end via `--app-dir` (including live Radix Accordion click expansion & `:root` CSS `var()` resolution) | Disk-backed SQLite persistence + CSS `url(data:image/svg+xml,...)` icon rasterization |
