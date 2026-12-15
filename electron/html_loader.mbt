@@ -26,23 +26,78 @@ impl @js_engine.HostHooks for BundleModuleHooks with load_imported_module(
   referrer,
   specifier,
 ) raise {
+  if specifier == "electron" {
+    let electron_esm =
+      #|const _e = globalThis.require('electron');
+      #|export const app = _e.app;
+      #|export const BrowserWindow = _e.BrowserWindow;
+      #|export const ipcMain = _e.ipcMain;
+      #|export const safeStorage = _e.safeStorage;
+      #|export const nativeTheme = _e.nativeTheme;
+      #|export const shell = _e.shell;
+      #|export const powerMonitor = _e.powerMonitor;
+      #|export const contextBridge = _e.contextBridge;
+      #|export const ipcRenderer = _e.ipcRenderer;
+      #|export const webFrame = _e.webFrame;
+      #|export default _e;
+    return @js_engine.ModuleSource::ModuleSource(
+      specifier="electron",
+      source=electron_esm,
+    )
+  }
+  if specifier == "electron-log" {
+    let log_esm =
+      #|const _log = { info() {}, warn() {}, error() {}, debug() {} };
+      #|export default _log;
+    return @js_engine.ModuleSource::ModuleSource(
+      specifier="electron-log",
+      source=log_esm,
+    )
+  }
   let base_dir = match referrer {
     Some(r) => dir_of_path(r)
     None => ""
   }
   let resolved = resolve_module_specifier(base_dir, specifier)
-  match self.bundle.get(resolved) {
-    Some(source) =>
-      @js_engine.ModuleSource::ModuleSource(specifier=resolved, source~)
-    None =>
-      fail(
-        "module not found in bundle: " +
-        specifier +
-        " (resolved: " +
-        resolved +
-        ")",
-      )
+  let candidates = [
+    resolved,
+    resolved + ".js",
+    resolved + ".mjs",
+    "src/" + resolved,
+    "src/" + resolved + ".js",
+    "src/" + resolved + ".mjs",
+  ]
+  for cand in candidates {
+    match self.bundle.get(cand) {
+      Some(source) =>
+        return @js_engine.ModuleSource::ModuleSource(specifier=cand, source~)
+      None => ()
+    }
   }
+  // Fallback: match unique relative suffix in bundle when transitive referrer is omitted
+  let suffixes = [
+    "/" + resolved,
+    "/" + resolved + ".js",
+    "/" + resolved + ".mjs",
+  ]
+  for path in self.bundle.list_paths() {
+    for suf in suffixes {
+      if path.has_suffix(suf) {
+        match self.bundle.get(path) {
+          Some(source) =>
+            return @js_engine.ModuleSource::ModuleSource(specifier=path, source~)
+          None => ()
+        }
+      }
+    }
+  }
+  fail(
+    "module not found in bundle: " +
+    specifier +
+    " (resolved: " +
+    resolved +
+    ")",
+  )
 }
 
 ///|

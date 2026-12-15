@@ -337,3 +337,50 @@ test "Gitify v8.3.0 window.gitify contextBridge + IPC contract runs end-to-end" 
   assert_true(html1.contains("2 unread"))
   assert_true(html1.contains("notif-read"))
 }
+
+///|
+test "real upstream Gitify v8.3.0 ESM main+preload+shared bundle runs end-to-end" {
+  let bundle = @assets.gitify_real_bundle()
+  let rt = match ElectronRuntime::boot(bundle, "emoon-gitify-real-main.mjs") {
+    Ok(r) => r
+    Err(e) => fail("gitify_real_bundle boot failed: " + e)
+  }
+  assert_eq(rt.window_size(), (500.0, 400.0))
+  assert_eq(rt.window_title(), "Gitify (3 unread)")
+  assert_eq(rt.css_files().length(), 1)
+  let html0 = match rt.current_html() {
+    Ok(h) => h
+    Err(e) => fail("current_html failed: " + e)
+  }
+  assert_true(
+    html0.contains("Gitify v8.3.0 | linux=true | safeStorage=ok | zoom=1"),
+  )
+  assert_true(html0.contains("native safeStorage key rotation support"))
+  assert_true(html0.contains("3 unread"))
+  assert_eq(
+    rt.eval_page("String(window.gitify.platform.isLinux())"),
+    Ok("true"),
+  )
+  assert_eq(
+    rt.eval_page("String(window.gitify.zoom.getLevel())"),
+    Ok("1"),
+  )
+  assert_eq(
+    rt.eval_page("String(Object.isFrozen(window.gitify))"),
+    Ok("true"),
+  )
+
+  // Click #notif-0 -> real EVENTS.OPEN_EXTERNAL (shell.openExternal) + markAsRead + tray.updateTitle
+  let clicked = match rt.dispatch_click("notif-0") {
+    Ok(v) => v
+    Err(e) => fail("click notif-0 failed: " + e)
+  }
+  assert_true(clicked)
+  assert_eq(rt.window_title(), "Gitify (2 unread)")
+  let html1 = match rt.current_html() {
+    Ok(h) => h
+    Err(e) => fail("current_html after click failed: " + e)
+  }
+  assert_true(html1.contains("2 unread"))
+  assert_true(html1.contains("notif-read"))
+}

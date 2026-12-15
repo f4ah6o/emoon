@@ -27,6 +27,7 @@ Both `emoon` (Crater + `paint_bridge`) and headless Chromium 156 were given the 
 | **Stretchly v1.22.1** (unmodified `miniBreak.html` + 4 CSS) | `640×400` | **After `<progress>` fill + `<a>`/`<img>` + `grid` `1fr` fix (PR #7)** | `rgb(71,132,132)` (exact) | **5.98%** | **5.99 / 255** | **`5 / 4 / 17`** (idea, 90% `<progress>` bar, `18 seconds left`, white `#postpone`/`#close`, icon circles) |
 | **Gitify v8.3.0** (`window.gitify` compat dark triage UI) | `520×440` | Before border/radius fix | `rgb(13,17,23)` (exact) | 7.24% | 3.12 / 255 | `9 / 9 / 25` |
 | **Gitify v8.3.0** (`window.gitify` compat dark triage UI) | `520×440` | **After single-side border + `border-radius` fix** | `rgb(13,17,23)` (exact) | **7.34%** | **3.07 / 255** | **`10 / 9 / 25`** (`#header` bottom border + rounded pills/cards) |
+| **Gitify v8.3.0 Real ESM** (`--gitify-real`, upstream `preload` + `main/handlers` + `shared`, `500×400`) | `500×400` | **PR #8 (`WindowConfig` + `#24292e` sidebar)** | `rgb(13,17,23)` / `rgb(36,41,46)` (exact) | **9.70%** | **4.76 / 255** | **`13 / 11 / 32`** (sidebar, pill, `#topbar` border, 3 cards, async `safeStorage` footer) |
 
 ### Key Findings from Visual + Layout Diff
 
@@ -60,5 +61,5 @@ npx vlmkit diff /tmp/cmp-chromium-stretchly.png /tmp/cmp-emoon-stretchly.png
 | Target App | Current Status in `emoon` | Remaining Blocker for Unmodified Upstream Bundle |
 | --- | --- | --- |
 | **Stretchly v1.22.1** | **Unmodified** `miniBreak.html` + 4 CSS + 6 ESM files embedded & running (`--stretchly-real`, default in all 4 OS GPU runners); all controls + `<progress>` fill visible in-viewport | `text-align: center` + multi-line idea text wrapping and SVG `<img>` decoding |
-| **Gitify v8.3.0** | `window.gitify` preload `contextBridge` + IPC contract & dark triage UI verified E2E (`--gitify`, `assets/gitify_compat_bundle.mbt`) | Upstream renderer is TypeScript + React + Tailwind + Vite (`dist/` build required + React DOM hooks like `createDocumentFragment`, `insertBefore`, `Event` bubbling, `fetch`) |
+| **Gitify v8.3.0** | **Real upstream ESM** `src/preload/*`, `src/shared/*`, `src/main/handlers/{app,storage}` running E2E (`--gitify-real`, `assets/gitify_real_bundle.mbt`) with async `safeStorage` + `Buffer` + `webFrame` + `shell` + `nativeTheme` | Upstream React 19 + Primer + Tailwind renderer requires prebuilt `dist/` bundle + React DOM (`createDocumentFragment`, `insertBefore`, `Event` bubbling, `fetch`) |
 | **todometer v3.0.3** | Audited in `docs/target-app-audit.md` | Hard blocker: `better-sqlite3` (C++ N-API native addon) + React / Radix UI / `@dnd-kit` |

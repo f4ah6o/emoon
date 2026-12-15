@@ -192,19 +192,24 @@ pub fn ElectronRuntime::boot(
     Err(e) => return Err(e)
   }
 
-  // Run main.js in main_realm
+  // Run main entry in main_realm (supports both CommonJS and ESM)
   let main_src = match bundle.get(main_entry) {
     Some(s) => s
     None => return Err("missing main entry in bundle: " + main_entry)
   }
   try {
-    let _ = rt.main_realm.eval(main_src, name=main_entry)
+    if is_esm_script(main_entry, main_src) {
+      let mod = rt.main_realm.parse_module(main_src, specifier=main_entry)
+      let _ = rt.main_realm.evaluate_module(mod)
+    } else {
+      let _ = rt.main_realm.eval(main_src, name=main_entry)
+    }
   } catch {
     e => return Err("main.js eval failed: " + e.to_string())
   }
   rt.drain_all()
 
-  // Run preload.js in preload_realm (if configured by BrowserWindow)
+  // Run preload entry in preload_realm (supports both CommonJS and ESM)
   if rt.window.preload_path != "" {
     let preload_src = match bundle.get(rt.window.preload_path) {
       Some(s) => s
@@ -212,7 +217,15 @@ pub fn ElectronRuntime::boot(
         return Err("missing preload entry in bundle: " + rt.window.preload_path)
     }
     try {
-      let _ = rt.preload_realm.eval(preload_src, name=rt.window.preload_path)
+      if is_esm_script(rt.window.preload_path, preload_src) {
+        let mod = rt.preload_realm.parse_module(
+          preload_src,
+          specifier=rt.window.preload_path,
+        )
+        let _ = rt.preload_realm.evaluate_module(mod)
+      } else {
+        let _ = rt.preload_realm.eval(preload_src, name=rt.window.preload_path)
+      }
     } catch {
       e => return Err("preload.js eval failed: " + e.to_string())
     }
@@ -379,44 +392,133 @@ fn ElectronRuntime::install_main_bindings(
       rt.main_realm.undefined()
     })
     let bootstrap =
-      #|globalThis.require = function(id) {
-      #|  if (id === 'electron') {
-      #|    return {
-      #|      app: {
-      #|        whenReady: () => Promise.resolve(),
-      #|        getName: () => 'emoon-app',
-      #|        getVersion: () => '0.1.0',
-      #|        quit: () => globalThis.__emoon_app_quit(),
-      #|        on: () => {},
-      #|      },
-      #|      BrowserWindow: class BrowserWindow {
-      #|        constructor(opts) {
-      #|          const o = opts || {};
-      #|          const wp = o.webPreferences || {};
-      #|          globalThis.__emoon_win_config(
-      #|            typeof o.width === 'number' ? o.width : 640,
-      #|            typeof o.height === 'number' ? o.height : 480,
-      #|            typeof o.title === 'string' ? o.title : 'emoon',
-      #|            typeof wp.preload === 'string' ? wp.preload : ''
-      #|          );
-      #|          this.webContents = {
-      #|            send: (ch, ...rest) => globalThis.__emoon_webcontents_send(ch, ...rest),
-      #|          };
-      #|        }
-      #|        loadFile(p) {
-      #|          globalThis.__emoon_win_load_file(String(p));
-      #|          return Promise.resolve();
-      #|        }
-      #|        setTitle(t) {
-      #|          globalThis.__emoon_win_set_title(String(t));
-      #|        }
-      #|      },
-      #|      ipcMain: {
-      #|        handle: (ch, fn) => globalThis.__emoon_ipc_handle(String(ch), fn),
-      #|        on: (ch, fn) => globalThis.__emoon_ipc_on(String(ch), fn),
-      #|      },
-      #|    };
+      #|if (typeof globalThis.console === 'undefined') {
+      #|  globalThis.console = { log() {}, warn() {}, error() {}, info() {}, debug() {} };
+      #|}
+      #|if (typeof globalThis.process === 'undefined') {
+      #|  globalThis.process = { platform: 'linux', env: { NODE_ENV: 'production' } };
+      #|}
+      #|if (typeof globalThis.Buffer === 'undefined') {
+      #|  const _B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+      #|  function _b64Encode(str) {
+      #|    let out = '';
+      #|    for (let i = 0; i < str.length; i += 3) {
+      #|      const a = str.charCodeAt(i) & 255;
+      #|      const b = i + 1 < str.length ? (str.charCodeAt(i + 1) & 255) : 0;
+      #|      const c = i + 2 < str.length ? (str.charCodeAt(i + 2) & 255) : 0;
+      #|      const n = (a << 16) | (b << 8) | c;
+      #|      out += _B64[(n >> 18) & 63] + _B64[(n >> 12) & 63] +
+      #|        (i + 1 < str.length ? _B64[(n >> 6) & 63] : '=') +
+      #|        (i + 2 < str.length ? _B64[n & 63] : '=');
+      #|    }
+      #|    return out;
       #|  }
+      #|  function _b64Decode(b64) {
+      #|    const clean = String(b64).replace(/[^A-Za-z0-9+/]/g, '');
+      #|    let out = '';
+      #|    for (let i = 0; i < clean.length; i += 4) {
+      #|      const a = _B64.indexOf(clean[i]);
+      #|      const b = _B64.indexOf(clean[i + 1]);
+      #|      const c = i + 2 < clean.length ? _B64.indexOf(clean[i + 2]) : -1;
+      #|      const d = i + 3 < clean.length ? _B64.indexOf(clean[i + 3]) : -1;
+      #|      const n = (a << 18) | (b << 12) | ((c < 0 ? 0 : c) << 6) | (d < 0 ? 0 : d);
+      #|      out += String.fromCharCode((n >> 16) & 255);
+      #|      if (c >= 0) out += String.fromCharCode((n >> 8) & 255);
+      #|      if (d >= 0) out += String.fromCharCode(n & 255);
+      #|    }
+      #|    return out;
+      #|  }
+      #|  globalThis.Buffer = {
+      #|    from(input, enc) {
+      #|      const raw = enc === 'base64' ? _b64Decode(String(input)) : String(input);
+      #|      return {
+      #|        _raw: raw,
+      #|        toString(outEnc) {
+      #|          return outEnc === 'base64' ? _b64Encode(this._raw) : this._raw;
+      #|        },
+      #|      };
+      #|    },
+      #|  };
+      #|}
+      #|globalThis.__emoon_opened_urls = [];
+      #|globalThis.__emoon_app_version = '0.1.0';
+      #|const _nativeThemeListeners = [];
+      #|const _nativeTheme = {
+      #|  themeSource: 'system',
+      #|  shouldUseDarkColors: true,
+      #|  on(ev, fn) { if (ev === 'updated') _nativeThemeListeners.push(fn); },
+      #|  removeListener(ev, fn) {
+      #|    if (ev === 'updated') {
+      #|      const idx = _nativeThemeListeners.indexOf(fn);
+      #|      if (idx >= 0) _nativeThemeListeners.splice(idx, 1);
+      #|    }
+      #|  },
+      #|};
+      #|const _electronMain = {
+      #|  app: {
+      #|    whenReady: () => Promise.resolve(),
+      #|    getName: () => 'emoon-app',
+      #|    getVersion: () => globalThis.__emoon_app_version,
+      #|    setVersion: (v) => { globalThis.__emoon_app_version = String(v); },
+      #|    setLoginItemSettings: () => {},
+      #|    quit: () => globalThis.__emoon_app_quit(),
+      #|    on: () => {},
+      #|    once: () => {},
+      #|  },
+      #|  BrowserWindow: class BrowserWindow {
+      #|    constructor(opts) {
+      #|      const o = opts || {};
+      #|      const wp = o.webPreferences || {};
+      #|      globalThis.__emoon_win_config(
+      #|        typeof o.width === 'number' ? o.width : 640,
+      #|        typeof o.height === 'number' ? o.height : 480,
+      #|        typeof o.title === 'string' ? o.title : 'emoon',
+      #|        typeof wp.preload === 'string' ? wp.preload : ''
+      #|      );
+      #|      this.webContents = {
+      #|        send: (ch, ...rest) => globalThis.__emoon_webcontents_send(ch, ...rest),
+      #|      };
+      #|    }
+      #|    loadFile(p) {
+      #|      globalThis.__emoon_win_load_file(String(p));
+      #|      return Promise.resolve();
+      #|    }
+      #|    setTitle(t) {
+      #|      globalThis.__emoon_win_set_title(String(t));
+      #|    }
+      #|  },
+      #|  ipcMain: {
+      #|    handle: (ch, fn) => globalThis.__emoon_ipc_handle(String(ch), fn),
+      #|    on: (ch, fn) => globalThis.__emoon_ipc_on(String(ch), fn),
+      #|  },
+      #|  safeStorage: {
+      #|    isEncryptionAvailable: () => true,
+      #|    encryptString: (plain) => globalThis.Buffer.from('emoon-enc:' + String(plain), 'utf8'),
+      #|    decryptString: (buf) => {
+      #|      const s = buf && typeof buf.toString === 'function' ? buf.toString('utf8') : String(buf);
+      #|      return s.startsWith('emoon-enc:') ? s.slice(10) : s;
+      #|    },
+      #|    encryptStringAsync: (plain) => Promise.resolve(globalThis.Buffer.from('emoon-enc:' + String(plain), 'utf8')),
+      #|    decryptStringAsync: (buf) => {
+      #|      const s = buf && typeof buf.toString === 'function' ? buf.toString('utf8') : String(buf);
+      #|      const dec = s.startsWith('emoon-enc:') ? s.slice(10) : s;
+      #|      return Promise.resolve({ result: dec, shouldReEncrypt: false });
+      #|    },
+      #|  },
+      #|  nativeTheme: _nativeTheme,
+      #|  shell: {
+      #|    openExternal: (url) => {
+      #|      globalThis.__emoon_opened_urls.push(String(url));
+      #|      return Promise.resolve();
+      #|    },
+      #|  },
+      #|  powerMonitor: {
+      #|    on: () => {},
+      #|  },
+      #|};
+      #|globalThis.require = function(id) {
+      #|  if (id === 'electron') return _electronMain;
+      #|  if (id === 'electron-log') return { info() {}, warn() {}, error() {}, debug() {} };
       #|  throw new Error('Unsupported module in main: ' + id);
       #|};
     let _ = rt.main_realm.eval(bootstrap, name="<main-bootstrap>")
@@ -462,13 +564,78 @@ fn ElectronRuntime::install_preload_bindings(
             rt.main_realm.create_object(),
           ]
           for i = 1; i < args.length(); i = i + 1 {
-            call_args.push(args[i].to_json())
+            match args[i].kind() {
+              @js_engine.ValueKind::Undefined =>
+                call_args.push(rt.main_realm.undefined())
+              _ => call_args.push(args[i].to_json())
+            }
           }
           try {
             let res = handler.call(call_args)
-            let res_json = res.to_json()
-            box.set("ok", res_json)
-            box
+            let is_thenable = try {
+              let t = res.get("then")
+              match t.kind() {
+                @js_engine.ValueKind::Function => true
+                _ => false
+              }
+            } catch {
+              _ => false
+            }
+            if is_thenable {
+              let resolved_json : Ref[@json.Json?] = Ref(None)
+              let rejected_msg : Ref[String?] = Ref(None)
+              let on_ok = rt.main_realm.create_function(fn(_rctx, r_args) {
+                try {
+                  if r_args.length() > 0 {
+                    match r_args[0].kind() {
+                      @js_engine.ValueKind::Undefined =>
+                        resolved_json.val = Some(@json.Json::null())
+                      _ => resolved_json.val = Some(r_args[0].to_json())
+                    }
+                  } else {
+                    resolved_json.val = Some(@json.Json::null())
+                  }
+                } catch {
+                  e => rejected_msg.val = Some(e.to_string())
+                }
+                rt.main_realm.undefined()
+              })
+              let on_err = rt.main_realm.create_function(fn(_rctx, e_args) {
+                let emsg = if e_args.length() > 0 {
+                  try {
+                    let m = e_args[0].get("message")
+                    match m.kind() {
+                      @js_engine.ValueKind::String => m.as_string()
+                      _ => e_args[0].to_string()
+                    }
+                  } catch {
+                    _ => e_args[0].to_string()
+                  }
+                } else {
+                  "IPC handler rejected"
+                }
+                rejected_msg.val = Some(emsg)
+                rt.main_realm.undefined()
+              })
+              let _ = res.call_method("then", [on_ok, on_err])
+              drain_quiet(rt.main_agent)
+              match rejected_msg.val {
+                Some(m) => box.set("err", m)
+                None =>
+                  match resolved_json.val {
+                    Some(j) => box.set("ok", j)
+                    None => box.set("ok", @json.Json::null())
+                  }
+              }
+              box
+            } else {
+              match res.kind() {
+                @js_engine.ValueKind::Undefined =>
+                  box.set("ok", rt.preload_realm.undefined())
+                _ => box.set("ok", res.to_json())
+              }
+              box
+            }
           } catch {
             err => {
               box.set("err", err.to_string())
@@ -526,21 +693,49 @@ fn ElectronRuntime::install_preload_bindings(
       }
       rt.preload_realm.undefined()
     })
+    // ipcRenderer.removeListener(channel, listener)
+    rt.preload_realm.define_function("__emoon_ipc_renderer_off", fn(
+      _ctx,
+      args,
+    ) raise {
+      if args.length() >= 1 {
+        let ch = args[0].as_string()
+        match rt.ipc_renderer_listeners.get(ch) {
+          Some(arr) =>
+            if arr.length() > 0 {
+              let _ = arr.pop()
+            }
+          None => ()
+        }
+      }
+      rt.preload_realm.undefined()
+    })
     let bootstrap =
+      #|if (typeof globalThis.console === 'undefined') {
+      #|  globalThis.console = { log() {}, warn() {}, error() {}, info() {}, debug() {} };
+      #|}
+      #|if (typeof globalThis.process === 'undefined') {
+      #|  globalThis.process = { platform: 'linux', env: { NODE_ENV: 'production' } };
+      #|}
+      #|let _zoomLevel = 0;
+      #|const _electronPreload = {
+      #|  contextBridge: {
+      #|    exposeInMainWorld: (key, api) =>
+      #|      globalThis.__emoon_expose_in_main_world(String(key), api),
+      #|  },
+      #|  ipcRenderer: {
+      #|    invoke: (ch, ...args) => { const r = globalThis.__emoon_ipc_invoke(String(ch), ...args); return (r && 'err' in r) ? Promise.reject(new Error(r.err)) : Promise.resolve(r ? r.ok : undefined); },
+      #|    send: (ch, ...args) => globalThis.__emoon_ipc_send(String(ch), ...args),
+      #|    on: (ch, fn) => globalThis.__emoon_ipc_renderer_on(String(ch), fn),
+      #|    removeListener: (ch, fn) => globalThis.__emoon_ipc_renderer_off(String(ch), fn),
+      #|  },
+      #|  webFrame: {
+      #|    getZoomLevel: () => _zoomLevel,
+      #|    setZoomLevel: (lvl) => { _zoomLevel = Number(lvl); },
+      #|  },
+      #|};
       #|globalThis.require = function(id) {
-      #|  if (id === 'electron') {
-      #|    return {
-      #|      contextBridge: {
-      #|        exposeInMainWorld: (key, api) =>
-      #|          globalThis.__emoon_expose_in_main_world(String(key), api),
-      #|      },
-      #|      ipcRenderer: {
-      #|        invoke: (ch, ...args) => { const r = globalThis.__emoon_ipc_invoke(String(ch), ...args); return (r && 'err' in r) ? Promise.reject(new Error(r.err)) : Promise.resolve(r ? r.ok : undefined); },
-      #|        send: (ch, ...args) => globalThis.__emoon_ipc_send(String(ch), ...args),
-      #|        on: (ch, fn) => globalThis.__emoon_ipc_renderer_on(String(ch), fn),
-      #|      },
-      #|    };
-      #|  }
+      #|  if (id === 'electron') return _electronPreload;
       #|  throw new Error('Unsupported module in preload: ' + id);
       #|};
     let _ = rt.preload_realm.eval(bootstrap, name="<preload-bootstrap>")
@@ -725,13 +920,13 @@ fn ElectronRuntime::clone_or_proxy_to_page(
           }
         }
         None => {
-          let obj = rt.page_realm.create_object()
-          let keys = val.own_keys()
-          for k in keys {
-            let prop = val.get(k)
-            let cloned = rt.clone_or_proxy_to_page(prop, depth + 1, freeze~)
-            obj.set(k, cloned)
-          }
+        let obj = rt.page_realm.create_object()
+        let keys = val.own_keys()
+        for k in keys {
+          let prop = val.get(k)
+          let cloned = rt.clone_or_proxy_to_page(prop, depth + 1, freeze~)
+          obj.set(k, cloned)
+        }
           if freeze {
             rt.page_freeze.call([obj])
           } else {
@@ -1240,4 +1435,18 @@ fn js_escape_string(s : String) -> String {
     }
   }
   buf.to_string()
+}
+
+///|
+fn is_esm_script(path : String, src : String) -> Bool {
+  if path.has_suffix(".mjs") {
+    return true
+  }
+  for line_view in src.split("\n") {
+    let trimmed = line_view.trim().to_owned()
+    if trimmed.has_prefix("import ") || trimmed.has_prefix("export ") {
+      return true
+    }
+  }
+  false
 }
