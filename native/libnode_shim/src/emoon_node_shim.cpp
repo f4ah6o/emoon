@@ -1,6 +1,7 @@
 #include "emoon_node_shim.h"
 
 #include <atomic>
+#include <condition_variable>
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
@@ -46,7 +47,11 @@ std::unique_ptr<node::MultiIsolatePlatform> g_platform;
 std::shared_ptr<node::InitializationResult> g_init_result;
 
 struct NodeEnvState {
-  EmoonNodeEnvConfig config{};
+  // One synchronous caller (Main JS), one consumer (the runtime owner).
+  std::condition_variable changed;
+  std::string request;
+  int32_t response = 0;
+  int exit_code = 1;
   std::thread worker;
   uv_loop_t* loop = nullptr;
   uv_async_t wakeup{};
@@ -55,6 +60,27 @@ struct NodeEnvState {
   std::atomic<bool> stopping{false};
   node::Environment* env = nullptr;
 };
+
+void window_call(const v8::FunctionCallbackInfo<v8::Value>& args) {
+  auto* iso = args.GetIsolate();
+  auto* state = static_cast<NodeEnvState*>(args.Data().As<v8::External>()->Value());
+  args.GetReturnValue().Set(0);
+  if (!args[0]->IsString()) return;
+  v8::String::Utf8Value json(iso, args[0]);
+  if (!*json || !json.length()) return;
+  try {
+    std::unique_lock lock(state->queue_mu);
+    if (state->stopping.load()) return;
+    state->request.assign(*json, json.length());
+    state->changed.notify_one();
+    state->changed.wait(lock, [&] {
+      return state->request.empty() || state->stopping.load();
+    });
+    if (state->request.empty()) args.GetReturnValue().Set(state->response);
+  } catch (...) {
+    // Zero indicates an unavailable host.
+  }
+}
 
 struct V8IsolateState {
   v8::Isolate* isolate = nullptr;
@@ -68,7 +94,10 @@ struct V8ContextState {
   v8::Isolate* isolate = nullptr;
   v8::Global<v8::Context> context;
   int32_t kind = 0;
-  bool revoked = false;
+  // Bridge proxies can be invoked while the caller holds the registry lock.
+  // Share revocation state without retaining the registry entry.
+  std::shared_ptr<std::atomic<bool>> revoked =
+      std::make_shared<std::atomic<bool>>(false);
   EmoonHostCallFn host_dispatch = nullptr;
   void* user_data = nullptr;
 };
@@ -78,12 +107,6 @@ std::unordered_map<uint64_t, std::unique_ptr<V8IsolateState>> g_isolates;
 std::unordered_map<uint64_t, std::unique_ptr<V8ContextState>> g_contexts;
 
 #else
-
-struct StubNodeEnv {
-  EmoonNodeEnvConfig config{};
-  std::string entry;
-  bool stopping = false;
-};
 
 struct StubIsolate {
   uint64_t id = 0;
@@ -95,7 +118,6 @@ struct StubContext {
   bool revoked = false;
 };
 
-std::unordered_map<uint64_t, std::unique_ptr<StubNodeEnv>> g_stub_envs;
 std::unordered_map<uint64_t, std::unique_ptr<StubIsolate>> g_stub_isolates;
 std::unordered_map<uint64_t, std::unique_ptr<StubContext>> g_stub_contexts;
 
@@ -146,7 +168,8 @@ EmoonResult emoon_node_platform_init(int32_t thread_pool_size) {
     std::vector<std::string> args = {"emoon"};
     g_init_result = node::InitializeOncePerProcess(
         args,
-        {node::ProcessInitializationFlags::kNoInitializeV8,
+        {node::ProcessInitializationFlags::kDisableNodeOptionsEnv,
+         node::ProcessInitializationFlags::kNoInitializeV8,
          node::ProcessInitializationFlags::kNoInitializeNodeV8Platform});
     if (g_init_result->early_return()) {
       return make_err(EMOON_ERR_INTERNAL, "node::InitializeOncePerProcess early return");
@@ -181,7 +204,6 @@ EmoonResult emoon_node_platform_shutdown(void) {
 #else
     g_stub_contexts.clear();
     g_stub_isolates.clear();
-    g_stub_envs.clear();
 #endif
     g_platform_initialized = false;
     return make_ok(0);
@@ -201,59 +223,83 @@ EmoonResult emoon_node_env_start(const EmoonNodeEnvConfig* config) {
     if (!g_platform_initialized) {
       return make_err(EMOON_ERR_NOT_INITIALIZED, "call emoon_node_platform_init first");
     }
-    uint64_t handle = g_next_handle.fetch_add(1);
 #ifdef EMOON_HAS_LIBNODE
+    uint64_t handle = g_next_handle.fetch_add(1);
     auto state = std::make_unique<NodeEnvState>();
-    state->config = *config;
-    std::string exec_path(
-        reinterpret_cast<const char*>(config->exec_path.ptr),
-        config->exec_path.len);
-    std::string entry(
-        reinterpret_cast<const char*>(config->entry_specifier.ptr),
-        config->entry_specifier.len);
+    if (!config->bootstrap.ptr || !config->bootstrap.len) {
+      return make_err(EMOON_ERR_INVALID_ARG, "missing embedded loader");
+    }
+    std::string exec_path = config->exec_path.len
+        ? std::string(reinterpret_cast<const char*>(config->exec_path.ptr), config->exec_path.len)
+        : "emoon";
+    std::string bootstrap(reinterpret_cast<const char*>(config->bootstrap.ptr),
+                          config->bootstrap.len);
     NodeEnvState* raw = state.get();
-    state->worker = std::thread([raw, exec_path, entry]() {
+    state->worker = std::thread([raw, exec_path, bootstrap = std::move(bootstrap)]() {
+      // Also wake the owner on setup failures before the loop is published.
+      struct Completion {
+        NodeEnvState* state;
+        ~Completion() {
+          std::lock_guard lock(state->queue_mu);
+          state->stopping.store(true);
+          state->changed.notify_all();
+        }
+      } completion{raw};
       std::vector<std::string> errors;
-      std::vector<std::string> args = {exec_path.empty() ? "emoon" : exec_path};
+      std::vector<std::string> args = {exec_path};
       std::vector<std::string> exec_args;
       auto setup = node::CommonEnvironmentSetup::Create(
           g_platform.get(), &errors, args, exec_args);
       if (!setup) {
         return;
       }
-      raw->loop = setup->event_loop();
+      auto* loop = setup->event_loop();
       raw->env = setup->env();
-      uv_async_init(raw->loop, &raw->wakeup, [](uv_async_t* h) {
-        auto* s = static_cast<NodeEnvState*>(h->data);
-        if (s->stopping.load()) {
-          node::Stop(s->env);
-        }
+      // An uncaught JS error must not tear down the whole embedding process.
+      node::SetProcessExitHandler(raw->env, [](node::Environment* env, int) {
+        node::Stop(env);
       });
+      if (uv_async_init(loop, &raw->wakeup, [](uv_async_t* h) {
+            auto* s = static_cast<NodeEnvState*>(h->data);
+            if (s->stopping.load()) node::Stop(s->env);
+          }) != 0) return;
       raw->wakeup.data = raw;
+      // Only application work should keep the loop alive. Publish the wakeup
+      // under the same lock used by senders and withdraw it before uv_close.
+      uv_unref(reinterpret_cast<uv_handle_t*>(&raw->wakeup));
+      {
+        std::lock_guard<std::mutex> lock(raw->queue_mu);
+        raw->loop = loop;
+      }
       {
         v8::Isolate* iso = setup->isolate();
         v8::Locker locker(iso);
         v8::Isolate::Scope iso_scope(iso);
         v8::HandleScope handle_scope(iso);
         v8::Context::Scope ctx_scope(setup->context());
-        std::string bootstrap =
-            "const mod = require('node:module');\n"
-            "globalThis.__emoonEntry = " + std::string("'") + entry + "';\n";
-        (void)node::LoadEnvironment(setup->env(), bootstrap.c_str());
-        (void)node::SpinEventLoop(setup->env());
+        v8::TryCatch caught(iso);
+        auto ctx = setup->context();
+        v8::Local<v8::Function> call;
+        if (!raw->stopping.load() &&
+            v8::Function::New(ctx, window_call, v8::External::New(iso, raw)).ToLocal(&call) &&
+            ctx->Global()->Set(ctx, v8::String::NewFromUtf8Literal(iso, "__emoonWindowCall"),
+                               call).FromMaybe(false) &&
+            !node::LoadEnvironment(raw->env, bootstrap.c_str()).IsEmpty()) {
+          raw->exit_code = node::SpinEventLoop(raw->env).FromMaybe(1);
+        }
+        if (caught.HasCaught()) raw->exit_code = 1;
+        {
+          std::lock_guard<std::mutex> lock(raw->queue_mu);
+          raw->loop = nullptr;
+          raw->stopping.store(true);
+        }
+        uv_close(reinterpret_cast<uv_handle_t*>(&raw->wakeup), nullptr);
+        uv_run(loop, UV_RUN_NOWAIT);
       }
-      uv_close(reinterpret_cast<uv_handle_t*>(&raw->wakeup), nullptr);
-      uv_run(raw->loop, UV_RUN_NOWAIT);
     });
     g_node_envs.emplace(handle, std::move(state));
     return make_ok(handle);
 #else
-    auto state = std::make_unique<StubNodeEnv>();
-    state->config = *config;
-    state->entry.assign(
-        reinterpret_cast<const char*>(config->entry_specifier.ptr),
-        config->entry_specifier.len);
-    g_stub_envs.emplace(handle, std::move(state));
     return make_err(
         EMOON_ERR_NOT_INITIALIZED,
         "libnode static library not linked (build via moon run scripts/build_libnode.mbtx --target native)");
@@ -284,18 +330,14 @@ EmoonResult emoon_node_env_post_message(
       it->second->inbox.emplace_back(
           std::string(reinterpret_cast<const char*>(channel.ptr), channel.len),
           std::string(reinterpret_cast<const char*>(payload.ptr), payload.len));
-    }
-    if (it->second->loop != nullptr) {
-      uv_async_send(&it->second->wakeup);
+      if (it->second->loop) uv_async_send(&it->second->wakeup);
     }
     return make_ok(env);
 #else
     (void)channel;
     (void)payload;
-    if (g_stub_envs.find(env) == g_stub_envs.end()) {
-      return make_err(EMOON_ERR_HANDLE_REVOKED, "invalid NodeEnv handle");
-    }
-    return make_ok(env);
+    (void)env;
+    return make_err(EMOON_ERR_HANDLE_REVOKED, "invalid NodeEnv handle");
 #endif
   } catch (const std::exception& e) {
     return make_err(EMOON_ERR_INTERNAL, e.what());
@@ -304,7 +346,9 @@ EmoonResult emoon_node_env_post_message(
   }
 }
 
-EmoonResult emoon_node_env_shutdown(EmoonNodeEnvHandle env) {
+static EmoonResult finish_node_env(EmoonNodeEnvHandle env, bool cancel,
+                                   EmoonWindowDispatch dispatch = nullptr,
+                                   void* context = nullptr) {
   try {
 #ifdef EMOON_HAS_LIBNODE
     std::unique_ptr<NodeEnvState> owned;
@@ -312,22 +356,50 @@ EmoonResult emoon_node_env_shutdown(EmoonNodeEnvHandle env) {
       std::lock_guard<std::mutex> lock(g_state_mu);
       auto it = g_node_envs.find(env);
       if (it == g_node_envs.end()) {
-        return make_ok(0);
+        return cancel ? make_ok(0) : make_err(EMOON_ERR_HANDLE_REVOKED, "invalid worker");
       }
       owned = std::move(it->second);
       g_node_envs.erase(it);
     }
-    owned->stopping.store(true);
-    if (owned->loop != nullptr) {
-      uv_async_send(&owned->wakeup);
+    if (cancel) {
+      std::lock_guard<std::mutex> lock(owned->queue_mu);
+      owned->stopping.store(true);
+      owned->changed.notify_all();
+      if (owned->loop) uv_async_send(&owned->wakeup);
+    } else {
+      std::unique_lock lock(owned->queue_mu);
+      while (true) {
+        owned->changed.wait(lock, [&] {
+          return owned->stopping.load() || !owned->request.empty();
+        });
+        if (owned->stopping.load()) break;
+        // The worker cannot change the request until it receives the reply.
+        // Never hold a registry or queue lock while entering MoonBit.
+        EmoonSlice request{reinterpret_cast<const uint8_t*>(owned->request.data()),
+                           owned->request.size()};
+        lock.unlock();
+        int32_t result = 0;
+        try {
+          if (dispatch) result = dispatch(context, request);
+        } catch (...) {
+          // Always release the waiting JS caller, even for a broken host.
+          result = -1;
+        }
+        lock.lock();
+        owned->response = result;
+        owned->request.clear();
+        owned->changed.notify_one();
+      }
     }
     if (owned->worker.joinable()) {
       owned->worker.join();
     }
+    if (!cancel && owned->exit_code != 0)
+      return make_err(EMOON_ERR_JS_EXCEPTION, "embedded main failed");
     return make_ok(0);
 #else
-    std::lock_guard<std::mutex> lock(g_state_mu);
-    g_stub_envs.erase(env);
+    if (!cancel) return make_err(EMOON_ERR_NOT_INITIALIZED, "no libnode");
+    (void)env;
     return make_ok(0);
 #endif
   } catch (const std::exception& e) {
@@ -335,6 +407,19 @@ EmoonResult emoon_node_env_shutdown(EmoonNodeEnvHandle env) {
   } catch (...) {
     return make_err(EMOON_ERR_INTERNAL, "unknown C++ exception in emoon_node_env_shutdown");
   }
+}
+
+EmoonResult emoon_node_env_wait_dispatch(
+    EmoonNodeEnvHandle env, EmoonWindowDispatch dispatch, void* context) {
+  return finish_node_env(env, false, dispatch, context);
+}
+
+EmoonResult emoon_node_env_wait(EmoonNodeEnvHandle env) {
+  return finish_node_env(env, false);
+}
+
+EmoonResult emoon_node_env_shutdown(EmoonNodeEnvHandle env) {
+  return finish_node_env(env, true);
 }
 
 EmoonResult emoon_v8_isolate_create(void) {
@@ -378,6 +463,7 @@ EmoonResult emoon_v8_isolate_destroy(EmoonV8IsolateHandle iso) {
     }
     for (auto cit = g_contexts.begin(); cit != g_contexts.end();) {
       if (cit->second->isolate_handle == iso) {
+        cit->second->revoked->store(true);
         cit->second->context.Reset();
         cit = g_contexts.erase(cit);
       } else {
@@ -454,7 +540,7 @@ EmoonResult emoon_v8_context_revoke_handles(EmoonV8ContextHandle ctx) {
 #ifdef EMOON_HAS_LIBNODE
   auto it = g_contexts.find(ctx);
   if (it != g_contexts.end()) {
-    it->second->revoked = true;
+    it->second->revoked->store(true);
   }
 #else
   auto it = g_stub_contexts.find(ctx);
@@ -470,6 +556,7 @@ EmoonResult emoon_v8_context_destroy(EmoonV8ContextHandle ctx) {
 #ifdef EMOON_HAS_LIBNODE
   auto it = g_contexts.find(ctx);
   if (it != g_contexts.end()) {
+    it->second->revoked->store(true);
     it->second->context.Reset();
     g_contexts.erase(it);
   }
@@ -491,7 +578,7 @@ EmoonResult emoon_v8_eval_script(
     std::lock_guard<std::mutex> lock(g_state_mu);
 #ifdef EMOON_HAS_LIBNODE
     auto it = g_contexts.find(ctx);
-    if (it == g_contexts.end() || it->second->revoked) {
+    if (it == g_contexts.end() || it->second->revoked->load()) {
       return make_err(EMOON_ERR_HANDLE_REVOKED, "context revoked or invalid");
     }
     v8::Isolate* iso = it->second->isolate;
@@ -568,7 +655,7 @@ namespace {
 
 struct BridgeFnBinding {
   v8::Isolate* isolate = nullptr;
-  EmoonV8ContextHandle source_ctx_handle = 0;
+  std::shared_ptr<std::atomic<bool>> revoked;
   v8::Global<v8::Context> source_ctx;
   v8::Global<v8::Context> target_ctx;
   v8::Global<v8::Function> target_fn;
@@ -576,7 +663,7 @@ struct BridgeFnBinding {
 
 static v8::Local<v8::Value> clone_value_across_realms(
     v8::Isolate* iso,
-    EmoonV8ContextHandle src_handle,
+    const std::shared_ptr<std::atomic<bool>>& revoked,
     v8::Local<v8::Context> src_ctx,
     v8::Local<v8::Context> dst_ctx,
     v8::Local<v8::Value> val,
@@ -589,15 +676,12 @@ static void bridge_proxy_callback(const v8::FunctionCallbackInfo<v8::Value>& inf
       info.Data().As<v8::External>()->Value());
   v8::Local<v8::Context> caller_ctx = iso->GetCurrentContext();
 
-  // Enforce handle revocation (navigation / teardown)
-  {
-    std::lock_guard<std::mutex> lock(g_state_mu);
-    auto it = g_contexts.find(binding->source_ctx_handle);
-    if (it == g_contexts.end() || it->second->revoked) {
-      iso->ThrowException(v8::Exception::Error(
-          v8::String::NewFromUtf8Literal(iso, "emoon: contextBridge handle revoked")));
-      return;
-    }
+  // V8 can reenter this callback while an outer eval or checkpoint owns
+  // g_state_mu. Do not touch the registry here.
+  if (binding->revoked->load()) {
+    iso->ThrowException(v8::Exception::Error(
+        v8::String::NewFromUtf8Literal(iso, "emoon: contextBridge handle revoked")));
+    return;
   }
 
   v8::Local<v8::Context> src_ctx = binding->source_ctx.Get(iso);
@@ -608,7 +692,7 @@ static void bridge_proxy_callback(const v8::FunctionCallbackInfo<v8::Value>& inf
   args.reserve(static_cast<size_t>(info.Length()));
   for (int i = 0; i < info.Length(); ++i) {
     args.push_back(clone_value_across_realms(
-        iso, binding->source_ctx_handle, caller_ctx, src_ctx, info[i], 0));
+        iso, binding->revoked, caller_ctx, src_ctx, info[i], 0));
   }
 
   v8::Local<v8::Value> raw_ret;
@@ -641,11 +725,6 @@ static void bridge_proxy_callback(const v8::FunctionCallbackInfo<v8::Value>& inf
     v8::Local<v8::Promise::Resolver> resolver =
         v8::Promise::Resolver::New(caller_ctx).ToLocalChecked();
     v8::Local<v8::Promise> src_promise = raw_ret.As<v8::Promise>();
-    auto* p_state = new BridgeFnBinding();
-    p_state->isolate = iso;
-    p_state->source_ctx_handle = binding->source_ctx_handle;
-    p_state->source_ctx.Reset(iso, src_ctx);
-    p_state->target_ctx.Reset(iso, caller_ctx);
 
     v8::Context::Scope src_scope(src_ctx);
     // Attach minimal pass-through fulfillment/rejection forwarding
@@ -683,12 +762,12 @@ static void bridge_proxy_callback(const v8::FunctionCallbackInfo<v8::Value>& inf
   }
 
   info.GetReturnValue().Set(clone_value_across_realms(
-      iso, binding->source_ctx_handle, src_ctx, caller_ctx, raw_ret, 0));
+      iso, binding->revoked, src_ctx, caller_ctx, raw_ret, 0));
 }
 
 static v8::Local<v8::Value> clone_value_across_realms(
     v8::Isolate* iso,
-    EmoonV8ContextHandle src_handle,
+    const std::shared_ptr<std::atomic<bool>>& revoked,
     v8::Local<v8::Context> src_ctx,
     v8::Local<v8::Context> dst_ctx,
     v8::Local<v8::Value> val,
@@ -702,7 +781,7 @@ static v8::Local<v8::Value> clone_value_across_realms(
   if (val->IsFunction()) {
     auto* binding = new BridgeFnBinding();
     binding->isolate = iso;
-    binding->source_ctx_handle = src_handle;
+    binding->revoked = revoked;
     binding->source_ctx.Reset(iso, src_ctx);
     binding->target_ctx.Reset(iso, dst_ctx);
     binding->target_fn.Reset(iso, val.As<v8::Function>());
@@ -720,7 +799,7 @@ static v8::Local<v8::Value> clone_value_across_realms(
       v8::Local<v8::Value> elem;
       if (src_arr->Get(src_ctx, i).ToLocal(&elem)) {
         v8::Local<v8::Value> cloned =
-            clone_value_across_realms(iso, src_handle, src_ctx, dst_ctx, elem, depth + 1);
+            clone_value_across_realms(iso, revoked, src_ctx, dst_ctx, elem, depth + 1);
         (void)dst_arr->Set(dst_ctx, i, cloned).FromMaybe(false);
       }
     }
@@ -740,7 +819,7 @@ static v8::Local<v8::Value> clone_value_across_realms(
       v8::Local<v8::Value> v;
       if (keys->Get(src_ctx, i).ToLocal(&k) && src_obj->Get(src_ctx, k).ToLocal(&v)) {
         v8::Local<v8::Value> cloned =
-            clone_value_across_realms(iso, src_handle, src_ctx, dst_ctx, v, depth + 1);
+            clone_value_across_realms(iso, revoked, src_ctx, dst_ctx, v, depth + 1);
         (void)dst_obj->Set(dst_ctx, k, cloned).FromMaybe(false);
       }
     }
@@ -764,7 +843,7 @@ EmoonResult emoon_v8_context_bridge_expose(
     auto pit = g_contexts.find(preload_ctx);
     auto rit = g_contexts.find(renderer_ctx);
     if (pit == g_contexts.end() || rit == g_contexts.end() ||
-        pit->second->revoked || rit->second->revoked) {
+        pit->second->revoked->load() || rit->second->revoked->load()) {
       return make_err(EMOON_ERR_HANDLE_REVOKED, "preload or renderer context invalid/revoked");
     }
     v8::Isolate* iso = rit->second->isolate;
@@ -798,7 +877,7 @@ EmoonResult emoon_v8_context_bridge_expose(
 
     // Recursively clone & freeze data AND wrap functions as revocable cross-Realm proxies
     v8::Local<v8::Value> exposed =
-        clone_value_across_realms(iso, preload_ctx, p_ctx, r_ctx, preload_val, 0);
+        clone_value_across_realms(iso, pit->second->revoked, p_ctx, r_ctx, preload_val, 0);
 
     v8::Context::Scope r_scope(r_ctx);
     v8::Local<v8::String> key_v8 =

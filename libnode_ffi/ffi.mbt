@@ -254,7 +254,7 @@ pub struct NodeEnv {
 }
 
 ///|
-#borrow(exec_path, entry, user_data)
+#borrow(exec_path, entry, user_data, bootstrap)
 extern "C" fn c_node_env_start(
   exec_path : Bytes,
   exec_path_len : Int,
@@ -262,6 +262,8 @@ extern "C" fn c_node_env_start(
   entry_len : Int,
   user_data : Bytes,
   user_data_len : Int,
+  bootstrap : Bytes,
+  bootstrap_len : Int,
 ) -> UInt64 = "emoon_ffi_node_env_start"
 
 ///|
@@ -273,10 +275,12 @@ pub fn node_env_start(
   exec_path : String,
   entry_specifier : String,
   user_data_dir : String,
+  bootstrap : String,
 ) -> Result[NodeEnv, String] {
   let exec_b = @utf8.encode(exec_path)
   let entry_b = @utf8.encode(entry_specifier)
   let ud_b = @utf8.encode(user_data_dir)
+  let boot = @utf8.encode(bootstrap)
   let raw = c_node_env_start(
     exec_b,
     exec_b.length(),
@@ -284,6 +288,8 @@ pub fn node_env_start(
     entry_b.length(),
     ud_b,
     ud_b.length(),
+    boot,
+    boot.length(),
   )
   if raw == 0UL {
     Err("emoon_node_env_start failed (static libnode.a not linked or entry execution failed)")
@@ -300,4 +306,27 @@ pub fn NodeEnv::shutdown(self : NodeEnv) -> Result[Unit, String] {
   } else {
     Err("emoon_node_env_shutdown failed with status " + code.to_string())
   }
+}
+
+///|
+extern "C" fn c_node_env_wait(env : UInt64) -> Int = "emoon_ffi_node_env_wait"
+
+///|
+/// Consume the worker handle after natural loop completion.
+pub fn NodeEnv::wait(self : NodeEnv) -> Int {
+  c_node_env_wait(self.raw)
+}
+
+///|
+#borrow(handler)
+extern "C" fn c_wait_dispatch(
+  env : UInt64,
+  handler : (String) -> Int,
+  invoke : FuncRef[((String) -> Int, Bytes) -> Int],
+) -> Int = "emoon_ffi_wait_dispatch"
+
+///|
+/// Consume the worker while servicing window requests on the calling thread.
+pub fn NodeEnv::wait_dispatch(self : NodeEnv, handler : (String) -> Int) -> Int {
+  c_wait_dispatch(self.raw, handler, (f, b) => f(@utf8.decode_lossy(b[:])))
 }

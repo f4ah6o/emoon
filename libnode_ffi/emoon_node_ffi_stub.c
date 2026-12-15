@@ -132,7 +132,9 @@ uint64_t emoon_ffi_node_env_start(
     moonbit_bytes_t entry,
     int32_t entry_len,
     moonbit_bytes_t user_data,
-    int32_t user_data_len) {
+    int32_t user_data_len,
+    moonbit_bytes_t bootstrap,
+    int32_t bootstrap_len) {
   EmoonNodeEnvConfig cfg;
   memset(&cfg, 0, sizeof(cfg));
   cfg.exec_path.ptr = (const uint8_t*)exec_path;
@@ -141,6 +143,7 @@ uint64_t emoon_ffi_node_env_start(
   cfg.entry_specifier.len = (size_t)entry_len;
   cfg.user_data_dir.ptr = (const uint8_t*)user_data;
   cfg.user_data_dir.len = (size_t)user_data_len;
+  cfg.bootstrap = (EmoonSlice){(const uint8_t*)bootstrap, (size_t)bootstrap_len};
   EmoonResult r = emoon_node_env_start(&cfg);
   emoon_buf_free(r.error);
   return r.status == EMOON_OK ? r.handle : 0;
@@ -148,6 +151,34 @@ uint64_t emoon_ffi_node_env_start(
 
 int32_t emoon_ffi_node_env_shutdown(uint64_t env) {
   EmoonResult r = emoon_node_env_shutdown(env);
+  emoon_buf_free(r.error);
+  return r.status;
+}
+
+int32_t emoon_ffi_node_env_wait(uint64_t env) {
+  EmoonResult r = emoon_node_env_wait(env);
+  emoon_buf_free(r.error);
+  return r.status;
+}
+
+typedef struct {
+  void* handler;
+  int32_t (*invoke)(void*, moonbit_bytes_t);
+} WindowHandler;
+
+static int32_t dispatch_window(void* context, EmoonSlice request) {
+  WindowHandler* h = context;
+  if (request.len > INT32_MAX) return 0;
+  moonbit_bytes_t bytes = moonbit_make_bytes((int32_t)request.len, 0);
+  memcpy(bytes, request.ptr, request.len);
+  moonbit_incref(h->handler);
+  return h->invoke(h->handler, bytes);
+}
+
+int32_t emoon_ffi_wait_dispatch(uint64_t env, void* handler,
+                                int32_t (*invoke)(void*, moonbit_bytes_t)) {
+  WindowHandler h = {handler, invoke};
+  EmoonResult r = emoon_node_env_wait_dispatch(env, dispatch_window, &h);
   emoon_buf_free(r.error);
   return r.status;
 }

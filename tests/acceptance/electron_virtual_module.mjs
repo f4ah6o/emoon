@@ -4,6 +4,7 @@
  * and Section 4 (explicit unimplemented API errors with module name + stack trace).
  */
 
+import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import Module, { createRequire, registerHooks } from 'node:module'
 import { resolve } from 'node:path'
@@ -18,6 +19,28 @@ const factoryJs = mbtSrc
 
 // Load factory as a virtual ESM module
 const factoryMod = await import(`data:text/javascript;base64,${Buffer.from(factoryJs).toString('base64')}`)
+// Check the JS side independently of the normal-entry native integration.
+{
+  const { BrowserWindow } = factoryMod.createElectronModule({
+    onCreateWindow({ width }) {
+      if (width === 0) throw Error('creation rejected')
+      return 42
+    },
+    onLoadFile(id) {
+      assert.equal(id, 42)
+      throw Error('load rejected')
+    },
+  })
+  assert.throws(() => new BrowserWindow({ width: 0 }), /creation rejected/)
+  assert.deepEqual(BrowserWindow.getAllWindows(), [])
+  const win = new BrowserWindow()
+  assert.equal(win.id, 42)
+  let finished = false
+  win.webContents.on('did-finish-load', () => { finished = true })
+  await assert.rejects(win.loadFile('page.html'), /load rejected/)
+  assert.equal(finished, false)
+}
+
 const electronImpl = factoryMod.createElectronModule({ appName: 'emoon-test', appVersion: '0.2.0' })
 globalThis.__emoonVirtualElectron = electronImpl
 

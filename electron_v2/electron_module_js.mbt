@@ -97,6 +97,7 @@ pub fn electron_virtual_module_js() -> String {
     #|    handle(channel, listener) {
     #|      if (ipcHandlers.has(channel)) throw new Error(`Attempted to register a second handler for '${channel}'`);
     #|      ipcHandlers.set(channel, listener);
+    #|      hostBridge.onHandle?.();
     #|    },
     #|    handleOnce(channel, listener) {
     #|      ipcHandlers.set(channel, (...args) => { ipcHandlers.delete(channel); return listener(...args); });
@@ -183,6 +184,7 @@ pub fn electron_virtual_module_js() -> String {
     #|        wcEmitter.emit('did-finish-load');
     #|      },
     #|      loadFile: async (file) => {
+    #|        if (hostBridge.onLoadFile) return hostBridge.onLoadFile(owner.id, file);
     #|        loading = true;
     #|        currentUrl = 'file://' + String(file);
     #|        wc.mainFrame.url = currentUrl;
@@ -229,9 +231,14 @@ pub fn electron_virtual_module_js() -> String {
     #|  class BrowserWindow extends EventEmitter {
     #|    constructor(opts = {}) {
     #|      super();
-    #|      this.id = nextWinId++;
-    #|      this._bounds = { x: 0, y: 0, width: opts.width || 1280, height: opts.height || 800 };
-    #|      this._title = opts.title || '';
+    #|      const { title = '', width = 1280, height = 800 } = opts;
+    #|      this.id = hostBridge.onCreateWindow
+    #|        ? hostBridge.onCreateWindow({ title, width, height })
+    #|        : nextWinId++;
+    #|      if (!Number.isSafeInteger(this.id) || this.id <= 0)
+    #|        throw Error('Invalid BrowserWindow host ID');
+    #|      this._bounds = { x: 0, y: 0, width, height };
+    #|      this._title = title;
     #|      this._destroyed = false;
     #|      this._visible = opts.show !== false;
     #|      this._minimized = false;

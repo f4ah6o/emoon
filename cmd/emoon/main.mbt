@@ -190,7 +190,15 @@ fn main {
     Some(d) => if d != "" { d } else { "/tmp/emoon-userdata" }
     None => "/tmp/emoon-userdata"
   }
-  let node_env = match @libnode_ffi.node_env_start(exec_path, app_manifest.main_entry, user_data_dir) {
+  if !app_manifest.is_esm {
+    println("emoon: only embedded ESM entries are supported")
+    let _ = rt.shutdown()
+    c_exit(1)
+  }
+  let bootstrap = main_bootstrap(vfs, app_manifest, user_data_dir)
+  let node_env = match @libnode_ffi.node_env_start(
+    exec_path, app_manifest.main_entry, user_data_dir, bootstrap,
+  ) {
     Ok(env) => env
     Err(e) => {
       println("emoon: failed to launch app entry '" + app_manifest.main_entry + "': " + e)
@@ -199,7 +207,15 @@ fn main {
       abort("unreachable")
     }
   }
-  let _ = node_env.shutdown()
-  let _ = rt.shutdown()
+  let status = if @env.get_env_var("EMOON_DISABLE_WINDOW_HOST") == Some("1") {
+    node_env.wait()
+  } else {
+    node_env.wait_dispatch(request => dispatch_window(rt, request))
+  }
+  let shutdown = rt.shutdown()
+  if status != 0 || shutdown is Err(_) {
+    println("emoon: app execution or teardown failed")
+    c_exit(1)
+  }
   println("emoon: app '" + app_manifest.name + "' exited cleanly")
 }

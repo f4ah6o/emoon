@@ -78,7 +78,9 @@ int main(int argc, char** argv) {
       "let errOk = false;"
       "try { emoonBridge.fail(); } catch (e) { errOk = (e instanceof Error) && String(e.message).includes('preload-boom'); }"
       "if (!errOk) return 'fail:err-realm';"
-      "if (typeof emoonBridge.asyncPing('x')?.then !== 'function') return 'fail:promise';"
+      "const pending = emoonBridge.asyncPing('x');"
+      "if (!(pending instanceof Promise)) return 'fail:promise-realm';"
+      "pending.then((v) => { globalThis.emoonAsyncResult = v; });"
       "return 'ok';"
       "})()";
   std::string fname = "smoke-check.js";
@@ -118,7 +120,27 @@ int main(int argc, char** argv) {
     }
   }
 
-  (void)emoon_v8_perform_microtask_checkpoint(iso_res.handle);
+  EmoonResult checkpoint = emoon_v8_perform_microtask_checkpoint(iso_res.handle);
+  if (checkpoint.status != EMOON_OK) {
+    emoon_buf_free(checkpoint.error);
+    return 10;
+  }
+  if (!stub_mode && eval_renderer_path.empty()) {
+    EmoonOwnedBuf async_out{nullptr, 0};
+    EmoonResult async_res = emoon_v8_eval_script(
+        renderer_ctx.handle, make_slice("globalThis.emoonAsyncResult"),
+        make_slice("promise-check.js"), &async_out);
+    const bool settled = async_res.status == EMOON_OK && async_out.ptr &&
+        std::string(reinterpret_cast<const char*>(async_out.ptr), async_out.len) ==
+            "\"pong:x\"";
+    emoon_buf_free(async_res.error);
+    emoon_buf_free(async_out);
+    if (!settled) {
+      std::fprintf(stderr, "M01 contextBridge Promise did not settle correctly\n");
+      return 11;
+    }
+    std::printf("emoon_node_smoke promise=settled\n");
+  }
   (void)emoon_v8_context_revoke_handles(preload_ctx.handle);
 
   // Verify M01 post-revocation rejection in real V8 mode

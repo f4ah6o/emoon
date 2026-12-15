@@ -98,11 +98,12 @@ typedef struct EmoonNodeEnvConfig {
   EmoonHostCallFn vfs_read;
   EmoonWakeupFn ui_wakeup;
   void* user_data;
+  EmoonSlice bootstrap; /* trusted loader and serialized embedded sources, copied at start */
 } EmoonNodeEnvConfig;
 
 /**
  * Spawn the Main Node Environment + libuv loop on a dedicated OS thread.
- * Registers the virtual 'electron' module for both ESM import and CJS require.
+ * The supplied loader resolves embedded modules and the virtual electron API.
  */
 EmoonResult emoon_node_env_start(const EmoonNodeEnvConfig* config);
 
@@ -123,6 +124,15 @@ EmoonResult emoon_node_env_post_message(
  * 4. Destroy Node Environment & join Node thread
  */
 EmoonResult emoon_node_env_shutdown(EmoonNodeEnvHandle env);
+
+/* Consume the handle and join without interrupting the event loop. */
+EmoonResult emoon_node_env_wait(EmoonNodeEnvHandle env);
+
+/* Dispatch synchronous requests on the waiting thread. The request and
+ * callback context are borrowed only during the call. */
+typedef int32_t (*EmoonWindowDispatch)(void*, EmoonSlice);
+EmoonResult emoon_node_env_wait_dispatch(
+    EmoonNodeEnvHandle env, EmoonWindowDispatch dispatch, void* context);
 
 /**
  * Create a clean V8-only Isolate for a BrowserWindow (NO Node environment).
