@@ -50,11 +50,33 @@ responder thread. It then runs the same calls on embedded Node workers with
 synthetic host replies, including normal exit with a retained function and
 shutdown during a blocked call.
 
-Next step: associate the callback with a fresh native document token and
-a trusted window/document/channel policy. Discard requests on failed
-dispatch. Deliver only after returning to the worker event loop.
-The native side must retain Main callbacks only on the worker, and move only
-owned bytes and opaque request IDs between threads. Settle preload resolvers
+The addon also stages calls during synthetic load dispatch and observes the
+actual embedded worker callback reentering the host with both IDs. It checks
+byte ownership, malformed UTF-8, queue limits, mismatched and failed replies,
+replacement, explicit and reentrant cancellation, rejected promises, and
+shutdown with work queued behind a synchronous barrier.
+
+## Native one-way delivery
+
+Only a trusted synchronous load dispatcher can obtain a nonzero
+`emoon_node_current_document()`. During that dispatch, on that thread,
+`emoon_node_stage_invoke(document, channel, args_json)` copies UTF-8 slices
+and returns an opaque request ID (zero on refusal). The ID acknowledges
+staging only. The owner does not call JS or wait for handler completion.
+The native queue holds at most 64 waiting jobs across windows per worker.
+Byte caps are three times the JS code-unit limits. The worker checks exact
+UTF-8 and code-unit lengths before calling JS.
+
+After a matching success the worker temporarily references the existing
+async wakeup and calls enqueue(channel, argsJson, documentId, requestId)
+on the loop. IDs are BigInts local to the private interface. Main currently
+uses only the first two arguments. Revocation purges waiting jobs and the
+worker checks the document token again before delivery. No promise result
+is sent back. Shutdown via the registry remains unavailable once
+wait_dispatch takes ownership.
+
+Next step: wire a trusted window/document/channel policy and producer into
+the runtime. No production caller stages invokes yet. Settle preload resolvers
 on their owning isolate after rechecking document lifetime. Discard stale
 replies and release handles before isolate teardown. Do not forward foreign
 realm objects through the existing Promise pass-through.

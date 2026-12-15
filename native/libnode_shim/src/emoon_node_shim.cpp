@@ -4,6 +4,7 @@
 #include <condition_variable>
 #include <cstdlib>
 #include <cstring>
+#include <list>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -46,7 +47,23 @@ bool g_platform_initialized = false;
 std::unique_ptr<node::MultiIsolatePlatform> g_platform;
 std::shared_ptr<node::InitializationResult> g_init_result;
 
+struct Invoke {
+  int32_t window;
+  uint64_t document, request;
+  std::string channel, args;
+};
+
+// Handed to the owner only while window_call sleeps on the reply.
+struct LoadBatch {
+  int32_t window = 0;
+  uint64_t document = 0;
+  size_t capacity = 0;
+  std::list<Invoke> jobs;
+};
+thread_local LoadBatch* current_load = nullptr;
+
 struct NodeEnvState {
+  LoadBatch batch;
   // One synchronous caller (Main JS), one consumer (the runtime owner).
   std::condition_variable changed;
   std::string request;
@@ -65,7 +82,69 @@ struct NodeEnvState {
 // Each load has its own enqueue function, also used as its revocation token.
 struct WindowCalls {
   NodeEnvState* state;
-  std::unordered_map<int32_t, v8::Global<v8::Function>> documents;
+  struct Document {
+    uint64_t token;
+    v8::Global<v8::Function> enqueue;
+  };
+  std::unordered_map<int32_t, Document> documents;
+  std::list<Invoke> ready;
+
+  void revoke(int32_t id) {
+    documents.erase(id);
+    ready.remove_if([id](const Invoke& job) { return job.window == id; });
+    if (ready.empty() && state->loop)
+      uv_unref(reinterpret_cast<uv_handle_t*>(&state->wakeup));
+  }
+
+  // V8 replaces malformed UTF-8. Never turn invalid bytes into another channel.
+  static bool decode(v8::Isolate* iso, const std::string& bytes, int limit,
+                     v8::Local<v8::String>* out) {
+    if (!v8::String::NewFromUtf8(iso, bytes.data(), v8::NewStringType::kNormal,
+                                 bytes.size()).ToLocal(out) || (*out)->Length() > limit)
+      return false;
+    v8::String::Utf8Value encoded(iso, *out);
+    return *encoded && static_cast<size_t>(encoded.length()) == bytes.size() &&
+           std::memcmp(*encoded, bytes.data(), bytes.size()) == 0;
+  }
+
+  void drain() {
+    auto* iso = v8::Isolate::GetCurrent();
+    // Reentrant loads can refill the queue. Yield to libuv after one batch.
+    size_t budget = ready.size();
+    while (budget && !ready.empty() && !state->stopping.load()) {
+      --budget;
+      auto job = std::move(ready.front());
+      ready.pop_front();
+      v8::HandleScope handles(iso);
+      auto ctx = iso->GetCurrentContext();
+      node::CallbackScope scope(state->env, ctx->Global(), {0, 0});
+      v8::TryCatch caught(iso);
+      auto it = documents.find(job.window);
+      if (it == documents.end() || it->second.token != job.document) continue;
+      auto fn = it->second.enqueue.Get(iso);
+      v8::Local<v8::String> channel, args;
+      if (!decode(iso, job.channel, 256, &channel) ||
+          !decode(iso, job.args, 65536, &args)) continue;
+      v8::Local<v8::Value> argv[] = {channel, args,
+          v8::BigInt::NewFromUnsigned(iso, job.document),
+          v8::BigInt::NewFromUnsigned(iso, job.request)};
+      v8::Local<v8::Value> result;
+      // No lock or map iterator is needed across reentrant Main calls.
+      if (state->stopping.load() ||
+          !fn->Call(ctx, ctx->Global(), 4, argv).ToLocal(&result)) continue;
+      // One-way transport for now. Consume denial before the microtask checkpoint.
+      if (result->IsPromise()) {
+        v8::Local<v8::Function> discard;
+        if (v8::Function::New(ctx, [](const v8::FunctionCallbackInfo<v8::Value>&) {})
+                .ToLocal(&discard))
+          (void)result.As<v8::Promise>()->Catch(ctx, discard).IsEmpty();
+      }
+    }
+    if (!ready.empty() && !state->stopping.load() &&
+        uv_async_send(&state->wakeup) == 0) return;
+    ready.clear();
+    uv_unref(reinterpret_cast<uv_handle_t*>(&state->wakeup));
+  }
 };
 
 int32_t load_window(v8::Isolate* iso, v8::Local<v8::String> json) {
@@ -91,18 +170,25 @@ void window_call(const v8::FunctionCallbackInfo<v8::Value>& args) {
   // Private worker-local invalidation. A stale cancel cannot erase a new load.
   if (args[0]->IsInt32() && args[1]->IsFunction()) {
     auto it = calls->documents.find(args[0].As<v8::Int32>()->Value());
-    if (it != calls->documents.end() && it->second == args[1].As<v8::Function>())
-      calls->documents.erase(it);
+    if (it != calls->documents.end() && it->second.enqueue == args[1].As<v8::Function>())
+      calls->revoke(it->first);
     return;
   }
   if (!args[0]->IsString()) return;
   const int32_t id = load_window(iso, args[0].As<v8::String>());
-  if (id > 0) calls->documents.erase(id);
+  if (id > 0) calls->revoke(id);
   v8::String::Utf8Value json(iso, args[0]);
   if (!*json || !json.length()) return;
   try {
     std::unique_lock lock(state->queue_mu);
     if (state->stopping.load()) return;
+    auto& batch = state->batch;
+    batch = {};
+    if (id > 0 && args[1]->IsFunction()) {
+      batch.window = id;
+      batch.document = g_next_handle.fetch_add(1);
+      batch.capacity = 64 - calls->ready.size();
+    }
     state->request.assign(*json, json.length());
     state->changed.notify_one();
     state->changed.wait(lock, [&] {
@@ -112,8 +198,15 @@ void window_call(const v8::FunctionCallbackInfo<v8::Value>& args) {
     const auto reply = state->response;
     lock.unlock();
     // The callback argument stays rooted by V8 throughout synchronous dispatch.
-    if (id > 0 && reply == id && args[1]->IsFunction())
-      calls->documents.emplace(id, v8::Global<v8::Function>(iso, args[1].As<v8::Function>()));
+    if (batch.document && reply == id) {
+      calls->documents.emplace(id, WindowCalls::Document{batch.document,
+          v8::Global<v8::Function>(iso, args[1].As<v8::Function>())});
+      if (!batch.jobs.empty() && uv_async_send(&state->wakeup) == 0) {
+        calls->ready.splice(calls->ready.end(), batch.jobs);
+        uv_ref(reinterpret_cast<uv_handle_t*>(&state->wakeup));
+      }
+    }
+    batch.jobs.clear();
     args.GetReturnValue().Set(reply);
   } catch (...) {
     // Zero indicates an unavailable host.
@@ -288,7 +381,7 @@ EmoonResult emoon_node_env_start(const EmoonNodeEnvConfig* config) {
       std::vector<std::string> exec_args;
       // Keep External data valid through setup destruction, but drop all V8
       // handles inside the isolate scope below.
-      WindowCalls calls{raw, {}};
+      WindowCalls calls{raw, {}, {}};
       auto setup = node::CommonEnvironmentSetup::Create(
           g_platform.get(), &errors, args, exec_args);
       if (!setup) {
@@ -301,10 +394,12 @@ EmoonResult emoon_node_env_start(const EmoonNodeEnvConfig* config) {
         node::Stop(env);
       });
       if (uv_async_init(loop, &raw->wakeup, [](uv_async_t* h) {
-            auto* s = static_cast<NodeEnvState*>(h->data);
+            auto* callbacks = static_cast<WindowCalls*>(h->data);
+            auto* s = callbacks->state;
             if (s->stopping.load()) node::Stop(s->env);
+            else if (!callbacks->ready.empty()) callbacks->drain();
           }) != 0) return;
-      raw->wakeup.data = raw;
+      raw->wakeup.data = &calls;
       // Only application work should keep the loop alive. Publish the wakeup
       // under the same lock used by senders and withdraw it before uv_close.
       uv_unref(reinterpret_cast<uv_handle_t*>(&raw->wakeup));
@@ -334,6 +429,7 @@ EmoonResult emoon_node_env_start(const EmoonNodeEnvConfig* config) {
           raw->loop = nullptr;
           raw->stopping.store(true);
         }
+        calls.ready.clear();
         calls.documents.clear();
         uv_close(reinterpret_cast<uv_handle_t*>(&raw->wakeup), nullptr);
         uv_run(loop, UV_RUN_NOWAIT);
@@ -388,6 +484,33 @@ EmoonResult emoon_node_env_post_message(
   }
 }
 
+uint64_t emoon_node_current_document(void) {
+#ifdef EMOON_HAS_LIBNODE
+  if (current_load) return current_load->document;
+#endif
+  return 0;
+}
+
+uint64_t emoon_node_stage_invoke(uint64_t document, EmoonSlice channel, EmoonSlice args) {
+#ifdef EMOON_HAS_LIBNODE
+  auto* batch = current_load;
+  if (!document || !batch || document != batch->document ||
+      batch->jobs.size() >= batch->capacity || !channel.ptr || !channel.len ||
+      channel.len > 256 * 3 || !args.ptr || !args.len || args.len > 65536 * 3) return 0;
+  try {
+    auto request = g_next_handle.fetch_add(1);
+    batch->jobs.push_back({batch->window, document, request,
+        std::string(reinterpret_cast<const char*>(channel.ptr), channel.len),
+        std::string(reinterpret_cast<const char*>(args.ptr), args.len)});
+    return request;
+  } catch (...) {
+    return 0;
+  }
+#else
+  return 0;
+#endif
+}
+
 static EmoonResult finish_node_env(EmoonNodeEnvHandle env, bool cancel,
                                    EmoonWindowDispatch dispatch = nullptr,
                                    void* context = nullptr) {
@@ -421,12 +544,15 @@ static EmoonResult finish_node_env(EmoonNodeEnvHandle env, bool cancel,
                            owned->request.size()};
         lock.unlock();
         int32_t result = 0;
+        auto* previous = current_load;
+        current_load = &owned->batch;
         try {
           if (dispatch) result = dispatch(context, request);
         } catch (...) {
           // Always release the waiting JS caller, even for a broken host.
           result = -1;
         }
+        current_load = previous;
         lock.lock();
         owned->response = result;
         owned->request.clear();

@@ -131,6 +131,12 @@ EmoonResult emoon_node_env_wait(EmoonNodeEnvHandle env);
 /* Dispatch synchronous requests on the waiting thread. The request and
  * callback context are borrowed only during the call. */
 typedef int32_t (*EmoonWindowDispatch)(void*, EmoonSlice);
+/* Trusted host only, scoped to the current loadFile dispatch. Zero outside
+ * a callback-bearing load. Stage copies authorized UTF-8 bytes synchronously.
+ * Returns a nonzero request ID on admission only, never a handler result. */
+uint64_t emoon_node_current_document(void);
+uint64_t emoon_node_stage_invoke(uint64_t document, EmoonSlice channel, EmoonSlice args_json);
+
 EmoonResult emoon_node_env_wait_dispatch(
     EmoonNodeEnvHandle env, EmoonWindowDispatch dispatch, void* context);
 
