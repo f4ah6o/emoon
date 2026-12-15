@@ -126,11 +126,30 @@ failure, default denial and cancellation after capture. A separate native
 Promise exercises pending-to-ready polling. The positive authorization
 exists only in the test.
 
-The normal drain still discards results. Integrating it requires a live
-recipient registered during a successful load and an owner-loop wakeup
-that can deliver after dispatch returns and cancel on teardown. The normal
-entry still fails load and has no such pump. No renderer round trip or
-cross-isolate delivery has been demonstrated.
+## Optional owner reply dispatch
+
+emoon_node_env_wait_dispatch_replies accepts a trusted C callback on the
+waiting thread. The existing MoonBit entry uses wait_dispatch without a
+reply callback. Neither path grants a channel or changes load success.
+
+With a callback, the worker samples each enqueue Promise immediately after
+its Node CallbackScope closes. A pending Promise produces no reply and
+does not keep the loop alive. Later settlement needs a separate mechanism.
+The worker snapshots only live results into a 64-slot FIFO under queue_mu.
+Reentrant load admission reserves space for the current job. Publication
+never waits for capacity. Overflow or a throwing owner callback reports an
+internal error after join.
+
+The owner drains published replies before a subsequent synchronous request.
+It releases queue_mu and clears the current load during each callback.
+The byte slice expires on return. Revocation purges queued replies for the
+window and shutdown drops undelivered turns. An already dequeued turn can
+race invalidation. The recipient must check the live document, request and
+authority again. Forwarding Main invalidation to the owner is still open.
+
+The hosted addon exercises this C API with a synthetic successful load,
+a rejection, a pending Promise and a successful string per document.
+Only the fixture authorizes settlement on a separate renderer isolate.
 
 ## Document lifetime on the window host
 

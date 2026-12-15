@@ -140,6 +140,18 @@ uint64_t emoon_node_stage_invoke(uint64_t document, EmoonSlice channel, EmoonSli
 EmoonResult emoon_node_env_wait_dispatch(
     EmoonNodeEnvHandle env, EmoonWindowDispatch dispatch, void* context);
 
+/* Optional owner-thread reply turns, outside load dispatch and shim locks.
+ * Bytes are borrowed for this call only. Success describes a primitive UTF-8
+ * result, never permission. Recheck live window/document/request and policy.
+ * Only Promises settled by the enqueue callback checkpoint are sampled.
+ * Pending results, revoked work and queued turns at shutdown are discarded.
+ * No delivery guarantee or event-loop keepalive. Null restores legacy behavior. */
+typedef void (*EmoonInvokeReplyDispatch)(void*, int32_t window, uint64_t document,
+    uint64_t request, int32_t success, EmoonSlice bytes);
+EmoonResult emoon_node_env_wait_dispatch_replies(
+    EmoonNodeEnvHandle env, EmoonWindowDispatch dispatch,
+    EmoonInvokeReplyDispatch on_reply, void* context);
+
 /**
  * Create a clean V8-only Isolate for a BrowserWindow (NO Node environment).
  * Shares the process-wide V8 platform initialized by emoon_node_platform_init.

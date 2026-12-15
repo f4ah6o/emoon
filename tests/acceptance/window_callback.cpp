@@ -1,5 +1,4 @@
 // Node addon test. Borrow the running Node platform, never dispose it.
-#define EMOON_HOSTED_REPLY_TEST 1
 #include "emoon_node_shim.cpp"
 #include <cassert>
 
@@ -15,7 +14,9 @@ int32_t dispatch(void*, EmoonSlice request) {
 // is synthetic. The worker never receives a context or an isolate handle.
 struct DocumentProbe {
   uint64_t isolate = 0, preload = 0, renderer = 0;
-  int calls = 0, turns = 0;
+  int calls = 0, turns = 0, denials = 0;
+  uint64_t denied = 0;
+  std::thread::id owner = std::this_thread::get_id();
 };
 
 int32_t document_dispatch(void* data, EmoonSlice request) {
@@ -53,6 +54,9 @@ int32_t document_dispatch(void* data, EmoonSlice request) {
     v8::Isolate::Scope scope(target.isolate);
     v8::HandleScope handles(target.isolate);
     auto doc = emoon_node_current_document();
+    p.denied = emoon_node_stage_invoke(doc, bytes("hosted.deny"), bytes("[]"));
+    assert(p.denied);
+    assert(emoon_node_stage_invoke(doc, bytes("hosted.pending"), bytes("[]")));
     auto id = emoon_node_stage_invoke(doc, bytes("hosted.read"), bytes("[]"));
     assert(id);
     auto ctx = target.context.Get(target.isolate);
@@ -361,12 +365,28 @@ void check_reply_queue() {
   assert(third && third->window == 2 && third->document == 9 &&
          third->request == 1 && third->bytes == bytes && third->success);
   assert(queue.empty() && !queue.try_pop());
+  assert(queue.try_push({1, 7, 3, {}, false}));
+  assert(queue.try_push({2, 9, 2, bytes, true}));
+  queue.discard_window(1);
+  auto live = queue.try_pop();
+  assert(live && live->window == 2 && live->bytes == bytes && queue.empty());
 }
 
-void hosted_owner_turn(void* data, InvokeReply reply) {
+void hosted_owner_turn(void* data, int32_t window, uint64_t document,
+                       uint64_t request, int32_t success, EmoonSlice bytes) {
+  InvokeReply reply{window, document, request,
+      std::string(reinterpret_cast<const char*>(bytes.ptr), bytes.len), success == 1};
   auto& p = *static_cast<DocumentProbe*>(data);
+  assert(p.owner == std::this_thread::get_id());
   assert(!emoon_node_current_document() && p.calls == 2 * p.turns + 1);
   auto& target = *g_contexts.at(p.renderer);
+  assert(window == 1 && document == target.document);
+  if (request == p.denied) {
+    assert(!success && bytes.len == 0 && p.denials == p.turns);
+    ++p.denials;
+    return;
+  }
+  assert(success == 1 && p.denials == p.turns + 1);
   auto* iso = target.isolate;
   v8::Locker lock(iso);
   v8::Isolate::Scope scope(iso);
@@ -419,6 +439,8 @@ NODE_MODULE_INIT() {
     function load() {
       let returned = false;
       const read = async (channel, args) => {
+        if (channel === 'hosted.deny') throw Error('private');
+        if (channel === 'hosted.pending') return new Promise(() => {});
         if (!returned || channel !== 'hosted.read' || args !== '[]') process.abort();
         setImmediate(() => {
           if (call('check') !== 1) throw Error('document lifetime');
@@ -437,9 +459,8 @@ NODE_MODULE_INIT() {
   config.bootstrap = {reinterpret_cast<const uint8_t*>(lifetime), sizeof(lifetime) - 1};
   auto hosted = emoon_node_env_start(&config);
   assert(hosted.status == EMOON_OK);
-  // Installed before the first synchronous load can return to the worker.
-  g_node_envs.at(hosted.handle)->hosted_turn = hosted_owner_turn;
-  assert(emoon_node_env_wait_dispatch(hosted.handle, document_dispatch, &document).status == EMOON_OK);
+  assert(emoon_node_env_wait_dispatch_replies(hosted.handle, document_dispatch,
+      hosted_owner_turn, &document).status == EMOON_OK);
   assert(document.calls == 5 && document.turns == 2 && !g_isolates.count(document.isolate));
   Probe probe;
   config.bootstrap = {reinterpret_cast<const uint8_t*>(delivery), sizeof(delivery) - 1};
