@@ -1,0 +1,163 @@
+----
+import {
+  "moonbitlang/core/encoding/utf8",
+  "moonbitlang/core/env",
+  "moonbitlang/x/fs",
+}
+----
+
+///|
+#borrow(cmd)
+extern "C" fn c_system(cmd : Bytes) -> Int = "system"
+
+///|
+extern "C" fn c_exit(code : Int) -> Unit = "exit"
+
+///|
+fn parse_int64_or(s : String, fallback : Int64) -> Int64 {
+  let trimmed = s.trim().to_owned()
+  if trimmed.length() == 0 {
+    return fallback
+  }
+  let mut acc = 0L
+  for i in 0..<trimmed.length() {
+    let ch = trimmed[i].to_int()
+    if ch < 48 || ch > 57 {
+      return fallback
+    }
+    acc = acc * 10L + (ch - 48).to_int64()
+  }
+  acc
+}
+
+///|
+fn sort_doubles(arr : Array[Double]) -> Unit {
+  let n = arr.length()
+  for i in 0..<n {
+    for j in (i + 1)..<n {
+      if arr[j] < arr[i] {
+        let tmp = arr[i]
+        arr[i] = arr[j]
+        arr[j] = tmp
+      }
+    }
+  }
+}
+
+///|
+fn percentile(sorted : Array[Double], p : Int) -> Double {
+  if sorted.length() == 0 {
+    return 0.0
+  }
+  let raw_idx = (p * sorted.length() + 99) / 100 - 1
+  let idx = if raw_idx < 0 {
+    0
+  } else if raw_idx >= sorted.length() {
+    sorted.length() - 1
+  } else {
+    raw_idx
+  }
+  sorted[idx]
+}
+
+///|
+fn round2(v : Double) -> Double {
+  (v * 100.0).round() / 100.0
+}
+
+///|
+fn summarize_json(samples : Array[Double]) -> String {
+  let sorted = samples.copy()
+  sort_doubles(sorted)
+  let med = round2(percentile(sorted, 50))
+  let p95 = round2(percentile(sorted, 95))
+  let max_v = if sorted.length() > 0 { round2(sorted[sorted.length() - 1]) } else { 0.0 }
+  "{\"runs\":" +
+  sorted.length().to_string() +
+  ",\"medianMs\":" +
+  med.to_string() +
+  ",\"p95Ms\":" +
+  p95.to_string() +
+  ",\"maxMs\":" +
+  max_v.to_string() +
+  "}"
+}
+
+///|
+fn time_once_ms(cmd : String, tmp_us : String) -> Double {
+  let full = "t0=$(date +%s%N); " +
+    cmd +
+    " >/dev/null 2>&1; rc=$?; t1=$(date +%s%N); echo $(( (t1 - t0) / 1000 )) > '" +
+    tmp_us +
+    "'; exit $rc"
+  let rc = c_system(@utf8.encode(full + "\u0000"))
+  if rc != 0 {
+    println("ERROR: benchmark command failed (rc=" + rc.to_string() + "): " + cmd)
+    c_exit(1)
+  }
+  let raw = try {
+    @fs.read_file_to_string(tmp_us)
+  } catch {
+    _ => "0"
+  }
+  let us = parse_int64_or(raw, 0L)
+  us.to_double() / 1000.0
+}
+
+///|
+/// Alternating Startup Benchmark Comparator (Spec Section 6 A09, MoonBit .mbtx).
+/// Usage: `moon run scripts/bench_compare.mbtx --target native [-- --runs 10 --emoon <bin> --official <bin>]`
+fn main {
+  let args = @env.args()
+  let mut runs = 10
+  let mut emoon_bin = "_build/native/release/build/cmd/emoon/emoon.exe"
+  let mut official_bin = ""
+  let mut i = 1
+  while i < args.length() {
+    if args[i] == "--runs" && i + 1 < args.length() {
+      runs = parse_int64_or(args[i + 1], 10L).to_int()
+      i = i + 1
+    } else if args[i] == "--emoon" && i + 1 < args.length() {
+      emoon_bin = args[i + 1]
+      i = i + 1
+    } else if args[i] == "--official" && i + 1 < args.length() {
+      official_bin = args[i + 1]
+      i = i + 1
+    }
+    i = i + 1
+  }
+
+  let emoon_samples : Array[Double] = []
+  let official_samples : Array[Double] = []
+  let tmp_us = "/tmp/emoon-bench-us.txt"
+
+  for _ in 0..<runs {
+    emoon_samples.push(time_once_ms("'" + emoon_bin + "' --self-test", tmp_us))
+    if official_bin != "" {
+      official_samples.push(time_once_ms("'" + official_bin + "'", tmp_us))
+    }
+  }
+  let _ = c_system(@utf8.encode("rm -f '" + tmp_us + "'\u0000"))
+
+  let official_json = if official_bin != "" {
+    "{\"binary\":\"" +
+    official_bin +
+    "\",\"startup\":" +
+    summarize_json(official_samples) +
+    "}"
+  } else {
+    "null"
+  }
+
+  println(
+    "{\"runs\":" +
+    runs.to_string() +
+    ",\"emoon\":{\"binary\":\"" +
+    emoon_bin +
+    "\",\"startup\":" +
+    summarize_json(emoon_samples) +
+    "},\"official\":" +
+    official_json +
+    "}",
+  )
+}

@@ -71,4 +71,4 @@ jobs:
           node targets/deepseek-harness/audit_api_coverage.mjs
           moon run scripts/vlmkit_diff.mbtx --target native -- --self-test
           moon run scripts/size_report.mbtx --target native
-          node scripts/bench_compare.mjs --runs 3
+          moon run scripts/bench_compare.mbtx --target native -- --runs 3
