@@ -353,3 +353,44 @@ pub fn V8Context::eval_json(
   let bytes = c_eval_json(self.raw, src, src.length(), name, name.length())
   if bytes.length() == 0 { None } else { Some(@utf8.decode_lossy(bytes[:])) }
 }
+
+///|
+/// Owned snapshot of a Main result. Success conveys no authority.
+pub struct InvokeReply {
+  window : Int
+  document : UInt64
+  request : UInt64
+  success : Bool
+  bytes : Bytes
+}
+
+///|
+#borrow(handler, recipient)
+extern "C" fn c_wait_dispatch_replies(
+  env : UInt64,
+  handler : (String) -> Int,
+  invoke : FuncRef[((String) -> Int, Bytes) -> Int],
+  recipient : (InvokeReply) -> Unit,
+  deliver : FuncRef[((InvokeReply) -> Unit, Int, UInt64, UInt64, Int, Bytes) -> Int],
+) -> Int = "emoon_ffi_wait_dispatch_replies"
+
+///|
+/// Consume the worker and receive best-effort turns on the waiting thread.
+/// Before settlement, verify current window, document, pending request and
+/// channel policy against live owner state, including Main invalidations.
+pub fn NodeEnv::wait_dispatch_replies(
+  self : NodeEnv,
+  handler : (String) -> Int,
+  recipient : (InvokeReply) -> Unit,
+) -> Int {
+  c_wait_dispatch_replies(
+    self.raw,
+    handler,
+    (f, b) => f(@utf8.decode_lossy(b[:])),
+    recipient,
+    (f, window, document, request, success, bytes) => {
+      f({ window, document, request, success: success == 1, bytes })
+      0
+    },
+  )
+}

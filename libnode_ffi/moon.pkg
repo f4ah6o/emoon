@@ -5,7 +5,7 @@ import {
 supported_targets = "native"
 
 options(
-  "native-stub": [ "emoon_node_ffi_stub.c" ],
+  "native-stub": [ "emoon_node_ffi_stub.c", "owner_reply.c" ],
   link: {
     "native": {
       "stub-cc-flags": "-O2 -std=c11 -I./native/libnode_shim/include",

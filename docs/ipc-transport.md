@@ -151,6 +151,20 @@ The hosted addon exercises this C API with a synthetic successful load,
 a rejection, a pending Promise and a successful string per document.
 Only the fixture authorizes settlement on a separate renderer isolate.
 
+## MoonBit owner binding
+
+`NodeEnv::wait_dispatch_replies` copies each borrowed payload into MoonBit
+`Bytes` and delivers an owned `InvokeReply` on the waiting thread. The two
+closures are borrowed for the wait and retained separately for each call.
+The normal entry still uses `wait_dispatch`. No live recipient can check
+Main invalidation yet, and no channel is enabled by the binding.
+
+Run `bash scripts/test_owner_reply.sh` on Linux for the stub smoke and
+native MoonBit test. Only its temporary test link substitutes a synthetic
+sender for the C wait. The test retains replies across buffer reuse and
+wait return. Run `bash scripts/test_hosted_node_ipc.sh` separately for
+the real C queue with a hosted Node worker.
+
 ## Document lifetime on the window host
 
 At a2569b9, run_renderer in cmd/emoon/window_host.mbt returned -8 even

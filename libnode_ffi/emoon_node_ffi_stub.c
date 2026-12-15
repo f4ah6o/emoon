@@ -1,8 +1,4 @@
-#include <moonbit.h>
-#include <stdint.h>
-#include <stdlib.h>
-#include <string.h>
-#include "emoon_node_shim.h"
+#include "window_handler.h"
 
 int32_t emoon_ffi_should_run_as_node(void) {
   return emoon_should_run_as_node();
@@ -159,20 +155,6 @@ int32_t emoon_ffi_node_env_wait(uint64_t env) {
   EmoonResult r = emoon_node_env_wait(env);
   emoon_buf_free(r.error);
   return r.status;
-}
-
-typedef struct {
-  void* handler;
-  int32_t (*invoke)(void*, moonbit_bytes_t);
-} WindowHandler;
-
-static int32_t dispatch_window(void* context, EmoonSlice request) {
-  WindowHandler* h = context;
-  if (request.len > INT32_MAX) return 0;
-  moonbit_bytes_t bytes = moonbit_make_bytes((int32_t)request.len, 0);
-  memcpy(bytes, request.ptr, request.len);
-  moonbit_incref(h->handler);
-  return h->invoke(h->handler, bytes);
 }
 
 int32_t emoon_ffi_wait_dispatch(uint64_t env, void* handler,
