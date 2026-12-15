@@ -31,6 +31,7 @@ fn has_cli_flag(args : Array[String], flag : String) -> Bool {
 ///|
 /// Resolve which embedded or filesystem Electron app bundle to boot from CLI flags:
 /// - `--stretchly-dir <path>`: load unmodified Stretchly assets from disk
+/// - `--todometer-real`: boot the real upstream todometer v3.0.3 unmodified db.js + preload/index.js
 /// - `--gitify-real`: boot the real upstream Gitify v8.3.0 ESM modules (main handlers + preload + shared)
 /// - `--gitify`: boot the Gitify v8.3.0 `window.gitify` compatibility bundle
 /// - `--demo`: boot the minimal built-in Stretchly PoC bundle
@@ -51,7 +52,14 @@ pub fn resolve_bundle_from_args(
         Err(msg) => Err(msg)
       }
     None =>
-      if has_cli_flag(args, "--gitify-real") {
+      if has_cli_flag(args, "--todometer-real") {
+        Ok({
+          bundle: @assets.todometer_real_bundle(),
+          main_entry: "emoon-todometer-main.mjs",
+          default_click_id: "todo-1-done",
+          label: "todometer-v3.0.3-real-sqlite",
+        })
+      } else if has_cli_flag(args, "--gitify-real") {
         Ok({
           bundle: @assets.gitify_real_bundle(),
           main_entry: "emoon-gitify-real-main.mjs",

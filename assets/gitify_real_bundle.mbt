@@ -380,41 +380,71 @@ pub fn gitify_real_bundle() -> Bundle {
     #|  const dec = await window.gitify.decryptValue(enc);
     #|  window.gitify.zoom.setLevel(1);
     #|  const zoomLvl = window.gitify.zoom.getLevel();
-    #|  const items = await window.gitify.getNotifications();
+    #|  // Wire offline GitHub REST API handler into window.fetch()
+    #|  const ipcItems = await window.gitify.getNotifications();
+    #|  globalThis.__emoon_fetch_handler = (url, init) => {
+    #|    const parsed = new URL(url);
+    #|    if (parsed.hostname === 'api.github.com' && parsed.pathname === '/notifications') {
+    #|      const auth = init && init.headers ? new Headers(init.headers).get('authorization') : '';
+    #|      return new Response(JSON.stringify(ipcItems), {
+    #|        status: auth === 'Bearer ghp_upstream_token' ? 200 : 401,
+    #|        headers: { 'content-type': 'application/json', 'x-ratelimit-remaining': '4999' },
+    #|        url,
+    #|      });
+    #|    }
+    #|    return new Response('[]', { status: 404, url });
+    #|  };
+    #|  const resp = await window.fetch('https://api.github.com/notifications', {
+    #|    headers: { Authorization: 'Bearer ' + dec.token },
+    #|  });
+    #|  const items = resp.ok ? await resp.json() : [];
     #|  window.gitify.tray.updateColor(items.length, true);
     #|  window.gitify.tray.updateTitle(items.length + ' unread');
     #|  const unsub = window.gitify.onResetApp(() => {});
     #|  if (typeof unsub === 'function') unsub();
+    #|  const root = document.getElementById('root');
     #|  const list = document.querySelector('#list');
     #|  const badge = document.querySelector('#status-badge');
     #|  const pill = document.querySelector('#unread-pill');
     #|  const footer = document.querySelector('#footer');
     #|  footer.textContent = 'Gitify ' + ver + ' | linux=' + window.gitify.platform.isLinux() + ' | safeStorage=' + (dec.token === 'ghp_upstream_token' ? 'ok' : 'err') + ' | zoom=' + zoomLvl;
+    #|  const itemById = Object.create(null);
+    #|  const frag = document.createDocumentFragment();
     #|  for (const item of items) {
+    #|    itemById[item.id] = item;
     #|    const row = document.createElement('div');
     #|    row.id = item.id;
-    #|    row.setAttribute('class', item.unread ? 'notif-row' : 'notif-row notif-read');
+    #|    row.className = item.unread ? 'notif-row' : 'notif-row notif-read';
+    #|    row.setAttribute('data-url', item.url);
     #|    const repoEl = document.createElement('div');
-    #|    repoEl.setAttribute('class', 'repo');
-    #|    repoEl.textContent = item.repo + ' (' + item.type + ')';
+    #|    repoEl.className = 'repo';
+    #|    repoEl.appendChild(document.createTextNode(item.repo + ' (' + item.type + ')'));
     #|    const subjEl = document.createElement('div');
-    #|    subjEl.setAttribute('class', 'subject');
-    #|    subjEl.textContent = item.title;
+    #|    subjEl.className = 'subject';
+    #|    subjEl.appendChild(document.createTextNode(item.title));
     #|    row.appendChild(repoEl);
     #|    row.appendChild(subjEl);
-    #|    row.onclick = async () => {
-    #|      window.gitify.openExternalLink(item.url, true);
-    #|      const res = await window.gitify.markAsRead(item.id);
-    #|      row.classList.add('notif-read');
-    #|      badge.textContent = res.unreadCount + ' unread';
-    #|      pill.textContent = String(res.unreadCount);
-    #|      window.gitify.tray.updateColor(res.unreadCount, true);
-    #|      window.gitify.tray.updateTitle(res.unreadCount + ' unread');
-    #|    };
-    #|    list.appendChild(row);
+    #|    frag.appendChild(row);
     #|  }
+    #|  list.appendChild(frag);
+    #|  // React 19-style root-level delegated click handler
+    #|  root.addEventListener('click', async (ev) => {
+    #|    const row = ev.target && typeof ev.target.closest === 'function' ? ev.target.closest('.notif-row') : null;
+    #|    if (!row) return;
+    #|    const item = itemById[row.id];
+    #|    if (!item) return;
+    #|    window.gitify.openExternalLink(item.url, true);
+    #|    const res = await window.gitify.markAsRead(item.id);
+    #|    row.classList.add('notif-read');
+    #|    const readIds = JSON.parse(localStorage.getItem('gitify:readIds') || '[]');
+    #|    if (readIds.indexOf(item.id) === -1) readIds.push(item.id);
+    #|    localStorage.setItem('gitify:readIds', JSON.stringify(readIds));
+    #|    badge.textContent = res.unreadCount + ' unread';
+    #|    pill.textContent = String(res.unreadCount);
+    #|    window.gitify.tray.updateColor(res.unreadCount, true);
+    #|    window.gitify.tray.updateTitle(res.unreadCount + ' unread');
+    #|  });
     #|};
-
   Bundle::new()
     .add("src/shared/events.js", shared_events_js)
     .add("src/shared/platform.js", shared_platform_js)
