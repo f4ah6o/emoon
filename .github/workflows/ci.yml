@@ -75,3 +75,6 @@ jobs:
           node tests/acceptance/electron_virtual_module.mjs
           node tests/acceptance/react19_v8_vertical_slice.mjs
           node targets/deepseek-harness/gate2_host_ipc.mjs
+          node scripts/vlmkit_diff.mjs --self-test
+          node scripts/size_report.mjs
+          node scripts/bench_compare.mjs --runs 3

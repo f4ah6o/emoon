@@ -20,6 +20,8 @@ pub fn dialog_show_open_dialog() -> Result[Unit, String]
 
 pub fn electron_virtual_module_js() -> String
 
+pub fn forbid_mutual_sync_wait(ThreadRole, ThreadRole) -> Result[Unit, String]
+
 pub fn is_hop_by_hop_header(String) -> Bool
 
 pub fn is_owned_loopback_url(String) -> Bool
@@ -135,6 +137,18 @@ pub(all) struct BundledToolSpec {
   unpacked_bytes : Int32
   present : Bool
 }
+
+pub struct CrossThreadQueue {
+  ui_to_node : Array[QueuedCommand]
+  node_to_ui : Array[QueuedCommand]
+  mut closed : Bool
+}
+pub fn CrossThreadQueue::close(Self) -> Unit
+pub fn CrossThreadQueue::drain_for_node(Self) -> Array[QueuedCommand]
+pub fn CrossThreadQueue::drain_for_ui(Self) -> Array[QueuedCommand]
+pub fn CrossThreadQueue::new() -> Self
+pub fn CrossThreadQueue::post_to_node(Self, String, String) -> Result[Unit, String]
+pub fn CrossThreadQueue::post_to_ui(Self, String, String) -> Result[Unit, String]
 
 pub struct DesktopP1Services {
   mut message_box_handler : ((MessageBoxRequest) -> MessageBoxResult)?
@@ -279,6 +293,12 @@ pub fn ProfileStore::new(String) -> Self
 pub fn ProfileStore::read_text(Self, String) -> Result[String, String]
 pub fn ProfileStore::write_text(Self, String, String) -> Result[Unit, String]
 
+#derive(Eq, @debug.Debug)
+pub(all) struct QueuedCommand {
+  channel : String
+  payload : String
+}
+
 pub struct ScopedSessionAuth {
   owner_window_id : UInt64
   cookie_name : String
@@ -292,6 +312,12 @@ pub fn ScopedSessionAuth::cookie_for_request(Self, UInt64, String, Bool) -> Stri
 pub fn ScopedSessionAuth::invalidate_on_disconnect(Self) -> Unit
 pub fn ScopedSessionAuth::is_active(Self) -> Bool
 pub fn ScopedSessionAuth::new(UInt64, String, String) -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) enum ThreadRole {
+  UiMainThread
+  NodeWorkerThread
+}
 
 #derive(Eq, @debug.Debug)
 pub(all) enum ToolRole {
