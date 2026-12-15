@@ -4,6 +4,7 @@ import {
   "f4ah6o/emoon/gpui_rs",
   "f4ah6o/emoon/display_list",
   "moonbitlang/core/json",
+  "moonbitlang/x/fs",
 }
 
 supported_targets = "native"

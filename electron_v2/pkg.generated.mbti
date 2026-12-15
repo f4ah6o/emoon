@@ -83,6 +83,22 @@ pub(all) enum BackendLifecycleState {
   Failed
 }
 
+pub struct DesktopP1Services {
+  mut message_box_handler : ((MessageBoxRequest) -> MessageBoxResult)?
+  mut open_external_handler : ((String) -> Result[Unit, String])?
+  menu_items : Array[MenuItemSpec]
+  power_log : Array[PowerEvent]
+}
+pub fn DesktopP1Services::emit_power_event(Self, PowerEvent) -> Unit
+pub fn DesktopP1Services::menu_count(Self) -> Int32
+pub fn DesktopP1Services::new() -> Self
+pub fn DesktopP1Services::open_external(Self, String) -> Result[Unit, String]
+pub fn DesktopP1Services::power_event_count(Self) -> Int32
+pub fn DesktopP1Services::set_application_menu(Self, Array[MenuItemSpec]) -> Unit
+pub fn DesktopP1Services::set_message_box_handler(Self, (MessageBoxRequest) -> MessageBoxResult) -> Unit
+pub fn DesktopP1Services::set_open_external_handler(Self, (String) -> Result[Unit, String]) -> Unit
+pub fn DesktopP1Services::show_message_box(Self, MessageBoxRequest) -> Result[MessageBoxResult, String]
+
 pub struct DomImeState {
   mut composing : Bool
   mut preedit : String
@@ -156,6 +172,43 @@ pub struct ManagedWindow {
   mut current_url : String
   mut closed : Bool
 }
+
+#derive(Eq, @debug.Debug)
+pub(all) struct MenuItemSpec {
+  id : String
+  label : String
+  accelerator : String
+  enabled : Bool
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct MessageBoxRequest {
+  title : String
+  message : String
+  buttons : Array[String]
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct MessageBoxResult {
+  response : Int32
+  cancelled : Bool
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum PowerEvent {
+  Suspend
+  Resume
+  LockScreen
+  UnlockScreen
+}
+
+pub struct ProfileStore {
+  user_data_dir : String
+}
+pub fn ProfileStore::exists(Self, String) -> Bool
+pub fn ProfileStore::new(String) -> Self
+pub fn ProfileStore::read_text(Self, String) -> Result[String, String]
+pub fn ProfileStore::write_text(Self, String, String) -> Result[Unit, String]
 
 pub struct ScopedSessionAuth {
   owner_window_id : UInt64
