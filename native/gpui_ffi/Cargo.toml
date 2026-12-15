@@ -1,0 +1,14 @@
+[package]
+name = "emoon_gpui_ffi"
+version = "0.1.0"
+edition = "2021"
+description = "Panic-safe C ABI bridge from MoonBit/Crater to native Rust GPUI windowing and GPU rendering"
+
+[lib]
+crate-type = ["staticlib"]
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "unwind"

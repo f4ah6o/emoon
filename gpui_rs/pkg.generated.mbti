@@ -1,0 +1,31 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "f4ah6o/emoon/gpui_rs"
+
+// Values
+pub fn clipboard_write(String) -> Result[Unit, String]
+
+pub fn gpui_init() -> Result[Unit, String]
+
+pub fn native_theme_is_dark() -> Bool
+
+pub fn shutdown() -> Result[Unit, String]
+
+pub fn wakeup() -> Result[Unit, String]
+
+pub fn wakeup_count() -> UInt64
+
+pub fn window_create(String, Double, Double) -> Result[GpuiWindow, String]
+
+// Errors
+
+// Types and methods
+#derive(Eq)
+pub struct GpuiWindow {
+  raw : UInt64
+}
+pub fn GpuiWindow::destroy(Self) -> Result[Unit, String]
+pub fn GpuiWindow::set_title(Self, String) -> Result[Unit, String]
+
+// Type aliases
+
+// Traits

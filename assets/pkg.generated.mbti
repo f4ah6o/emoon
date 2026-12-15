@@ -1,0 +1,63 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "f4ah6o/emoon/assets"
+
+// Values
+pub fn attach_stretchly_host_bridge(Bundle) -> Bundle
+
+pub fn gitify_compat_bundle() -> Bundle
+
+pub fn gitify_real_bundle() -> Bundle
+
+pub fn sha256_hex(Bytes) -> String
+
+pub fn stretchly_demo_bundle() -> Bundle
+
+pub fn stretchly_from_dir(String) -> Result[Bundle, String]
+
+pub fn stretchly_real_bundle() -> Bundle
+
+// Errors
+
+// Types and methods
+pub struct Bundle {
+  files : Map[String, String]
+}
+pub fn Bundle::add(Self, String, String) -> Self
+pub fn Bundle::from_dir(String) -> Result[Self, String]
+pub fn Bundle::get(Self, String) -> String?
+pub fn Bundle::has(Self, String) -> Bool
+pub fn Bundle::len(Self) -> Int32
+pub fn Bundle::list_paths(Self) -> Array[String]
+pub fn Bundle::new() -> Self
+
+#derive(Eq)
+pub(all) struct ManifestEntry {
+  relative_path : String
+  byte_length : Int32
+  sha256 : String
+}
+
+pub struct Vfs {
+  entries : Map[String, VfsEntry]
+  blobs : Map[String, Bytes]
+}
+pub fn Vfs::add_bytes(Self, String, Bytes) -> Self
+pub fn Vfs::add_utf8(Self, String, String) -> Self
+pub fn Vfs::file_count(Self) -> Int32
+pub fn Vfs::get_bytes(Self, String) -> Bytes?
+pub fn Vfs::get_utf8(Self, String) -> String?
+pub fn Vfs::new() -> Self
+pub fn Vfs::stat(Self, String) -> VfsEntry?
+pub fn Vfs::unique_blob_count(Self) -> Int32
+pub fn Vfs::verify_manifest(Self, Array[ManifestEntry]) -> Result[Unit, Array[String]]
+
+#derive(Eq)
+pub struct VfsEntry {
+  path : String
+  sha256 : String
+  byte_length : Int32
+}
+
+// Type aliases
+
+// Traits

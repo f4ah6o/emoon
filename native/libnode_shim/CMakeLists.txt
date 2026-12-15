@@ -1,0 +1,42 @@
+cmake_minimum_required(VERSION 3.20)
+project(emoon_node_shim LANGUAGES C CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+
+set(EMOON_LIBNODE_DIR "" CACHE PATH "Path to prebuilt static libnode directory (include/ and lib/)")
+
+add_library(emoon_node_shim STATIC
+  src/emoon_node_shim.cpp
+)
+
+target_include_directories(emoon_node_shim PUBLIC
+  ${CMAKE_CURRENT_SOURCE_DIR}/include
+)
+
+if(EMOON_LIBNODE_DIR AND EXISTS "${EMOON_LIBNODE_DIR}/lib/libnode.a")
+  message(STATUS "Linking static libnode from ${EMOON_LIBNODE_DIR}")
+  target_compile_definitions(emoon_node_shim PUBLIC EMOON_HAS_LIBNODE=1)
+  target_include_directories(emoon_node_shim PRIVATE
+    "${EMOON_LIBNODE_DIR}/include/node"
+    "${EMOON_LIBNODE_DIR}/include"
+  )
+  file(GLOB LIBNODE_STATIC_LIBS "${EMOON_LIBNODE_DIR}/lib/*.a")
+  target_link_libraries(emoon_node_shim PUBLIC
+    -Wl,--start-group
+    ${LIBNODE_STATIC_LIBS}
+    -Wl,--end-group
+    pthread
+    dl
+    m
+  )
+else()
+  message(STATUS "EMOON_LIBNODE_DIR not set or libnode.a missing; building ABI-compatible stub shim")
+  target_link_libraries(emoon_node_shim PUBLIC pthread)
+endif()
+
+add_executable(emoon_node_smoke
+  src/smoke_main.cpp
+)
+target_link_libraries(emoon_node_smoke PRIVATE emoon_node_shim)

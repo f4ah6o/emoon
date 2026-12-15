@@ -1,0 +1,181 @@
+#ifndef EMOON_NODE_SHIM_H
+#define EMOON_NODE_SHIM_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/**
+ * Error codes returned across the C ABI boundary.
+ * Exceptions (C++ or JS) are NEVER allowed to propagate across ABI.
+ */
+typedef enum EmoonStatus {
+  EMOON_OK = 0,
+  EMOON_ERR_INVALID_ARG = 1,
+  EMOON_ERR_NOT_INITIALIZED = 2,
+  EMOON_ERR_ALREADY_INITIALIZED = 3,
+  EMOON_ERR_JS_EXCEPTION = 4,
+  EMOON_ERR_MODULE_NOT_FOUND = 5,
+  EMOON_ERR_HANDLE_REVOKED = 6,
+  EMOON_ERR_SHUTDOWN_IN_PROGRESS = 7,
+  EMOON_ERR_INTERNAL = 99
+} EmoonStatus;
+
+typedef struct EmoonSlice {
+  const uint8_t* ptr;
+  size_t len;
+} EmoonSlice;
+
+typedef struct EmoonOwnedBuf {
+  uint8_t* ptr;
+  size_t len;
+} EmoonOwnedBuf;
+
+typedef struct EmoonResult {
+  int32_t status;      /* EmoonStatus */
+  uint64_t handle;     /* Opaque handle or 0 on error */
+  EmoonOwnedBuf error; /* Non-empty UTF-8 diagnostic on error; free with emoon_buf_free */
+} EmoonResult;
+
+typedef uint64_t EmoonNodeEnvHandle;
+typedef uint64_t EmoonV8IsolateHandle;
+typedef uint64_t EmoonV8ContextHandle;
+typedef uint64_t EmoonJsValueHandle;
+
+typedef enum EmoonContextKind {
+  EMOON_CTX_PRELOAD = 1,
+  EMOON_CTX_RENDERER = 2
+} EmoonContextKind;
+
+/** Free an owned buffer allocated by the shim. */
+void emoon_buf_free(EmoonOwnedBuf buf);
+
+/**
+ * Check whether ELECTRON_RUN_AS_NODE is set in the process environment.
+ * Must be checked BEFORE any GUI / GPUI initialization.
+ */
+int32_t emoon_should_run_as_node(void);
+
+/**
+ * Run embedded libnode in Node CLI mode (for Host child process).
+ * Preserves argc/argv (including empty strings and --expose-internals),
+ * stdio (including IPC fd), environment, and process exit code.
+ */
+int32_t emoon_run_as_node_cli(int argc, char** argv);
+
+/**
+ * Initialize the single shared V8/Node platform for the entire process.
+ * Must be called once before creating any Node Environment or Window V8 Isolate.
+ */
+EmoonResult emoon_node_platform_init(int32_t thread_pool_size);
+
+/** Shut down the shared V8/Node platform after all environments & isolates are destroyed. */
+EmoonResult emoon_node_platform_shutdown(void);
+
+/**
+ * Host callback invoked when Main JS calls into the virtual 'electron' module
+ * or reads from the read-only VFS.
+ * Returns 0 on success (writing response JSON/bytes into out_buf), non-zero on error.
+ */
+typedef int32_t (*EmoonHostCallFn)(
+    void* user_data,
+    const uint8_t* target_ptr,
+    size_t target_len,
+    const uint8_t* payload_ptr,
+    size_t payload_len,
+    EmoonOwnedBuf* out_buf);
+
+typedef void (*EmoonWakeupFn)(void* user_data);
+
+typedef struct EmoonNodeEnvConfig {
+  EmoonSlice exec_path;
+  EmoonSlice entry_specifier; /* e.g. "lib/main.js" */
+  EmoonSlice user_data_dir;
+  EmoonHostCallFn electron_dispatch;
+  EmoonHostCallFn vfs_read;
+  EmoonWakeupFn ui_wakeup;
+  void* user_data;
+} EmoonNodeEnvConfig;
+
+/**
+ * Spawn the Main Node Environment + libuv loop on a dedicated OS thread.
+ * Registers the virtual 'electron' module for both ESM import and CJS require.
+ */
+EmoonResult emoon_node_env_start(const EmoonNodeEnvConfig* config);
+
+/**
+ * Post an asynchronous JSON/byte message from the UI thread into the Main Node
+ * Environment via uv_async_send (non-blocking, no mutual sync-wait).
+ */
+EmoonResult emoon_node_env_post_message(
+    EmoonNodeEnvHandle env,
+    EmoonSlice channel,
+    EmoonSlice payload);
+
+/**
+ * Ordered teardown of Main Node Environment:
+ * 1. Stop accepting new requests
+ * 2. Reap Host child processes
+ * 3. Unregister callbacks
+ * 4. Destroy Node Environment & join Node thread
+ */
+EmoonResult emoon_node_env_shutdown(EmoonNodeEnvHandle env);
+
+/**
+ * Create a clean V8-only Isolate for a BrowserWindow (NO Node environment).
+ * Shares the process-wide V8 platform initialized by emoon_node_platform_init.
+ */
+EmoonResult emoon_v8_isolate_create(void);
+EmoonResult emoon_v8_isolate_destroy(EmoonV8IsolateHandle iso);
+
+/** Create an isolated Preload or Renderer v8::Context inside a Window Isolate. */
+EmoonResult emoon_v8_context_create(
+    EmoonV8IsolateHandle iso,
+    int32_t kind,
+    EmoonHostCallFn host_dispatch,
+    void* user_data);
+
+/** Invalidate all live handles/proxies associated with a context (navigation/teardown). */
+EmoonResult emoon_v8_context_revoke_handles(EmoonV8ContextHandle ctx);
+EmoonResult emoon_v8_context_destroy(EmoonV8ContextHandle ctx);
+
+/** Evaluate a classic script (e.g. CJS sandboxed preload or IIFE bundle) in a Context. */
+EmoonResult emoon_v8_eval_script(
+    EmoonV8ContextHandle ctx,
+    EmoonSlice source,
+    EmoonSlice filename,
+    EmoonOwnedBuf* out_json);
+
+/** Evaluate an ES module in a Context. */
+EmoonResult emoon_v8_eval_module(
+    EmoonV8ContextHandle ctx,
+    EmoonSlice source,
+    EmoonSlice specifier,
+    EmoonOwnedBuf* out_json);
+
+/**
+ * Expose a Preload API object into the Renderer Context via contextBridge semantics:
+ * - Deep-clones and freezes data values into Renderer Realm
+ * - Wraps functions as proxy callables retaining re-entrant references
+ * - Reconstructs thrown errors in the caller's Realm
+ */
+EmoonResult emoon_v8_context_bridge_expose(
+    EmoonV8ContextHandle preload_ctx,
+    EmoonV8ContextHandle renderer_ctx,
+    EmoonSlice api_key,
+    EmoonSlice descriptor_json);
+
+/** Drain microtasks for a Window Isolate after completing a UI/DOM task. */
+EmoonResult emoon_v8_perform_microtask_checkpoint(EmoonV8IsolateHandle iso);
+
+/** Return runtime version string ("libnode:<ver>" or "shim-stub:<ver>"). */
+EmoonSlice emoon_node_shim_version(void);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* EMOON_NODE_SHIM_H */

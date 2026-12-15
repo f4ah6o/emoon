@@ -1,0 +1,49 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "f4ah6o/emoon/paint_bridge"
+
+import {
+  "f4ah6o/gpui/scene",
+  "mizchi/crater-painter/paint/model",
+}
+
+// Values
+pub fn paint_tree_to_scene(@model.PaintNode, Double, Double, Double) -> Result[RenderedFrame, String]
+
+pub fn render_html_to_scene(String, Array[String], Double, Double, Double) -> Result[RenderedFrame, String]
+
+pub fn render_html_to_visual_snapshot(String, Array[String], Double, Double) -> VisualSnapshot
+
+pub fn resolve_viewport_units(String, Double, Double) -> String
+
+// Errors
+
+// Types and methods
+#derive(Eq)
+pub struct HitEntry {
+  id : String
+  tag : String
+  x : Double
+  y : Double
+  width : Double
+  height : Double
+}
+
+pub struct RenderedFrame {
+  snapshot : @scene.SceneSnapshot
+  hits : Array[HitEntry]
+  quad_count : Int32
+  text_count : Int32
+}
+pub fn RenderedFrame::hit_test_id(Self, Double, Double) -> String?
+
+pub struct VisualSnapshot {
+  svg : String
+  layout_json : String
+  quad_count : Int32
+  text_count : Int32
+  hit_count : Int32
+}
+
+// Type aliases
+
+// Traits

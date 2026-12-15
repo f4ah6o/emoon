@@ -1,0 +1,44 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "f4ah6o/emoon/libnode_ffi"
+
+// Values
+pub fn context_bridge_expose(V8Context, V8Context, String, String) -> Result[Unit, String]
+
+pub fn isolate_create() -> Result[V8Isolate, String]
+
+pub fn platform_init(threads? : Int32) -> Result[Unit, String]
+
+pub fn platform_shutdown() -> Result[Unit, String]
+
+pub fn shim_version() -> String
+
+pub fn should_run_as_node() -> Bool
+
+// Errors
+
+// Types and methods
+#derive(Eq)
+pub(all) enum ContextKind {
+  Preload
+  Renderer
+}
+
+#derive(Eq)
+pub struct V8Context {
+  raw : UInt64
+  kind : ContextKind
+}
+pub fn V8Context::destroy(Self) -> Result[Unit, String]
+pub fn V8Context::revoke_handles(Self) -> Result[Unit, String]
+
+#derive(Eq)
+pub struct V8Isolate {
+  raw : UInt64
+}
+pub fn V8Isolate::create_context(Self, ContextKind) -> Result[V8Context, String]
+pub fn V8Isolate::destroy(Self) -> Result[Unit, String]
+pub fn V8Isolate::perform_microtask_checkpoint(Self) -> Result[Unit, String]
+
+// Type aliases
+
+// Traits

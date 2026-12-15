@@ -1,0 +1,16 @@
+import {
+  "f4ah6o/emoon/assets",
+  "f4ah6o/emoon/libnode_ffi",
+  "f4ah6o/emoon/electron_v2",
+}
+
+supported_targets = "native"
+
+options(
+  "is-main": true,
+  link: {
+    "native": {
+      "cc-link-flags": "-L./native/libnode_shim/build -lemoon_node_shim -L./native/gpui_ffi/target/release -lemoon_gpui_ffi -lstdc++ -lpthread -ldl -lm",
+    },
+  },
+)
