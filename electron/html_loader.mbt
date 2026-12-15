@@ -26,33 +26,10 @@ impl @js_engine.HostHooks for BundleModuleHooks with load_imported_module(
   referrer,
   specifier,
 ) raise {
-  if specifier == "electron" {
-    let electron_esm =
-      #|const _e = globalThis.require('electron');
-      #|export const app = _e.app;
-      #|export const BrowserWindow = _e.BrowserWindow;
-      #|export const ipcMain = _e.ipcMain;
-      #|export const safeStorage = _e.safeStorage;
-      #|export const nativeTheme = _e.nativeTheme;
-      #|export const shell = _e.shell;
-      #|export const powerMonitor = _e.powerMonitor;
-      #|export const contextBridge = _e.contextBridge;
-      #|export const ipcRenderer = _e.ipcRenderer;
-      #|export const webFrame = _e.webFrame;
-      #|export default _e;
-    return @js_engine.ModuleSource::ModuleSource(
-      specifier="electron",
-      source=electron_esm,
-    )
-  }
-  if specifier == "electron-log" {
-    let log_esm =
-      #|const _log = { info() {}, warn() {}, error() {}, debug() {} };
-      #|export default _log;
-    return @js_engine.ModuleSource::ModuleSource(
-      specifier="electron-log",
-      source=log_esm,
-    )
+  match virtual_module_source(specifier) {
+    Some(source) =>
+      return @js_engine.ModuleSource::ModuleSource(specifier~, source~)
+    None => ()
   }
   let base_dir = match referrer {
     Some(r) => dir_of_path(r)
