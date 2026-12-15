@@ -1,3 +1,5 @@
+mod window_backend;
+
 use std::collections::HashMap;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::slice;
