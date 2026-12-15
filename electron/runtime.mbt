@@ -108,9 +108,10 @@ pub fn ElectronRuntime::boot(
   bundle : @assets.Bundle,
   main_entry : String,
 ) -> Result[ElectronRuntime, String] {
-  let main_agent = @js_engine.Agent::Agent()
-  let preload_agent = @js_engine.Agent::Agent()
-  let page_agent = @js_engine.Agent::Agent()
+  let hooks = BundleModuleHooks::{ bundle, }
+  let main_agent = @js_engine.Agent::Agent(hooks~)
+  let preload_agent = @js_engine.Agent::Agent(hooks~)
+  let page_agent = @js_engine.Agent::Agent(hooks~)
   let main_realm = try {
     main_agent.create_realm()
   } catch {
@@ -621,13 +622,17 @@ fn ElectronRuntime::clone_or_proxy_to_page(
             let on_ok = rt.preload_realm.create_function(fn(
               _rctx,
               r_args,
-            ) raise {
-              let v = if r_args.length() > 0 {
-                rt.clone_or_proxy_to_page(r_args[0], depth + 1, freeze=false)
-              } else {
-                rt.page_realm.undefined()
+            ) {
+              try {
+                let v = if r_args.length() > 0 {
+                  rt.clone_or_proxy_to_page(r_args[0], depth + 1, freeze=false)
+                } else {
+                  rt.page_realm.undefined()
+                }
+                ok_val.val = Some(v)
+              } catch {
+                e => err_msg.val = Some("clone_or_proxy_to_page failed: " + e.to_string())
               }
-              ok_val.val = Some(v)
               rt.preload_realm.undefined()
             })
             let on_err = rt.preload_realm.create_function(fn(
@@ -702,17 +707,37 @@ fn ElectronRuntime::clone_or_proxy_to_page(
       }
     }
     @js_engine.ValueKind::Object => {
-      let obj = rt.page_realm.create_object()
-      let keys = val.own_keys()
-      for k in keys {
-        let prop = val.get(k)
-        let cloned = rt.clone_or_proxy_to_page(prop, depth + 1, freeze~)
-        obj.set(k, cloned)
+      let maybe_arr_json : @json.Json? = try {
+        match val.to_json() {
+          Array(_) as j => Some(j)
+          _ => None
+        }
+      } catch {
+        _ => None
       }
-      if freeze {
-        rt.page_freeze.call([obj])
-      } else {
-        obj
+      match maybe_arr_json {
+        Some(j) => {
+          let arr_val = @js_engine.IntoValue::into_value(j, rt.page_realm)
+          if freeze {
+            rt.page_freeze.call([arr_val])
+          } else {
+            arr_val
+          }
+        }
+        None => {
+          let obj = rt.page_realm.create_object()
+          let keys = val.own_keys()
+          for k in keys {
+            let prop = val.get(k)
+            let cloned = rt.clone_or_proxy_to_page(prop, depth + 1, freeze~)
+            obj.set(k, cloned)
+          }
+          if freeze {
+            rt.page_freeze.call([obj])
+          } else {
+            obj
+          }
+        }
       }
     }
   }
@@ -779,12 +804,34 @@ fn ElectronRuntime::install_page_dom(
     #|      this._onclick = null;
     #|      this.parentNode = null;
     #|      this.style = Object.create(null);
+    #|      Object.defineProperty(this.style, 'setProperty', {
+    #|        enumerable: false,
+    #|        value: (k, v) => {
+    #|          this.style[String(k)] = String(v);
+    #|          globalThis.__emoon_dirty = true;
+    #|        },
+    #|      });
     #|      this.classList = new EmoonClassList(this);
     #|      if (this.attrs.id) {
     #|        byId[this.attrs.id] = this;
     #|      }
     #|    }
     #|    get id() { return this.attrs.id || ''; }
+    #|    get dir() { return this.attrs.dir || ''; }
+    #|    set dir(v) {
+    #|      this.attrs.dir = String(v);
+    #|      globalThis.__emoon_dirty = true;
+    #|    }
+    #|    get dataset() {
+    #|      const ds = Object.create(null);
+    #|      for (const k of Object.keys(this.attrs)) {
+    #|        if (k.startsWith('data-')) {
+    #|          const camel = k.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase());
+    #|          ds[camel] = this.attrs[k];
+    #|        }
+    #|      }
+    #|      return ds;
+    #|    }
     #|    set id(v) {
     #|      this.attrs.id = String(v);
     #|      byId[this.attrs.id] = this;
@@ -1045,6 +1092,21 @@ fn ElectronRuntime::install_page_dom(
     #|  };
     #|  globalThis.window = globalThis;
     #|  globalThis.location = { search: '', href: 'emoon://app/' };
+    #|  globalThis.URLSearchParams = class URLSearchParams {
+    #|    constructor(init) {
+    #|      this._map = Object.create(null);
+    #|      const raw = String(init || '').replace(/^\?/, '');
+    #|      if (raw) {
+    #|        for (const pair of raw.split('&')) {
+    #|          const eq = pair.indexOf('=');
+    #|          if (eq === -1) this._map[decodeURIComponent(pair)] = '';
+    #|          else this._map[decodeURIComponent(pair.slice(0, eq))] = decodeURIComponent(pair.slice(eq + 1));
+    #|        }
+    #|      }
+    #|    }
+    #|    get(k) { return k in this._map ? this._map[k] : null; }
+    #|  };
+    #|  globalThis.__electronLog = { info() {}, warn() {}, error() {}, debug() {} };
     #|  globalThis.__emoon_load_body_html = loadBodyHtml;
     #|  globalThis.__emoon_serialize_html = function() {
     #|    return '<!doctype html><html>' + body._serialize() + '</html>';
@@ -1118,22 +1180,27 @@ fn ElectronRuntime::load_renderer_html(
     }
   }
 
-  // Execute <script src="..."> entries (or fallback renderer.js)
-  let script_paths : Array[String] = if parsed.scripts.length() > 0 {
+  // Execute <script [type="module"] src="..."> entries (or fallback renderer.js)
+  let script_refs : Array[ScriptRef] = if parsed.scripts.length() > 0 {
     parsed.scripts
   } else if self.bundle.has("renderer.js") {
-    ["renderer.js"]
+    [{ path: "renderer.js", is_module: false }]
   } else {
     []
   }
-  for script_path in script_paths {
-    match self.bundle.get(script_path) {
+  for sref in script_refs {
+    match self.bundle.get(sref.path) {
       Some(js_src) =>
         try {
-          let _ = self.page_realm.eval(js_src, name=script_path)
+          if sref.is_module {
+            let mod = self.page_realm.parse_module(js_src, specifier=sref.path)
+            let _ = self.page_realm.evaluate_module(mod)
+          } else {
+            let _ = self.page_realm.eval(js_src, name=sref.path)
+          }
           self.drain_all()
         } catch {
-          e => return Err(script_path + " eval failed: " + e.to_string())
+          e => return Err(sref.path + " eval failed: " + e.to_string())
         }
       None => ()
     }
@@ -1142,10 +1209,17 @@ fn ElectronRuntime::load_renderer_html(
   // Fire window.onload if registered by a renderer script
   try {
     let _ = self.page_realm.eval(
-      "if (typeof window.onload === 'function') { window.onload({ type: 'load' }); }",
+      "globalThis.__emoon_onload_err = ''; if (typeof window.onload === 'function') { Promise.resolve(window.onload({ type: 'load' })).catch(e => { globalThis.__emoon_onload_err = e && e.stack ? String(e.stack) : String(e); }); }",
       name="<window-onload>",
     )
     self.drain_all()
+    let onload_err : String = self.page_realm.eval_as(
+      "String(globalThis.__emoon_onload_err || '')",
+      name="<window-onload-err>",
+    )
+    if onload_err != "" {
+      return Err("window.onload rejected: " + onload_err)
+    }
   } catch {
     e => return Err("window.onload failed: " + e.to_string())
   }

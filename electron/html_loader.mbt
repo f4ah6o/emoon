@@ -1,9 +1,48 @@
 ///|
+/// A `<script>` reference parsed from an HTML document.
+priv struct ScriptRef {
+  path : String
+  is_module : Bool
+}
+
+///|
 /// Parsed asset references and body markup extracted from a renderer HTML file.
 priv struct ParsedHtmlAssets {
   stylesheets : Array[String]
-  scripts : Array[String]
+  scripts : Array[ScriptRef]
   body_html : String
+}
+
+///|
+/// `js_engine` HostHooks implementation that resolves relative ES module
+/// imports (`./...`, `../...`) directly from an in-memory `@assets.Bundle`.
+priv struct BundleModuleHooks {
+  bundle : @assets.Bundle
+}
+
+///|
+impl @js_engine.HostHooks for BundleModuleHooks with load_imported_module(
+  self,
+  referrer,
+  specifier,
+) raise {
+  let base_dir = match referrer {
+    Some(r) => dir_of_path(r)
+    None => ""
+  }
+  let resolved = resolve_module_specifier(base_dir, specifier)
+  match self.bundle.get(resolved) {
+    Some(source) =>
+      @js_engine.ModuleSource::ModuleSource(specifier=resolved, source~)
+    None =>
+      fail(
+        "module not found in bundle: " +
+        specifier +
+        " (resolved: " +
+        resolved +
+        ")",
+      )
+  }
 }
 
 ///|
@@ -27,19 +66,41 @@ fn dir_of_path(path : String) -> String {
 }
 
 ///|
-fn resolve_relative_asset(base_dir : String, raw_href : String) -> String {
-  let mut s = raw_href.trim().to_owned()
-  if s.has_prefix("./") {
-    s = s.exact_view(start=2).to_owned()
-  }
-  if s.has_prefix("/") {
-    s = s.exact_view(start=1).to_owned()
-  }
-  if base_dir == "" {
+fn resolve_module_specifier(base_dir : String, raw_spec : String) -> String {
+  let s = raw_spec.trim().to_owned()
+  let combined = if s.has_prefix("/") {
+    s.exact_view(start=1).to_owned()
+  } else if base_dir == "" {
     s
   } else {
     base_dir + "/" + s
   }
+  let parts : Array[String] = []
+  for seg_view in combined.split("/") {
+    let seg = seg_view.to_owned()
+    if seg == "" || seg == "." {
+      continue
+    } else if seg == ".." {
+      if parts.length() > 0 {
+        let _ = parts.pop()
+      }
+    } else {
+      parts.push(seg)
+    }
+  }
+  let buf = StringBuilder()
+  for i = 0; i < parts.length(); i = i + 1 {
+    if i > 0 {
+      buf.write_char('/')
+    }
+    buf.write_string(parts[i])
+  }
+  buf.to_string()
+}
+
+///|
+fn resolve_relative_asset(base_dir : String, raw_href : String) -> String {
+  resolve_module_specifier(base_dir, raw_href)
 }
 
 ///|
@@ -77,7 +138,6 @@ fn extract_attr_value(tag_text : String, attr_name : String) -> String? {
               None => return None
             }
           } else {
-            // Unquoted attribute value
             let buf = StringBuilder()
             for ch in rest {
               if ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r' || ch == '>' ||
@@ -97,12 +157,12 @@ fn extract_attr_value(tag_text : String, attr_name : String) -> String? {
 }
 
 ///|
-/// Extract `<link rel="stylesheet" href="...">`, `<script src="...">`,
+/// Extract `<link rel="stylesheet" href="...">`, `<script [type="module"] src="...">`,
 /// and `<body>...</body>` inner HTML from an HTML document.
 fn parse_html_assets(html : String, html_path : String) -> ParsedHtmlAssets {
   let base_dir = dir_of_path(html_path)
   let stylesheets : Array[String] = []
-  let scripts : Array[String] = []
+  let scripts : Array[ScriptRef] = []
   let lower = html.to_lower()
   let mut pos = 0
   while pos < html.length() {
@@ -134,8 +194,16 @@ fn parse_html_assets(html : String, html_path : String) -> ParsedHtmlAssets {
               tag_lower.has_prefix("script\t") ||
               tag_lower.has_prefix("script\n") {
               match extract_attr_value(tag_text, "src") {
-                Some(src) =>
-                  scripts.push(resolve_relative_asset(base_dir, src))
+                Some(src) => {
+                  let is_module = match extract_attr_value(tag_text, "type") {
+                    Some(t) => t.trim().to_lower() == "module"
+                    None => false
+                  }
+                  scripts.push({
+                    path: resolve_relative_asset(base_dir, src),
+                    is_module,
+                  })
+                }
                 None => ()
               }
             }
@@ -146,7 +214,6 @@ fn parse_html_assets(html : String, html_path : String) -> ParsedHtmlAssets {
     }
   }
 
-  // Extract <body>...</body> inner HTML
   let body_html = match lower.find("<body") {
     None => ""
     Some(body_open) => {

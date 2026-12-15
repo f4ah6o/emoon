@@ -256,3 +256,44 @@ test "real Stretchly miniBreak.html markup, linked CSS, classList, onclick, and 
   }
   assert_true(html2.contains("Postponed #1"))
 }
+
+///|
+test "unmodified Stretchly v1.22.1 miniBreak ESM bundle runs end-to-end" {
+  let bundle = @assets.stretchly_real_bundle()
+  let rt = match ElectronRuntime::boot(bundle, "emoon-stretchly-main.js") {
+    Ok(r) => r
+    Err(e) => fail("stretchly_real_bundle boot failed: " + e)
+  }
+  assert_eq(rt.css_files().length(), 4)
+  assert_eq(rt.pending_timer_count(), 1)
+  let html0 = match rt.current_html() {
+    Ok(h) => h
+    Err(e) => fail("current_html failed: " + e)
+  }
+  assert_true(html0.contains("class=\"linux 478484\""))
+  assert_true(html0.contains("dir=\"ltr\""))
+  assert_true(html0.contains("Look away from the screen"))
+  assert_true(html0.contains("Postpone this break"))
+  assert_true(html0.contains("CmdOrCtrl+X"))
+
+  // Advance real setInterval(..., 100) by 2000ms
+  let fired = match rt.tick(2000) {
+    Ok(n) => n
+    Err(e) => fail("tick(2000) failed: " + e)
+  }
+  assert_true(fired >= 20)
+  let html1 = match rt.current_html() {
+    Ok(h) => h
+    Err(e) => fail("current_html after tick failed: " + e)
+  }
+  assert_true(html1.contains("18 seconds left"))
+  assert_true(html1.contains("value=\"9000\""))
+  assert_true(html1.contains("<a id=\"postpone\" class=\"tooltip top\">"))
+
+  // Click #postpone (handled by Stretchly's unmodified runOnce + contextBridge)
+  let clicked = match rt.dispatch_click("postpone") {
+    Ok(v) => v
+    Err(e) => fail("click postpone failed: " + e)
+  }
+  assert_true(clicked)
+}

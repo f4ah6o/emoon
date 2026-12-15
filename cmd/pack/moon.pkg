@@ -1,0 +1,7 @@
+import {
+  "f4ah6o/emoon/assets",
+  "moonbitlang/core/env",
+  "moonbitlang/x/fs",
+}
+
+pkgtype(kind: "executable")
