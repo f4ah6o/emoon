@@ -47,6 +47,12 @@ pub fn verify_manifest_json(@assets.Vfs, String) -> Result[Int32, Array[String]]
 // Errors
 
 // Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) enum AddonStatus {
+  Resolved(String)
+  Unresolved(String)
+}
+
 #derive(Eq)
 pub(all) struct AppManifest {
   name : String
@@ -195,6 +201,22 @@ pub(all) struct MessageBoxResult {
 }
 
 #derive(Eq, @debug.Debug)
+pub(all) struct NativeAddonRecord {
+  name : String
+  napi_version : Int32
+  requires_physical_file : Bool
+  status : AddonStatus
+}
+
+pub struct NativeAddonRegistry {
+  expected_node_abi : Int32
+  addons : Map[String, NativeAddonRecord]
+}
+pub fn NativeAddonRegistry::new(Int32) -> Self
+pub fn NativeAddonRegistry::register(Self, NativeAddonRecord) -> Unit
+pub fn NativeAddonRegistry::resolve(Self, String) -> Result[String, String]
+
+#derive(Eq, @debug.Debug)
 pub(all) enum PowerEvent {
   Suspend
   Resume
@@ -223,6 +245,31 @@ pub fn ScopedSessionAuth::cookie_for_request(Self, UInt64, String, Bool) -> Stri
 pub fn ScopedSessionAuth::invalidate_on_disconnect(Self) -> Unit
 pub fn ScopedSessionAuth::is_active(Self) -> Bool
 pub fn ScopedSessionAuth::new(UInt64, String, String) -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) struct UpdateCandidate {
+  format : String
+  target_os : String
+  target_arch : String
+  sha256 : String
+  signature_verified : Bool
+  contains_electron : Bool
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum UpdateChannelMode {
+  Unsupported
+  SignedEmoonOnly
+}
+
+pub struct UpdatePolicy {
+  mode : UpdateChannelMode
+  expected_os : String
+  expected_arch : String
+}
+pub fn UpdatePolicy::signed_emoon_only(String, String) -> Self
+pub fn UpdatePolicy::unsupported(String, String) -> Self
+pub fn UpdatePolicy::validate_candidate(Self, UpdateCandidate) -> Result[Unit, String]
 
 // Type aliases
 
