@@ -16,6 +16,7 @@ fn main {
   let args = @env.args()
   let mut self_test = false
   let mut dump_rgba_path = ""
+  let mut html_file_path = ""
   let mut verify_manifest_path = ""
   let mut i = 1
   while i < args.length() {
@@ -23,6 +24,9 @@ fn main {
       self_test = true
     } else if args[i] == "--dump-rgba" && i + 1 < args.length() {
       dump_rgba_path = args[i + 1]
+      i = i + 1
+    } else if args[i] == "--html-file" && i + 1 < args.length() {
+      html_file_path = args[i + 1]
       i = i + 1
     } else if args[i] == "--verify-manifest" && i + 1 < args.length() {
       verify_manifest_path = args[i + 1]
@@ -83,10 +87,22 @@ fn main {
   let _ = rt.load_url(win_id, "about:blank")
 
   if self_test || dump_rgba_path != "" {
-    let html = "<div id=\"root\" style=\"width:200px;height:100px;background:#0d1117\"><button id=\"btn\" style=\"width:80px;height:30px;background:#238636;color:#ffffff\">OK</button></div>"
+    let html = if html_file_path != "" {
+      try {
+        @fs.read_file_to_string(html_file_path)
+      } catch {
+        _ => {
+          println("emoon: failed to read html: " + html_file_path)
+          let _ = rt.shutdown()
+          return
+        }
+      }
+    } else {
+      "<div id=\"root\" style=\"width:200px;height:100px;background:#0d1117\"><button id=\"btn\" style=\"width:80px;height:30px;background:#238636;color:#ffffff\">OK</button></div>"
+    }
     let _ = rt.window_set_html(win_id, html)
     let rect_ok = match rt.window_get_bounding_client_rect(win_id, "btn") {
-      Ok(Some(b)) => b.width == 80.0 && b.height == 30.0
+      Ok(Some(b)) => b.width > 0.0 && b.height > 0.0
       _ => false
     }
     let cmd_count = match rt.window_render_to_gpui(win_id) {

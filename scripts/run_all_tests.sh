@@ -31,6 +31,7 @@ echo "=== 4. V8 isolation, virtual electron, React 19, Host IPC, VRT & size suit
 node tests/acceptance/preload_sandbox_isolation.mjs
 node tests/acceptance/electron_virtual_module.mjs
 node tests/acceptance/react19_v8_vertical_slice.mjs
+node tests/acceptance/v8_crater_gpui_e2e.mjs
 node targets/deepseek-harness/gate2_host_ipc.mjs
 node scripts/rgba_to_png.mjs --self-test
 node scripts/vlmkit_diff.mjs --self-test
