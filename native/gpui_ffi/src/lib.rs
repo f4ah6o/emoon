@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::slice;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 #[repr(C)]
@@ -39,13 +39,21 @@ struct WindowRecord {
     ime: EmoonImeState,
 }
 
+struct ImageRecord {
+    width: u32,
+    height: u32,
+    rgba: Vec<u8>,
+}
+
 struct GpuiState {
     windows: HashMap<u64, WindowRecord>,
+    images: HashMap<u32, ImageRecord>,
     clipboard: Vec<u8>,
 }
 
 static INITIALIZED: AtomicBool = AtomicBool::new(false);
 static NEXT_WIN_ID: AtomicU64 = AtomicU64::new(1);
+static NEXT_IMG_ID: AtomicU32 = AtomicU32::new(1);
 static WAKEUP_COUNT: AtomicU64 = AtomicU64::new(0);
 static STATE: OnceLock<Mutex<GpuiState>> = OnceLock::new();
 
@@ -53,6 +61,7 @@ fn state() -> &'static Mutex<GpuiState> {
     STATE.get_or_init(|| {
         Mutex::new(GpuiState {
             windows: HashMap::new(),
+            images: HashMap::new(),
             clipboard: Vec::new(),
         })
     })
@@ -60,6 +69,54 @@ fn state() -> &'static Mutex<GpuiState> {
 
 fn guard_i32<F: FnOnce() -> i32>(f: F) -> i32 {
     catch_unwind(AssertUnwindSafe(f)).unwrap_or(-1)
+}
+
+/// Minimal 5x7 bitmap glyph rows for headless readable text rendering.
+fn glyph_5x7(ch: char) -> [u8; 7] {
+    match ch.to_ascii_uppercase() {
+        'A' => [0x0E, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11],
+        'B' => [0x1E, 0x11, 0x11, 0x1E, 0x11, 0x11, 0x1E],
+        'C' => [0x0E, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0E],
+        'D' => [0x1C, 0x12, 0x11, 0x11, 0x11, 0x12, 0x1C],
+        'E' => [0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x1F],
+        'F' => [0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x10],
+        'G' => [0x0E, 0x11, 0x10, 0x17, 0x11, 0x11, 0x0F],
+        'H' => [0x11, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11],
+        'I' => [0x0E, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0E],
+        'K' => [0x11, 0x12, 0x14, 0x18, 0x14, 0x12, 0x11],
+        'L' => [0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x1F],
+        'M' => [0x11, 0x1B, 0x15, 0x15, 0x11, 0x11, 0x11],
+        'N' => [0x11, 0x19, 0x15, 0x13, 0x11, 0x11, 0x11],
+        'O' => [0x0E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E],
+        'P' => [0x1E, 0x11, 0x11, 0x1E, 0x10, 0x10, 0x10],
+        'R' => [0x1E, 0x11, 0x11, 0x1E, 0x14, 0x12, 0x11],
+        'S' => [0x0F, 0x10, 0x10, 0x0E, 0x01, 0x01, 0x1E],
+        'T' => [0x1F, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04],
+        'U' => [0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E],
+        '0'..='9' => [0x0E, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0E],
+        ' ' => [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
+        _ => [0x1F, 0x11, 0x11, 0x11, 0x11, 0x11, 0x1F],
+    }
+}
+
+fn put_pixel(
+    buf: &mut [u8],
+    w: usize,
+    clip: (i32, i32, i32, i32),
+    px: i32,
+    py: i32,
+    rgba: [u8; 4],
+) {
+    if rgba[3] == 0 || px < clip.0 || py < clip.1 || px >= clip.2 || py >= clip.3 {
+        return;
+    }
+    let idx = ((py as usize) * w + (px as usize)) * 4;
+    if idx + 3 < buf.len() {
+        buf[idx] = rgba[0];
+        buf[idx + 1] = rgba[1];
+        buf[idx + 2] = rgba[2];
+        buf[idx + 3] = rgba[3];
+    }
 }
 
 #[no_mangle]
@@ -76,6 +133,7 @@ pub extern "C" fn emoon_gpui_shutdown() -> i32 {
     guard_i32(|| {
         if let Ok(mut s) = state().lock() {
             s.windows.clear();
+            s.images.clear();
         }
         INITIALIZED.store(false, Ordering::SeqCst);
         0
@@ -159,6 +217,30 @@ pub extern "C" fn emoon_gpui_window_set_title(
             -1
         }
     })
+}
+
+#[no_mangle]
+pub extern "C" fn emoon_gpui_image_register(
+    rgba_ptr: *const u8,
+    rgba_len: usize,
+    width: u32,
+    height: u32,
+) -> u32 {
+    catch_unwind(AssertUnwindSafe(|| {
+        let expected = (width as usize).saturating_mul(height as usize).saturating_mul(4);
+        if rgba_ptr.is_null() || expected == 0 || rgba_len < expected {
+            return 0;
+        }
+        let rgba = unsafe { slice::from_raw_parts(rgba_ptr, expected) }.to_vec();
+        let id = NEXT_IMG_ID.fetch_add(1, Ordering::SeqCst);
+        if let Ok(mut s) = state().lock() {
+            s.images.insert(id, ImageRecord { width, height, rgba });
+            id
+        } else {
+            0
+        }
+    }))
+    .unwrap_or(0)
 }
 
 #[no_mangle]
@@ -252,14 +334,19 @@ pub extern "C" fn emoon_gpui_window_capture_rgba(
         let buf = unsafe { slice::from_raw_parts_mut(out_rgba, needed) };
         buf.fill(0);
 
-        // Clip stack for scroll containers (EMOON_DRAW_PUSH_CLIP / POP_CLIP).
         let mut clips: Vec<(i32, i32, i32, i32)> = vec![(0, 0, w as i32, h as i32)];
 
         for cmd in &rec.cmds {
+            let cur = *clips.last().unwrap();
+            let rgba = [
+                ((cmd.rgba >> 24) & 0xFF) as u8,
+                ((cmd.rgba >> 16) & 0xFF) as u8,
+                ((cmd.rgba >> 8) & 0xFF) as u8,
+                (cmd.rgba & 0xFF) as u8,
+            ];
             match cmd.op {
                 3 => {
                     // PUSH_CLIP
-                    let cur = *clips.last().unwrap();
                     let nx0 = cur.0.max(cmd.x as i32);
                     let ny0 = cur.1.max(cmd.y as i32);
                     let nx1 = cur.2.min((cmd.x + cmd.w) as i32);
@@ -272,36 +359,92 @@ pub extern "C" fn emoon_gpui_window_capture_rgba(
                         clips.pop();
                     }
                 }
-                1 | 5 => {
-                    // FILL_RECT (1) or TEXT (5)
-                    let cur = *clips.last().unwrap();
+                1 => {
+                    // FILL_RECT
                     let x0 = (cmd.x as i32).max(cur.0).max(0);
                     let y0 = (cmd.y as i32).max(cur.1).max(0);
                     let x1 = ((cmd.x + cmd.w) as i32).min(cur.2).min(w as i32);
                     let y1 = ((cmd.y + cmd.h) as i32).min(cur.3).min(h as i32);
-                    let r = ((cmd.rgba >> 24) & 0xFF) as u8;
-                    let g = ((cmd.rgba >> 16) & 0xFF) as u8;
-                    let b = ((cmd.rgba >> 8) & 0xFF) as u8;
-                    let a = (cmd.rgba & 0xFF) as u8;
-                    if a == 0 || x0 >= x1 || y0 >= y1 {
+                    if rgba[3] == 0 || x0 >= x1 || y0 >= y1 {
                         continue;
                     }
-                    // For TEXT without glyph atlas yet, verify slice bounds in text_pool.
-                    if cmd.op == 5 {
-                        let start = cmd.text_offset as usize;
-                        let end = start.saturating_add(cmd.text_len as usize);
-                        if end > rec.text_pool.len() {
-                            continue;
+                    for py in y0..y1 {
+                        for px in x0..x1 {
+                            put_pixel(buf, w, cur, px, py, rgba);
                         }
                     }
+                }
+                2 => {
+                    // BORDER_RECT
+                    let bw = (cmd.border_width.max(1.0)) as i32;
+                    let x0 = cmd.x as i32;
+                    let y0 = cmd.y as i32;
+                    let x1 = (cmd.x + cmd.w) as i32;
+                    let y1 = (cmd.y + cmd.h) as i32;
                     for py in y0..y1 {
-                        let row = (py as usize) * w;
                         for px in x0..x1 {
-                            let idx = (row + (px as usize)) * 4;
-                            buf[idx] = r;
-                            buf[idx + 1] = g;
-                            buf[idx + 2] = b;
-                            buf[idx + 3] = a;
+                            let on_edge = px < x0 + bw
+                                || px >= x1 - bw
+                                || py < y0 + bw
+                                || py >= y1 - bw;
+                            if on_edge {
+                                put_pixel(buf, w, cur, px, py, rgba);
+                            }
+                        }
+                    }
+                }
+                5 => {
+                    // TEXT (5x7 bitmap glyph rendering from text_pool)
+                    let start = cmd.text_offset as usize;
+                    let end = start.saturating_add(cmd.text_len as usize);
+                    if end > rec.text_pool.len() {
+                        continue;
+                    }
+                    let text = String::from_utf8_lossy(&rec.text_pool[start..end]);
+                    let scale = ((cmd.font_size / 8.0).round() as i32).max(1);
+                    let mut pen_x = cmd.x as i32;
+                    let base_y = cmd.y as i32;
+                    for ch in text.chars() {
+                        let rows = glyph_5x7(ch);
+                        for (ry, row_bits) in rows.iter().enumerate() {
+                            for rx in 0..5 {
+                                if (row_bits >> (4 - rx)) & 1 != 0 {
+                                    for sy in 0..scale {
+                                        for sx in 0..scale {
+                                            put_pixel(
+                                                buf,
+                                                w,
+                                                cur,
+                                                pen_x + (rx as i32) * scale + sx,
+                                                base_y + (ry as i32) * scale + sy,
+                                                rgba,
+                                            );
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        pen_x += 6 * scale;
+                    }
+                }
+                6 => {
+                    // IMAGE blit (nearest-neighbor into destination rect)
+                    if let Some(img) = s.images.get(&cmd.image_id) {
+                        let dst_w = (cmd.w as i32).max(1);
+                        let dst_h = (cmd.h as i32).max(1);
+                        for dy in 0..dst_h {
+                            let sy = ((dy as u64) * (img.height as u64) / (dst_h as u64)) as usize;
+                            for dx in 0..dst_w {
+                                let sx = ((dx as u64) * (img.width as u64) / (dst_w as u64)) as usize;
+                                let sidx = (sy * (img.width as usize) + sx) * 4;
+                                let px_rgba = [
+                                    img.rgba[sidx],
+                                    img.rgba[sidx + 1],
+                                    img.rgba[sidx + 2],
+                                    img.rgba[sidx + 3],
+                                ];
+                                put_pixel(buf, w, cur, (cmd.x as i32) + dx, (cmd.y as i32) + dy, px_rgba);
+                            }
                         }
                     }
                 }
@@ -346,4 +489,71 @@ pub extern "C" fn emoon_gpui_clipboard_write(ptr: *const u8, len: usize) -> i32 
 #[no_mangle]
 pub extern "C" fn emoon_gpui_native_theme_is_dark() -> i32 {
     guard_i32(|| 1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn renders_border_clip_bitmap_text_and_image_blit() {
+        assert_eq!(emoon_gpui_init(), 0);
+        let title = b"test";
+        let win = emoon_gpui_window_create(title.as_ptr(), title.len(), 64.0, 32.0);
+        assert!(win > 0);
+
+        // Register a 2x2 solid red image
+        let img_rgba: [u8; 16] = [
+            255, 0, 0, 255, 255, 0, 0, 255,
+            255, 0, 0, 255, 255, 0, 0, 255,
+        ];
+        let img_id = emoon_gpui_image_register(img_rgba.as_ptr(), img_rgba.len(), 2, 2);
+        assert!(img_id > 0);
+
+        let text = b"OK";
+        let cmds = [
+            // Border rect at (0,0,20,20) with 2px green border
+            EmoonDrawCmd {
+                op: 2, x: 0.0, y: 0.0, w: 20.0, h: 20.0, rgba: 0x00FF00FF,
+                radius: 0.0, border_width: 2.0, text_offset: 0, text_len: 0, font_size: 0.0, image_id: 0,
+            },
+            // Text "OK" at (24, 4) in white
+            EmoonDrawCmd {
+                op: 5, x: 24.0, y: 4.0, w: 20.0, h: 10.0, rgba: 0xFFFFFFFF,
+                radius: 0.0, border_width: 0.0, text_offset: 0, text_len: 2, font_size: 8.0, image_id: 0,
+            },
+            // Image blit at (50, 4, 4, 4)
+            EmoonDrawCmd {
+                op: 6, x: 50.0, y: 4.0, w: 4.0, h: 4.0, rgba: 0,
+                radius: 0.0, border_width: 0.0, text_offset: 0, text_len: 0, font_size: 0.0, image_id: img_id,
+            },
+        ];
+        assert_eq!(
+            emoon_gpui_window_submit_display_list(win, cmds.as_ptr(), cmds.len(), text.as_ptr(), text.len()),
+            0
+        );
+
+        let mut out = vec![0u8; 64 * 32 * 4];
+        assert_eq!(emoon_gpui_window_capture_rgba(win, out.as_mut_ptr(), out.len()), out.len() as i32);
+
+        // Border pixel (1,1) is green; interior (10,10) is transparent
+        assert_eq!(&out[(1 * 64 + 1) * 4..(1 * 64 + 1) * 4 + 4], &[0, 255, 0, 255]);
+        assert_eq!(&out[(10 * 64 + 10) * 4..(10 * 64 + 10) * 4 + 4], &[0, 0, 0, 0]);
+        // Image blit pixel (51,5) is red
+        assert_eq!(&out[(5 * 64 + 51) * 4..(5 * 64 + 51) * 4 + 4], &[255, 0, 0, 255]);
+        // Text "OK" drew at least one white glyph pixel in [24..36, 4..11]
+        let mut white_pixels = 0;
+        for py in 4..11 {
+            for px in 24..36 {
+                let idx = (py * 64 + px) * 4;
+                if out[idx] == 255 && out[idx + 1] == 255 && out[idx + 2] == 255 && out[idx + 3] == 255 {
+                    white_pixels += 1;
+                }
+            }
+        }
+        assert!(white_pixels > 10, "expected bitmap text pixels, got {}", white_pixels);
+
+        assert_eq!(emoon_gpui_window_destroy(win), 0);
+        assert_eq!(emoon_gpui_shutdown(), 0);
+    }
 }

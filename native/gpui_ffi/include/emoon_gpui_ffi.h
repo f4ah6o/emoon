@@ -78,6 +78,13 @@ int32_t emoon_gpui_window_capture_rgba(
     uint8_t* out_rgba,
     size_t out_len);
 
+/** Register an RGBA8 image buffer and return a non-zero image_id for EMOON_DRAW_IMAGE. */
+uint32_t emoon_gpui_image_register(
+    const uint8_t* rgba_ptr,
+    size_t rgba_len,
+    uint32_t width,
+    uint32_t height);
+
 /** Thread-safe wakeup from Node/libuv thread to GPUI OS main thread. */
 int32_t emoon_gpui_wakeup(void);
 uint64_t emoon_gpui_wakeup_count(void);

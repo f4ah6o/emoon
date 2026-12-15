@@ -36,8 +36,10 @@ jobs:
           cmake --build native/libnode_shim/build
           ./native/libnode_shim/build/emoon_node_smoke
 
-      - name: Build native Rust gpui_ffi staticlib
-        run: cargo build --release --manifest-path native/gpui_ffi/Cargo.toml
+      - name: Test & build native Rust gpui_ffi staticlib
+        run: |
+          cargo test --manifest-path native/gpui_ffi/Cargo.toml
+          cargo build --release --manifest-path native/gpui_ffi/Cargo.toml
 
       - name: MoonBit check & unit tests (all 8 packages)
         run: |
