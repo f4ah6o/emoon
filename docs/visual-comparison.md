@@ -4,7 +4,7 @@
 
 `emoon` includes a Pure MoonBit visual snapshot exporter (`paint_bridge/snapshot_svg.mbt` + `cmd/snapshot`) that traverses the exact same Crater `PaintNode` tree used by `paint_tree_to_scene` and writes three artifacts per frame:
 
-- `<prefix>.svg` — Standalone vector render of quads, rounded rects (`rx`), 4-side individual borders, and text in logical viewport coordinates.
+- `<prefix>.svg` — Standalone vector render of quads, rounded rects (`rx`), 4-side individual borders, `<progress>` inner fill bars, and text in logical viewport coordinates.
 - `<prefix>.json` — Structured layout / a11y JSON (`viewport`, `quads`, `texts`, `hits`, and per-node `{ tag, id, x, y, width, height, background, text }`).
 - `<prefix>.html` — Serialized post-JS DOM snapshot.
 
@@ -23,7 +23,8 @@ Both `emoon` (Crater + `paint_bridge`) and headless Chromium 156 were given the 
 | Target App | Viewport | Stage | Dominant BG (`emoon` vs. Chromium) | Diff Pixels (`ΔRGB > 10`) | Mean Abs Error (MAE) | `emoon` Visible Elements (`quads / texts / hits`) |
 | --- | --- | --- | --- | --- | --- | --- |
 | **Stretchly v1.22.1** (unmodified `miniBreak.html` + 4 CSS) | `640×400` | Before `css_viewport.mbt` | `rgb(71,132,132)` (exact) | 4.73% *(misleading: lower UI clipped)* | 4.78 / 255 | `1 / 1 / 5` (idea text only) |
-| **Stretchly v1.22.1** (unmodified `miniBreak.html` + 4 CSS) | `640×400` | **After `vh`/`vw` + `<progress>` UA fix** | `rgb(71,132,132)` (exact) | **6.49%** | **6.33 / 255** | **`4 / 4 / 17`** (idea, `<progress>`, `18 seconds left`, `#postpone`, `#close` all visible!) |
+| **Stretchly v1.22.1** (unmodified `miniBreak.html` + 4 CSS) | `640×400` | After `vh`/`vw` resolution (PR #6) | `rgb(71,132,132)` (exact) | 6.49% | 6.33 / 255 | `4 / 4 / 17` (all controls in-viewport) |
+| **Stretchly v1.22.1** (unmodified `miniBreak.html` + 4 CSS) | `640×400` | **After `<progress>` fill + `<a>`/`<img>` + `grid` `1fr` fix (PR #7)** | `rgb(71,132,132)` (exact) | **5.98%** | **5.99 / 255** | **`5 / 4 / 17`** (idea, 90% `<progress>` bar, `18 seconds left`, white `#postpone`/`#close`, icon circles) |
 | **Gitify v8.3.0** (`window.gitify` compat dark triage UI) | `520×440` | Before border/radius fix | `rgb(13,17,23)` (exact) | 7.24% | 3.12 / 255 | `9 / 9 / 25` |
 | **Gitify v8.3.0** (`window.gitify` compat dark triage UI) | `520×440` | **After single-side border + `border-radius` fix** | `rgb(13,17,23)` (exact) | **7.34%** | **3.07 / 255** | **`10 / 9 / 25`** (`#header` bottom border + rounded pills/cards) |
 
@@ -31,13 +32,13 @@ Both `emoon` (Crater + `paint_bridge`) and headless Chromium 156 were given the 
 
 1. **Gitify v8.3.0 (`520×440`) — Near-Identical Visual Fidelity**:
    - Every major element aligns within **1–4 px** of Chromium (`#unread-badge` at `x=432, y=16` vs. Chromium `x=433, y=16`; all 3 `.notif-row` cards at `x=16, width=488`).
-   - Single-side `border-bottom: 1px solid #30363d` on `#header` and rounded corners (`border-radius: 12px` / `6px`) now render cleanly; remaining `3.07/255` MAE is mostly font glyph metrics and ~1.2 px/card line-height drift.
+   - Single-side `border-bottom: 1px solid #30363d` on `#header` and rounded corners (`border-radius: 12px` / `6px`) render cleanly; remaining `3.07/255` MAE is mostly font glyph metrics and ~1.2 px/card line-height drift.
 
-2. **Unmodified Stretchly v1.22.1 (`640×400`) — `vh` Grid Clipping Fixed**:
+2. **Unmodified Stretchly v1.22.1 (`640×400`) — `vh` Grid Clipping, `<progress>` Fill & Controls Fixed**:
    - Visual comparison caught Crater resolving `grid-template: 85vh 10vh / 100px auto 100px` to `950 px` instead of `380 px`, which pushed `<progress>`, `#progress-time`, `#postpone`, and `#close` off-screen.
-   - Adding `paint_bridge/css_viewport.mbt` (`resolve_viewport_units` + minimal `<progress>` UA rule) brought **all 4 visible text blocks and `<progress>` into the 640×400 viewport** (`hits`: `5 -> 17`, `texts`: `1 -> 4`, `quads`: `1 -> 4`).
-   - Remaining Stretchly visual gaps for future Crater / `paint_bridge` work: `text-align: center` + line wrapping inside `auto` grid tracks, `<a>` without `href` inheriting parent white color instead of UA link blue, and SVG `<img>` icon rasterization (`break-postpone.svg`, `break-skip.svg`).
-   - **Why `mizchi/vlmkit` matters**: Raw pixel diff actually *rose* slightly from `4.73%` to `6.49%` when the missing controls appeared inside the viewport (since unaligned text/bars differ from solid teal background), proving that `mizchi/vlmkit`'s semantic / a11y + VLM verification is essential alongside pixel metrics.
+   - `paint_bridge/css_viewport.mbt` (`resolve_viewport_units`, `normalize_grid_auto_tracks`, `extract_progress_ratio`, and minimal UA rules for `<progress>`, `<a>`, `<img>`) brought all 4 visible text blocks, the 90% white `<progress>` inner bar, white `#postpone`/`#close` labels, and circular icon outlines cleanly into the `640×400` viewport (`hits`: `5 -> 17`, `texts`: `1 -> 4`, `quads`: `1 -> 5`; pixel diff reduced from `6.49%` to `5.98%` and MAE from `6.33` to `5.99`).
+   - Remaining Stretchly visual gaps for future Crater / `paint_bridge` work: `text-align: center` inside grid items, multi-line wrapping of long break ideas, and SVG `<img>` icon rasterization (`break-postpone.svg`, `break-skip.svg`).
+   - **Why `mizchi/vlmkit` matters**: Raw pixel diff initially *rose* from `4.73%` to `6.49%` when the missing controls appeared inside the viewport (since unaligned text/bars differ from solid teal background) before dropping to `5.98%` with `<progress>` and `<a>`/`<img>` polish—proving that `mizchi/vlmkit`'s semantic / a11y + VLM verification is essential alongside pixel metrics.
 
 ## 3. Running `mizchi/vlmkit` Locally
 
@@ -58,6 +59,6 @@ npx vlmkit diff /tmp/cmp-chromium-stretchly.png /tmp/cmp-emoon-stretchly.png
 
 | Target App | Current Status in `emoon` | Remaining Blocker for Unmodified Upstream Bundle |
 | --- | --- | --- |
-| **Stretchly v1.22.1** | **Unmodified** `miniBreak.html` + 4 CSS + 6 ESM files embedded & running (`--stretchly-real`, default in all 4 OS GPU runners); all controls now visible in-viewport | `text-align: center` + grid `auto` text wrapping, `a:not([href])` color inheritance, and SVG `<img>` decoding |
+| **Stretchly v1.22.1** | **Unmodified** `miniBreak.html` + 4 CSS + 6 ESM files embedded & running (`--stretchly-real`, default in all 4 OS GPU runners); all controls + `<progress>` fill visible in-viewport | `text-align: center` + multi-line idea text wrapping and SVG `<img>` decoding |
 | **Gitify v8.3.0** | `window.gitify` preload `contextBridge` + IPC contract & dark triage UI verified E2E (`--gitify`, `assets/gitify_compat_bundle.mbt`) | Upstream renderer is TypeScript + React + Tailwind + Vite (`dist/` build required + React DOM hooks like `createDocumentFragment`, `insertBefore`, `Event` bubbling, `fetch`) |
 | **todometer v3.0.3** | Audited in `docs/target-app-audit.md` | Hard blocker: `better-sqlite3` (C++ N-API native addon) + React / Radix UI / `@dnd-kit` |
