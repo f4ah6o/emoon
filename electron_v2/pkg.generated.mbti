@@ -6,6 +6,7 @@ import {
   "f4ah6o/emoon/display_list",
   "f4ah6o/emoon/gpui_rs",
   "f4ah6o/emoon/libnode_ffi",
+  "moonbitlang/core/debug",
 }
 
 // Values
@@ -52,6 +53,34 @@ pub(all) struct AppManifest {
   version : String
   main_entry : String
   is_esm : Bool
+}
+
+pub struct BackendLifecycle {
+  owner_window_id : UInt64
+  cookie_name : String
+  mut state : BackendLifecycleState
+  mut run_id : String
+  mut launch_count : Int32
+  mut last_error : String
+  mut auth : ScopedSessionAuth?
+}
+pub fn BackendLifecycle::active_auth(Self) -> ScopedSessionAuth?
+pub fn BackendLifecycle::launch_count(Self) -> Int32
+pub fn BackendLifecycle::new(UInt64, String) -> Self
+pub fn BackendLifecycle::on_disconnect_or_failure(Self, String) -> Unit
+pub fn BackendLifecycle::on_ready(Self, String) -> Result[String, String]
+pub fn BackendLifecycle::on_shutdown_complete(Self) -> Unit
+pub fn BackendLifecycle::on_starting(Self, String, String) -> Result[ScopedSessionAuth, String]
+pub fn BackendLifecycle::state(Self) -> BackendLifecycleState
+
+#derive(Eq, @debug.Debug)
+pub(all) enum BackendLifecycleState {
+  Idle
+  Starting
+  Ready
+  Stopping
+  Stopped
+  Failed
 }
 
 pub struct DomImeState {

@@ -207,6 +207,51 @@ fn collect_node(
         image_id: 0U,
       })
     }
+    let bt = node.paint.border_top_width
+    let br = node.paint.border_right_width
+    let bb = node.paint.border_bottom_width
+    let bl = node.paint.border_left_width
+    if bt > 0.0 && bt == br && bt == bb && bt == bl && !node.paint.border_top_color.is_transparent() {
+      cmds.push({
+        op: 2, // EMOON_DRAW_BORDER_RECT
+        x,
+        y,
+        w,
+        h,
+        rgba: pack_rgba(node.paint.border_top_color),
+        radius: 0.0,
+        border_width: bt,
+        text_offset: 0U,
+        text_len: 0U,
+        font_size: 0.0,
+        image_id: 0U,
+      })
+    } else {
+      if bt > 0.0 && !node.paint.border_top_color.is_transparent() {
+        cmds.push({
+          op: 1, x, y, w, h: bt, rgba: pack_rgba(node.paint.border_top_color),
+          radius: 0.0, border_width: 0.0, text_offset: 0U, text_len: 0U, font_size: 0.0, image_id: 0U,
+        })
+      }
+      if bb > 0.0 && !node.paint.border_bottom_color.is_transparent() {
+        cmds.push({
+          op: 1, x, y: y + h - bb, w, h: bb, rgba: pack_rgba(node.paint.border_bottom_color),
+          radius: 0.0, border_width: 0.0, text_offset: 0U, text_len: 0U, font_size: 0.0, image_id: 0U,
+        })
+      }
+      if bl > 0.0 && !node.paint.border_left_color.is_transparent() {
+        cmds.push({
+          op: 1, x, y, w: bl, h, rgba: pack_rgba(node.paint.border_left_color),
+          radius: 0.0, border_width: 0.0, text_offset: 0U, text_len: 0U, font_size: 0.0, image_id: 0U,
+        })
+      }
+      if br > 0.0 && !node.paint.border_right_color.is_transparent() {
+        cmds.push({
+          op: 1, x: x + w - br, y, w: br, h, rgba: pack_rgba(node.paint.border_right_color),
+          radius: 0.0, border_width: 0.0, text_offset: 0U, text_len: 0U, font_size: 0.0, image_id: 0U,
+        })
+      }
+    }
     match node.text {
       Some(t) =>
         if t.length() > 0 {
