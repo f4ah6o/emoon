@@ -1,42 +1,27 @@
 ///|
-fn find_stretchly_dir_arg(args : Array[String]) -> String? {
-  for i = 0; i < args.length(); i = i + 1 {
-    if args[i] == "--stretchly-dir" && i + 1 < args.length() {
-      return Some(args[i + 1])
+/// Headless single-binary PoC runner:
+/// - Default / `--stretchly-real`: embedded unmodified Stretchly v1.22.1 `miniBreak` bundle.
+/// - `--stretchly-dir <path>`: loads unmodified Stretchly assets from disk.
+/// - `--gitify`: boots the Gitify v8.3.0 `window.gitify` compatibility bundle.
+/// - `--demo`: boots the minimal built-in Stretchly PoC bundle.
+fn main {
+  let selected = match @host.resolve_bundle_from_args(@env.args()) {
+    Ok(app) => app
+    Err(msg) => {
+      println("resolve_bundle_from_args error: " + msg)
+      return
     }
   }
-  None
-}
-
-///|
-/// Headless single-binary PoC:
-/// - Default: embeds the Stretchly-inspired Electron app directly into the binary.
-/// - `--stretchly-dir <path>`: loads real Stretchly `miniBreak.html` + CSS files
-///   from disk via `@assets.stretchly_from_dir`, ticks `setInterval` countdowns,
-///   and renders via Crater -> gpui.mbt SceneSnapshot.
-fn main {
-  let (bundle, main_entry, click_target) = match
-    find_stretchly_dir_arg(@env.args()) {
-    Some(dir) =>
-      match @assets.stretchly_from_dir(dir) {
-        Ok(b) => {
-          println(
-            "[emoon] loaded real Stretchly assets from \"" +
-            dir +
-            "\" (" +
-            b.len().to_string() +
-            " text files)",
-          )
-          (b, "emoon-stretchly-main.js", "postpone")
-        }
-        Err(msg) => {
-          println("stretchly_from_dir error: " + msg)
-          return
-        }
-      }
-    None => (@assets.stretchly_demo_bundle(), "main.js", "postpone-btn")
-  }
-  let rt = match @electron.ElectronRuntime::boot(bundle, main_entry) {
+  println(
+    "[emoon] app=" +
+    selected.label +
+    " files=" +
+    selected.bundle.len().to_string(),
+  )
+  let rt = match @electron.ElectronRuntime::boot(
+    selected.bundle,
+    selected.main_entry,
+  ) {
     Ok(r) => r
     Err(e) => {
       println("boot error: " + e)
@@ -77,7 +62,7 @@ fn main {
         frame.hits.length().to_string(),
       )
       for entry in frame.hits {
-        if entry.id == click_target {
+        if entry.id == selected.default_click_id {
           click_x = entry.x + entry.width / 2.0
           click_y = entry.y + entry.height / 2.0
         }
@@ -85,7 +70,6 @@ fn main {
     }
     None => ()
   }
-  // Tick once via idle/timer if timers are active
   if rt.pending_timer_count() > 0 {
     let _ = rt.tick(2000)
     match rt.current_html() {
@@ -118,7 +102,9 @@ fn main {
           println(
             "[emoon] after click (renders=" +
             view.render_count().to_string() +
-            "): " +
+            " title=\"" +
+            rt.window_title() +
+            "\"): " +
             html,
           )
         Err(e) => println("serialize error: " + e)

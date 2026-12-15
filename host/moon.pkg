@@ -1,4 +1,5 @@
 import {
+  "f4ah6o/emoon/assets",
   "f4ah6o/emoon/electron",
   "f4ah6o/emoon/paint_bridge",
   "f4ah6o/gpui/app",
@@ -8,6 +9,5 @@ import {
 }
 
 import {
-  "f4ah6o/emoon/assets",
   "f4ah6o/gpui/platform/testing",
 } for "wbtest"
