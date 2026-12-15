@@ -8,7 +8,17 @@ import {
 }
 
 // Values
+pub fn clipboard_write_text(String) -> Result[Unit, String]
+
+pub fn dialog_show_open_dialog() -> Result[Unit, String]
+
 pub fn is_owned_host_url(String) -> Bool
+
+pub fn native_theme_should_use_dark_colors() -> Bool
+
+pub fn shell_open_external(String) -> Result[Unit, String]
+
+pub fn tray_create() -> Result[Unit, String]
 
 pub fn unimplemented_electron_api(String, String) -> Result[Unit, String]
 
@@ -27,6 +37,26 @@ pub fn DesktopSessionAuth::cookie_for_request(Self, UInt64, String, Bool) -> Str
 pub fn DesktopSessionAuth::invalidate_on_host_disconnect(Self) -> Unit
 pub fn DesktopSessionAuth::is_active(Self) -> Bool
 pub fn DesktopSessionAuth::new(UInt64, String) -> Self
+
+pub struct DomImeState {
+  mut composing : Bool
+  mut preedit : String
+  mut committed_text : String
+  mut scroll_x : Double
+  mut scroll_y : Double
+  storage_by_origin : Map[String, Map[String, String]]
+}
+pub fn DomImeState::composition_end(Self, String) -> Unit
+pub fn DomImeState::composition_start(Self) -> Unit
+pub fn DomImeState::composition_update(Self, String) -> Unit
+pub fn DomImeState::insert_newline(Self) -> Unit
+pub fn DomImeState::is_composing(Self) -> Bool
+pub fn DomImeState::new() -> Self
+pub fn DomImeState::scroll_to(Self, Double, Double) -> Unit
+pub fn DomImeState::should_submit_on_enter(Self, Bool) -> Bool
+pub fn DomImeState::storage_get(Self, String, String) -> String?
+pub fn DomImeState::storage_set(Self, String, String, String) -> Unit
+pub fn DomImeState::text(Self) -> String
 
 pub struct ElectronV2Runtime {
   vfs : @assets.Vfs

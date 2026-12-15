@@ -127,3 +127,49 @@ pub fn clipboard_write(text : String) -> Result[Unit, String] {
 pub fn native_theme_is_dark() -> Bool {
   c_gpui_native_theme_is_dark() != 0
 }
+
+///|
+#borrow(cmds_buf)
+extern "C" fn c_gpui_window_submit_display_list(
+  win : UInt64,
+  cmds_buf : Bytes,
+  count : Int,
+) -> Int = "emoon_mbt_gpui_window_submit_display_list"
+
+///|
+extern "C" fn c_gpui_window_set_ime_state(
+  win : UInt64,
+  composing : Int,
+  cursor_x : Double,
+  cursor_y : Double,
+  cursor_h : Double,
+) -> Int = "emoon_mbt_gpui_window_set_ime_state"
+
+///|
+pub fn GpuiWindow::submit_display_list_bytes(
+  self : GpuiWindow,
+  cmds_buf : Bytes,
+  count : Int,
+) -> Result[Unit, String] {
+  if c_gpui_window_submit_display_list(self.raw, cmds_buf, count) == 0 {
+    Ok(())
+  } else {
+    Err("emoon_gpui_window_submit_display_list failed")
+  }
+}
+
+///|
+pub fn GpuiWindow::set_ime_state(
+  self : GpuiWindow,
+  composing : Bool,
+  cursor_x : Double,
+  cursor_y : Double,
+  cursor_h : Double,
+) -> Result[Unit, String] {
+  let flag = if composing { 1 } else { 0 }
+  if c_gpui_window_set_ime_state(self.raw, flag, cursor_x, cursor_y, cursor_h) == 0 {
+    Ok(())
+  } else {
+    Err("emoon_gpui_window_set_ime_state failed")
+  }
+}

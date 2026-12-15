@@ -24,7 +24,9 @@ pub struct GpuiWindow {
   raw : UInt64
 }
 pub fn GpuiWindow::destroy(Self) -> Result[Unit, String]
+pub fn GpuiWindow::set_ime_state(Self, Bool, Double, Double, Double) -> Result[Unit, String]
 pub fn GpuiWindow::set_title(Self, String) -> Result[Unit, String]
+pub fn GpuiWindow::submit_display_list_bytes(Self, Bytes, Int32) -> Result[Unit, String]
 
 // Type aliases
 

@@ -1,0 +1,46 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "f4ah6o/emoon/display_list"
+
+import {
+  "f4ah6o/emoon/gpui_rs",
+}
+
+// Values
+pub fn render_html_to_display_list(String, Array[String], Double, Double) -> DisplayList
+
+// Errors
+
+// Types and methods
+pub struct DisplayList {
+  cmds : Array[DrawCmd]
+  boxes : Array[LayoutBox]
+}
+pub fn DisplayList::bounding_rect_by_id(Self, String) -> LayoutBox?
+pub fn DisplayList::hit_test_id(Self, Double, Double) -> String?
+pub fn DisplayList::submit_to_gpui(Self, @gpui_rs.GpuiWindow) -> Result[Int32, String]
+
+#derive(Eq)
+pub(all) struct DrawCmd {
+  op : Int32
+  x : Double
+  y : Double
+  w : Double
+  h : Double
+  rgba : UInt32
+  radius : Double
+  border_width : Double
+}
+
+#derive(Eq)
+pub(all) struct LayoutBox {
+  id : String
+  tag : String
+  x : Double
+  y : Double
+  width : Double
+  height : Double
+}
+
+// Type aliases
+
+// Traits

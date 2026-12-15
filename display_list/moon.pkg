@@ -1,0 +1,16 @@
+import {
+  "mizchi/crater-renderer" @crater_renderer,
+  "mizchi/crater-painter/paint/model",
+  "mizchi/css/values",
+  "f4ah6o/emoon/gpui_rs",
+}
+
+supported_targets = "native"
+
+options(
+  link: {
+    "native": {
+      "cc-link-flags": "-L./native/gpui_ffi/target/release -lemoon_gpui_ffi -lpthread -ldl -lm",
+    },
+  },
+)
