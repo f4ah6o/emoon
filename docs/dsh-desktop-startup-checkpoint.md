@@ -32,22 +32,22 @@ timer support in checked-in emoon code.
 
 ## Diagnostic bundle only
 
-To test packaging feasibility, bundle the trusted compiled entry with its
-already installed, lockfile-resolved dependencies. Run from the compiled
-app root in the isolated environment with the installed esbuild 0.28.2 on
-`PATH`. Each invocation creates a fresh output directory outside the app tree
-and leaves the entry untouched.
+From the emoon root in isolation, put a trusted installed esbuild on
+`PATH` (0.28.2 for this checkpoint). Use a trusted compiled app with its
+dependencies already installed. The helper neither installs packages nor
+runs the app.
 
 ```sh
-(
-  set -eu
-  test "$(esbuild --version)" = 0.28.2
-  scratch=$(mktemp -d /tmp/emoon-dsh.XXXXXXXX)
-  esbuild lib/main.js --bundle --platform=node --target=node24 --format=esm \
-    --external:electron --external:'*.node' \
-    --outfile="$scratch/main.mjs" --metafile="$scratch/metafile.json"
-)
+scratch=$(mktemp -d /tmp/emoon-dsh.XXXXXXXX) || exit 1
+node scripts/bundle_app_probe.mjs "$APP" lib/main.js "$scratch/bundle"
 ```
+
+Pass the app directory, a relative JS entry without `..`, and a new directory
+outside the app under an existing parent. The probe writes Node 24 ESM
+`main.mjs` and `metafile.json` with output keys relative to that directory.
+Electron and `*.node` stay external. Use a fresh path after failure. Results
+can vary with tool versions. This does not establish startup or compatibility
+with other Electron apps.
 
 The recorded run used 245 inputs and produced a 1,978,749-byte `main.mjs`.
 Repeating the command produced a byte-identical bundle. For the probe, only
