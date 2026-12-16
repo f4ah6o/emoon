@@ -180,7 +180,7 @@ fn ascii_letters_and_digits_are_distinct() {
     let mut seen = std::collections::HashSet::new();
     for ch in ('a'..='z').chain('A'..='Z').chain('0'..='9') {
         let rows = glyph_5x7(ch);
-        assert_ne!(rows, glyph_5x7(''));
+        assert_ne!(rows, glyph_5x7('\u{FFFD}'));
         assert!(seen.insert(rows), "duplicate glyph: {ch}");
     }
 }
