@@ -502,6 +502,18 @@ fn page_dom_bootstrap_js() -> String {
     #|    getAttributeNames() {
     #|      return Object.keys(this.attrs);
     #|    }
+    #|    get attributes() {
+    #|      const list = [];
+    #|      const keys = Object.keys(this.attrs);
+    #|      for (let i = 0; i < keys.length; i++) {
+    #|        const k = keys[i];
+    #|        const attrObj = { name: k, value: this.attrs[k], specified: true, expando: false };
+    #|        list.push(attrObj);
+    #|        list[k] = attrObj;
+    #|      }
+    #|      list.getNamedItem = (n) => list[String(n)] || null;
+    #|      return list;
+    #|    }
     #|    focus() { globalThis.document.activeElement = this; }
     #|    blur() { if (globalThis.document.activeElement === this) globalThis.document.activeElement = body; }
     #|    click() {
@@ -571,6 +583,23 @@ fn page_dom_bootstrap_js() -> String {
     #|    querySelector(sel) {
     #|      const list = querySelectorAllFrom(this, sel);
     #|      return list.length > 0 ? list[0] : null;
+    #|    }
+    #|    getElementsByTagName(tag) {
+    #|      const t = String(tag || '*').toLowerCase();
+    #|      const all = [];
+    #|      this._collectAll(all);
+    #|      if (t === '*') return all;
+    #|      return all.filter(el => el._tag === t);
+    #|    }
+    #|    getElementsByClassName(cls) {
+    #|      const names = String(cls || '').trim().split(/\s+/).filter(Boolean);
+    #|      if (names.length === 0) return [];
+    #|      const all = [];
+    #|      this._collectAll(all);
+    #|      return all.filter(el => {
+    #|        const c = (el.attrs.class || '').split(/\s+/);
+    #|        return names.every(n => c.includes(n));
+    #|      });
     #|    }
     #|    _serialize() {
     #|      let styleStr = this.attrs.style || '';
@@ -764,6 +793,19 @@ fn page_dom_bootstrap_js() -> String {
     #|      return list.length > 0 ? list[0] : null;
     #|    }
     #|    querySelectorAll(sel) { return querySelectorAllFrom(body, sel); }
+    #|    getElementsByTagName(tag) { return htmlEl.getElementsByTagName(tag); }
+    #|    getElementsByClassName(cls) { return htmlEl.getElementsByClassName(cls); }
+    #|    getElementsByName(name) {
+    #|      const n = String(name || '');
+    #|      const all = [];
+    #|      htmlEl._collectAll(all);
+    #|      return all.filter(el => (el.attrs.name || '') === n);
+    #|    }
+    #|    get implementation() {
+    #|      return {
+    #|        createHTMLDocument: () => this,
+    #|      };
+    #|    }
     #|  }
     #|  const doc = new EmoonDocument();
     #|  htmlEl.parentNode = doc;
