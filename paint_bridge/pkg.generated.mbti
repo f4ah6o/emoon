@@ -13,6 +13,8 @@ pub fn render_html_to_scene(String, Array[String], Double, Double, Double) -> Re
 
 pub fn render_html_to_visual_snapshot(String, Array[String], Double, Double) -> VisualSnapshot
 
+pub fn resolve_css_variables(String, Map[String, String]) -> String
+
 pub fn resolve_viewport_units(String, Double, Double) -> String
 
 // Errors

@@ -1,0 +1,19 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "f4ah6o/emoon/css_prepare"
+
+// Values
+pub fn fmt_num(Double) -> String
+
+pub fn prepare_external_css(Array[String], Double, Double) -> Array[String]
+
+pub fn resolve_css_variables(String, Map[String, String]) -> String
+
+pub fn resolve_viewport_units(String, Double, Double) -> String
+
+// Errors
+
+// Types and methods
+
+// Type aliases
+
+// Traits
