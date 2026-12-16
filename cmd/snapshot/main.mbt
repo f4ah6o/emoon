@@ -28,9 +28,41 @@ fn parse_int_or(s : String, fallback : Int) -> Int {
 }
 
 ///|
+fn load_fetch_fixtures(
+  path : String,
+) -> Result[@electron.FetchHandler, String] {
+  let raw = try {
+    @fs.read_file_to_string(path)
+  } catch {
+    @fs.IOError(m) => return Err("failed to read fetch fixtures: " + m)
+  }
+  let parsed = try {
+    @json.parse(raw)
+  } catch {
+    e => return Err("invalid fetch fixtures JSON: " + e.to_string())
+  }
+  match parsed {
+    Object(map) =>
+      Ok(fn(url, _meth, _body) {
+        match map.get(url) {
+          Some(String(s)) => @electron.FetchResponse::ok(s)
+          Some(v) => @electron.FetchResponse::ok(v.stringify())
+          None =>
+            @electron.FetchResponse::new(
+              404,
+              "{\"error\":\"not found\"}",
+            )
+        }
+      })
+    _ => Err("fetch fixtures JSON must be an object mapping URL -> JSON body")
+  }
+}
+
+///|
 /// Pure MoonBit visual snapshot exporter for VRT and `mizchi/vlmkit` comparisons.
-/// Boots an emoon bundle, optionally advances timers (`--tick-ms`) and dispatches
-/// a click (`--click <element-id>`), and writes:
+/// Boots an emoon bundle, optionally enables disk persistence (`--data-dir`),
+/// host `fetch()` fixtures (`--fetch-fixtures`), advances timers (`--tick-ms`),
+/// and dispatches a click (`--click <element-id>`), writing:
 /// - `<out>.svg`  (exact Crater -> gpui.mbt SceneSnapshot vector render)
 /// - `<out>.json` (structured layout / quad / text / hit-box metadata)
 /// - `<out>.html` (live serialized DOM after JS/ESM execution)
@@ -45,6 +77,22 @@ fn main {
     None => 0
   }
   let click_id = find_arg(args, "--click")
+  let data_dir = match find_arg(args, "--data-dir") {
+    Some(d) => d
+    None => ""
+  }
+  let fetch_handler : @electron.FetchHandler? = match
+    find_arg(args, "--fetch-fixtures") {
+    Some(p) =>
+      match load_fetch_fixtures(p) {
+        Ok(h) => Some(h)
+        Err(msg) => {
+          println("error: " + msg)
+          return
+        }
+      }
+    None => None
+  }
   let selected = match @host.resolve_bundle_from_args(args) {
     Ok(s) => s
     Err(msg) => {
@@ -53,7 +101,12 @@ fn main {
     }
   }
   let rt = match
-    @electron.ElectronRuntime::boot(selected.bundle, selected.main_entry) {
+    @electron.ElectronRuntime::boot(
+      selected.bundle,
+      selected.main_entry,
+      data_dir~,
+      fetch_handler~,
+    ) {
     Ok(r) => r
     Err(e) => {
       println("boot error: " + e)
