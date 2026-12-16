@@ -115,6 +115,13 @@ mod x11 {
         fn XFlush(display: *mut Display) -> c_int;
         fn XPending(display: *mut Display) -> c_int;
         fn XNextEvent(display: *mut Display, event: *mut XEvent) -> c_int;
+        fn XLookupString(
+            event: *mut XEvent,
+            buffer: *mut std::ffi::c_char,
+            len: c_int,
+            keysym: *mut c_ulong,
+            compose: *mut std::ffi::c_void,
+        ) -> c_int;
         fn XCreateImage(
             display: *mut Display,
             visual: *mut Visual,
@@ -465,12 +472,14 @@ mod x11 {
                         ((event.data[10] >> 32) as u32) as i32,
                         2,
                     ),
-                    KEY_PRESS => (
-                        0.0,
-                        0.0,
-                        ((event.data[10] >> 32) as u32) as i32,
-                        3,
-                    ),
+                    KEY_PRESS => {
+                        // Translate using the active X keyboard map, not hardware keycodes.
+                        let mut sym = 0;
+                        unsafe {
+                            XLookupString(&mut event, std::ptr::null_mut(), 0, &mut sym, std::ptr::null_mut());
+                        }
+                        (0.0, 0.0, sym as i32, 3)
+                    }
                     CLIENT_MESSAGE => {
                         let atom = event.data[5];
                         if self.wm_delete != 0 && atom == self.wm_delete {

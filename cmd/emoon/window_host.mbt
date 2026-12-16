@@ -638,6 +638,7 @@ fn pump_ui(rt : @electron_v2.ElectronV2Runtime) -> Unit {
             if event.button == 0 || event.button == 1 {
               dispatch_pointer_click(rt, event.window_id, event.x, event.y)
             }
+          3 => dispatch_native_key(rt, event.window_id, event.button)
           4 => {
             let _ = rt.window_set_visible(event.window_id, false)
           }
