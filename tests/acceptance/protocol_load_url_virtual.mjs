@@ -188,3 +188,25 @@ console.log('virtual loadURL stale renavigation PASS')
   win.destroy()
 }
 console.log('virtual loadURL owner failure cleanup PASS')
+
+{
+  let destroyed = 0, attempts = 0
+  const api = factoryMod.createElectronModule({
+    onCreateWindow: () => 32,
+    onWindowDestroyed() { destroyed++ },
+  })
+  const win = new api.BrowserWindow()
+  win.on('close', event => {
+    assert.equal(event.defaultPrevented, false)
+    if (++attempts === 1) event.preventDefault()
+  })
+  win.close()
+  assert.equal(win.isDestroyed(), false)
+  assert.equal(destroyed, 0)
+  win.close()
+  win.close()
+  assert.equal(win.isDestroyed(), true)
+  assert.equal(attempts, 2)
+  assert.equal(destroyed, 1)
+}
+console.log('virtual cancelable window close PASS')

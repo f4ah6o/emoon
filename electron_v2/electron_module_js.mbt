@@ -1034,7 +1034,12 @@ pub fn electron_virtual_module_js() -> String {
     #|    getBounds() { return { ...this._bounds }; }
     #|    setBounds(b) { Object.assign(this._bounds, b); }
     #|    isDestroyed() { return this._destroyed; }
-    #|    close() { this.emit('close'); this.destroy(); }
+    #|    close() {
+    #|      if (this._destroyed) return;
+    #|      const event = { defaultPrevented: false, preventDefault() { this.defaultPrevented = true; } };
+    #|      this.emit('close', event);
+    #|      if (!event.defaultPrevented) this.destroy();
+    #|    }
     #|    destroy() {
     #|      if (this._destroyed) return;
     #|      this._destroyed = true;
