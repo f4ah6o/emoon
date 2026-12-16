@@ -90,3 +90,22 @@ test "resolve_css_variables substitutes :root custom properties and fallbacks" {
   assert_true(out.contains("color: #fafafa"))
   assert_true(out.contains("border-color: #62dca5"))
 }
+
+///|
+test "resolve_css_variables resolves multi-pass chained Primer and Tailwind custom properties" {
+  let css =
+    #|:root {
+    #|  --bgColor-default: #0d1117;
+    #|  --bgColor-neutral-muted: #161b22;
+    #|}
+    #|[data-color-mode] {
+    #|  --gitify-bg: var(--bgColor-default);
+    #|  --gitify-footer: var(--bgColor-neutral-muted);
+    #|}
+    #|body { background-color: var(--gitify-bg); }
+    #|footer { background-color: var(--gitify-footer); }
+  let prepared = prepare_external_css([css], 500.0, 400.0)
+  let out = prepared[1]
+  assert_true(out.contains("background-color: #0d1117"))
+  assert_true(out.contains("background-color: #161b22"))
+}

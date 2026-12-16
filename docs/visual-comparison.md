@@ -15,11 +15,11 @@ moon run --target native cmd/snapshot -- --stretchly-real --tick-ms 2000 --out /
 # Export Gitify v8.3.0 real upstream ESM bundle
 moon run --target native cmd/snapshot -- --gitify-real --out /tmp/emoon-gitify-real
 
-# Export todometer v3.0.3 real upstream unmodified db.js + preload/index.js
-moon run --target native cmd/snapshot -- --todometer-real --out /tmp/emoon-todometer-real
+# Export todometer v3.0.3 real upstream unmodified db.js + preload/index.js with disk-backed SQLite persistence
+moon run --target native cmd/snapshot -- --todometer-real --data-dir /tmp/emoon-todometer-data --out /tmp/emoon-todometer-real
 
-# Direct-load any prebuilt Electron / React 19 dist/ directory from disk (with optional --click)
-moon run --target native cmd/snapshot -- --app-dir /path/to/app-dist --tick-ms 100 --click radix-_r_0_ --out /tmp/emoon-dist
+# Direct-load any prebuilt Electron / React 19 dist/ directory with host fetch fixtures & optional --click
+moon run --target native cmd/snapshot -- --app-dir /path/to/app-dist --fetch-fixtures /path/to/fixtures.json --tick-ms 100 --click filter-pr --out /tmp/emoon-dist
 ```
 
 ## 2. Measured Comparison: `emoon` vs. Headless Chromium (`Chrome/156.0.8078.114`)
@@ -34,14 +34,16 @@ Both `emoon` (Crater + `paint_bridge`) and headless Chromium 156 were given the 
 | **Gitify v8.3.0** (`window.gitify` compat dark triage UI) | `520×440` | Before border/radius fix | `rgb(13,17,23)` (exact) | 7.24% | 3.12 / 255 | `9 / 9 / 25` |
 | **Gitify v8.3.0** (`window.gitify` compat dark triage UI) | `520×440` | **After single-side border + `border-radius` fix** | `rgb(13,17,23)` (exact) | **7.34%** | **3.07 / 255** | **`10 / 9 / 25`** (`#header` bottom border + rounded pills/cards) |
 | **Gitify v8.3.0 Real ESM** (`--gitify-real`, upstream `preload` + `main/handlers` + `shared`, `500×400`) | `500×400` | **PR #8–#9 (`WindowConfig` + `#24292e` sidebar + `fetch`/root delegation)** | `rgb(13,17,23)` / `rgb(36,41,46)` (exact) | **9.70%** | **4.76 / 255** | **`13 / 11 / 32`** (sidebar, pill, `#topbar` border, 3 cards, async `safeStorage` footer) |
-| **todometer v3.0.3 Real SQLite** (`--todometer-real`, unmodified `src/main/db.js` + `src/preload/index.js`, `480×560`) | `480×560` | **PR #9 (`better-sqlite3` ESM shim + `localStorage` migration)** | `rgb(64,63,77)` (`#403f4d`, exact) | **18.93%** | **9.86 / 255** | **`26 / 23 / 63`** (date header, dual `#62dca5`/`#f7f879` progress bar, add form, 4 task cards + actions) |
+| **Gitify v8.3.0 Prebuilt React 19.2.4 + Zustand `dist/`** (`--app-dir` + `--fetch-fixtures`, upstream `preload`/`main/config`/`handlers/storage` + `react@19.2.4` + `zustand` + `date-fns`, `500×400`) | `500×400` | **PR #11 (Host `FetchHandler` + multi-pass chained Primer/Tailwind `var()` + `--click filter-pr`)** | `rgb(13,17,23)` / `rgb(36,41,46)` / `rgb(22,27,34)` (exact) | **15.66%** | **8.80 / 255** | **`25 / 16 / 42`** (live React 19.2.4 + Zustand mount, host-fetched GitHub notifications, interactive `#filter-pr` -> `20 / 13 / 35`) |
+| **todometer v3.0.3 Real SQLite** (`--todometer-real`, unmodified `src/main/db.js` + `src/preload/index.js`, `480×560`) | `480×560` | **PR #9–#11 (`better-sqlite3` ESM shim + disk-backed `--data-dir` persistence)** | `rgb(64,63,77)` (`#403f4d`, exact) | **18.93%** | **9.86 / 255** | **`26 / 23 / 63`** (date header, dual `#62dca5`/`#f7f879` progress bar, add form, 4 task cards + actions) |
 | **todometer v3.0.3 Prebuilt React 19.2.4 `dist/`** (`--app-dir`, unmodified `main.jsx` + `@radix-ui/react-accordion` + `@dnd-kit/react` + `date-fns` + `db.js` + `preload/index.js`, `480×560`) | `480×560` | **PR #10 (`HTMLIFrameElement` / `select.options` / `:root` CSS `var()` resolution + `--click radix-_r_0_`)** | `rgb(64,63,77)` (`#403f4d`, exact) | **18.37%** | **9.61 / 255** | **`8 / 10 / 47`** (live React 19.2.4 mount, SQLite progress bar, Radix Accordion expanded `aria-expanded="true"`) |
 
 ### Key Findings from Visual + Layout Diff
 
-1. **Gitify v8.3.0 (`520×440`) — Near-Identical Visual Fidelity**:
+1. **Gitify v8.3.0 (`520×440` & React 19.2.4 + Zustand `500×400`) — Live React 19 + Host `fetch()` + Chained Primer Tokens**:
    - Every major element aligns within **1–4 px** of Chromium (`#unread-badge` at `x=432, y=16` vs. Chromium `x=433, y=16`; all 3 `.notif-row` cards at `x=16, width=488`).
-   - Single-side `border-bottom: 1px solid #30363d` on `#header` and rounded corners (`border-radius: 12px` / `6px`) render cleanly; remaining `3.07/255` MAE is mostly font glyph metrics and ~1.2 px/card line-height drift.
+   - Multi-pass `resolve_css_variables` (up to 4 passes via `finalize_css_variables` in `paint_bridge/css_viewport.mbt`) resolves chained Primer/Tailwind tokens (`--bgColor-neutral-muted` -> `--gitify-footer`), rendering `#0d1117` main background, `#24292e` sidebar, `#161b22` footer, and blue unread card borders cleanly.
+   - MoonBit host `FetchHandler` (`--fetch-fixtures` in `cmd/snapshot`) lets prebuilt React 19 + Zustand bundles call standard `fetch("https://api.github.com/notifications")` without in-page monkey-patching.
 
 2. **Unmodified Stretchly v1.22.1 (`640×400`) — `vh` Grid Clipping, `<progress>` Fill & Controls Fixed**:
    - Visual comparison caught Crater resolving `grid-template: 85vh 10vh / 100px auto 100px` to `950 px` instead of `380 px`, which pushed `<progress>`, `#progress-time`, `#postpone`, and `#close` off-screen.
@@ -64,10 +66,10 @@ npx vlmkit diff /tmp/cmp-chromium-gitify.png /tmp/cmp-emoon-gitify.png
 npx vlmkit diff /tmp/cmp-chromium-stretchly.png /tmp/cmp-emoon-stretchly.png
 ```
 
-## 4. Second Target App Status (`Gitify` v8.3.0 & `todometer` v3.0.3)
+## 4. Target App Status (`Stretchly` v1.22.1, `Gitify` v8.3.0 & `todometer` v3.0.3)
 
 | Target App | Current Status in `emoon` | Remaining Blocker for Unmodified Upstream Bundle |
 | --- | --- | --- |
 | **Stretchly v1.22.1** | **Unmodified** `miniBreak.html` + 4 CSS + 6 ESM files embedded & running (`--stretchly-real`, default in all 4 OS GPU runners); all controls + `<progress>` fill visible in-viewport | `text-align: center` + multi-line idea text wrapping and SVG `<img>` decoding |
-| **Gitify v8.3.0** | **Real upstream ESM** `src/preload/*`, `src/shared/*`, `src/main/handlers/{app,storage}` running E2E (`--gitify-real`, `assets/gitify_real_bundle.mbt`) with `fetch`/`Headers`/`Response`, `DocumentFragment`, root-level event delegation, `localStorage`, and async `safeStorage` | Prebuilt React 19 + Primer + Tailwind `dist/` renderer bundle + live host HTTPS transport for `fetch()` |
-| **todometer v3.0.3** | **Unmodified** upstream `src/main/db.js` + **unmodified** `src/preload/index.js` + **prebuilt unmodified React 19.2.4 + `@radix-ui/react-accordion` + `@dnd-kit/react` + `date-fns` `dist/` renderer (`384.5 KB`)** verified end-to-end via `--app-dir` (including live Radix Accordion click expansion & `:root` CSS `var()` resolution) | Disk-backed SQLite persistence + CSS `url(data:image/svg+xml,...)` icon rasterization |
+| **Gitify v8.3.0** | **Real upstream ESM** `src/preload/*`, `src/shared/*`, `src/main/{config,handlers/storage}` + **prebuilt React 19.2.4 + Zustand + `date-fns` `dist/` (`153.2 KB`)** verified E2E via `--app-dir` + `--fetch-fixtures` (host `FetchHandler`, multi-pass chained Primer CSS `var()`, live `#filter-pr` state transitions) | Real OS HTTPS socket transport for `FetchHandler` (replacing offline fixtures) & `dowdiness/js_engine` multi-`await` async chaining |
+| **todometer v3.0.3** | **Unmodified** upstream `src/main/db.js` + **unmodified** `src/preload/index.js` + **prebuilt unmodified React 19.2.4 + `@radix-ui/react-accordion` + `@dnd-kit/react` + `date-fns` `dist/` (`384.5 KB`)** + **disk-backed SQLite persistence** (`--data-dir`) verified across runtime restarts | CSS `url(data:image/svg+xml,...)` icon rasterization |

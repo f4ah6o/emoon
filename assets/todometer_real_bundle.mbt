@@ -462,7 +462,7 @@ pub fn todometer_real_bundle() -> Bundle {
     #|import * as db from "./src/main/db.js";
     #|
     #|app.setVersion("3.0.3");
-    #|db.openDatabase("/emoon/todometer.db");
+    #|db.openDatabase(app.getPath("userData") + "/todometer.db");
     #|
     #|const notificationSettings = {
     #|  resetNotification: true,

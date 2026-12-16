@@ -499,6 +499,9 @@ fn page_dom_bootstrap_js() -> String {
     #|    hasAttribute(k) {
     #|      return String(k) in this.attrs;
     #|    }
+    #|    getAttributeNames() {
+    #|      return Object.keys(this.attrs);
+    #|    }
     #|    focus() { globalThis.document.activeElement = this; }
     #|    blur() { if (globalThis.document.activeElement === this) globalThis.document.activeElement = body; }
     #|    click() {
@@ -746,6 +749,7 @@ fn page_dom_bootstrap_js() -> String {
     #|      this.body = body;
     #|      this.activeElement = body;
     #|      this.readyState = 'complete';
+    #|      this.title = '';
     #|    }
     #|    get defaultView() { return globalThis.window; }
     #|    createElement(tag) { return new EmoonElement(tag, {}, ''); }
@@ -771,6 +775,18 @@ fn page_dom_bootstrap_js() -> String {
     #|  globalThis.dispatchEvent = (ev) => _winNode.dispatchEvent(ev);
     #|  globalThis._invokeListeners = (ev, cap) => _winNode._invokeListeners(ev, cap);
     #|  globalThis.location = { search: '', href: 'emoon://app/', origin: 'emoon://app', pathname: '/', hash: '' };
+    #|  globalThis.history = {
+    #|    length: 1,
+    #|    state: null,
+    #|    pushState(state, _title, url) { this.state = state; this.length += 1; if (url != null) globalThis.location.pathname = String(url); },
+    #|    replaceState(state, _title, url) { this.state = state; if (url != null) globalThis.location.pathname = String(url); },
+    #|    back() {},
+    #|    forward() {},
+    #|    go() {},
+    #|  };
+    #|  globalThis.innerWidth = 640;
+    #|  globalThis.innerHeight = 480;
+    #|  globalThis.devicePixelRatio = 1;
     #|  class EmoonURLSearchParams {
     #|    constructor(init) {
     #|      this._map = Object.create(null);
@@ -858,10 +874,28 @@ fn page_dom_bootstrap_js() -> String {
     #|  globalThis.__emoon_fetch_handler = null;
     #|  globalThis.fetch = function(input, init) {
     #|    const url = typeof input === 'string' ? input : (input && input.url ? input.url : String(input));
+    #|    const opts = init || {};
     #|    if (typeof globalThis.__emoon_fetch_handler === 'function') {
     #|      try {
-    #|        const res = globalThis.__emoon_fetch_handler(url, init || {});
+    #|        const res = globalThis.__emoon_fetch_handler(url, opts);
     #|        return Promise.resolve(res instanceof EmoonResponse ? res : new EmoonResponse(res, { url }));
+    #|      } catch (e) {
+    #|        return Promise.reject(e);
+    #|      }
+    #|    }
+    #|    if (typeof globalThis.__emoon_host_fetch === 'function') {
+    #|      try {
+    #|        const method = opts.method ? String(opts.method).toUpperCase() : 'GET';
+    #|        const body = opts.body != null ? String(opts.body) : '';
+    #|        const hostRes = globalThis.__emoon_host_fetch(url, method, body);
+    #|        if (hostRes && typeof hostRes === 'object') {
+    #|          const ct = hostRes.contentType || 'application/json';
+    #|          return Promise.resolve(new EmoonResponse(hostRes.body || '', {
+    #|            status: typeof hostRes.status === 'number' ? hostRes.status : 200,
+    #|            headers: { 'content-type': ct },
+    #|            url,
+    #|          }));
+    #|        }
     #|      } catch (e) {
     #|        return Promise.reject(e);
     #|      }

@@ -199,15 +199,29 @@ fn parse_attr_double(tag : String, attr : String) -> Double? {
 }
 
 ///|
-/// Prepare external stylesheets for Crater: resolve `vh`/`vw` units against the
-/// active viewport dimensions, constrain `grid-template` `auto` columns to `1fr`,
-/// and prepend minimal UA rules for `<progress>`, `<a>`, and `<img>`.
+/// Collect CSS custom properties (`--name: value`, including chained `var(--...)`
+/// indirections used by Primer / Tailwind / Gitify) across stylesheets and
+/// substitute `var(--name)` / `var(--name, fallback)` references in multiple passes.
+pub fn resolve_css_variables(
+  css : String,
+  vars : Map[String, String],
+) -> String {
+  let mut cur = css
+  for _pass = 0; _pass < 4; _pass = _pass + 1 {
+    if !cur.contains("var(") {
+      break
+    }
+    let next = resolve_css_variables_once(cur, vars)
+    if next == cur {
+      break
+    }
+    cur = next
+  }
+  cur
+}
 
 ///|
-/// Collect `:root` CSS custom properties (`--name: value`) across stylesheets
-/// and substitute `var(--name)` / `var(--name, fallback)` references so Crater
-/// renders CSS-variable-based themes (e.g. todometer, Gitify/Primer/Tailwind).
-pub fn resolve_css_variables(
+fn resolve_css_variables_once(
   css : String,
   vars : Map[String, String],
 ) -> String {
@@ -312,7 +326,7 @@ fn collect_css_variables(css : String, vars : Map[String, String]) -> Unit {
           j = j + 1
         }
         let val = val_buf.to_string().trim().to_owned()
-        if name.has_prefix("--") && val != "" && !val.contains("var(") {
+        if name.has_prefix("--") && val != "" {
           vars.set(name, val)
         }
         i = j
@@ -324,6 +338,32 @@ fn collect_css_variables(css : String, vars : Map[String, String]) -> Unit {
 }
 
 ///|
+fn finalize_css_variables(vars : Map[String, String]) -> Unit {
+  for _pass = 0; _pass < 4; _pass = _pass + 1 {
+    let updates : Array[(String, String)] = []
+    vars.each(fn(k, v) {
+      if v.contains("var(") {
+        let next = resolve_css_variables_once(v, vars)
+        if next != v {
+          updates.push((k, next))
+        }
+      }
+    })
+    if updates.is_empty() {
+      break
+    }
+    for pair in updates {
+      let (k, v) = pair
+      vars.set(k, v)
+    }
+  }
+}
+
+///|
+/// Prepare external stylesheets for Crater: resolve chained CSS `var(--...)`
+/// custom properties, resolve `vh`/`vw` units against the active viewport
+/// dimensions, constrain `grid-template` `auto` columns to `1fr`, and prepend
+/// minimal UA rules for `<progress>`, `<a>`, and `<img>`.
 fn prepare_external_css(
   external_css : Array[String],
   viewport_width : Double,
@@ -333,6 +373,7 @@ fn prepare_external_css(
   for sheet in external_css {
     collect_css_variables(sheet, vars)
   }
+  finalize_css_variables(vars)
   let out : Array[String] = [
     "a { color: inherit; text-decoration: none; } img { background-color: transparent; } progress { display: inline-block; width: 200px; height: 6px; background-color: rgba(255,255,255,0.28); border-radius: 3px; }",
   ]

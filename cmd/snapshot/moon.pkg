@@ -3,6 +3,7 @@ import {
   "f4ah6o/emoon/host",
   "f4ah6o/emoon/paint_bridge",
   "moonbitlang/core/env",
+  "moonbitlang/core/json",
   "moonbitlang/x/fs",
 }
 
