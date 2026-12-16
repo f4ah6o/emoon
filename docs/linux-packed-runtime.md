@@ -1,5 +1,18 @@
 # Linux x86-64: ディレクトリ配布の単体化
 
+## ランタイムの再ビルド（CMake 不要）
+
+リポジトリ直下で実行する。MoonBit、Cargo、GNU C/C++20・binutils・make、X11、OpenSSL、zstd の開発ファイルと静的 zstd が必要。ヘッダーと静的ライブラリ一式を含む既存の `third_party/libnode-v24.22.3-linux-x64` を使う（別の配置なら `EMOON_LIBNODE_DIR`）。Rust と梱包ツールは既定のビルド先を共有するため並行ビルドは避ける。
+
+```sh
+BUILD=$(mktemp -d)/runtime
+bash scripts/build_linux_runtime.sh "$BUILD"
+EMOON="$BUILD/moon/native/release/build/cmd/emoon/emoon.exe"
+ldd "$EMOON"
+```
+
+スクリプトは新規ディレクトリに shim と MoonBit の成果物を作り、静的リンク後に最小マニフェストの自己試験を実行する。Cargo の依存取得済み環境では `CARGO_NET_OFFLINE=true` を指定できる。
+
 ## 実行環境
 
 - X11 に接続可能なユーザーセッションが必要。検証は Xephyr と xfwm4 で行う。既定の Rust X11 描画経路を使用し、専用 GPU の存在は前提にしない。real-gpui 構成での実窓動作を意味しない。

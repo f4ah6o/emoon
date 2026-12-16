@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# Build from the repository root with a staged static libnode, without CMake.
+set -euo pipefail
+umask 077
+out=${1:?provide a new build directory}
+mkdir -- "$out"
+export EMOON_BUILD_ROOT=$(realpath "$out")
+BUILD="$EMOON_BUILD_ROOT/shim"
+STAGE=${EMOON_LIBNODE_DIR:-"$PWD/third_party/libnode-v24.22.3-linux-x64"}
+test -f "$STAGE/lib/libnode.a"
+mkdir "$BUILD" "$EMOON_BUILD_ROOT/bin"
+export EMOON_REAL_CC=$(command -v cc)
+wrapper="$EMOON_BUILD_ROOT/bin/cc"
+cat >"$wrapper" <<'WRAPPER'
+#!/usr/bin/env bash
+set -eu
+args=()
+for arg; do
+  case "$arg" in
+    -L./native/libnode_shim/build) arg="-L$EMOON_BUILD_ROOT/shim" ;;
+    @./native/libnode_shim/build/libnode.rsp) continue ;;
+  esac
+  args+=("$arg")
+done
+exec "$EMOON_REAL_CC" "${args[@]}"
+WRAPPER
+chmod +x "$wrapper"
+ln -s "$(command -v ar)" "$EMOON_BUILD_ROOT/bin/ar"
+g++ -Inative/libnode_shim/src -fno-rtti -std=c++20 -O2 -fPIC -DEMOON_HAS_LIBNODE=1 \
+  -I native/libnode_shim/include -I "$STAGE/include/node" -I "$STAGE/include" \
+  -c native/libnode_shim/src/emoon_node_shim.cpp -o "$BUILD/emoon_node_shim.o"
+# Bundle static libnode archives into one archive for MoonBit's linker (isolating simdutf).
+ld -r --force-group-allocation -o "$BUILD/emoon_node_bundled.o" "$BUILD/emoon_node_shim.o" \
+  --start-group "$STAGE"/lib/*.a --end-group
+objcopy -w -L '*simdutf*' "$BUILD/emoon_node_bundled.o"
+ar rcs "$BUILD/libemoon_node_shim.a" "$BUILD/emoon_node_bundled.o"
+cargo build --release --locked --manifest-path native/gpui_ffi/Cargo.toml
+make -C native/packed all
+PATH="$EMOON_BUILD_ROOT/bin:$PATH" moon build --target native --release --target-dir "$EMOON_BUILD_ROOT/moon" cmd/emoon
+exe="$EMOON_BUILD_ROOT/moon/native/release/build/cmd/emoon/emoon.exe"
+"$exe" --verify-manifest tests/fixtures/minimal-electron-app-vfs.manifest.json --self-test
+sha256sum "$exe"
