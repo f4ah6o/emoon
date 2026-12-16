@@ -9,10 +9,57 @@ pub struct ManagedWindow {
   mut preload_ctx : @libnode_ffi.V8Context
   mut renderer_ctx : @libnode_ffi.V8Context
   layout : @display_list.LiveDomLayout
+  mut css : Array[String]
   dom_ime : DomImeState
   mut document_started : Bool
+  mut ipc_document : UInt64
+  ipc_pending : Map[UInt64, IpcPending]
   mut current_url : String
   mut closed : Bool
+  mut visible : Bool
+}
+
+///|
+/// One preload IPC request tracked on the owner until its Main reply arrives.
+pub(all) struct IpcPending {
+  js_id : UInt64
+  document : UInt64
+  channel : String
+}
+
+///|
+pub fn ManagedWindow::set_ipc_document(self : ManagedWindow, document : UInt64) -> Unit {
+  self.ipc_document = document
+  self.ipc_pending.clear()
+}
+
+///|
+pub fn ManagedWindow::ipc_document_token(self : ManagedWindow) -> UInt64 {
+  self.ipc_document
+}
+
+///|
+pub fn ManagedWindow::add_ipc_pending(
+  self : ManagedWindow,
+  request : UInt64,
+  pending : IpcPending,
+) -> Unit {
+  self.ipc_pending.set(request, pending)
+}
+
+///|
+pub fn ManagedWindow::get_ipc_pending(self : ManagedWindow, request : UInt64) -> IpcPending? {
+  self.ipc_pending.get(request)
+}
+
+///|
+pub fn ManagedWindow::remove_ipc_pending(self : ManagedWindow, request : UInt64) -> Unit {
+  self.ipc_pending.remove(request)
+}
+
+///|
+pub fn ManagedWindow::ipc_pending_count(self : ManagedWindow) -> Int {
+  self.ipc_pending.length()
 }
 
 ///|
@@ -22,6 +69,7 @@ pub struct ManagedWindow {
 /// Does NOT link dowdiness/js_engine or gpui.mbt.
 pub struct ElectronV2Runtime {
   vfs : @assets.Vfs
+  app_dir : String?
   windows : Map[UInt64, ManagedWindow]
   registered_schemes : Array[String]
   mut next_window_id : UInt64
@@ -34,12 +82,14 @@ pub struct ElectronV2Runtime {
 pub fn ElectronV2Runtime::start(
   vfs : @assets.Vfs,
   worker_threads? : Int = 4,
+  app_dir? : String? = None,
+  native_window? : Bool = false,
 ) -> Result[ElectronV2Runtime, String] {
   match @libnode_ffi.platform_init(threads=worker_threads) {
     Ok(_) => ()
     Err(e) => return Err(e)
   }
-  match @gpui_rs.gpui_init() {
+  match @gpui_rs.gpui_init_native(native_window) {
     Ok(_) => ()
     Err(e) => {
       let _ = @libnode_ffi.platform_shutdown()
@@ -48,12 +98,44 @@ pub fn ElectronV2Runtime::start(
   }
   Ok({
     vfs,
+    app_dir,
     windows: Map([]),
     registered_schemes: [],
     next_window_id: 1UL,
     shutting_down: false,
     session_auth: None,
   })
+}
+
+///|
+/// Read an application resource by its `/`-relative path. Embedded applications
+/// read from the immutable VFS; disk applications read from the provided
+/// read-only application directory and never accept paths outside it.
+pub fn ElectronV2Runtime::read_resource_utf8(
+  self : ElectronV2Runtime,
+  path : String,
+) -> String? {
+  match self.app_dir {
+    Some(root) => {
+      if path == "" ||
+        path.has_prefix("/") ||
+        path.contains("\\") ||
+        path.split("/").contains("..") {
+        return None
+      }
+      let full = if root.has_suffix("/") {
+        root + path
+      } else {
+        root + "/" + path
+      }
+      try {
+        Some(@fs.read_file_to_string(full))
+      } catch {
+        _ => None
+      }
+    }
+    None => self.vfs.get_utf8(path)
+  }
 }
 
 ///|
@@ -107,6 +189,8 @@ fn new_document() -> Result[(@libnode_ffi.V8Isolate, @libnode_ffi.V8Context, @li
 /// The isolate owns both realms, including queued microtasks and bridge proxies.
 pub fn ManagedWindow::discard_document(self : ManagedWindow) -> Result[Unit, String] {
   self.document_started = true
+  self.ipc_document = 0UL
+  self.ipc_pending.clear()
   let _ = self.preload_ctx.destroy()
   let _ = self.renderer_ctx.destroy()
   self.isolate.destroy()
@@ -115,6 +199,8 @@ pub fn ManagedWindow::discard_document(self : ManagedWindow) -> Result[Unit, Str
 ///|
 pub fn ManagedWindow::begin_document(self : ManagedWindow) -> Result[Unit, String] {
   if self.closed { return Err("window closed") }
+  self.ipc_document = 0UL
+  self.ipc_pending.clear()
   if !self.document_started {
     self.document_started = true
     return Ok(())
@@ -138,6 +224,7 @@ pub fn ElectronV2Runtime::create_window(
   title : String,
   width : Double,
   height : Double,
+  visible? : Bool = true,
 ) -> Result[UInt64, String] {
   if self.shutting_down {
     return Err("cannot create BrowserWindow during shutdown")
@@ -145,6 +232,13 @@ pub fn ElectronV2Runtime::create_window(
   let gpui_window = match @gpui_rs.window_create(title, width, height) {
     Ok(w) => w
     Err(e) => return Err(e)
+  }
+  match gpui_window.set_visible(visible) {
+    Ok(_) => ()
+    Err(e) => {
+      let _ = gpui_window.destroy()
+      return Err(e)
+    }
   }
   let (isolate, preload_ctx, renderer_ctx) = match new_document() {
     Ok(doc) => doc
@@ -162,12 +256,51 @@ pub fn ElectronV2Runtime::create_window(
     preload_ctx,
     renderer_ctx,
     layout: @display_list.LiveDomLayout::new(width, height),
+    css: [],
     dom_ime: DomImeState::new(),
     document_started: false,
+    ipc_document: 0UL,
+    ipc_pending: Map([]),
     current_url: "",
     closed: false,
+    visible,
   })
   Ok(id)
+}
+
+///|
+/// Show or hide a BrowserWindow's native window.
+pub fn ElectronV2Runtime::window_set_visible(
+  self : ElectronV2Runtime,
+  window_id : UInt64,
+  visible : Bool,
+) -> Result[Unit, String] {
+  match self.windows.get(window_id) {
+    None => Err("unknown BrowserWindow id")
+    Some(win) => {
+      match win.gpui_window.set_visible(visible) {
+        Ok(_) => {
+          win.visible = visible
+          Ok(())
+        }
+        Err(e) => Err(e)
+      }
+    }
+  }
+}
+
+///|
+/// Topmost element id at a logical window point from the current Crater layout.
+pub fn ElectronV2Runtime::window_hit_test_id(
+  self : ElectronV2Runtime,
+  window_id : UInt64,
+  x : Double,
+  y : Double,
+) -> Result[String?, String] {
+  match self.windows.get(window_id) {
+    None => Err("unknown BrowserWindow id")
+    Some(win) => Ok(win.layout.ensure_layout().hit_test_id(x, y))
+  }
 }
 
 ///|
@@ -182,6 +315,7 @@ pub fn ElectronV2Runtime::window_set_html(
     None => Err("unknown BrowserWindow id")
     Some(win) => {
       win.layout.set_document(html, css~)
+      win.css = css
       Ok(())
     }
   }
@@ -293,7 +427,7 @@ pub fn ElectronV2Runtime::load_url(
   match self.windows.get(window_id) {
     None => Err("unknown BrowserWindow id")
     Some(win) => {
-      let _ = win.preload_ctx.revoke_handles()
+      guard win.begin_document() is Ok(_) else { return Err("document teardown failed") }
       win.current_url = url
       let _ = @gpui_rs.wakeup()
       Ok(())
@@ -347,6 +481,24 @@ pub fn unimplemented_electron_api(
 ///|
 pub fn ElectronV2Runtime::window_count(self : ElectronV2Runtime) -> Int {
   self.windows.length()
+}
+
+///|
+/// Release one BrowserWindow's document, IPC bookkeeping and native GPUI
+/// window. The owner remains usable for every other window.
+pub fn ElectronV2Runtime::destroy_window(
+  self : ElectronV2Runtime,
+  id : UInt64,
+) -> Result[Unit, String] {
+  match self.windows.get(id) {
+    Some(win) => {
+      let _ = win.discard_document()
+      let _ = win.gpui_window.destroy()
+      self.windows.remove(id)
+      Ok(())
+    }
+    None => Ok(())
+  }
 }
 
 ///|

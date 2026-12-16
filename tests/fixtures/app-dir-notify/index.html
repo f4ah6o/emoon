@@ -1,0 +1,25 @@
+<!doctype html>
+<html>
+  <head>
+    <title>emoon Notify Fixture</title>
+    <style>
+      body { margin: 0; background: #0d1117; color: #ffffff; }
+      #root { width: 520px; height: 260px; background: #0d1117; }
+      .status { width: 520px; height: 28px; background: #6e7781; color: #ffffff; }
+      button { display: block; width: 200px; height: 40px; margin: 0; padding: 0; border: 0; background: #238636; color: #ffffff; }
+    </style>
+  </head>
+  <body>
+    <div id="root">
+      <div id="s-basic" class="status">basic</div>
+      <div id="s-contracts" class="status">contracts</div>
+      <div id="s-shared" class="status">shared</div>
+      <div id="s-overflow" class="status">overflow</div>
+      <div id="s-errors" class="status">errors</div>
+      <div id="s-interleave" class="status">interleave</div>
+      <div id="s-churn" class="status">churn</div>
+      <button id="replace">Replace</button>
+    </div>
+    <script src="./renderer1.js"></script>
+  </body>
+</html>

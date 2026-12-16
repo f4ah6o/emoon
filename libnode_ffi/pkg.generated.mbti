@@ -4,6 +4,8 @@ package "f4ah6o/emoon/libnode_ffi"
 // Values
 pub fn context_bridge_expose(V8Context, V8Context, String, String) -> Result[Unit, String]
 
+pub fn current_document() -> UInt64
+
 pub fn isolate_create() -> Result[V8Isolate, String]
 
 pub fn node_env_start(String, String, String, String) -> Result[NodeEnv, String]
@@ -12,11 +14,17 @@ pub fn platform_init(threads? : Int32) -> Result[Unit, String]
 
 pub fn platform_shutdown() -> Result[Unit, String]
 
+pub fn real_path(String) -> String?
+
 pub fn run_as_node_cli(Array[String]) -> Int32
 
 pub fn shim_version() -> String
 
 pub fn should_run_as_node() -> Bool
+
+pub fn stage_invoke(UInt64, String, String) -> UInt64
+
+pub fn stage_live_invoke(Int32, UInt64, String, String) -> UInt64
 
 // Errors
 
@@ -35,6 +43,14 @@ pub struct InvokeReply {
   bytes : Bytes
 }
 
+pub struct IpcNotification {
+  window : Int32
+  document : UInt64
+  send_id : UInt64
+  channel : String
+  args : String
+}
+
 #derive(Eq)
 pub struct NodeEnv {
   raw : UInt64
@@ -42,6 +58,9 @@ pub struct NodeEnv {
 pub fn NodeEnv::shutdown(Self) -> Result[Unit, String]
 pub fn NodeEnv::wait(Self) -> Int32
 pub fn NodeEnv::wait_dispatch(Self, (String) -> Int32) -> Int32
+pub fn NodeEnv::wait_dispatch_notify(Self, (String) -> Int32, (InvokeReply) -> Unit, (IpcNotification) -> Unit, (String) -> Int32) -> Int32
+pub fn NodeEnv::wait_dispatch_pump(Self, (String) -> Int32, (String) -> Int32) -> Int32
+pub fn NodeEnv::wait_dispatch_pump_replies(Self, (String) -> Int32, (InvokeReply) -> Unit, (String) -> Int32) -> Int32
 pub fn NodeEnv::wait_dispatch_replies(Self, (String) -> Int32, (InvokeReply) -> Unit) -> Int32
 
 #derive(Eq)

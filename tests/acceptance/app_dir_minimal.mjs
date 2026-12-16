@@ -1,0 +1,204 @@
+#!/usr/bin/env node
+// Generic `--app-dir` launch test: unmodified Electron app directory, real
+// preload/renderer, native X11 presentation and a real pointer click.
+import assert from 'node:assert/strict'
+import { spawn, spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { join, resolve } from 'node:path'
+import { createRequire } from 'node:module'
+import { openSync, closeSync, readdirSync } from 'node:fs'
+
+const ROOT = resolve(import.meta.dirname, '../..')
+const binary = resolve(process.argv[2] ?? join(ROOT, '_build/native/release/build/cmd/emoon/emoon.exe'))
+const fixture = join(ROOT, 'tests/fixtures/app-dir-minimal')
+if (!existsSync(binary)) {
+  console.log('app-dir minimal test skipped: binary not built')
+  process.exit(0)
+}
+if (process.platform !== 'linux' || !process.env.DISPLAY ||
+    spawnSync('xdotool', ['version'], { stdio: 'ignore' }).status !== 0 ||
+    spawnSync('xwd', ['-help'], { stdio: 'ignore' }).error?.code === 'ENOENT') {
+  console.log('app-dir minimal test skipped: requires Linux X11 display, xdotool and xwd')
+  process.exit(0)
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+function hashDir(dir) {
+  const out = {}
+  const walk = (current) => {
+    for (const entry of readdirSorted(current)) {
+      const path = join(current, entry.name)
+      if (entry.isDirectory()) walk(path)
+      else if (entry.isFile()) out[path.slice(dir.length + 1)] = createHash('sha256').update(readFileSync(path)).digest('hex')
+    }
+  }
+  // deterministic sorted listing without adding dependencies
+  const readdirSorted = (directory) =>
+    readdirSync(directory, { withFileTypes: true }).sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)
+  walk(dir)
+  return out
+}
+const require = createRequire(import.meta.url)
+
+function parseXwd(path) {
+  const buf = readFileSync(path)
+  const be = (off) => buf.readUInt32BE(off)
+  const width = be(16), height = be(20), bpl = be(48), ncolors = be(76)
+  const off = be(0) + ncolors * 12
+  const pixel = (x, y) => {
+    const s = off + y * bpl + x * 4
+    return [buf[s + 2], buf[s + 1], buf[s], buf[s + 3]]
+  }
+  return { width, height, pixel, buf }
+}
+async function clickAt(win, x, y) {
+  // Shared display: the window manager may still be placing/reparenting the
+  // new window. Wait for a stable geometry, activate/raise it, verify the
+  // pointer is over our client window, then issue the real X11 click.
+  for (let attempt = 0; attempt < 12; attempt++) {
+    spawnSync('xdotool', ['windowactivate', '--sync', String(win)], { encoding: 'utf8', timeout: 1500 })
+    spawnSync('xdotool', ['windowraise', String(win)], { encoding: 'utf8' })
+    spawnSync('xdotool', ['windowfocus', '--sync', String(win)], { encoding: 'utf8', timeout: 1500 })
+    if ((spawnSync('xdotool', ['getwindowfocus'], { encoding: 'utf8' }).stdout ?? '').trim() !== String(win)) {
+      await sleep(100)
+      continue
+    }
+    const geometry = () =>
+      (spawnSync('xdotool', ['getwindowgeometry', '--shell', String(win)], { encoding: 'utf8' }).stdout ?? '')
+        .split('\n').filter((line) => /^(X|Y|WIDTH|HEIGHT)=/.test(line)).join(';')
+    const first = geometry()
+    await sleep(100)
+    if (geometry() !== first) continue
+    spawnSync('xdotool', ['windowactivate', String(win)], { encoding: 'utf8' })
+    spawnSync('xdotool', ['windowraise', String(win)], { encoding: 'utf8' })
+    spawnSync('xdotool', ['mousemove', '--window', String(win), String(x), String(y)], { encoding: 'utf8' })
+    const loc = spawnSync('xdotool', ['getmouselocation', '--shell'], { encoding: 'utf8' }).stdout ?? ''
+    const under = /WINDOW=(\d+)/.exec(loc)?.[1]
+    if (under !== String(win)) continue
+    const r = spawnSync('xdotool', ['click', '1'], { encoding: 'utf8' })
+    assert.equal(r.status, 0, r.stderr)
+    return
+  }
+  throw Error(`could not place pointer over a stable window ${win}`)
+}
+function capture(win, out) {
+  const r = spawnSync('xwd', ['-silent', '-id', String(win), '-out', out], { encoding: 'utf8' })
+  assert.equal(r.status, 0, r.stderr)
+  return parseXwd(out)
+}
+function findVisibleWindow(title) {
+  const r = spawnSync('xdotool', ['search', '--onlyvisible', '--name', `^${title}$`], { encoding: 'utf8' })
+  if (r.status !== 0) return null
+  const ids = r.stdout.trim().split(/\s+/).filter(Boolean)
+  return ids.length > 0 ? ids[0] : null
+}
+async function waitFor(fn, timeoutMs = 30000, intervalMs = 50) {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    const value = await fn()
+    if (value) return value
+    await sleep(intervalMs)
+  }
+  return null
+}
+
+async function runOnce(label, appDir, tempRoot) {
+  const work = join(tempRoot, label)
+  const home = join(work, 'home'), tmp = join(work, 'tmp'), userdata = join(work, 'userdata')
+  for (const dir of [home, tmp, join(work, 'config'), join(work, 'cache'), join(work, 'data'), join(work, 'state'), userdata]) mkdirSync(dir, { recursive: true })
+  const beforeHashes = hashDir(appDir)
+  const stdoutPath = join(work, 'stdout.log'), stderrPath = join(work, 'stderr.log')
+  const fdOut = openSync(stdoutPath, 'w'), fdErr = openSync(stderrPath, 'w')
+  const stdbuf = existsSync('/usr/bin/stdbuf')
+  const child = spawn(stdbuf ? '/usr/bin/stdbuf' : binary, stdbuf ? ['-oL', '-eL', binary, '--app-dir', appDir] : ['--app-dir', appDir], {
+    cwd: work,
+    env: {
+      PATH: '/usr/bin:/bin',
+      HOME: home,
+      TMPDIR: tmp,
+      LANG: 'C.UTF-8',
+      DISPLAY: process.env.DISPLAY,
+      XDG_CONFIG_HOME: join(work, 'config'),
+      XDG_CACHE_HOME: join(work, 'cache'),
+      XDG_DATA_HOME: join(work, 'data'),
+      XDG_STATE_HOME: join(work, 'state'),
+      EMOON_USER_DATA_DIR: userdata,
+    },
+    stdio: ['ignore', fdOut, fdErr],
+  })
+  let exited = false
+  child.once('exit', () => { exited = true })
+  try {
+    const win = await waitFor(() => findVisibleWindow('emoon AppDir Fixture'))
+    assert.ok(win, `${label}: native window did not appear; stderr=${readFileSync(stderrPath, 'utf8')}`)
+    const beforePath = join(work, 'before.xwd')
+    const before = await waitFor(() => {
+      capture(win, beforePath)
+      const shot = parseXwd(beforePath)
+      return shot.pixel(10, 10).slice(0, 3).join(',') === '22,27,34' ? shot : null
+    })
+    assert.ok(before, `${label}: initial frame did not render`)
+    // CSS flow: #title 36px, #toggle 36px, #status 40px at y=72..112.
+    const afterPath = join(work, 'after.xwd')
+    let after = null
+    // On a shared X display another window can briefly take focus or overlap.
+    // Re-send the same real click only if the rendered frame did not change.
+    for (let clickAttempt = 0; clickAttempt < 3 && !after; clickAttempt++) {
+      await clickAt(win, 70, 54)
+      try {
+        after = await waitFor(() => {
+          capture(win, afterPath)
+          const shot = parseXwd(afterPath)
+          const status = shot.pixel(10, 90)
+          const toggle = shot.pixel(10, 54)
+          return status[0] === 0x1f && status[1] === 0x6f && status[2] === 0xeb && toggle[0] === 0x23 ? shot : null
+        }, 2000, 100)
+      } catch (error) {
+        if (clickAttempt === 2) throw error
+      }
+    }
+    assert.ok(after, `${label}: click did not update the rendered frame; stdout=${readFileSync(stdoutPath, 'utf8')}`)
+    // Background/header/button geometry unchanged outside the status region.
+    assert.deepEqual(before.pixel(10, 10).slice(0, 3), [0x16, 0x1b, 0x22])
+    assert.deepEqual(after.pixel(10, 10).slice(0, 3), [0x16, 0x1b, 0x22])
+    const log = readFileSync(stdoutPath, 'utf8')
+    assert.match(log, /emoon: managed window id=1 size=320x200 count=1/)
+    assert.match(log, /emoon: executed preload id=1 exposed=1/)
+    assert.match(log, /emoon: executed renderer id=1 path=renderer\.js/)
+    assert.match(log, /emoon: dispatched click id=1 target=toggle/)
+    assert.deepEqual(hashDir(appDir), beforeHashes, `${label}: application directory changed during run`)
+    return { win, work, before, after }
+  } finally {
+    try { closeSync(fdOut) } catch {}
+    try { closeSync(fdErr) } catch {}
+    if (!exited) {
+      child.kill('SIGTERM')
+      const ended = await waitFor(() => exited, 5000)
+      if (!ended) child.kill('SIGKILL')
+    }
+  }
+}
+
+const tempRoot = mkdtempSync(join(ROOT, '.app-dir-test-'))
+try {
+  const originalHash = hashDir(fixture)
+  const copyA = join(tempRoot, 'fixture-original')
+  const copyB = join(tempRoot, 'moved-location', 'fixture-app')
+  cpSync(fixture, copyA, { recursive: true })
+  mkdirSync(join(tempRoot, 'moved-location'), { recursive: true })
+  cpSync(fixture, copyB, { recursive: true })
+  const results = []
+  for (const [label, dir] of [['run-a', copyA], ['run-b-moved', copyB]]) {
+    const r = await runOnce(label, dir, tempRoot)
+    results.push({ label, statusPixel: r.after.pixel(10, 90) })
+    // X11 window is gone after the process exits.
+    const gone = await waitFor(() => findVisibleWindow('emoon AppDir Fixture') === null, 5000)
+    assert.ok(gone, `${label}: native window remained after exit`)
+  }
+  assert.deepEqual(hashDir(copyA), originalHash)
+  assert.deepEqual(hashDir(copyB), originalHash)
+  console.log('App-dir minimal native window/input PASS:', JSON.stringify(results))
+} finally {
+  rmSync(tempRoot, { recursive: true, force: true })
+}

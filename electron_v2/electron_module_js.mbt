@@ -26,6 +26,16 @@ pub fn electron_virtual_module_js() -> String {
     #|export function createElectronModule(hostBridge = {}) {
     #|  const userDataDir = hostBridge.userDataDir || join(tmpdir(), 'emoon-userdata');
     #|  const logsDir = hostBridge.logsDir || join(userDataDir, 'logs');
+    #|  const ipcDiagnostics = typeof process !== 'undefined' && process.env &&
+    #|    process.env.EMOON_IPC_DIAGNOSTICS === '1';
+    #|  function navigationLogParts(value) {
+    #|    try {
+    #|      const url = new URL(String(value));
+    #|      return { origin: `${url.protocol}//${url.host}`, path: url.pathname };
+    #|    } catch {
+    #|      return { origin: 'invalid', path: '' };
+    #|    }
+    #|  }
     #|  const appEmitter = new EventEmitter();
     #|  let readyResolved = false;
     #|  let resolveReady;
@@ -42,6 +52,8 @@ pub fn electron_virtual_module_js() -> String {
     #|  let appName = String(hostBridge.appName || 'emoon');
     #|  const appPath = String(hostBridge.appPath || userDataDir);
     #|  let loginItemSettings = { openAtLogin: false, openAsHidden: false };
+    #|  let aboutPanel = {};
+    #|  let userTasks = [];
     #|  const cmdSwitches = new Map();
     #|  const app = makeUnimplementedProxy('app', {
     #|    on: (...a) => appEmitter.on(...a),
@@ -55,8 +67,22 @@ pub fn electron_virtual_module_js() -> String {
     #|    getVersion: () => String(hostBridge.appVersion || '0.0.0'),
     #|    getName: () => appName,
     #|    setName(n) { appName = String(n); },
+    #|    get name() { return appName; },
     #|    getAppPath: () => appPath,
     #|    getLocale: () => String(hostBridge.locale || 'en-US'),
+    #|    getPreferredSystemLanguages: () => Array.isArray(hostBridge.systemLanguages)
+    #|      ? [...hostBridge.systemLanguages]
+    #|      : [String(hostBridge.locale || 'en-US')],
+    #|    getSystemLocale: () => String(hostBridge.locale || 'en-US'),
+    #|    isInApplicationsFolder: () => true,
+    #|    setAppUserModelId() {},
+    #|    getApplicationNameForProtocol: () => '',
+    #|    getApplicationInfoForProtocol: async () => ({}),
+    #|    setAboutPanelOptions(options) { aboutPanel = { ...(options || {}) }; },
+    #|    showAboutPanel() {},
+    #|    setUserTasks(tasks) { userTasks = Array.isArray(tasks) ? [...tasks] : []; },
+    #|    getFileIcon: async () => makeNativeImage(0, 0),
+    #|    createThumbnailFromPath: async () => makeNativeImage(0, 0),
     #|    getPath(name) {
     #|      switch (name) {
     #|        case 'userData': return userDataDir;
@@ -87,7 +113,21 @@ pub fn electron_virtual_module_js() -> String {
     #|      setIcon() {},
     #|    },
     #|    quit() { appEmitter.emit('before-quit'); appEmitter.emit('will-quit'); },
-    #|    exit(code = 0) { if (typeof hostBridge.onExit === 'function') hostBridge.onExit(code); },
+    #|    quit() {
+    #|      const before = { defaultPrevented: false, preventDefault() { this.defaultPrevented = true; } };
+    #|      appEmitter.emit('before-quit', before);
+    #|      if (before.defaultPrevented) return;
+    #|      const will = { defaultPrevented: false, preventDefault() { this.defaultPrevented = true; } };
+    #|      appEmitter.emit('will-quit', will);
+    #|      if (will.defaultPrevented) return;
+    #|      appEmitter.emit('quit', { preventDefault() {} }, 0);
+    #|      if (typeof hostBridge.onExit === 'function') hostBridge.onExit(0);
+    #|      else process.exit(0);
+    #|    },
+    #|    exit(code = 0) {
+    #|      if (typeof hostBridge.onExit === 'function') hostBridge.onExit(code);
+    #|      else process.exit(Number(code) || 0);
+    #|    },
     #|    relaunch() {},
     #|  });
     #|
@@ -125,8 +165,14 @@ pub fn electron_virtual_module_js() -> String {
     #|    isProtocolHandled: (scheme) => protocolHandlers.has(String(scheme)),
     #|  });
     #|
+    #|  const sessionEmitter = new EventEmitter();
     #|  const defaultSession = makeUnimplementedProxy('session.defaultSession', {
     #|    protocol,
+    #|    on: (...a) => sessionEmitter.on(...a),
+    #|    once: (...a) => sessionEmitter.once(...a),
+    #|    off: (...a) => sessionEmitter.off(...a),
+    #|    removeListener: (...a) => sessionEmitter.removeListener(...a),
+    #|    emit: (...a) => sessionEmitter.emit(...a),
     #|    webRequest: {
     #|      onBeforeSendHeaders() {},
     #|      onHeadersReceived() {},
@@ -155,6 +201,61 @@ pub fn electron_virtual_module_js() -> String {
     #|    let loading = false;
     #|    let generation = 0;
     #|    let revoke;
+    #|    let sendSequence = 0;
+    #|    let sendQueue = [];
+    #|    let sendFlushScheduled = false;
+    #|    function flushSends() {
+    #|      sendFlushScheduled = false;
+    #|      const batch = sendQueue;
+    #|      sendQueue = [];
+    #|      for (const entry of batch) {
+    #|        if (owner._destroyed || entry.generation !== generation) {
+    #|          if (ipcDiagnostics) console.error(`emoon: ipc main-send-drop window=${wcId} generation=${entry.generation} send_id=${entry.id} channel=${JSON.stringify(entry.channel)} reason=stale-document`);
+    #|          continue;
+    #|        }
+    #|        let accepted = false;
+    #|        if (typeof hostBridge.onIpcSend === 'function') {
+    #|          try {
+    #|            accepted = hostBridge.onIpcSend(wcId, entry.channel, entry.args, entry.id) === true;
+    #|          } catch {
+    #|            accepted = false;
+    #|          }
+    #|        }
+    #|        if (ipcDiagnostics) {
+    #|          if (!accepted) {
+    #|            console.error(`emoon: ipc main-send-drop window=${wcId} generation=${entry.generation} send_id=${entry.id} channel=${JSON.stringify(entry.channel)} reason=not-sent`);
+    #|          }
+    #|        }
+    #|      }
+    #|    }
+    #|    function enqueueSend(channel, args) {
+    #|      if (typeof channel !== 'string' || !channel || channel.length > 256) {
+    #|        if (ipcDiagnostics) console.error(`emoon: ipc main-send-failed window=${wcId} generation=${generation} reason=channel`);
+    #|        throw TypeError('Invalid IPC channel');
+    #|      }
+    #|      let argsJson;
+    #|      try {
+    #|        argsJson = JSON.stringify(args);
+    #|      } catch (error) {
+    #|        if (ipcDiagnostics) console.error(`emoon: ipc main-send-failed window=${wcId} generation=${generation} reason=serialize`);
+    #|        throw TypeError('Invalid IPC arguments');
+    #|      }
+    #|      if (typeof argsJson !== 'string' || argsJson.length > 65536) {
+    #|        if (ipcDiagnostics) console.error(`emoon: ipc main-send-failed window=${wcId} generation=${generation} reason=size`);
+    #|        throw TypeError('Invalid IPC arguments');
+    #|      }
+    #|      const id = ++sendSequence;
+    #|      if (sendQueue.length >= 64) {
+    #|        if (ipcDiagnostics) console.error(`emoon: ipc main-send-overflow window=${wcId} generation=${generation} send_id=${id} channel=${JSON.stringify(channel)} capacity=64`);
+    #|        return;
+    #|      }
+    #|      if (ipcDiagnostics) console.error(`emoon: ipc main-send window=${wcId} generation=${generation} send_id=${id} channel=${JSON.stringify(channel)}`);
+    #|      sendQueue.push({ id, generation, channel, args: argsJson });
+    #|      if (!sendFlushScheduled) {
+    #|        sendFlushScheduled = true;
+    #|        Promise.resolve().then(flushSends);
+    #|      }
+    #|    }
     #|    function invalidate() {
     #|      ++generation;
     #|      const cancel = revoke;
@@ -167,9 +268,12 @@ pub fn electron_virtual_module_js() -> String {
     #|    function receiver(document, windowId) {
     #|      function check(channel) {
     #|        if (owner._destroyed || document !== generation ||
-    #|            typeof channel !== 'string' || !channel ||
-    #|            hostBridge.allowInvoke?.(windowId, document, channel) !== true)
+    #|            typeof channel !== 'string' || !channel)
     #|          throw Error('IPC denied');
+    #|        const allowed = typeof hostBridge.allowInvoke === 'function'
+    #|          ? hostBridge.allowInvoke(windowId, document, channel) === true
+    #|          : hostBridge.allowRegisteredHandlers === true && ipcHandlers.has(channel);
+    #|        if (!allowed) throw Error('IPC denied');
     #|      }
     #|      // A host can enqueue during load, but only Main can commit.
     #|      const pending = new Set();
@@ -188,11 +292,30 @@ pub fn electron_virtual_module_js() -> String {
     #|          const args = JSON.parse(argsJson);
     #|          if (!Array.isArray(args)) throw TypeError('Invalid IPC arguments');
     #|          const event = { sender: wc, senderFrame: wc.mainFrame };
-    #|          const value = await ipcMain._invoke(channel, event, ...args);
+    #|          const diagBase = `window=${wcId} generation=${document} document=${job.nativeDocument ?? '?'} request=${job.nativeRequest ?? '?'} channel=${JSON.stringify(channel)}`;
+    #|          if (ipcDiagnostics) console.error(`emoon: ipc main-handler-start ${diagBase}`);
+    #|          let value;
+    #|          let handlerError = null;
+    #|          try {
+    #|            value = await ipcMain._invoke(channel, event, ...args);
+    #|          } catch (error) {
+    #|            handlerError = error;
+    #|          }
+    #|          if (ipcDiagnostics) {
+    #|            const type = handlerError ? 'error' : value === null ? 'null' : typeof value;
+    #|            console.error(`emoon: ipc main-handler-done ${diagBase} ok=${handlerError ? 'false' : 'true'} type=${type}`);
+    #|          }
+    #|          if (handlerError) throw handlerError;
     #|          check(channel);
-    #|          const reply = JSON.stringify(value);
+    #|          const json = JSON.stringify(value);
+    #|          let reply;
+    #|          if (json === undefined) {
+    #|            if (value !== undefined) throw TypeError('Invalid IPC reply');
+    #|            reply = 'undefined';
+    #|          } else {
+    #|            reply = json;
+    #|          }
     #|          check(channel);
-    #|          if (reply === undefined) throw TypeError('Invalid IPC reply');
     #|          job.resolve(reply);
     #|        } catch (error) {
     #|          job.reject(error);
@@ -200,13 +323,17 @@ pub fn electron_virtual_module_js() -> String {
     #|          pending.delete(job);
     #|        }
     #|      }
-    #|      function enqueue(channel, args) {
+    #|      function enqueue(channel, args, nativeDocument, nativeRequest) {
     #|        return new Promise((resolve, reject) => {
     #|          if (owner._destroyed || generation !== document || revoke !== cancel ||
     #|              pending.size >= 64 || typeof channel !== 'string' || !channel ||
     #|              channel.length > 256 || typeof args !== 'string' || args.length > 65536)
     #|            return reject(Error('IPC denied'));
-    #|          const job = { channel, args, resolve, reject };
+    #|          const job = {
+    #|            channel, args, resolve, reject,
+    #|            nativeDocument: typeof nativeDocument === 'bigint' ? nativeDocument.toString() : undefined,
+    #|            nativeRequest: typeof nativeRequest === 'bigint' ? nativeRequest.toString() : undefined,
+    #|          };
     #|          pending.add(job);
     #|          if (committed) start(job);
     #|        });
@@ -227,7 +354,10 @@ pub fn electron_virtual_module_js() -> String {
     #|      once: (...a) => wcEmitter.once(...a),
     #|      off: (...a) => wcEmitter.off(...a),
     #|      removeListener: (...a) => wcEmitter.removeListener(...a),
-    #|      send(channel, ...args) { wcEmitter.emit('ipc-send', channel, args); },
+    #|      send(channel, ...args) {
+    #|        enqueueSend(channel, args);
+    #|        wcEmitter.emit('ipc-send', channel, args);
+    #|      },
     #|      isDestroyed: () => owner._destroyed,
     #|      isLoading: () => loading,
     #|      getURL: () => currentUrl,
@@ -239,14 +369,45 @@ pub fn electron_virtual_module_js() -> String {
     #|      },
     #|      openDevTools() {},
     #|      closeDevTools() {},
+    #|      focus() { wcEmitter.emit('focus'); },
+    #|      blur() { wcEmitter.emit('blur'); },
+    #|      isFocused: () => focusedWindow === owner,
+    #|      sendInputEvent() {},
+    #|      setIgnoreMenuShortcuts() {},
+    #|      setAudioMuted() {},
+    #|      setBackgroundThrottling() {},
+    #|      setVisualZoomLevelLimits: async () => {},
     #|      reload() { invalidate(); wcEmitter.emit('did-finish-load'); },
     #|      executeJavaScript: async (code) => (typeof hostBridge.executeJavaScript === 'function' ? hostBridge.executeJavaScript(wcId, code) : undefined),
     #|      loadURL: async (url) => {
     #|        invalidate();
+    #|        if (owner._destroyed) throw Error('Window destroyed');
+    #|        const target = String(url);
+    #|        const nav = navigationLogParts(target);
+    #|        const navBase = `window=${wcId} generation=${generation} kind=loadURL`;
+    #|        if (ipcDiagnostics) console.error(`emoon: navigation-request ${navBase} origin=${JSON.stringify(nav.origin)} path=${JSON.stringify(nav.path)}`);
+    #|        if (typeof hostBridge.onLoadURL === 'function') {
+    #|          loading = true;
+    #|          try {
+    #|            await hostBridge.onLoadURL(wcId, generation, target);
+    #|            loading = false;
+    #|            if (ipcDiagnostics) console.error(`emoon: navigation-done ${navBase} ok=true`);
+    #|            return;
+    #|          } catch (error) {
+    #|            loading = false;
+    #|            const code = error && typeof error.code === 'string' ? error.code : 'error';
+    #|            if (ipcDiagnostics) console.error(`emoon: navigation-done ${navBase} ok=false code=${JSON.stringify(code)}`);
+    #|            throw error;
+    #|          }
+    #|        }
+    #|        // Synthetic hosts may simulate loadURL success. The real
+    #|        // --app-dir loader supplies onLoadURL and never fakes a document.
     #|        loading = true;
-    #|        currentUrl = String(url);
+    #|        currentUrl = target;
     #|        wc.mainFrame.url = currentUrl;
     #|        loading = false;
+    #|        owner._loaded = true;
+    #|        updateKeepAlive();
     #|        wcEmitter.emit('did-finish-load');
     #|      },
     #|      loadFile: async (file) => {
@@ -259,10 +420,12 @@ pub fn electron_virtual_module_js() -> String {
     #|          revoke = cancel;
     #|          try {
     #|            const current = () => !owner._destroyed && document === generation;
-    #|            const result = await hostBridge.onLoadFile(id, file, owner._preload, enqueue, current);
+    #|            const result = await hostBridge.onLoadFile(id, file, owner._preload, enqueue, current, owner._additionalArguments);
     #|            if (current()) {
     #|              hostBridge.onFileLoaded?.(id, document, enqueue);
     #|              commit();
+    #|              owner._loaded = true;
+    #|              updateKeepAlive();
     #|            }
     #|            return result;
     #|          } catch (error) {
@@ -274,6 +437,8 @@ pub fn electron_virtual_module_js() -> String {
     #|        currentUrl = 'file://' + String(file);
     #|        wc.mainFrame.url = currentUrl;
     #|        loading = false;
+    #|        owner._loaded = true;
+    #|        updateKeepAlive();
     #|        wcEmitter.emit('did-finish-load');
     #|      },
     #|    });
@@ -310,6 +475,19 @@ pub fn electron_virtual_module_js() -> String {
     #|  }
     #|
     #|  const windows = new Set();
+    #|  let keepAlive = null;
+    #|  function updateKeepAlive() {
+    #|    let needed = false;
+    #|    if (typeof hostBridge.onCreateWindow === 'function') {
+    #|      for (const w of windows) if (w._loaded) needed = true;
+    #|    }
+    #|    if (needed) {
+    #|      if (keepAlive === null) keepAlive = setInterval(() => {}, 2147483647);
+    #|    } else if (keepAlive !== null) {
+    #|      clearInterval(keepAlive);
+    #|      keepAlive = null;
+    #|    }
+    #|  }
     #|  const wcToWindow = new WeakMap();
     #|  let focusedWindow = null;
     #|  let nextWinId = 1;
@@ -318,15 +496,19 @@ pub fn electron_virtual_module_js() -> String {
     #|      super();
     #|      const { title = '', width = 1280, height = 800 } = opts;
     #|      this._preload = opts.webPreferences?.preload;
+    #|      this._additionalArguments = Array.isArray(opts.webPreferences?.additionalArguments)
+    #|        ? opts.webPreferences.additionalArguments.map(String) : [];
+    #|      const show = opts.show !== false;
     #|      this.id = hostBridge.onCreateWindow
-    #|        ? hostBridge.onCreateWindow({ title, width, height })
+    #|        ? hostBridge.onCreateWindow({ title, width, height, show })
     #|        : nextWinId++;
     #|      if (!Number.isSafeInteger(this.id) || this.id <= 0)
     #|        throw Error('Invalid BrowserWindow host ID');
     #|      this._bounds = { x: 0, y: 0, width, height };
     #|      this._title = title;
     #|      this._destroyed = false;
-    #|      this._visible = opts.show !== false;
+    #|      this._loaded = false;
+    #|      this._visible = show;
     #|      this._minimized = false;
     #|      this._maximized = false;
     #|      this._menu = null;
@@ -334,6 +516,7 @@ pub fn electron_virtual_module_js() -> String {
     #|      this.webContents = createWebContents(this);
     #|      wcToWindow.set(this.webContents, this);
     #|      windows.add(this);
+    #|      updateKeepAlive();
     #|      if (this._visible) focusedWindow = this;
     #|    }
     #|    static getAllWindows() { return [...windows]; }
@@ -341,8 +524,17 @@ pub fn electron_virtual_module_js() -> String {
     #|    static fromWebContents(wc) { return wcToWindow.get(wc) || null; }
     #|    loadURL(url) { return this.webContents.loadURL(url); }
     #|    loadFile(file) { return this.webContents.loadFile(file); }
-    #|    show() { this._visible = true; focusedWindow = this; this.emit('show'); }
-    #|    hide() { this._visible = false; this.emit('hide'); }
+    #|    show() {
+    #|      this._visible = true;
+    #|      focusedWindow = this;
+    #|      hostBridge.onWindowVisible?.(this.id, true);
+    #|      this.emit('show');
+    #|    }
+    #|    hide() {
+    #|      this._visible = false;
+    #|      hostBridge.onWindowVisible?.(this.id, false);
+    #|      this.emit('hide');
+    #|    }
     #|    focus() { focusedWindow = this; this.emit('focus'); }
     #|    minimize() { this._minimized = true; this.emit('minimize'); }
     #|    maximize() { this._maximized = true; this.emit('maximize'); }
@@ -364,7 +556,10 @@ pub fn electron_virtual_module_js() -> String {
     #|      if (this._destroyed) return;
     #|      this._destroyed = true;
     #|      invalidateDocument.get(this)();
+    #|      hostBridge.onWindowDestroyed?.(this.id);
     #|      windows.delete(this);
+    #|      updateKeepAlive();
+    #|      if (windows.size === 0) appEmitter.emit('window-all-closed');
     #|      if (focusedWindow === this) focusedWindow = null;
     #|      this.emit('closed');
     #|    }

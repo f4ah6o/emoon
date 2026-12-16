@@ -46,6 +46,7 @@ typedef struct EmoonImeState {
 } EmoonImeState;
 
 int32_t emoon_gpui_init(void);
+int32_t emoon_gpui_init_native(int32_t native);
 int32_t emoon_gpui_shutdown(void);
 
 EmoonWindowHandle emoon_gpui_window_create(
@@ -67,6 +68,15 @@ int32_t emoon_gpui_window_submit_display_list(
 int32_t emoon_gpui_window_set_ime_state(
     EmoonWindowHandle win,
     const EmoonImeState* state);
+int32_t emoon_gpui_window_set_visible(EmoonWindowHandle win, int32_t visible);
+
+/** Poll one native input event; returns 1 when an event is available. */
+int32_t emoon_gpui_poll_event(void);
+uint64_t emoon_gpui_event_window(void);
+int32_t emoon_gpui_event_kind(void);
+double emoon_gpui_event_x(void);
+double emoon_gpui_event_y(void);
+int32_t emoon_gpui_event_button(void);
 
 /**
  * Rasterize the window's latest submitted DisplayList into a caller-provided

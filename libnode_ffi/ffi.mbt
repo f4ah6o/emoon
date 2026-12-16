@@ -33,6 +33,23 @@ pub struct V8Context {
 extern "C" fn c_should_run_as_node() -> Int = "emoon_ffi_should_run_as_node"
 
 ///|
+#borrow(path)
+extern "C" fn c_real_path(path : Bytes, len : Int) -> Bytes = "emoon_ffi_real_path"
+
+///|
+/// Resolve an existing host path to its canonical absolute path without
+/// exposing it to any isolated realm. Returns None when resolution fails.
+pub fn real_path(path : String) -> String? {
+  let bytes = @utf8.encode(path)
+  let resolved = c_real_path(bytes, bytes.length())
+  if resolved.length() == 0 {
+    None
+  } else {
+    Some(@utf8.decode_lossy(resolved[:]))
+  }
+}
+
+///|
 #borrow(packed_argv)
 extern "C" fn c_run_as_node_cli(
   packed_argv : Bytes,
@@ -329,6 +346,177 @@ extern "C" fn c_wait_dispatch(
 /// Consume the worker while servicing window requests on the calling thread.
 pub fn NodeEnv::wait_dispatch(self : NodeEnv, handler : (String) -> Int) -> Int {
   c_wait_dispatch(self.raw, handler, (f, b) => f(@utf8.decode_lossy(b[:])))
+}
+
+///|
+#borrow(handler, pump)
+extern "C" fn c_wait_dispatch_pump(
+  env : UInt64,
+  handler : (String) -> Int,
+  invoke : FuncRef[((String) -> Int, Bytes) -> Int],
+  pump : (String) -> Int,
+  pump_invoke : FuncRef[((String) -> Int, Bytes) -> Int],
+) -> Int = "emoon_ffi_wait_dispatch_pump"
+
+///|
+/// Consume the worker while servicing synchronous window requests and calling
+/// the non-blocking owner pump while Main is idle between requests.
+pub fn NodeEnv::wait_dispatch_pump(
+  self : NodeEnv,
+  handler : (String) -> Int,
+  pump : (String) -> Int,
+) -> Int {
+  c_wait_dispatch_pump(
+    self.raw,
+    handler,
+    (f, b) => f(@utf8.decode_lossy(b[:])),
+    pump,
+    (f, b) => f(@utf8.decode_lossy(b[:])),
+  )
+}
+
+///|
+extern "C" fn c_wait_dispatch_pump_replies(
+  env : UInt64,
+  handler : (String) -> Int,
+  invoke : FuncRef[((String) -> Int, Bytes) -> Int],
+  recipient : (InvokeReply) -> Unit,
+  deliver : FuncRef[((InvokeReply) -> Unit, Int, UInt64, UInt64, Int, Bytes) -> Int],
+  pump : (String) -> Int,
+  pump_invoke : FuncRef[((String) -> Int, Bytes) -> Int],
+) -> Int = "emoon_ffi_wait_dispatch_pump_replies"
+
+///|
+/// Consume the worker while servicing synchronous window requests, delivering
+/// asynchronous main replies, and calling the non-blocking owner pump.
+pub fn NodeEnv::wait_dispatch_pump_replies(
+  self : NodeEnv,
+  handler : (String) -> Int,
+  recipient : (InvokeReply) -> Unit,
+  pump : (String) -> Int,
+) -> Int {
+  c_wait_dispatch_pump_replies(
+    self.raw,
+    handler,
+    (f, b) => f(@utf8.decode_lossy(b[:])),
+    recipient,
+    (f, window, document, request, success, bytes) => {
+      f({ window, document, request, success: success == 1, bytes })
+      0
+    },
+    pump,
+    (f, b) => f(@utf8.decode_lossy(b[:])),
+  )
+}
+
+///|
+/// Owned snapshot of a one-way Main notification delivered to the owner.
+pub struct IpcNotification {
+  window : Int
+  document : UInt64
+  send_id : UInt64
+  channel : String
+  args : String
+}
+
+///|
+extern "C" fn c_wait_dispatch_notify(
+  env : UInt64,
+  handler : (String) -> Int,
+  invoke : FuncRef[((String) -> Int, Bytes) -> Int],
+  recipient : (InvokeReply) -> Unit,
+  deliver : FuncRef[((InvokeReply) -> Unit, Int, UInt64, UInt64, Int, Bytes) -> Int],
+  notifier : (IpcNotification) -> Unit,
+  notify : FuncRef[((IpcNotification) -> Unit, Int, UInt64, UInt64, Bytes, Bytes) -> Int],
+  pump : (String) -> Int,
+  pump_invoke : FuncRef[((String) -> Int, Bytes) -> Int],
+) -> Int = "emoon_ffi_wait_dispatch_notify"
+
+///|
+/// Consume the worker with synchronous dispatch, invoke replies, one-way
+/// notifications, and the non-blocking owner pump.
+pub fn NodeEnv::wait_dispatch_notify(
+  self : NodeEnv,
+  handler : (String) -> Int,
+  recipient : (InvokeReply) -> Unit,
+  notifier : (IpcNotification) -> Unit,
+  pump : (String) -> Int,
+) -> Int {
+  c_wait_dispatch_notify(
+    self.raw,
+    handler,
+    (f, b) => f(@utf8.decode_lossy(b[:])),
+    recipient,
+    (f, window, document, request, success, bytes) => {
+      f({ window, document, request, success: success == 1, bytes })
+      0
+    },
+    notifier,
+    (f, window, document, send_id, channel, args) => {
+      f({
+        window,
+        document,
+        send_id,
+        channel: @utf8.decode_lossy(channel[:]),
+        args: @utf8.decode_lossy(args[:]),
+      })
+      0
+    },
+    pump,
+    (f, b) => f(@utf8.decode_lossy(b[:])),
+  )
+}
+
+///|
+extern "C" fn c_current_document() -> UInt64 = "emoon_ffi_current_document"
+
+///|
+/// Native load token for the currently dispatching document (0 outside load).
+pub fn current_document() -> UInt64 {
+  c_current_document()
+}
+
+///|
+#borrow(channel, args)
+extern "C" fn c_stage_invoke(
+  document : UInt64,
+  channel : Bytes,
+  channel_len : Int,
+  args : Bytes,
+  args_len : Int,
+) -> UInt64 = "emoon_ffi_stage_invoke"
+
+///|
+/// Stage an invoke during the synchronous load dispatch. Returns the native
+/// request ID on admission only.
+pub fn stage_invoke(document : UInt64, channel : String, args : String) -> UInt64 {
+  let c = @utf8.encode(channel)
+  let a = @utf8.encode(args)
+  c_stage_invoke(document, c, c.length(), a, a.length())
+}
+
+///|
+#borrow(channel, args)
+extern "C" fn c_stage_live_invoke(
+  window : Int,
+  document : UInt64,
+  channel : Bytes,
+  channel_len : Int,
+  args : Bytes,
+  args_len : Int,
+) -> UInt64 = "emoon_ffi_stage_live_invoke"
+
+///|
+/// Stage an invoke for a committed document while the owner pump runs.
+pub fn stage_live_invoke(
+  window : Int,
+  document : UInt64,
+  channel : String,
+  args : String,
+) -> UInt64 {
+  let c = @utf8.encode(channel)
+  let a = @utf8.encode(args)
+  c_stage_live_invoke(window, document, c, c.length(), a, a.length())
 }
 
 ///|

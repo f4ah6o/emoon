@@ -131,14 +131,25 @@ EmoonResult emoon_node_env_wait(EmoonNodeEnvHandle env);
 /* Dispatch synchronous requests on the waiting thread. The request and
  * callback context are borrowed only during the call. */
 typedef int32_t (*EmoonWindowDispatch)(void*, EmoonSlice);
+typedef void (*EmoonOwnerPump)(void*);
 /* Trusted host only, scoped to the current loadFile dispatch. Zero outside
  * a callback-bearing load. Stage copies authorized UTF-8 bytes synchronously.
  * Returns a nonzero request ID on admission only, never a handler result. */
 uint64_t emoon_node_current_document(void);
 uint64_t emoon_node_stage_invoke(uint64_t document, EmoonSlice channel, EmoonSlice args_json);
+/* Stage after a load has committed, while the owner pump is running. The
+ * worker checks the live document token before calling Main. */
+uint64_t emoon_node_stage_live_invoke(int32_t window, uint64_t document,
+                                      EmoonSlice channel, EmoonSlice args_json);
 
 EmoonResult emoon_node_env_wait_dispatch(
     EmoonNodeEnvHandle env, EmoonWindowDispatch dispatch, void* context);
+
+/* Same as wait_dispatch, plus a non-blocking owner-thread pump invoked while
+ * no synchronous request is waiting. The pump must never wait on Main. */
+EmoonResult emoon_node_env_wait_dispatch_pump(
+    EmoonNodeEnvHandle env, EmoonWindowDispatch dispatch, EmoonOwnerPump pump,
+    void* context);
 
 /* Optional owner-thread reply turns, outside load dispatch and shim locks.
  * Bytes are borrowed for this call only. Success describes a primitive UTF-8
@@ -148,6 +159,22 @@ EmoonResult emoon_node_env_wait_dispatch(
  * No delivery guarantee or event-loop keepalive. Null restores legacy behavior. */
 typedef void (*EmoonInvokeReplyDispatch)(void*, int32_t window, uint64_t document,
     uint64_t request, int32_t success, EmoonSlice bytes);
+/* Combined owner pump and reply turns. Replies are delivered outside dispatch
+ * and outside shim locks; settlement must recheck live owner state. */
+EmoonResult emoon_node_env_wait_dispatch_pump_replies(
+    EmoonNodeEnvHandle env, EmoonWindowDispatch dispatch,
+    EmoonInvokeReplyDispatch on_reply, EmoonOwnerPump pump, void* context);
+
+/* One-way Main-to-owner notification turn. The worker resolved the target
+ * document token at enqueue time; the owner must recheck the live document
+ * before entering the preload realm. Slices are borrowed for this call. */
+typedef void (*EmoonNotificationDispatch)(void*, int32_t window,
+    uint64_t document, uint64_t send_id, EmoonSlice channel, EmoonSlice args);
+EmoonResult emoon_node_env_wait_dispatch_notify(
+    EmoonNodeEnvHandle env, EmoonWindowDispatch dispatch,
+    EmoonInvokeReplyDispatch on_reply,
+    EmoonNotificationDispatch on_notification, EmoonOwnerPump pump,
+    void* context);
 EmoonResult emoon_node_env_wait_dispatch_replies(
     EmoonNodeEnvHandle env, EmoonWindowDispatch dispatch,
     EmoonInvokeReplyDispatch on_reply, void* context);

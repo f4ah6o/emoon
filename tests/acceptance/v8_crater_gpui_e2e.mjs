@@ -9,7 +9,7 @@
 
 import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { resolve } from 'node:path'
+import { join, resolve } from 'node:path'
 import vm from 'node:vm'
 
 const REPO_ROOT = resolve(import.meta.dirname, '../..')
@@ -75,9 +75,10 @@ const liveHtml = vm.runInContext(
   sandbox,
 )
 
-const htmlPath = '/tmp/emoon_e2e_live.html'
-const rgbaPath = '/tmp/emoon_e2e_frame.rgba'
-const pngPath = '/tmp/emoon_e2e_frame.png'
+const tmpBase = process.env.TMPDIR || '/tmp'
+const htmlPath = join(tmpBase, `emoon_e2e_live-${process.pid}.html`)
+const rgbaPath = join(tmpBase, `emoon_e2e_frame-${process.pid}.rgba`)
+const pngPath = join(tmpBase, `emoon_e2e_frame-${process.pid}.png`)
 
 try {
   writeFileSync(htmlPath, liveHtml, 'utf8')

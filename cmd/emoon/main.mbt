@@ -2,6 +2,26 @@
 extern "C" fn c_exit(code : Int) -> Unit = "exit"
 
 ///|
+fn parent_directory(path : String) -> String {
+  let end = if path.has_suffix("/") && path.length() > 1 {
+    path.length() - 1
+  } else {
+    path.length()
+  }
+  let mut i = end - 1
+  while i >= 0 {
+    if path.get_char(i) is Some('/') {
+      if i == 0 {
+        return "/"
+      }
+      return path.substring(start=0, end=i)
+    }
+    i = i - 1
+  }
+  "."
+}
+
+///|
 /// Generic single-binary Electron-compatible runtime entrypoint (`emoon`).
 ///
 /// Startup guarantees:
@@ -24,6 +44,7 @@ fn main {
   let mut dump_rgba_path = ""
   let mut html_file_path = ""
   let mut verify_manifest_path = ""
+  let mut app_dir = ""
   let mut i = 1
   while i < args.length() {
     if args[i] == "--self-test" {
@@ -37,8 +58,19 @@ fn main {
     } else if args[i] == "--verify-manifest" && i + 1 < args.length() {
       verify_manifest_path = args[i + 1]
       i = i + 1
+    } else if args[i] == "--app-dir" && i + 1 < args.length() {
+      app_dir = args[i + 1]
+      i = i + 1
     }
     i = i + 1
+  }
+  let app_dir = if app_dir != "" {
+    match @libnode_ffi.real_path(app_dir) {
+      Some(p) => p
+      None => app_dir
+    }
+  } else {
+    app_dir
   }
 
   // B04: Load real embedded read-only VFS generated at build time (zero external app dir needed)
@@ -71,16 +103,36 @@ fn main {
     }
   }
 
-  let app_manifest = match @electron_v2.resolve_app_manifest(vfs) {
-    Ok(m) => m
-    Err(e) => {
-      println("emoon: manifest resolve error: " + e)
-      c_exit(1)
-      abort("unreachable")
+  let app_manifest = if app_dir != "" {
+    match @electron_v2.resolve_app_manifest_dir(app_dir) {
+      Ok(m) => m
+      Err(e) => {
+        println("emoon: manifest resolve error: " + e)
+        c_exit(1)
+        abort("unreachable")
+      }
+    }
+  } else {
+    match @electron_v2.resolve_app_manifest(vfs) {
+      Ok(m) => m
+      Err(e) => {
+        println("emoon: manifest resolve error: " + e)
+        c_exit(1)
+        abort("unreachable")
+      }
     }
   }
 
-  let rt = match @electron_v2.ElectronV2Runtime::start(vfs, worker_threads=2) {
+  let native_window = !self_test &&
+    dump_rgba_path == "" &&
+    @env.get_env_var("EMOON_DISABLE_WINDOW_HOST") != Some("1")
+  let rt = match
+    @electron_v2.ElectronV2Runtime::start(
+      vfs,
+      worker_threads=2,
+      app_dir=if app_dir != "" { Some(app_dir) } else { None },
+      native_window~,
+    ) {
     Ok(r) => r
     Err(e) => {
       println("emoon: startup error: " + e)
@@ -185,17 +237,30 @@ fn main {
   }
 
   // B01: Normal application launch — execute resolved package.json.main in embedded libnode
-  let exec_path = if args.length() > 0 { args[0] } else { "emoon" }
+  let raw_exec_path = if args.length() > 0 { args[0] } else { "emoon" }
+  let exec_path = match @libnode_ffi.real_path(raw_exec_path) {
+    Some(p) => p
+    None => raw_exec_path
+  }
   let user_data_dir = match @env.get_env_var("EMOON_USER_DATA_DIR") {
     Some(d) => if d != "" { d } else { "/tmp/emoon-userdata" }
     None => "/tmp/emoon-userdata"
   }
-  if !app_manifest.is_esm {
+  if app_dir == "" && !app_manifest.is_esm {
     println("emoon: only embedded ESM entries are supported")
     let _ = rt.shutdown()
     c_exit(1)
   }
-  let bootstrap = main_bootstrap(vfs, app_manifest, user_data_dir)
+  let bootstrap = if app_dir != "" {
+    main_bootstrap_dir(
+      app_dir,
+      app_manifest,
+      user_data_dir,
+      parent_directory(app_dir),
+    )
+  } else {
+    main_bootstrap(vfs, app_manifest, user_data_dir)
+  }
   let node_env = match @libnode_ffi.node_env_start(
     exec_path, app_manifest.main_entry, user_data_dir, bootstrap,
   ) {
@@ -210,7 +275,20 @@ fn main {
   let status = if @env.get_env_var("EMOON_DISABLE_WINDOW_HOST") == Some("1") {
     node_env.wait()
   } else {
-    node_env.wait_dispatch(request => dispatch_window(rt, request))
+    node_env.wait_dispatch_notify(
+      request => dispatch_window(rt, request),
+      reply => {
+        ipc_handle_reply(rt, reply)
+      },
+      notification => {
+        ipc_handle_notification(rt, notification)
+      },
+      _ => {
+        pump_ui(rt)
+        ipc_pump(rt)
+        0
+      },
+    )
   }
   let shutdown = rt.shutdown()
   if status != 0 || shutdown is Err(_) {

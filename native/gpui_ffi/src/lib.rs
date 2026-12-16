@@ -55,6 +55,8 @@ struct GpuiState {
 }
 
 static INITIALIZED: AtomicBool = AtomicBool::new(false);
+static NATIVE_ENABLED: AtomicBool = AtomicBool::new(false);
+static LAST_EVENT: Mutex<Option<window_backend::NativeEvent>> = Mutex::new(None);
 static NEXT_WIN_ID: AtomicU64 = AtomicU64::new(1);
 static NEXT_IMG_ID: AtomicU32 = AtomicU32::new(1);
 static WAKEUP_COUNT: AtomicU64 = AtomicU64::new(0);
@@ -66,7 +68,7 @@ fn state() -> &'static Mutex<GpuiState> {
             windows: HashMap::new(),
             images: HashMap::new(),
             clipboard: Vec::new(),
-            backend: window_backend::default_backend(),
+            backend: window_backend::default_backend(NATIVE_ENABLED.load(Ordering::SeqCst)),
         })
     })
 }
@@ -130,6 +132,12 @@ pub extern "C" fn emoon_gpui_init() -> i32 {
         let _ = state();
         0
     })
+}
+
+#[no_mangle]
+pub extern "C" fn emoon_gpui_init_native(native: i32) -> i32 {
+    NATIVE_ENABLED.store(native != 0, Ordering::SeqCst);
+    emoon_gpui_init()
 }
 
 #[no_mangle]
@@ -289,6 +297,20 @@ pub extern "C" fn emoon_gpui_window_submit_display_list(
                     rec.text_pool = pool_vec;
                     let _ = &rec.title;
                 }
+                if s.backend.backend_name() != "headless-rgba8" {
+                    let (w, h, frame) = if let Some(rec) = s.windows.get(&win) {
+                        let w = (rec.width.max(1.0)) as usize;
+                        let h = (rec.height.max(1.0)) as usize;
+                        let mut frame = vec![0u8; w.saturating_mul(h).saturating_mul(4)];
+                        rasterize_window(rec, &s.images, &mut frame);
+                        (w, h, frame)
+                    } else {
+                        (0, 0, Vec::new())
+                    };
+                    if w > 0 && h > 0 {
+                        s.backend.present_rgba(win, &frame, w, h);
+                    }
+                }
                 0
             } else {
                 1
@@ -328,6 +350,137 @@ pub extern "C" fn emoon_gpui_window_set_ime_state(
 }
 
 #[no_mangle]
+fn rasterize_window(rec: &WindowRecord, images: &HashMap<u32, ImageRecord>, buf: &mut [u8]) -> usize {
+    let w = (rec.width.max(1.0)) as usize;
+    let h = (rec.height.max(1.0)) as usize;
+    let needed = w.saturating_mul(h).saturating_mul(4);
+    if buf.len() < needed {
+        return 0;
+    }
+    let buf = &mut buf[..needed];
+    buf.fill(0);
+
+    let mut clips: Vec<(i32, i32, i32, i32)> = vec![(0, 0, w as i32, h as i32)];
+
+    for cmd in &rec.cmds {
+        let cur = *clips.last().unwrap();
+        let rgba = [
+            ((cmd.rgba >> 24) & 0xFF) as u8,
+            ((cmd.rgba >> 16) & 0xFF) as u8,
+            ((cmd.rgba >> 8) & 0xFF) as u8,
+            (cmd.rgba & 0xFF) as u8,
+        ];
+        match cmd.op {
+            3 => {
+                // PUSH_CLIP
+                let nx0 = cur.0.max(cmd.x as i32);
+                let ny0 = cur.1.max(cmd.y as i32);
+                let nx1 = cur.2.min((cmd.x + cmd.w) as i32);
+                let ny1 = cur.3.min((cmd.y + cmd.h) as i32);
+                clips.push((nx0, ny0, nx1, ny1));
+            }
+            4 => {
+                // POP_CLIP
+                if clips.len() > 1 {
+                    clips.pop();
+                }
+            }
+            1 => {
+                // FILL_RECT
+                let x0 = (cmd.x as i32).max(cur.0).max(0);
+                let y0 = (cmd.y as i32).max(cur.1).max(0);
+                let x1 = ((cmd.x + cmd.w) as i32).min(cur.2).min(w as i32);
+                let y1 = ((cmd.y + cmd.h) as i32).min(cur.3).min(h as i32);
+                if rgba[3] == 0 || x0 >= x1 || y0 >= y1 {
+                    continue;
+                }
+                for py in y0..y1 {
+                    for px in x0..x1 {
+                        put_pixel(buf, w, cur, px, py, rgba);
+                    }
+                }
+            }
+            2 => {
+                // BORDER_RECT
+                let bw = (cmd.border_width.max(1.0)) as i32;
+                let x0 = cmd.x as i32;
+                let y0 = cmd.y as i32;
+                let x1 = (cmd.x + cmd.w) as i32;
+                let y1 = (cmd.y + cmd.h) as i32;
+                for py in y0..y1 {
+                    for px in x0..x1 {
+                        let on_edge = px < x0 + bw
+                            || px >= x1 - bw
+                            || py < y0 + bw
+                            || py >= y1 - bw;
+                        if on_edge {
+                            put_pixel(buf, w, cur, px, py, rgba);
+                        }
+                    }
+                }
+            }
+            5 => {
+                // TEXT (5x7 bitmap glyph rendering from text_pool)
+                let start = cmd.text_offset as usize;
+                let end = start.saturating_add(cmd.text_len as usize);
+                if end > rec.text_pool.len() {
+                    continue;
+                }
+                let text = String::from_utf8_lossy(&rec.text_pool[start..end]);
+                let scale = ((cmd.font_size / 8.0).round() as i32).max(1);
+                let mut pen_x = cmd.x as i32;
+                let base_y = cmd.y as i32;
+                for ch in text.chars() {
+                    let rows = glyph_5x7(ch);
+                    for (ry, row_bits) in rows.iter().enumerate() {
+                        for rx in 0..5 {
+                            if (row_bits >> (4 - rx)) & 1 != 0 {
+                                for sy in 0..scale {
+                                    for sx in 0..scale {
+                                        put_pixel(
+                                            buf,
+                                            w,
+                                            cur,
+                                            pen_x + (rx as i32) * scale + sx,
+                                            base_y + (ry as i32) * scale + sy,
+                                            rgba,
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    pen_x += 6 * scale;
+                }
+            }
+            6 => {
+                // IMAGE blit (nearest-neighbor into destination rect)
+                if let Some(img) = images.get(&cmd.image_id) {
+                    let dst_w = (cmd.w as i32).max(1);
+                    let dst_h = (cmd.h as i32).max(1);
+                    for dy in 0..dst_h {
+                        let sy = ((dy as u64) * (img.height as u64) / (dst_h as u64)) as usize;
+                        for dx in 0..dst_w {
+                            let sx = ((dx as u64) * (img.width as u64) / (dst_w as u64)) as usize;
+                            let sidx = (sy * (img.width as usize) + sx) * 4;
+                            let px_rgba = [
+                                img.rgba[sidx],
+                                img.rgba[sidx + 1],
+                                img.rgba[sidx + 2],
+                                img.rgba[sidx + 3],
+                            ];
+                            put_pixel(buf, w, cur, (cmd.x as i32) + dx, (cmd.y as i32) + dy, px_rgba);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    needed
+}
+
+#[no_mangle]
 pub extern "C" fn emoon_gpui_window_capture_rgba(
     win: u64,
     out_rgba: *mut u8,
@@ -352,127 +505,77 @@ pub extern "C" fn emoon_gpui_window_capture_rgba(
             return -4;
         }
         let buf = unsafe { slice::from_raw_parts_mut(out_rgba, needed) };
-        buf.fill(0);
-
-        let mut clips: Vec<(i32, i32, i32, i32)> = vec![(0, 0, w as i32, h as i32)];
-
-        for cmd in &rec.cmds {
-            let cur = *clips.last().unwrap();
-            let rgba = [
-                ((cmd.rgba >> 24) & 0xFF) as u8,
-                ((cmd.rgba >> 16) & 0xFF) as u8,
-                ((cmd.rgba >> 8) & 0xFF) as u8,
-                (cmd.rgba & 0xFF) as u8,
-            ];
-            match cmd.op {
-                3 => {
-                    // PUSH_CLIP
-                    let nx0 = cur.0.max(cmd.x as i32);
-                    let ny0 = cur.1.max(cmd.y as i32);
-                    let nx1 = cur.2.min((cmd.x + cmd.w) as i32);
-                    let ny1 = cur.3.min((cmd.y + cmd.h) as i32);
-                    clips.push((nx0, ny0, nx1, ny1));
-                }
-                4 => {
-                    // POP_CLIP
-                    if clips.len() > 1 {
-                        clips.pop();
-                    }
-                }
-                1 => {
-                    // FILL_RECT
-                    let x0 = (cmd.x as i32).max(cur.0).max(0);
-                    let y0 = (cmd.y as i32).max(cur.1).max(0);
-                    let x1 = ((cmd.x + cmd.w) as i32).min(cur.2).min(w as i32);
-                    let y1 = ((cmd.y + cmd.h) as i32).min(cur.3).min(h as i32);
-                    if rgba[3] == 0 || x0 >= x1 || y0 >= y1 {
-                        continue;
-                    }
-                    for py in y0..y1 {
-                        for px in x0..x1 {
-                            put_pixel(buf, w, cur, px, py, rgba);
-                        }
-                    }
-                }
-                2 => {
-                    // BORDER_RECT
-                    let bw = (cmd.border_width.max(1.0)) as i32;
-                    let x0 = cmd.x as i32;
-                    let y0 = cmd.y as i32;
-                    let x1 = (cmd.x + cmd.w) as i32;
-                    let y1 = (cmd.y + cmd.h) as i32;
-                    for py in y0..y1 {
-                        for px in x0..x1 {
-                            let on_edge = px < x0 + bw
-                                || px >= x1 - bw
-                                || py < y0 + bw
-                                || py >= y1 - bw;
-                            if on_edge {
-                                put_pixel(buf, w, cur, px, py, rgba);
-                            }
-                        }
-                    }
-                }
-                5 => {
-                    // TEXT (5x7 bitmap glyph rendering from text_pool)
-                    let start = cmd.text_offset as usize;
-                    let end = start.saturating_add(cmd.text_len as usize);
-                    if end > rec.text_pool.len() {
-                        continue;
-                    }
-                    let text = String::from_utf8_lossy(&rec.text_pool[start..end]);
-                    let scale = ((cmd.font_size / 8.0).round() as i32).max(1);
-                    let mut pen_x = cmd.x as i32;
-                    let base_y = cmd.y as i32;
-                    for ch in text.chars() {
-                        let rows = glyph_5x7(ch);
-                        for (ry, row_bits) in rows.iter().enumerate() {
-                            for rx in 0..5 {
-                                if (row_bits >> (4 - rx)) & 1 != 0 {
-                                    for sy in 0..scale {
-                                        for sx in 0..scale {
-                                            put_pixel(
-                                                buf,
-                                                w,
-                                                cur,
-                                                pen_x + (rx as i32) * scale + sx,
-                                                base_y + (ry as i32) * scale + sy,
-                                                rgba,
-                                            );
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        pen_x += 6 * scale;
-                    }
-                }
-                6 => {
-                    // IMAGE blit (nearest-neighbor into destination rect)
-                    if let Some(img) = s.images.get(&cmd.image_id) {
-                        let dst_w = (cmd.w as i32).max(1);
-                        let dst_h = (cmd.h as i32).max(1);
-                        for dy in 0..dst_h {
-                            let sy = ((dy as u64) * (img.height as u64) / (dst_h as u64)) as usize;
-                            for dx in 0..dst_w {
-                                let sx = ((dx as u64) * (img.width as u64) / (dst_w as u64)) as usize;
-                                let sidx = (sy * (img.width as usize) + sx) * 4;
-                                let px_rgba = [
-                                    img.rgba[sidx],
-                                    img.rgba[sidx + 1],
-                                    img.rgba[sidx + 2],
-                                    img.rgba[sidx + 3],
-                                ];
-                                put_pixel(buf, w, cur, (cmd.x as i32) + dx, (cmd.y as i32) + dy, px_rgba);
-                            }
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-        needed as i32
+        let written = rasterize_window(rec, &s.images, buf);
+        written as i32
     })
+}
+
+#[no_mangle]
+pub extern "C" fn emoon_gpui_window_set_visible(win: u64, visible: i32) -> i32 {
+    guard_i32(|| {
+        if let Ok(s) = state().lock() {
+            if s.windows.contains_key(&win) {
+                s.backend.set_visible(win, visible != 0);
+                0
+            } else {
+                1
+            }
+        } else {
+            -1
+        }
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn emoon_gpui_poll_event() -> i32 {
+    guard_i32(|| {
+        let event = match state().lock() {
+            Ok(s) => s.backend.poll_event(),
+            Err(_) => return -1,
+        };
+        match event {
+            Some(event) => {
+                if let Ok(mut slot) = LAST_EVENT.lock() {
+                    *slot = Some(event);
+                    1
+                } else {
+                    -1
+                }
+            }
+            None => 0,
+        }
+    })
+}
+
+fn last_event<R: Default, F: FnOnce(window_backend::NativeEvent) -> R>(f: F) -> R {
+    match LAST_EVENT.lock() {
+        Ok(slot) => match *slot {
+            Some(event) => f(event),
+            None => R::default(),
+        },
+        Err(_) => R::default(),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn emoon_gpui_event_window() -> u64 {
+    last_event(|e| e.window_id)
+}
+#[no_mangle]
+pub extern "C" fn emoon_gpui_event_kind() -> i32 {
+    last_event(|e| e.kind)
+}
+#[no_mangle]
+pub extern "C" fn emoon_gpui_event_x() -> f64 {
+    last_event(|e| e.x)
+}
+#[no_mangle]
+pub extern "C" fn emoon_gpui_event_y() -> f64 {
+    last_event(|e| e.y)
+}
+#[no_mangle]
+pub extern "C" fn emoon_gpui_event_button() -> i32 {
+    last_event(|e| e.button)
 }
 
 #[no_mangle]

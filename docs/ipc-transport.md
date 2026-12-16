@@ -1,5 +1,35 @@
 # Main IPC transport checkpoint
 
+> **Status (phase 2, current):** The sections below record earlier native
+> checkpoints and are kept as design history; several "still missing / no
+> production caller" statements describe those earlier checkpoints. The
+> production `--app-dir` path now has a generic preload ↔ Main round trip:
+> the preload queues `ipcRenderer.invoke` promises locally, the owner pumps
+> the outbox into the native staged/live queues, Main executes registered
+> `ipcMain.handle` handlers asynchronously, the worker polls Main promises
+> on its own libuv loop, and the owner settles the original preload Promise
+> after rechecking the live window/document. See
+> `docs/dsh-desktop-ipc-verification.md` for the implemented path, evidence,
+> value limits and remaining limitations. The historical "Preload still
+> rejects IPC" and "No production caller stages invokes yet" notes are no
+> longer true for normal `--app-dir` launches.
+>
+> **Status (phase 3, current):** The normal `--app-dir` path also carries
+> one-way Main -> renderer notifications. `webContents.send` copies the
+> send-time arguments as JSON into a per-window FIFO queue, the native
+> worker holds a document-token-checked notification queue, and the owner
+> dispatches each notification into the live preload realm after checking
+> the live window/document. The preload implements `on`, `once`, `off`,
+> `removeListener` and `removeAllListeners`; a listener-less send is
+> reported as `listeners=0`, and stale-document or destroyed-window
+> notifications are dropped. Document replacement and destroy release the
+> owner's pending invokes explicitly. `loadURL` is still not implemented:
+> it aborts with the standard `ERR_ABORTED` code without committing a
+> document, so the DSH workspace document is not reached. See
+> `docs/dsh-desktop-notification-verification.md` for the implemented
+> path, limits and the DSH Set Up Later evidence. The historical sections
+> below remain as design history for earlier checkpoints.
+
 The normal loader blocks in window_call until finish_node_env returns the
 integer reply. The owner runs preload and renderer inside that dispatch.
 Never wait there for Main, or pump Main from the runtime thread. The current

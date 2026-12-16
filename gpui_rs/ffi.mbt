@@ -9,6 +9,9 @@ pub struct GpuiWindow {
 extern "C" fn c_gpui_init() -> Int = "emoon_mbt_gpui_init"
 
 ///|
+extern "C" fn c_gpui_init_native(native : Int) -> Int = "emoon_mbt_gpui_init_native"
+
+///|
 extern "C" fn c_gpui_shutdown() -> Int = "emoon_mbt_gpui_shutdown"
 
 ///|
@@ -50,6 +53,15 @@ pub fn gpui_init() -> Result[Unit, String] {
     Ok(())
   } else {
     Err("emoon_gpui_init failed")
+  }
+}
+
+///|
+pub fn gpui_init_native(native : Bool) -> Result[Unit, String] {
+  if c_gpui_init_native(if native { 1 } else { 0 }) == 0 {
+    Ok(())
+  } else {
+    Err("emoon_gpui_init_native failed")
   }
 }
 
@@ -96,6 +108,62 @@ pub fn GpuiWindow::destroy(self : GpuiWindow) -> Result[Unit, String] {
     Ok(())
   } else {
     Err("emoon_gpui_window_destroy failed")
+  }
+}
+
+///|
+extern "C" fn c_gpui_window_set_visible(win : UInt64, visible : Int) -> Int = "emoon_mbt_gpui_window_set_visible"
+
+///|
+pub fn GpuiWindow::set_visible(self : GpuiWindow, visible : Bool) -> Result[Unit, String] {
+  if c_gpui_window_set_visible(self.raw, if visible { 1 } else { 0 }) == 0 {
+    Ok(())
+  } else {
+    Err("emoon_gpui_window_set_visible failed")
+  }
+}
+
+///|
+extern "C" fn c_gpui_poll_event() -> Int = "emoon_mbt_gpui_poll_event"
+
+///|
+extern "C" fn c_gpui_event_window() -> UInt64 = "emoon_mbt_gpui_event_window"
+
+///|
+extern "C" fn c_gpui_event_kind() -> Int = "emoon_mbt_gpui_event_kind"
+
+///|
+extern "C" fn c_gpui_event_x() -> Double = "emoon_mbt_gpui_event_x"
+
+///|
+extern "C" fn c_gpui_event_y() -> Double = "emoon_mbt_gpui_event_y"
+
+///|
+extern "C" fn c_gpui_event_button() -> Int = "emoon_mbt_gpui_event_button"
+
+///|
+pub struct NativeEvent {
+  window_id : UInt64
+  kind : Int
+  x : Double
+  y : Double
+  button : Int
+}
+
+///|
+/// Poll one native window event. Kinds: 1 press, 2 release, 3 key press,
+/// 4 close request, 5 expose, 6 configure.
+pub fn poll_event() -> NativeEvent? {
+  if c_gpui_poll_event() == 1 {
+    Some({
+      window_id: c_gpui_event_window(),
+      kind: c_gpui_event_kind(),
+      x: c_gpui_event_x(),
+      y: c_gpui_event_y(),
+      button: c_gpui_event_button(),
+    })
+  } else {
+    None
   }
 }
 

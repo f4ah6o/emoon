@@ -8,9 +8,13 @@ pub fn clipboard_write(String) -> Result[Unit, String]
 
 pub fn gpui_init() -> Result[Unit, String]
 
+pub fn gpui_init_native(Bool) -> Result[Unit, String]
+
 pub fn image_register(Bytes, Int32, Int32) -> Result[UInt32, String]
 
 pub fn native_theme_is_dark() -> Bool
+
+pub fn poll_event() -> NativeEvent?
 
 pub fn shutdown() -> Result[Unit, String]
 
@@ -31,7 +35,16 @@ pub fn GpuiWindow::capture_rgba(Self, Int32, Int32) -> Result[FixedArray[Byte], 
 pub fn GpuiWindow::destroy(Self) -> Result[Unit, String]
 pub fn GpuiWindow::set_ime_state(Self, Bool, Double, Double, Double) -> Result[Unit, String]
 pub fn GpuiWindow::set_title(Self, String) -> Result[Unit, String]
+pub fn GpuiWindow::set_visible(Self, Bool) -> Result[Unit, String]
 pub fn GpuiWindow::submit_display_list_bytes(Self, Bytes, Int32, Bytes) -> Result[Unit, String]
+
+pub struct NativeEvent {
+  window_id : UInt64
+  kind : Int32
+  x : Double
+  y : Double
+  button : Int32
+}
 
 // Type aliases
 

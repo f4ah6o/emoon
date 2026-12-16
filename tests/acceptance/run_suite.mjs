@@ -11,7 +11,7 @@
 
 import { execFileSync, spawnSync } from 'node:child_process'
 import { existsSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { resolve } from 'node:path'
+import { join, resolve } from 'node:path'
 import { gzipSync } from 'node:zlib'
 
 const REPO_ROOT = resolve(import.meta.dirname, '../..')
@@ -60,7 +60,7 @@ function main() {
     console.error(`Expected valid manifest to pass, got status=${validManifestRes.status}: ${validManifestRes.stdout}`)
     process.exit(1)
   }
-  const emptyManifestPath = '/tmp/emoon-empty-manifest-check.json'
+  const emptyManifestPath = join(process.env.TMPDIR || '/tmp', `emoon-empty-manifest-check-${process.pid}.json`)
   writeFileSync(emptyManifestPath, '{"files":[]}\n')
   const emptyManifestRes = spawnSync(binPath, ['--verify-manifest', emptyManifestPath], { encoding: 'utf8' })
   rmSync(emptyManifestPath, { force: true })

@@ -38,6 +38,8 @@ pub fn redact_sensitive_summary(String) -> String
 
 pub fn resolve_app_manifest(@assets.Vfs) -> Result[AppManifest, String]
 
+pub fn resolve_app_manifest_dir(String) -> Result[AppManifest, String]
+
 pub fn sanitize_outbound_headers(Map[String, String], ScopedSessionAuth?, UInt64, String, Bool) -> Map[String, String]
 
 pub fn sanitize_response_headers(Map[String, String], Bool) -> Map[String, String]
@@ -188,6 +190,7 @@ pub fn DomImeState::text(Self) -> String
 
 pub struct ElectronV2Runtime {
   vfs : @assets.Vfs
+  app_dir : String?
   windows : Map[UInt64, ManagedWindow]
   registered_schemes : Array[String]
   mut next_window_id : UInt64
@@ -195,23 +198,33 @@ pub struct ElectronV2Runtime {
   mut session_auth : ScopedSessionAuth?
 }
 pub fn ElectronV2Runtime::bind_scoped_session(Self, UInt64, String, String) -> ScopedSessionAuth
-pub fn ElectronV2Runtime::create_window(Self, String, Double, Double) -> Result[UInt64, String]
+pub fn ElectronV2Runtime::create_window(Self, String, Double, Double, visible? : Bool) -> Result[UInt64, String]
+pub fn ElectronV2Runtime::destroy_window(Self, UInt64) -> Result[Unit, String]
 pub fn ElectronV2Runtime::expose_in_main_world(Self, UInt64, String, String) -> Result[Unit, String]
 pub fn ElectronV2Runtime::gpui_backend_name(Self) -> Result[String, String]
 pub fn ElectronV2Runtime::has_scheme(Self, String) -> Bool
 pub fn ElectronV2Runtime::load_url(Self, UInt64, String) -> Result[Unit, String]
+pub fn ElectronV2Runtime::read_resource_utf8(Self, String) -> String?
 pub fn ElectronV2Runtime::register_image(Self, Bytes, Int32, Int32) -> Result[UInt32, String]
 pub fn ElectronV2Runtime::register_scheme(Self, String) -> Unit
 pub fn ElectronV2Runtime::shutdown(Self) -> Result[Unit, String]
-pub fn ElectronV2Runtime::start(@assets.Vfs, worker_threads? : Int32) -> Result[Self, String]
+pub fn ElectronV2Runtime::start(@assets.Vfs, worker_threads? : Int32, app_dir? : String?, native_window? : Bool) -> Result[Self, String]
 pub fn ElectronV2Runtime::window_capture_rgba(Self, UInt64, Int32, Int32) -> Result[FixedArray[Byte], String]
 pub fn ElectronV2Runtime::window_count(Self) -> Int32
 pub fn ElectronV2Runtime::window_get_bounding_client_rect(Self, UInt64, String) -> Result[@display_list.LayoutBox?, String]
+pub fn ElectronV2Runtime::window_hit_test_id(Self, UInt64, Double, Double) -> Result[String?, String]
 pub fn ElectronV2Runtime::window_ime_commit(Self, UInt64, String) -> Result[String, String]
 pub fn ElectronV2Runtime::window_ime_update(Self, UInt64, String, Double, Double, Double) -> Result[Unit, String]
 pub fn ElectronV2Runtime::window_render_to_gpui(Self, UInt64) -> Result[Int32, String]
 pub fn ElectronV2Runtime::window_set_html(Self, UInt64, String, css? : Array[String]) -> Result[Unit, String]
 pub fn ElectronV2Runtime::window_set_scroll(Self, UInt64, Double, Double) -> Result[Unit, String]
+pub fn ElectronV2Runtime::window_set_visible(Self, UInt64, Bool) -> Result[Unit, String]
+
+pub(all) struct IpcPending {
+  js_id : UInt64
+  document : UInt64
+  channel : String
+}
 
 pub struct IpcRouter {
   active_generations : Map[UInt64, UInt64]
@@ -240,13 +253,23 @@ pub struct ManagedWindow {
   mut preload_ctx : @libnode_ffi.V8Context
   mut renderer_ctx : @libnode_ffi.V8Context
   layout : @display_list.LiveDomLayout
+  mut css : Array[String]
   dom_ime : DomImeState
   mut document_started : Bool
+  mut ipc_document : UInt64
+  ipc_pending : Map[UInt64, IpcPending]
   mut current_url : String
   mut closed : Bool
+  mut visible : Bool
 }
+pub fn ManagedWindow::add_ipc_pending(Self, UInt64, IpcPending) -> Unit
 pub fn ManagedWindow::begin_document(Self) -> Result[Unit, String]
 pub fn ManagedWindow::discard_document(Self) -> Result[Unit, String]
+pub fn ManagedWindow::get_ipc_pending(Self, UInt64) -> IpcPending?
+pub fn ManagedWindow::ipc_document_token(Self) -> UInt64
+pub fn ManagedWindow::ipc_pending_count(Self) -> Int32
+pub fn ManagedWindow::remove_ipc_pending(Self, UInt64) -> Unit
+pub fn ManagedWindow::set_ipc_document(Self, UInt64) -> Unit
 
 #derive(Eq, @debug.Debug)
 pub(all) struct MenuItemSpec {

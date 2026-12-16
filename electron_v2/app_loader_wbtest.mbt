@@ -32,3 +32,16 @@ test "verify_manifest_json validates unmodified SHA-256 manifest and catches tam
   let tampered_json = "{\"files\":[{\"relativePath\":\"main.js\",\"byteLength\":3,\"sha256\":\"0000000000000000000000000000000000000000000000000000000000000000\"}]}"
   assert_true(verify_manifest_json(vfs, tampered_json) is Err(_))
 }
+
+///|
+test "resolve_app_manifest_dir reads an unmodified application directory" {
+  let m = match resolve_app_manifest_dir("tests/fixtures/minimal-electron-app") {
+    Ok(v) => v
+    Err(e) => fail(e)
+  }
+  assert_eq(m.name, "emoon-minimal-electron-app")
+  assert_eq(m.version, "0.1.0")
+  assert_eq(m.main_entry, "main.js")
+  assert_true(m.is_esm)
+  assert_true(resolve_app_manifest_dir("tests/fixtures/missing-app-dir") is Err(_))
+}

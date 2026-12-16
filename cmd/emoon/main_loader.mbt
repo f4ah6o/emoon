@@ -37,16 +37,20 @@ fn main_bootstrap(
     #|      ...${JSON.stringify(options)},
     #|      appPath: '/emoon-app',
     #|      onHandle() { console.error('emoon: ipcMain.handle registered'); },
-    #|      onCreateWindow({title, width, height}) {
-    #|        const id = call(JSON.stringify(['create', title, width, height]));
+    #|      onExit(code) { process.exit(code); },
+    #|      onCreateWindow({title, width, height, show}) {
+    #|        const id = call(JSON.stringify(['create', title, width, height, show !== false]));
     #|        if (id > 0) return id;
     #|        if (id < 0) throw Error('BrowserWindow creation failed');
     #|        console.error('emoon: BrowserWindow host unavailable');
     #|        process.exitCode = 1;
     #|        throw Error('BrowserWindow host unavailable');
     #|      },
+    #|      onWindowVisible(id, visible) {
+    #|        call(JSON.stringify(['setVisible', id, visible === true]));
+    #|      },
     #|      onFileRevoked(id, enqueue) { call(id, enqueue); },
-    #|      onLoadFile(id, file, preload, enqueue, current) {
+    #|      onLoadFile(id, file, preload, enqueue, current, extraArguments) {
     #|        function embeddedPath(value) {
     #|          const path = value.replace(/^[/]emoon-app[/]/, '');
     #|          if (path.includes(String.fromCharCode(92)) ||
@@ -58,8 +62,12 @@ fn main_bootstrap(
     #|            (typeof preload !== 'string' || !preload.startsWith('/emoon-app/')))
     #|          throw Error('Invalid preload path');
     #|        const script = preload === undefined ? null : embeddedPath(preload);
+    #|        const args = Array.isArray(extraArguments)
+    #|          ? extraArguments.filter(value => typeof value === 'string') : [];
     #|        // Only the owning Node worker sees enqueue.
-    #|        const request = JSON.stringify(['loadFile', id, embeddedPath(String(file)), script]);
+    #|        const request = (script !== null || args.length > 0)
+    #|          ? JSON.stringify(['loadFile', id, embeddedPath(String(file)), script, args, process.platform])
+    #|          : JSON.stringify(['loadFile', id, embeddedPath(String(file)), script]);
     #|        // Path conversion can reenter Main and supersede this load.
     #|        if (!current()) throw Error('Document revoked');
     #|        const result = call(request, enqueue);
@@ -74,7 +82,17 @@ fn main_bootstrap(
     #|        throw Error('Invalid BrowserWindow host request');
     #|      }
     #|    });
-    #|    export const { app, BrowserWindow, ipcMain } = api;
+    #|    export const {
+    #|      app, BrowserWindow, ipcMain, protocol, session, clipboard,
+    #|      nativeTheme, dialog, shell, Menu, nativeImage, powerMonitor,
+    #|      Tray, Notification, systemPreferences, sharedTexture, webUtils,
+    #|      WebContentsView, View, screen, contextBridge, ipcRenderer,
+    #|      webFrame, webFrameMain, net, safeStorage, globalShortcut,
+    #|      desktopCapturer, crashReporter, autoUpdater, contentTracing,
+    #|      TouchBar, BaseWindow, MessageChannelMain, MessagePortMain,
+    #|      utilityProcess, BrowserView, IncomingMessage, ClientRequest,
+    #|      webContents
+    #|    } = api;
     #|    export default api;
     #|  `);
     #|  modules.set(moduleURL, `

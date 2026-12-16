@@ -27,15 +27,20 @@ test "dispatch returns runtime IDs, propagates create failure and never invents 
 }
 
 ///|
-test "local classic renderer path is relative to document and limited to one script" {
+test "local resource paths resolve relative to document within the app root" {
   let page = "pages/index.html"
   assert_eq(
     renderer_path(page, "<body><script src='./js/app.js'></script></body>"),
     Some("pages/js/app.js"),
   )
+  assert_eq(
+    renderer_path(page, "<script src='../app.js'></script>"),
+    Some("app.js"),
+  )
   for
     src in [
-      "../app.js", "/app.js", "https://example.org/app.js", "file:///app.js", "a%2fb.js",
+      "/app.js", "https://example.org/app.js", "file:///app.js", "a%2fb.js",
+      "../../outside.js", "../../../outside.js",
     ] {
     assert_eq(renderer_path(page, "<script src='\{src}'></script>"), None)
   }
@@ -46,4 +51,27 @@ test "local classic renderer path is relative to document and limited to one scr
     ] {
     assert_eq(renderer_path(page, html), None)
   }
+  assert_eq(
+    resolve_relative("pages/index.html", "../scripts/app.js?cache=1"),
+    Some("scripts/app.js"),
+  )
+  assert_eq(
+    resolve_relative("pages/index.html", "../../outside.js"),
+    None,
+  )
+}
+
+///|
+test "collect_scripts preserves order, resolves relative sources, and includes inline code" {
+  let html =
+    #|<head><script src="../lib/a.js" defer></script></head><body><script>inlineCall()</script><script src="./b.js"></script></body>
+  let scripts = match collect_scripts("renderer/page.html", html) {
+    Ok(items) => items
+    Err(e) => fail(e)
+  }
+  assert_eq(scripts.length(), 3)
+  assert_true(scripts[0] is (Some(path), _) && path == "lib/a.js")
+  assert_true(scripts[1] is (None, code) && code == "inlineCall()")
+  assert_true(scripts[2] is (Some(path), _) && path == "renderer/b.js")
+  assert_true(collect_scripts("page.html", "<script type='module' src='a.js'></script>") is Err(_))
 }

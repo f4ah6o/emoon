@@ -238,6 +238,15 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    }
     #|    getAttribute(k) { return this.attributes.has(String(k)) ? this.attributes.get(String(k)) : null; }
     #|    removeAttribute(k) { this.attributes.delete(String(k)); if (typeof g.__emoonMarkDirty === 'function') g.__emoonMarkDirty(); }
+    #|    toggleAttribute(k, force) {
+    #|      const key = String(k);
+    #|      const has = this.attributes.has(key);
+    #|      const next = force === undefined ? !has : Boolean(force);
+    #|      if (next) this.attributes.set(key, '');
+    #|      else this.attributes.delete(key);
+    #|      if (typeof g.__emoonMarkDirty === 'function') g.__emoonMarkDirty();
+    #|      return next;
+    #|    }
     #|    querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
     #|    querySelectorAll(sel) {
     #|      const s = String(sel).trim();
@@ -283,6 +292,22 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    }
     #|  }
     #|  class HTMLElement extends Element {}
+    #|  class HTMLIFrameElement extends HTMLElement {}
+    #|  class HTMLSelectElement extends HTMLElement {}
+    #|  class HTMLButtonElement extends HTMLElement {}
+    #|  class HTMLAnchorElement extends HTMLElement {}
+    #|  class HTMLFormElement extends HTMLElement {}
+    #|  class HTMLImageElement extends HTMLElement {}
+    #|  class HTMLOptionElement extends HTMLElement {}
+    #|  class HTMLScriptElement extends HTMLElement {}
+    #|  class HTMLStyleElement extends HTMLElement {}
+    #|  class HTMLLinkElement extends HTMLElement {}
+    #|  class HTMLDivElement extends HTMLElement {}
+    #|  class HTMLSpanElement extends HTMLElement {}
+    #|  class HTMLHeadingElement extends HTMLElement {}
+    #|  class HTMLParagraphElement extends HTMLElement {}
+    #|  class HTMLCanvasElement extends HTMLElement {}
+    #|  class SVGElement extends Element {}
     #|  class HTMLInputElement extends HTMLElement {
     #|    constructor() {
     #|      super('input');
@@ -328,6 +353,7 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|      this.appendChild(this.documentElement);
     #|      this.activeElement = this.body;
     #|      this.readyState = 'complete';
+    #|      this.oninput = null;
     #|    }
     #|    createElement(tag) {
     #|      const t = String(tag).toLowerCase();
@@ -349,6 +375,7 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    }
     #|    querySelector(sel) { return this.documentElement.querySelector(sel); }
     #|    querySelectorAll(sel) { return this.documentElement.querySelectorAll(sel); }
+    #|    get defaultView() { return g; }
     #|  }
     #|  class MessagePort {
     #|    constructor() { this.onmessage = null; this._peer = null; }
@@ -381,6 +408,40 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|      clear: () => { m.clear(); },
     #|    };
     #|  }
+    #|  const __timerState = { nextId: 1, timers: new Map() };
+    #|  g.setTimeout = (fn, delay = 0, ...args) => {
+    #|    if (typeof fn !== 'function') throw new TypeError('setTimeout callback must be a function');
+    #|    const id = __timerState.nextId++;
+    #|    __timerState.timers.set(id, {
+    #|      fn, args, due: Date.now() + Math.max(0, Number(delay) || 0), interval: null,
+    #|    });
+    #|    return id;
+    #|  };
+    #|  g.clearTimeout = (id) => { __timerState.timers.delete(Number(id)); };
+    #|  g.setInterval = (fn, delay = 0, ...args) => {
+    #|    if (typeof fn !== 'function') throw new TypeError('setInterval callback must be a function');
+    #|    const id = __timerState.nextId++;
+    #|    const ms = Math.max(1, Number(delay) || 1);
+    #|    __timerState.timers.set(id, { fn, args, due: Date.now() + ms, interval: ms });
+    #|    return id;
+    #|  };
+    #|  g.clearInterval = g.clearTimeout;
+    #|  g.queueMicrotask = (fn) => {
+    #|    if (typeof fn !== 'function') throw new TypeError('queueMicrotask callback must be a function');
+    #|    Promise.resolve().then(fn);
+    #|  };
+    #|  g.__emoonRunTimers = () => {
+    #|    const now = Date.now();
+    #|    let ran = false;
+    #|    for (const [id, timer] of [...__timerState.timers]) {
+    #|      if (timer.due > now) continue;
+    #|      if (timer.interval === null) __timerState.timers.delete(id);
+    #|      else timer.due = now + timer.interval;
+    #|      ran = true;
+    #|      timer.fn(...timer.args);
+    #|    }
+    #|    return ran;
+    #|  };
     #|  function escapeAttr(s) { return String(s).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;'); }
     #|  function escapeHtml(s) { return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
     #|  function serializeNode(n) {
@@ -397,6 +458,83 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    }
     #|    return `<${n.localName}${attrs}>${n.childNodes.map(serializeNode).join('')}</${n.localName}>`;
     #|  }
+    #|  const VOID_TAGS = new Set(['area','base','br','col','embed','hr','img','input','link','meta','param','source','track','wbr']);
+    #|  function decodeEntities(s) {
+    #|    return String(s).replace(/&(amp|lt|gt|quot|#39|nbsp);/g, (_, e) => ({
+    #|      amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'", nbsp: ' ',
+    #|    }[e] || ''));
+    #|  }
+    #|  function parseInto(parent, html) {
+    #|    const src = String(html || '');
+    #|    const stack = [parent];
+    #|    let i = 0;
+    #|    const top = () => stack[stack.length - 1];
+    #|    while (i < src.length) {
+    #|      const lt = src.indexOf('<', i);
+    #|      if (lt < 0) {
+    #|        if (i < src.length) top().appendChild(new Text(decodeEntities(src.slice(i))));
+    #|        break;
+    #|      }
+    #|      if (lt > i) top().appendChild(new Text(decodeEntities(src.slice(i, lt))));
+    #|      if (src.startsWith('<!--', lt)) {
+    #|        const end = src.indexOf('-->', lt + 4);
+    #|        i = end < 0 ? src.length : end + 3;
+    #|        continue;
+    #|      }
+    #|      if (src.startsWith('<!', lt) || src.startsWith('<?', lt)) {
+    #|        const end = src.indexOf('>', lt + 2);
+    #|        i = end < 0 ? src.length : end + 1;
+    #|        continue;
+    #|      }
+    #|      let close = false;
+    #|      let j = lt + 1;
+    #|      if (src[j] === '/') { close = true; j++; }
+    #|      let k = j;
+    #|      while (k < src.length && /[A-Za-z0-9:-]/.test(src[k])) k++;
+    #|      if (k === j) { top().appendChild(new Text('<')); i = lt + 1; continue; }
+    #|      const tag = src.slice(j, k).toLowerCase();
+    #|      const gt = src.indexOf('>', k);
+    #|      if (gt < 0) break;
+    #|      if (close) {
+    #|        for (let s = stack.length - 1; s >= 1; s--) {
+    #|          if (stack[s].localName === tag) { stack.length = s; break; }
+    #|        }
+    #|        i = gt + 1;
+    #|        continue;
+    #|      }
+    #|      const rawAttrs = src.slice(k, gt);
+    #|      const attrs = {};
+    #|      const attrRe = /([^\s=\/]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g;
+    #|      let m;
+    #|      while ((m = attrRe.exec(rawAttrs)) !== null) {
+    #|        attrs[m[1]] = decodeEntities(m[2] ?? m[3] ?? m[4] ?? '');
+    #|      }
+    #|      const selfClosing = /\/\s*$/.test(rawAttrs) || VOID_TAGS.has(tag);
+    #|      i = gt + 1;
+    #|      if (tag === 'script' || tag === 'style' || tag === 'title') {
+    #|        if (!selfClosing) {
+    #|          const endRe = new RegExp('</' + tag + '\\s*>', 'i');
+    #|          const rest = src.slice(i);
+    #|          const endMatch = endRe.exec(rest);
+    #|          i = endMatch ? i + endMatch.index + endMatch[0].length : src.length;
+    #|        }
+    #|        continue;
+    #|      }
+    #|      if (tag === 'head' || tag === 'html' || tag === 'body' || tag === 'meta' || tag === 'link') continue;
+    #|      const el = document.createElement(tag);
+    #|      for (const [ak, av] of Object.entries(attrs)) el.setAttribute(ak, av);
+    #|      top().appendChild(el);
+    #|      if (!selfClosing) stack.push(el);
+    #|    }
+    #|  }
+    #|  g.__emoonSetBodyHtml = (html) => {
+    #|    document.body.childNodes = [];
+    #|    const src = String(html || '');
+    #|    const bodyMatch = /<body\b[^>]*>([\s\S]*?)<\/body>/i.exec(src);
+    #|    parseInto(document.body, bodyMatch ? bodyMatch[1] : src);
+    #|    const titleMatch = /<title\b[^>]*>([\s\S]*?)<\/title>/i.exec(src);
+    #|    if (titleMatch) document.title = decodeEntities(titleMatch[1]);
+    #|  };
     #|
     #|  const document = new Document();
     #|  g._listeners = new Map();
@@ -418,6 +556,22 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|  g.Node = Node;
     #|  g.Element = Element;
     #|  g.HTMLElement = HTMLElement;
+    #|  g.HTMLIFrameElement = HTMLIFrameElement;
+    #|  g.HTMLSelectElement = HTMLSelectElement;
+    #|  g.HTMLButtonElement = HTMLButtonElement;
+    #|  g.HTMLAnchorElement = HTMLAnchorElement;
+    #|  g.HTMLFormElement = HTMLFormElement;
+    #|  g.HTMLImageElement = HTMLImageElement;
+    #|  g.HTMLOptionElement = HTMLOptionElement;
+    #|  g.HTMLScriptElement = HTMLScriptElement;
+    #|  g.HTMLStyleElement = HTMLStyleElement;
+    #|  g.HTMLLinkElement = HTMLLinkElement;
+    #|  g.HTMLDivElement = HTMLDivElement;
+    #|  g.HTMLSpanElement = HTMLSpanElement;
+    #|  g.HTMLHeadingElement = HTMLHeadingElement;
+    #|  g.HTMLParagraphElement = HTMLParagraphElement;
+    #|  g.HTMLCanvasElement = HTMLCanvasElement;
+    #|  g.SVGElement = SVGElement;
     #|  g.HTMLInputElement = HTMLInputElement;
     #|  g.HTMLTextAreaElement = HTMLTextAreaElement;
     #|  g.Text = Text;
@@ -434,6 +588,10 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|  g.location = { href: 'about:blank', origin: 'null', protocol: 'about:', pathname: 'blank', search: '', hash: '' };
     #|  g.matchMedia = (query) => ({ matches: String(query).includes('dark'), media: String(query), addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} });
     #|  g.getComputedStyle = (el) => el.style;
+    #|  g.performance = g.performance || { now: () => Date.now(), timeOrigin: Date.now() };
+    #|  g.console = g.console || {
+    #|    log() {}, info() {}, warn() {}, error() {}, debug() {}, trace() {},
+    #|  };
     #|  g.requestAnimationFrame = (cb) => { Promise.resolve().then(() => cb(Date.now())); return 1; };
     #|  g.cancelAnimationFrame = () => {};
     #|  g.__emoonSerializeDocument = () => document.body.childNodes.map(serializeNode).join('');

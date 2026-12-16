@@ -1,83 +1,154 @@
-// Run against emoon packed with tests/fixtures/minimal-electron-app.
-// For renderer-diagnostic pass --renderer after the binary path.
-// For --renderer-failure pack a copy with the expected 42 changed to 43.
-// Exercise both the disconnected host and normal managed-window path.
-// Neither path currently supports a complete renderer or visible GUI.
+// Run against an emoon binary with the embedded minimal Electron app.
+// Modes:
+//   --minimal           embedded app normal interactive launch + disabled host failure
+//   --renderer          renderer-diagnostic fixture via --app-dir (successful lifecycle)
+//   --renderer-failure  isolated copy of renderer-diagnostic with the expected value changed
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
-import { closeSync, mkdtempSync, openSync, readFileSync, rmSync } from 'node:fs'
+import { spawn, spawnSync } from 'node:child_process'
+import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 
 const root = resolve(import.meta.dirname, '../..')
 const binary = resolve(process.argv[2] ?? resolve(root, '_build/native/release/build/cmd/emoon/emoon.exe'))
-function launch(env) {
+const mode = process.argv[3] ?? '--minimal'
+assert.ok(['--minimal', '--renderer', '--renderer-failure'].includes(mode))
+const stdbuf = existsSync('/usr/bin/stdbuf')
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+async function waitFor(fn, timeoutMs, label) {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    const value = fn()
+    if (value) return value
+    await sleep(25)
+  }
+  throw Error(`timeout waiting for ${label}`)
+}
+function spawnApp(extraArgs, env) {
+  const cwd = mkdtempSync(resolve(root, '.entry-test-'))
+  const outPath = resolve(cwd, 'stdout')
+  const errPath = resolve(cwd, 'stderr')
+  const child = spawn(stdbuf ? '/usr/bin/stdbuf' : binary,
+    stdbuf ? ['-oL', '-eL', binary, ...extraArgs] : [...extraArgs], {
+      cwd,
+      env: { EMOON_USER_DATA_DIR: cwd, TMPDIR: process.env.TMPDIR, ...env },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    })
+  let output = ''
+  let errors = ''
+  let exited = null
+  child.stdout.setEncoding('utf8')
+  child.stderr.setEncoding('utf8')
+  child.stdout.on('data', (chunk) => { output += chunk; writeFileSync(outPath, output) })
+  child.stderr.on('data', (chunk) => { errors += chunk; writeFileSync(errPath, errors) })
+  child.once('exit', (code, signal) => { exited = { code, signal } })
+  return {
+    child, cwd, outPath, errPath,
+    get output() { return output },
+    get errors() { return errors },
+    get exited() { return exited },
+    async dispose() {
+      if (exited === null) {
+        child.kill('SIGTERM')
+        await waitFor(() => exited !== null, 5000, 'child termination').catch(() => child.kill('SIGKILL'))
+      }
+      rmSync(cwd, { recursive: true, force: true })
+    },
+  }
+}
+function runToExit(extraArgs, env, timeoutMs = 10000) {
   const cwd = mkdtempSync(resolve(root, '.entry-test-'))
   try {
-    const out = resolve(cwd, 'stdout')
-    const err = resolve(cwd, 'stderr')
-    const stdout = openSync(out, 'wx', 0o600)
-    const stderr = openSync(err, 'wx', 0o600)
-    const result = spawnSync(binary, [], {
+    const result = spawnSync(binary, extraArgs, {
       cwd,
-      env: { EMOON_USER_DATA_DIR: cwd, ...env },
-      stdio: ['ignore', stdout, stderr],
-      timeout: 10000,
+      env: { EMOON_USER_DATA_DIR: cwd, TMPDIR: process.env.TMPDIR, ...env },
+      encoding: 'utf8',
+      timeout: timeoutMs,
       killSignal: 'SIGKILL',
     })
-    closeSync(stdout)
-    closeSync(stderr)
     assert.ifError(result.error)
-    const errors = readFileSync(err, 'utf8')
-    const output = readFileSync(out, 'utf8')
-    assert.equal(result.signal, null)
-    return { result, errors, output }
+    return { result, output: result.stdout, errors: result.stderr }
   } finally {
     rmSync(cwd, { recursive: true, force: true })
   }
 }
 
-const mode = process.argv[3] ?? '--minimal'
-assert.ok(['--minimal', '--renderer', '--renderer-failure'].includes(mode))
-if (mode !== '--minimal') {
-  const { result, errors, output } = launch({})
-  assert.equal(result.status, 1)
-  assert.match(output, /managed window id=1 size=480x320 count=1\s+emoon: executed preload id=1 exposed=1\s+emoon: submitted document id=1 commands=[1-9]\d*/)
-  assert.match(errors, /at BrowserWindow\.loadFile[\s\S]*at file:\/\/\/emoon-app\/main\.js:\d+:\d+/)
-  assert.match(output, /emoon: app execution or teardown failed/)
-  assert.doesNotMatch(output, /exited cleanly/)
-  assert.equal(output.match(/executed preload id=1 exposed=1/g)?.length, 2)
-  assert.equal(output.match(/submitted document id=1 commands=[1-9]\d*/g)?.length, 2)
-  if (mode === '--renderer-failure') {
+async function interactive(extraArgs, env, readyRegex, label) {
+  const app = spawnApp(extraArgs, env)
+  try {
+    await waitFor(() => readyRegex.test(app.output) || app.exited, 15000, label)
+    assert.match(app.output, readyRegex, `${label}: missing expected renderer lifecycle log`)
+    assert.equal(app.exited, null, `${label}: application exited instead of staying interactive`)
+    await sleep(150)
+    assert.equal(app.exited, null, `${label}: application did not remain alive with its window`)
+    return { output: app.output, errors: app.errors, cwd: app.cwd }
+  } finally {
+    await app.dispose()
+  }
+}
+
+if (mode === '--renderer') {
+  const fixture = resolve(root, 'tests/fixtures/renderer-diagnostic')
+  const { output, errors } = await interactive(
+    ['--app-dir', fixture], {}, /emoon: executed renderer id=1 path=pages\/renderer\.js\n/, 'renderer diagnostic')
+  assert.match(output, /emoon: managed window id=1 size=480x320 count=1\s+emoon: executed preload id=1 exposed=1\s+emoon: submitted document id=1 commands=[1-9]\d*\s+emoon: rendered document id=1 commands=[1-9]\d*\s+emoon: executed renderer id=1 path=pages\/renderer\.js/)
+  assert.doesNotMatch(output, /app execution or teardown failed/)
+  assert.doesNotMatch(errors, /First load rejected/)
+  console.log('Renderer diagnostic lifecycle and preload bridge PASS. Interactive window remains active.')
+  process.exit(0)
+}
+
+if (mode === '--renderer-failure') {
+  const tmp = mkdtempSync(resolve(root, '.renderer-failure-'))
+  try {
+    const fixture = resolve(root, 'tests/fixtures/renderer-diagnostic')
+    const copy = resolve(tmp, 'app')
+    cpSync(fixture, copy, { recursive: true })
+    const rendererPath = resolve(copy, 'pages/renderer.js')
+    const source = readFileSync(rendererPath, 'utf8')
+    assert.ok(source.includes('increment(41) !== 42'))
+    writeFileSync(rendererPath, source.replace('increment(41) !== 42', 'increment(41) !== 43'))
+    const { result, output, errors } = runToExit(['--app-dir', copy], {}, 15000)
+    assert.equal(result.status, 1)
+    assert.equal(output.match(/emoon: submitted document id=1 commands=[1-9]\d*/g)?.length, 2)
+    assert.equal(output.match(/emoon: executed preload id=1 exposed=1/g)?.length, 2)
+    assert.doesNotMatch(output, /executed renderer/)
+    assert.match(output, /emoon: app execution or teardown failed/)
     assert.match(errors, /^First load rejected: Renderer script failed$/m)
     assert.match(errors, /^Error: Renderer script failed$/m)
-    assert.doesNotMatch(output, /executed renderer/)
-    console.log('Renderer exception propagated through loadFile.')
-  } else {
-    assert.match(errors, /^First load rejected: Interactive GUI unavailable$/m)
-    assert.equal(output.match(/^emoon: executed renderer id=1 path=pages\/renderer\.js$/gm)?.length, 2)
-    assert.match(errors, /^Error: Interactive GUI unavailable$/m)
-    console.log('Renderer and preload bridge verified. Interactive GUI unavailable.')
+  } finally {
+    rmSync(tmp, { recursive: true, force: true })
   }
+  console.log('Renderer exception propagated through loadFile and retry was rejected.')
   process.exit(0)
 }
 
 {
-  const { result, errors, output } = launch({ EMOON_DISABLE_WINDOW_HOST: '1' })
-  assert.equal(result.status, 1, 'expected controlled failure at the missing window host')
-  assert.match(errors, /emoon: ipcMain\.handle registered[\s\S]*emoon: BrowserWindow host unavailable/)
-  assert.match(errors, /at file:\/\/\/emoon-app\/main\.js:\d+:\d+/, 'missing fixture call site')
-  assert.match(output, /emoon: app execution or teardown failed/)
-  assert.doesNotMatch(output, /executed renderer|exited cleanly/)
-  assert.doesNotMatch(output, /managed window|submitted document/)
+  const { output } = await interactive([], {}, /emoon: executed renderer id=1 path=index\.html\n/, 'embedded minimal app')
+  assert.match(output, /emoon: managed window id=1 size=640x400 count=1\s+emoon: executed preload id=1 exposed=1\s+emoon: submitted document id=1 commands=[1-9]\d*\s+emoon: rendered document id=1 commands=[1-9]\d*\s+emoon: executed renderer id=1 path=index\.html/)
+  assert.doesNotMatch(output, /app execution or teardown failed/)
+  console.log('Embedded minimal app interactive window and document submission PASS.')
 }
 
 {
-  const { result, errors, output } = launch({})
-  assert.equal(result.status, 1, 'expected controlled failure at renderer')
-  assert.match(errors, /emoon: ipcMain\.handle registered[\s\S]*Error: emoon: expected one local classic renderer script/)
-  assert.match(errors, /at BrowserWindow\.loadFile[\s\S]*at file:\/\/\/emoon-app\/main\.js:\d+:\d+/)
-  assert.doesNotMatch(errors, /BrowserWindow host unavailable/)
-  assert.match(output, /emoon: managed window id=1 size=640x400 count=1\s+emoon: executed preload id=1 exposed=1\s+emoon: submitted document id=1 commands=[1-9]\d*\s+emoon: app execution or teardown failed/)
-  assert.doesNotMatch(output, /executed renderer|exited cleanly/)
+  const cwd = mkdtempSync(resolve(root, '.entry-test-'))
+  try {
+    const result = spawnSync(binary, [], {
+      cwd,
+      env: { EMOON_USER_DATA_DIR: cwd, EMOON_DISABLE_WINDOW_HOST: '1', TMPDIR: process.env.TMPDIR },
+      encoding: 'utf8',
+      timeout: 10000,
+      killSignal: 'SIGKILL',
+    })
+    assert.ifError(result.error)
+    assert.equal(result.status, 1, 'expected controlled failure at the missing window host')
+    assert.match(result.stderr, /emoon: ipcMain\.handle registered[\s\S]*emoon: BrowserWindow host unavailable/)
+    assert.match(result.stderr, /at file:\/\/\/emoon-app\/main\.js:\d+:\d+/, 'missing fixture call site')
+    assert.match(result.stdout, /emoon: app execution or teardown failed/)
+    assert.doesNotMatch(result.stdout, /executed renderer|exited cleanly/)
+    assert.doesNotMatch(result.stdout, /managed window|submitted document/)
+  } finally {
+    rmSync(cwd, { recursive: true, force: true })
+  }
+  console.log('Disconnected host rejected cleanly. Embedded application checks PASS.')
 }
-console.log('Disconnected host rejected. Managed window and document submission verified. Preload exposed one API. No renderer script declared.')

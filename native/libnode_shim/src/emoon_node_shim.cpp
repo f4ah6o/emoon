@@ -2,6 +2,7 @@
 
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstdlib>
 #include <cstring>
@@ -54,6 +55,23 @@ std::shared_ptr<node::InitializationResult> g_init_result;
 struct Invoke {
   int32_t window;
   uint64_t document, request;
+  std::string channel, args;
+};
+
+// Posted by the owner after a load has committed. The worker checks the live
+// document map before handing the job to the enqueue callback.
+struct OwnerInvoke {
+  int32_t window;
+  uint64_t document, request;
+  std::string channel, args;
+};
+
+// Main-to-owner one-way event. The worker resolves the target document at
+// enqueue time; the owner rechecks it before entering the preload realm.
+struct Notification {
+  int32_t window;
+  uint64_t document;
+  uint64_t send_id;
   std::string channel, args;
 };
 
@@ -126,7 +144,9 @@ struct LoadBatch {
   std::list<Invoke> jobs;
   std::shared_ptr<DocumentAuthority> authority;
 };
+struct NodeEnvState;
 thread_local LoadBatch* current_load = nullptr;
+thread_local NodeEnvState* current_owner_env = nullptr;
 
 struct NodeEnvState {
   LoadBatch batch;
@@ -143,6 +163,8 @@ struct NodeEnvState {
   uv_async_t wakeup{};
   std::mutex queue_mu;
   std::vector<std::pair<std::string, std::string>> inbox;
+  std::vector<OwnerInvoke> owner_invokes;
+  std::list<Notification> notifications;
   std::atomic<bool> stopping{false};
   node::Environment* env = nullptr;
 };
@@ -161,6 +183,10 @@ struct WindowCalls {
   std::unordered_map<int32_t, Document> documents;
   std::list<Invoke> ready;
   bool draining = false;
+  uv_timer_t reply_timer{};
+  uv_loop_t* reply_loop = nullptr;
+  bool reply_timer_initialized = false;
+  bool reply_timer_running = false;
 
   const std::thread::id owner = std::this_thread::get_id();
   v8::Isolate* worker_isolate = v8::Isolate::GetCurrent();
@@ -254,8 +280,108 @@ struct WindowCalls {
     return reply;
   }
 
+  void publish_reply(InvokeReply&& reply) {
+    std::lock_guard lock(state->queue_mu);
+    if (state->stopping.load()) return;
+    if (!state->replies.try_push(std::move(reply))) state->overflow = true;
+    state->changed.notify_one();
+  }
+
+  void start_reply_timer() {
+    if (reply_timer_running || !reply_timer_initialized) return;
+    if (uv_timer_start(
+            &reply_timer,
+            [](uv_timer_t* handle) {
+              static_cast<WindowCalls*>(handle->data)->poll_replies();
+            },
+            2, 2) == 0) {
+      reply_timer_running = true;
+      uv_unref(reinterpret_cast<uv_handle_t*>(&reply_timer));
+    }
+  }
+
+  // Worker loop only. Poll pending enqueue Promises; publish each settled
+  // result once. This is driven by a libuv timer, never by the owner thread.
+  void poll_replies() {
+    if (!on_worker() || state->stopping.load()) return;
+    for (auto& entry : documents) {
+      auto& doc = entry.second;
+      std::vector<uint64_t> pending_ids;
+      pending_ids.reserve(doc.observed.size());
+      for (auto& observed : doc.observed) pending_ids.push_back(observed.first);
+      for (uint64_t request : pending_ids) {
+        if (state->stopping.load()) return;
+        Invoke probe{entry.first, doc.token, request, {}, {}};
+        auto reply = take_reply(probe);
+        if (reply) publish_reply(std::move(*reply));
+      }
+    }
+    bool any_pending = false;
+    for (auto& entry : documents) {
+      if (!entry.second.observed.empty()) {
+        any_pending = true;
+        break;
+      }
+    }
+    if (!any_pending && reply_timer_running) {
+      uv_timer_stop(&reply_timer);
+      reply_timer_running = false;
+    }
+  }
+
+  void finish_invoke(const Invoke& job, v8::Global<v8::Promise>& sampled) {
+    if (sampled.IsEmpty() || !state->capture_replies) return;
+    auto reply = snapshot(job, sampled.Get(worker_isolate));
+    if (reply) {
+      publish_reply(std::move(*reply));
+      return;
+    }
+    if (observe(job, sampled.Get(worker_isolate))) {
+      start_reply_timer();
+      return;
+    }
+    auto it = documents.find(job.window);
+    if (it != documents.end() && it->second.token == job.document)
+      publish_reply(InvokeReply{job.window, job.document, job.request, {}, false});
+  }
+
+  bool invoke_job(const Invoke& job) {
+    auto* iso = v8::Isolate::GetCurrent();
+    if (!iso || state->stopping.load()) return false;
+    v8::HandleScope handles(iso);
+    v8::Global<v8::Promise> sampled;
+    {
+      auto ctx = iso->GetCurrentContext();
+      node::CallbackScope scope(state->env, ctx->Global(), {0, 0});
+      v8::TryCatch caught(iso);
+      auto it = documents.find(job.window);
+      if (it == documents.end() || it->second.token != job.document) return false;
+      auto fn = it->second.enqueue.Get(iso);
+      v8::Local<v8::String> channel, args;
+      if (!decode(iso, job.channel, 256, &channel) ||
+          !decode(iso, job.args, 65536, &args)) return false;
+      v8::Local<v8::Value> argv[] = {channel, args,
+          v8::BigInt::NewFromUnsigned(iso, job.document),
+          v8::BigInt::NewFromUnsigned(iso, job.request)};
+      v8::Local<v8::Value> result;
+      // No lock or map iterator is needed across reentrant Main calls.
+      if (state->stopping.load() ||
+          !fn->Call(ctx, ctx->Global(), 4, argv).ToLocal(&result)) return false;
+      if (result->IsPromise()) {
+        if (state->capture_replies) sampled.Reset(iso, result.As<v8::Promise>());
+        v8::Local<v8::Function> discard;
+        if (v8::Function::New(ctx, [](const v8::FunctionCallbackInfo<v8::Value>&) {})
+                .ToLocal(&discard))
+          (void)result.As<v8::Promise>()->Catch(ctx, discard).IsEmpty();
+      }
+    }  // CallbackScope runs Main microtasks. Never retain a pending root.
+    finish_invoke(job, sampled);
+    return true;
+  }
+
   void drain() {
     auto* iso = v8::Isolate::GetCurrent();
+    if (!iso) return;
     // Reentrant loads can refill the queue. Yield to libuv after one batch.
     size_t budget = ready.size();
     draining = true;
@@ -263,47 +389,49 @@ struct WindowCalls {
       --budget;
       auto job = std::move(ready.front());
       ready.pop_front();
-      v8::HandleScope handles(iso);
-      v8::Global<v8::Promise> sampled;
-      {
-        auto ctx = iso->GetCurrentContext();
-        node::CallbackScope scope(state->env, ctx->Global(), {0, 0});
-        v8::TryCatch caught(iso);
-        auto it = documents.find(job.window);
-        if (it == documents.end() || it->second.token != job.document) continue;
-        auto fn = it->second.enqueue.Get(iso);
-        v8::Local<v8::String> channel, args;
-        if (!decode(iso, job.channel, 256, &channel) ||
-            !decode(iso, job.args, 65536, &args)) continue;
-        v8::Local<v8::Value> argv[] = {channel, args,
-            v8::BigInt::NewFromUnsigned(iso, job.document),
-            v8::BigInt::NewFromUnsigned(iso, job.request)};
-        v8::Local<v8::Value> result;
-        // No lock or map iterator is needed across reentrant Main calls.
-        if (state->stopping.load() ||
-            !fn->Call(ctx, ctx->Global(), 4, argv).ToLocal(&result)) continue;
-        if (result->IsPromise()) {
-          if (state->capture_replies) sampled.Reset(iso, result.As<v8::Promise>());
-          v8::Local<v8::Function> discard;
-          if (v8::Function::New(ctx, [](const v8::FunctionCallbackInfo<v8::Value>&) {})
-                  .ToLocal(&discard))
-            (void)result.As<v8::Promise>()->Catch(ctx, discard).IsEmpty();
-        }
-      }  // CallbackScope runs Main microtasks. Never retain a pending root.
-      if (!sampled.IsEmpty()) {
-        auto reply = snapshot(job, sampled.Get(iso));
-        if (!reply) continue;
-        std::lock_guard lock(state->queue_mu);
-        if (state->stopping.load()) break;
-        if (!state->replies.try_push(std::move(*reply))) state->overflow = true;
-        state->changed.notify_one();
-      }
+      invoke_job(job);
     }
     draining = false;
     if (!ready.empty() && !state->stopping.load() &&
         uv_async_send(&state->wakeup) == 0) return;
     ready.clear();
     uv_unref(reinterpret_cast<uv_handle_t*>(&state->wakeup));
+  }
+
+  void drain_owner() {
+    std::vector<OwnerInvoke> jobs;
+    {
+      std::lock_guard lock(state->queue_mu);
+      jobs.swap(state->owner_invokes);
+    }
+    for (auto& queued : jobs) {
+      if (state->stopping.load()) break;
+      Invoke job{queued.window, queued.document, queued.request,
+                 std::move(queued.channel), std::move(queued.args)};
+      invoke_job(job);
+    }
+  }
+
+  // Worker thread only. Called by the Main binding before the synchronous
+  // window_call can be reentered. Returns false for no committed document,
+  // invalid bytes, shutdown, or a full bounded queue.
+  bool enqueue_notification(int32_t window, const std::string& channel,
+                            const std::string& args, uint64_t send_id) {
+    auto* iso = worker_isolate;
+    if (!on_worker() || state->stopping.load()) return false;
+    auto it = documents.find(window);
+    if (it == documents.end()) return false;
+    v8::HandleScope handles(iso);
+    v8::Local<v8::String> c, a;
+    if (!decode(iso, channel, 256, &c) || !decode(iso, args, 65536, &a))
+      return false;
+    std::lock_guard lock(state->queue_mu);
+    if (state->stopping.load()) return false;
+    if (state->notifications.size() >= 256) return false;
+    state->notifications.push_back(
+        Notification{window, it->second.token, send_id, channel, args});
+    state->changed.notify_one();
+    return true;
   }
 };
 
@@ -313,12 +441,18 @@ int32_t load_window(v8::Isolate* iso, v8::Local<v8::String> json) {
   v8::Local<v8::Value> value, op, id, path, preload;
   if (!v8::JSON::Parse(ctx, json).ToLocal(&value) || !value->IsArray()) return 0;
   auto a = value.As<v8::Array>();
-  if (a->Length() != 4 || !a->Get(ctx, 0).ToLocal(&op) ||
+  uint32_t length = a->Length();
+  if ((length != 4 && length != 6) || !a->Get(ctx, 0).ToLocal(&op) ||
       !op->StrictEquals(v8::String::NewFromUtf8Literal(iso, "loadFile")) ||
       !a->Get(ctx, 1).ToLocal(&id) || !id->IsInt32() ||
       !a->Get(ctx, 2).ToLocal(&path) || !path->IsString() ||
       !a->Get(ctx, 3).ToLocal(&preload) ||
       !(preload->IsNull() || preload->IsString())) return 0;
+  if (length == 6) {
+    v8::Local<v8::Value> extra, platform;
+    if (!a->Get(ctx, 4).ToLocal(&extra) || !extra->IsArray() ||
+        !a->Get(ctx, 5).ToLocal(&platform) || !platform->IsString()) return 0;
+  }
   return id.As<v8::Int32>()->Value();
 }
 
@@ -379,6 +513,42 @@ void window_call(const v8::FunctionCallbackInfo<v8::Value>& args) {
   } catch (...) {
     // Zero indicates an unavailable host.
   }
+}
+
+// Main-side one-way binding installed as globalThis.__emoonSendIpc. It never
+// wakes or waits for the owner: it copies the already serialized message into
+// the bounded notification queue and returns.
+void send_ipc(const v8::FunctionCallbackInfo<v8::Value>& args) {
+  auto* iso = args.GetIsolate();
+  auto* calls = static_cast<WindowCalls*>(args.Data().As<v8::External>()->Value());
+  args.GetReturnValue().Set(false);
+  if (!calls || !calls->on_worker() || calls->state->stopping.load() ||
+      args.Length() < 4 || !args[0]->IsInt32() || !args[1]->IsString() ||
+      !args[2]->IsString())
+    return;
+  int32_t window = args[0].As<v8::Int32>()->Value();
+  if (window <= 0) return;
+  uint64_t send_id = 0;
+  if (args[3]->IsBigInt()) {
+    bool lossless = false;
+    send_id = args[3].As<v8::BigInt>()->Uint64Value(&lossless);
+    if (!lossless) return;
+  } else if (args[3]->IsNumber()) {
+    double value = args[3].As<v8::Number>()->Value();
+    if (!(value > 0) || value > 9007199254740991.0 ||
+        value != static_cast<double>(static_cast<uint64_t>(value)))
+      return;
+    send_id = static_cast<uint64_t>(value);
+  } else {
+    return;
+  }
+  v8::String::Utf8Value channel(iso, args[1]);
+  v8::String::Utf8Value body(iso, args[2]);
+  if (!*channel || !*body) return;
+  std::string channel_text(*channel, channel.length());
+  std::string args_text(*body, body.length());
+  args.GetReturnValue().Set(calls->enqueue_notification(
+      window, channel_text, args_text, send_id));
 }
 
 struct V8IsolateState;
@@ -682,6 +852,7 @@ EmoonResult emoon_node_env_start(const EmoonNodeEnvConfig* config) {
       }
       auto* loop = setup->event_loop();
       raw->env = setup->env();
+      calls.reply_loop = loop;
       // An uncaught JS error must not tear down the whole embedding process.
       node::SetProcessExitHandler(raw->env, [](node::Environment* env, int) {
         node::Stop(env);
@@ -690,9 +861,16 @@ EmoonResult emoon_node_env_start(const EmoonNodeEnvConfig* config) {
             auto* callbacks = static_cast<WindowCalls*>(h->data);
             auto* s = callbacks->state;
             if (s->stopping.load()) node::Stop(s->env);
-            else if (!callbacks->ready.empty()) callbacks->drain();
+            else {
+              if (!callbacks->ready.empty()) callbacks->drain();
+              callbacks->drain_owner();
+            }
           }) != 0) return;
       raw->wakeup.data = &calls;
+      if (uv_timer_init(loop, &calls.reply_timer) != 0) return;
+      calls.reply_timer.data = &calls;
+      calls.reply_timer_initialized = true;
+      uv_unref(reinterpret_cast<uv_handle_t*>(&calls.reply_timer));
       // Only application work should keep the loop alive. Publish the wakeup
       // under the same lock used by senders and withdraw it before uv_close.
       uv_unref(reinterpret_cast<uv_handle_t*>(&raw->wakeup));
@@ -710,10 +888,14 @@ EmoonResult emoon_node_env_start(const EmoonNodeEnvConfig* config) {
         v8::TryCatch caught(iso);
         auto ctx = setup->context();
         v8::Local<v8::Function> call;
+        v8::Local<v8::Function> send;
         if (!raw->stopping.load() &&
             v8::Function::New(ctx, window_call, v8::External::New(iso, &calls)).ToLocal(&call) &&
+            v8::Function::New(ctx, send_ipc, v8::External::New(iso, &calls)).ToLocal(&send) &&
             ctx->Global()->Set(ctx, v8::String::NewFromUtf8Literal(iso, "__emoonWindowCall"),
                                call).FromMaybe(false) &&
+            ctx->Global()->Set(ctx, v8::String::NewFromUtf8Literal(iso, "__emoonSendIpc"),
+                               send).FromMaybe(false) &&
             !node::LoadEnvironment(raw->env, bootstrap.c_str()).IsEmpty()) {
           raw->exit_code = node::SpinEventLoop(raw->env).FromMaybe(1);
         }
@@ -727,6 +909,19 @@ EmoonResult emoon_node_env_start(const EmoonNodeEnvConfig* config) {
         }
         calls.ready.clear();
         calls.documents.clear();
+        {
+          std::lock_guard<std::mutex> lock(raw->queue_mu);
+          raw->owner_invokes.clear();
+          raw->notifications.clear();
+        }
+        if (calls.reply_timer_running) {
+          uv_timer_stop(&calls.reply_timer);
+          calls.reply_timer_running = false;
+        }
+        if (calls.reply_timer_initialized) {
+          uv_close(reinterpret_cast<uv_handle_t*>(&calls.reply_timer), nullptr);
+          calls.reply_timer_initialized = false;
+        }
         uv_close(reinterpret_cast<uv_handle_t*>(&raw->wakeup), nullptr);
         uv_run(loop, UV_RUN_NOWAIT);
       }
@@ -807,10 +1002,43 @@ uint64_t emoon_node_stage_invoke(uint64_t document, EmoonSlice channel, EmoonSli
 #endif
 }
 
+uint64_t emoon_node_stage_live_invoke(int32_t window, uint64_t document,
+                                      EmoonSlice channel, EmoonSlice args) {
+#ifdef EMOON_HAS_LIBNODE
+  auto* state = current_owner_env;
+  // Live staging is only for an already committed document on the owner.
+  if (!state || state->stopping.load() || current_load) return 0;
+  if (window <= 0 || !document || !channel.ptr || !channel.len ||
+      channel.len > 256 * 3 || !args.ptr || !args.len || args.len > 65536 * 3)
+    return 0;
+  try {
+    auto request = g_next_handle.fetch_add(1);
+    OwnerInvoke job{window, document, request,
+        std::string(reinterpret_cast<const char*>(channel.ptr), channel.len),
+        std::string(reinterpret_cast<const char*>(args.ptr), args.len)};
+    std::lock_guard lock(state->queue_mu);
+    if (state->stopping.load()) return 0;
+    state->owner_invokes.push_back(std::move(job));
+    if (state->loop) uv_async_send(&state->wakeup);
+    return request;
+  } catch (...) {
+    return 0;
+  }
+#else
+  (void)window;
+  (void)document;
+  (void)channel;
+  (void)args;
+  return 0;
+#endif
+}
+
 static EmoonResult finish_node_env(EmoonNodeEnvHandle env, bool cancel,
                                    EmoonWindowDispatch dispatch = nullptr,
                                    void* context = nullptr,
-                                   EmoonInvokeReplyDispatch on_reply = nullptr) {
+                                   EmoonInvokeReplyDispatch on_reply = nullptr,
+                                   EmoonOwnerPump pump = nullptr,
+                                   EmoonNotificationDispatch on_notification = nullptr) {
   try {
 #ifdef EMOON_HAS_LIBNODE
     std::unique_ptr<NodeEnvState> owned;
@@ -824,6 +1052,13 @@ static EmoonResult finish_node_env(EmoonNodeEnvHandle env, bool cancel,
       g_node_envs.erase(it);
     }
     bool callback_failed = false;
+    struct OwnerEnvGuard {
+      NodeEnvState* previous;
+      explicit OwnerEnvGuard(NodeEnvState* env) : previous(current_owner_env) {
+        current_owner_env = env;
+      }
+      ~OwnerEnvGuard() { current_owner_env = previous; }
+    } owner_env_guard(owned.get());
     if (cancel) {
       std::lock_guard<std::mutex> lock(owned->queue_mu);
       owned->stopping.store(true);
@@ -834,10 +1069,28 @@ static EmoonResult finish_node_env(EmoonNodeEnvHandle env, bool cancel,
       owned->capture_replies = on_reply != nullptr;
 
       while (true) {
-        owned->changed.wait(lock, [&] {
+        auto ready = [&] {
           return owned->stopping.load() || !owned->request.empty() ||
-                 !owned->replies.empty();
-        });
+                 !owned->replies.empty() || !owned->notifications.empty();
+        };
+        if (!pump) {
+          owned->changed.wait(lock, ready);
+        } else {
+          bool signaled = owned->changed.wait_for(lock, std::chrono::milliseconds(8), ready);
+          if (!signaled) {
+            lock.unlock();
+            auto* previous = current_load;
+            current_load = nullptr;
+            try {
+              pump(context);
+            } catch (...) {
+              callback_failed = true;
+            }
+            current_load = previous;
+            lock.lock();
+            continue;
+          }
+        }
         if (owned->stopping.load()) break;
         // A later synchronous request must not overtake published replies.
         if (auto reply = owned->replies.try_pop()) {
@@ -855,25 +1108,49 @@ static EmoonResult finish_node_env(EmoonNodeEnvHandle env, bool cancel,
           lock.lock();
           continue;
         }
-        // The worker cannot change the request until it receives the reply.
-        // Never hold a registry or queue lock while entering MoonBit.
-        EmoonSlice request{reinterpret_cast<const uint8_t*>(owned->request.data()),
-                           owned->request.size()};
-        lock.unlock();
-        int32_t result = 0;
-        auto* previous = current_load;
-        current_load = &owned->batch;
-        try {
-          if (dispatch) result = dispatch(context, request);
-        } catch (...) {
-          // Always release the waiting JS caller, even for a broken host.
-          result = -1;
+        if (!owned->request.empty()) {
+          // The worker cannot change the request until it receives the reply.
+          // Never hold a registry or queue lock while entering MoonBit.
+          EmoonSlice request{reinterpret_cast<const uint8_t*>(owned->request.data()),
+                             owned->request.size()};
+          lock.unlock();
+          int32_t result = 0;
+          auto* previous = current_load;
+          current_load = &owned->batch;
+          try {
+            if (dispatch) result = dispatch(context, request);
+          } catch (...) {
+            // Always release the waiting JS caller, even for a broken host.
+            result = -1;
+          }
+          current_load = previous;
+          lock.lock();
+          owned->response = result;
+          owned->request.clear();
+          owned->changed.notify_one();
+          continue;
         }
-        current_load = previous;
-        lock.lock();
-        owned->response = result;
-        owned->request.clear();
-        owned->changed.notify_one();
+        if (on_notification && !owned->notifications.empty()) {
+          auto notification = std::move(owned->notifications.front());
+          owned->notifications.pop_front();
+          EmoonSlice channel{reinterpret_cast<const uint8_t*>(notification.channel.data()),
+                             notification.channel.size()};
+          EmoonSlice body{reinterpret_cast<const uint8_t*>(notification.args.data()),
+                          notification.args.size()};
+          lock.unlock();
+          auto* previous = current_load;
+          current_load = nullptr;
+          try {
+            on_notification(context, notification.window, notification.document,
+                            notification.send_id, channel, body);
+          } catch (...) {
+            callback_failed = true;
+          }
+          current_load = previous;
+          lock.lock();
+          continue;
+        }
+        continue;
       }
     }
     if (owned->worker.joinable()) {
@@ -905,6 +1182,27 @@ EmoonResult emoon_node_env_wait_dispatch_replies(
 EmoonResult emoon_node_env_wait_dispatch(
     EmoonNodeEnvHandle env, EmoonWindowDispatch dispatch, void* context) {
   return finish_node_env(env, false, dispatch, context);
+}
+
+EmoonResult emoon_node_env_wait_dispatch_pump(
+    EmoonNodeEnvHandle env, EmoonWindowDispatch dispatch, EmoonOwnerPump pump,
+    void* context) {
+  return finish_node_env(env, false, dispatch, context, nullptr, pump);
+}
+
+EmoonResult emoon_node_env_wait_dispatch_pump_replies(
+    EmoonNodeEnvHandle env, EmoonWindowDispatch dispatch,
+    EmoonInvokeReplyDispatch on_reply, EmoonOwnerPump pump, void* context) {
+  return finish_node_env(env, false, dispatch, context, on_reply, pump);
+}
+
+EmoonResult emoon_node_env_wait_dispatch_notify(
+    EmoonNodeEnvHandle env, EmoonWindowDispatch dispatch,
+    EmoonInvokeReplyDispatch on_reply,
+    EmoonNotificationDispatch on_notification, EmoonOwnerPump pump,
+    void* context) {
+  return finish_node_env(env, false, dispatch, context, on_reply, pump,
+                         on_notification);
 }
 
 EmoonResult emoon_node_env_wait(EmoonNodeEnvHandle env) {

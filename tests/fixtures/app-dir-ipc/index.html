@@ -1,0 +1,24 @@
+<!doctype html>
+<html>
+  <head>
+    <title>emoon IPC Fixture</title>
+    <style>
+      body { margin: 0; background: #0d1117; color: #c9d1d9; }
+      #root { width: 420px; height: 360px; background: #0d1117; }
+      #result { width: 420px; height: 40px; background: #161b22; color: #ffffff; }
+      #who { width: 420px; height: 30px; background: #21262d; color: #ffffff; }
+      button { display: block; width: 200px; height: 40px; margin: 0; padding: 0; border: 0; background: #238636; color: #ffffff; }
+    </style>
+  </head>
+  <body>
+    <div id="root">
+      <div id="result">waiting</div>
+      <div id="who">unknown</div>
+      <button id="basic">Basic</button>
+      <button id="order">Order</button>
+      <button id="errors">Errors</button>
+      <button id="reload">Reload</button>
+    </div>
+    <script src="./renderer1.js"></script>
+  </body>
+</html>

@@ -6,6 +6,10 @@ int32_t emoon_mbt_gpui_init(void) {
   return emoon_gpui_init();
 }
 
+int32_t emoon_mbt_gpui_init_native(int32_t native) {
+  return emoon_gpui_init_native(native);
+}
+
 int32_t emoon_mbt_gpui_shutdown(void) {
   return emoon_gpui_shutdown();
 }
@@ -87,4 +91,32 @@ uint32_t emoon_mbt_gpui_image_register(
 
 int32_t emoon_mbt_gpui_backend_name(moonbit_bytes_t out_buf, int32_t out_len) {
   return emoon_gpui_backend_name((uint8_t*)out_buf, (size_t)out_len);
+}
+
+int32_t emoon_mbt_gpui_window_set_visible(uint64_t win, int32_t visible) {
+  return emoon_gpui_window_set_visible(win, visible);
+}
+
+int32_t emoon_mbt_gpui_poll_event(void) {
+  return emoon_gpui_poll_event();
+}
+
+uint64_t emoon_mbt_gpui_event_window(void) {
+  return emoon_gpui_event_window();
+}
+
+int32_t emoon_mbt_gpui_event_kind(void) {
+  return emoon_gpui_event_kind();
+}
+
+double emoon_mbt_gpui_event_x(void) {
+  return emoon_gpui_event_x();
+}
+
+double emoon_mbt_gpui_event_y(void) {
+  return emoon_gpui_event_y();
+}
+
+int32_t emoon_mbt_gpui_event_button(void) {
+  return emoon_gpui_event_button();
 }

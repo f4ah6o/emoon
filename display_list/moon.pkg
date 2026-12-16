@@ -11,7 +11,7 @@ supported_targets = "native"
 options(
   link: {
     "native": {
-      "cc-link-flags": "-L./native/gpui_ffi/target/release -lemoon_gpui_ffi -lpthread -ldl -lm",
+      "cc-link-flags": "-L./native/gpui_ffi/target/release -lemoon_gpui_ffi -lX11 -lpthread -ldl -lm",
     },
   },
 )

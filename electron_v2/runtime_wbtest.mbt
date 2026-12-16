@@ -89,9 +89,10 @@ test "ElectronV2Runtime multi-window lifecycle, dynamic schemes, contextBridge, 
   assert_eq(rt.gpui_backend_name(), Ok("headless-rgba8"))
   let px = Bytes::from_array([b'\x00', b'\xFF', b'\x00', b'\xFF'])
   assert_true(rt.register_image(px, 1, 1) is Ok(_))
-  assert_true(
-    rt.expose_in_main_world(w1, "electronApi", "{\"api\":1}") is Ok(_),
-  )
+  match rt.expose_in_main_world(w1, "electronApi", "{\"api\":1}") {
+    Ok(_) => ()
+    Err(e) => fail("expose_in_main_world failed: " + e)
+  }
   let auth = rt.bind_scoped_session(w1, "app-session", "launch-cookie")
   assert_true(auth.accept_ready_once("http://127.0.0.1:50000/") is Ok(_))
   assert_true(unimplemented_electron_api("electron", "sharedTexture") is Err(_))

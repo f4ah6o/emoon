@@ -1,7 +1,12 @@
 // Generated using `moon info`, DON'T EDIT IT
 package "f4ah6o/emoon/cmd/emoon"
 
+import {
+  "f4ah6o/emoon/assets",
+}
+
 // Values
+pub fn build_embedded_vfs() -> @assets.Vfs
 
 // Errors
 

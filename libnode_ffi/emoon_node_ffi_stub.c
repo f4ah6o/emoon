@@ -1,4 +1,23 @@
+#define _XOPEN_SOURCE 700
 #include "window_handler.h"
+#include <limits.h>
+
+moonbit_bytes_t emoon_ffi_real_path(moonbit_bytes_t path, int32_t len) {
+  if (path == NULL || len <= 0) return moonbit_make_bytes(0, 0);
+  char* copy = (char*)malloc((size_t)len + 1);
+  if (!copy) return moonbit_make_bytes(0, 0);
+  memcpy(copy, path, (size_t)len);
+  copy[len] = '\0';
+  char resolved[4096];
+  const char* ok = realpath(copy, resolved);
+  free(copy);
+  if (!ok) return moonbit_make_bytes(0, 0);
+  size_t n = strlen(resolved);
+  if (n > INT32_MAX) return moonbit_make_bytes(0, 0);
+  moonbit_bytes_t out = moonbit_make_bytes((int32_t)n, 0);
+  if (n > 0) memcpy(out, resolved, n);
+  return out;
+}
 
 int32_t emoon_ffi_should_run_as_node(void) {
   return emoon_should_run_as_node();
@@ -163,6 +182,135 @@ int32_t emoon_ffi_wait_dispatch(uint64_t env, void* handler,
   EmoonResult r = emoon_node_env_wait_dispatch(env, dispatch_window, &h);
   emoon_buf_free(r.error);
   return r.status;
+}
+
+typedef struct {
+  WindowHandler window;
+  void* pump;
+  int32_t (*pump_invoke)(void*, moonbit_bytes_t);
+} PumpHandler;
+
+static void run_owner_pump(void* context) {
+  PumpHandler* h = context;
+  moonbit_bytes_t empty = moonbit_make_bytes(0, 0);
+  moonbit_incref(h->pump);
+  (void)h->pump_invoke(h->pump, empty);
+}
+
+int32_t emoon_ffi_wait_dispatch_pump(
+    uint64_t env, void* handler, int32_t (*invoke)(void*, moonbit_bytes_t),
+    void* pump, int32_t (*pump_invoke)(void*, moonbit_bytes_t)) {
+  PumpHandler h = {{handler, invoke}, pump, pump_invoke};
+  EmoonResult r =
+      emoon_node_env_wait_dispatch_pump(env, dispatch_window, run_owner_pump, &h);
+  emoon_buf_free(r.error);
+  return r.status;
+}
+
+typedef int32_t (*DeliverReplyPump)(void*, int32_t, uint64_t, uint64_t, int32_t,
+                                    moonbit_bytes_t);
+
+typedef struct {
+  WindowHandler window;
+  void* pump;
+  int32_t (*pump_invoke)(void*, moonbit_bytes_t);
+  void* recipient;
+  DeliverReplyPump deliver;
+} PumpReplyHandler;
+
+static void run_owner_pump_replies(void* context) {
+  PumpReplyHandler* h = context;
+  moonbit_bytes_t empty = moonbit_make_bytes(0, 0);
+  moonbit_incref(h->pump);
+  (void)h->pump_invoke(h->pump, empty);
+}
+
+static void dispatch_owner_reply(void* context, int32_t window,
+                                 uint64_t document, uint64_t request,
+                                 int32_t success, EmoonSlice payload) {
+  PumpReplyHandler* h = context;
+  if (payload.len > 3 * 65536 || (payload.len && !payload.ptr)) return;
+  moonbit_bytes_t bytes = moonbit_make_bytes((int32_t)payload.len, 0);
+  if (payload.len) memcpy(bytes, payload.ptr, payload.len);
+  moonbit_incref(h->recipient);
+  h->deliver(h->recipient, window, document, request, success, bytes);
+}
+
+int32_t emoon_ffi_wait_dispatch_pump_replies(
+    uint64_t env, void* handler, int32_t (*invoke)(void*, moonbit_bytes_t),
+    void* recipient, DeliverReplyPump deliver, void* pump,
+    int32_t (*pump_invoke)(void*, moonbit_bytes_t)) {
+  PumpReplyHandler h = {{handler, invoke}, pump, pump_invoke, recipient, deliver};
+  EmoonResult r = emoon_node_env_wait_dispatch_pump_replies(
+      env, dispatch_window, dispatch_owner_reply, run_owner_pump_replies, &h);
+  emoon_buf_free(r.error);
+  return r.status;
+}
+
+typedef int32_t (*DeliverNotifyPump)(void*, int32_t, uint64_t, uint64_t,
+                                     moonbit_bytes_t, moonbit_bytes_t);
+
+typedef struct {
+  PumpReplyHandler reply;
+  void* notifier;
+  DeliverNotifyPump notify;
+} NotifyPumpHandler;
+
+static void dispatch_owner_notification(void* context, int32_t window,
+                                        uint64_t document, uint64_t send_id,
+                                        EmoonSlice channel, EmoonSlice args) {
+  NotifyPumpHandler* h = context;
+  if (channel.len > 3 * 256 || args.len > 3 * 65536 ||
+      (channel.len && !channel.ptr) || (args.len && !args.ptr))
+    return;
+  moonbit_bytes_t c = moonbit_make_bytes((int32_t)channel.len, 0);
+  moonbit_bytes_t a = moonbit_make_bytes((int32_t)args.len, 0);
+  if (channel.len) memcpy(c, channel.ptr, channel.len);
+  if (args.len) memcpy(a, args.ptr, args.len);
+  moonbit_incref(h->notifier);
+  (void)h->notify(h->notifier, window, document, send_id, c, a);
+}
+
+static void run_owner_pump_notify(void* context) {
+  NotifyPumpHandler* h = context;
+  moonbit_bytes_t empty = moonbit_make_bytes(0, 0);
+  moonbit_incref(h->reply.pump);
+  (void)h->reply.pump_invoke(h->reply.pump, empty);
+}
+
+int32_t emoon_ffi_wait_dispatch_notify(
+    uint64_t env, void* handler, int32_t (*invoke)(void*, moonbit_bytes_t),
+    void* recipient, DeliverReplyPump deliver, void* notifier,
+    DeliverNotifyPump notify, void* pump,
+    int32_t (*pump_invoke)(void*, moonbit_bytes_t)) {
+  NotifyPumpHandler h = {{{handler, invoke}, pump, pump_invoke, recipient, deliver},
+                         notifier, notify};
+  EmoonResult r = emoon_node_env_wait_dispatch_notify(
+      env, dispatch_window, dispatch_owner_reply, dispatch_owner_notification,
+      run_owner_pump_notify, &h);
+  emoon_buf_free(r.error);
+  return r.status;
+}
+
+uint64_t emoon_ffi_current_document(void) {
+  return emoon_node_current_document();
+}
+
+uint64_t emoon_ffi_stage_invoke(uint64_t document,
+                                moonbit_bytes_t channel, int32_t channel_len,
+                                moonbit_bytes_t args, int32_t args_len) {
+  EmoonSlice c = {(const uint8_t*)channel, (size_t)channel_len};
+  EmoonSlice a = {(const uint8_t*)args, (size_t)args_len};
+  return emoon_node_stage_invoke(document, c, a);
+}
+
+uint64_t emoon_ffi_stage_live_invoke(int32_t window, uint64_t document,
+                                     moonbit_bytes_t channel,
+                                     int32_t channel_len,
+                                     moonbit_bytes_t args, int32_t args_len) {
+  EmoonSlice c = {(const uint8_t*)channel, (size_t)channel_len};
+  EmoonSlice a = {(const uint8_t*)args, (size_t)args_len};
+  return emoon_node_stage_live_invoke(window, document, c, a);
 }
 
 // Empty bytes signal failure or an absent JSON result.

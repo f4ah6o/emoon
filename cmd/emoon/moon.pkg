@@ -2,8 +2,10 @@ import {
   "mizchi/crater-dom/html",
   "f4ah6o/emoon/assets",
   "f4ah6o/emoon/libnode_ffi",
+  "f4ah6o/emoon/gpui_rs",
   "f4ah6o/emoon/electron_v2",
   "moonbitlang/core/env",
+  "moonbitlang/core/encoding/utf8",
   "moonbitlang/core/json",
   "moonbitlang/x/fs",
 }
@@ -14,7 +16,7 @@ options(
   "is-main": true,
   link: {
     "native": {
-      "cc-link-flags": "-L./native/libnode_shim/build -lemoon_node_shim @./native/libnode_shim/build/libnode.rsp -L./native/gpui_ffi/target/release -lemoon_gpui_ffi -lstdc++ -lpthread -ldl -lm",
+      "cc-link-flags": "-rdynamic -L./native/libnode_shim/build -lemoon_node_shim @./native/libnode_shim/build/libnode.rsp -L./native/gpui_ffi/target/release -lemoon_gpui_ffi -lX11 -lstdc++ -lpthread -ldl -lm",
     },
   },
 )
