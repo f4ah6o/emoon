@@ -60,6 +60,15 @@ fn page_dom_bootstrap_js() -> String {
     #|      this._stopped = true;
     #|      this._stoppedImmediate = true;
     #|    }
+    #|    initEvent(type, bubbles, cancelable) {
+    #|      this.type = String(type);
+    #|      this.bubbles = Boolean(bubbles);
+    #|      this.cancelable = Boolean(cancelable);
+    #|    }
+    #|    initCustomEvent(type, bubbles, cancelable, detail) {
+    #|      this.initEvent(type, bubbles, cancelable);
+    #|      this.detail = detail !== undefined ? detail : null;
+    #|    }
     #|  }
     #|  class EmoonCustomEvent extends EmoonEvent {
     #|    constructor(type, init) {
@@ -538,6 +547,13 @@ fn page_dom_bootstrap_js() -> String {
     #|    getBoundingClientRect() {
     #|      return { top: 0, left: 0, right: 0, bottom: 0, width: 0, height: 0, x: 0, y: 0 };
     #|    }
+    #|    getTotalLength() {
+    #|      if (this._tag === 'circle') {
+    #|        const r = parseFloat(this.attrs.r || '0');
+    #|        return isNaN(r) ? 0 : 2 * Math.PI * r;
+    #|      }
+    #|      return 0;
+    #|    }
     #|    cloneNode(deep) {
     #|      const el = new EmoonElement(this._tag, this.attrs, '');
     #|      Object.assign(el.style, this.style);
@@ -1015,17 +1031,20 @@ fn page_dom_bootstrap_js() -> String {
     #|  if (typeof globalThis.queueMicrotask !== 'function') {
     #|    globalThis.queueMicrotask = (fn) => Promise.resolve().then(fn);
     #|  }
-    #|  const _startMs = Date.now();
+    #|  const _nowFn = () => (typeof globalThis.__emoon_now_ms === 'function' ? globalThis.__emoon_now_ms() : Date.now());
+    #|  const _startMs = _nowFn();
     #|  if (typeof globalThis.performance === 'undefined') {
-    #|    globalThis.performance = { now: () => Date.now() - _startMs };
+    #|    globalThis.performance = { now: () => _nowFn() - _startMs };
     #|  }
-    #|  globalThis.requestAnimationFrame = (cb) => setTimeout(() => cb(globalThis.performance.now()), 0);
+    #|  globalThis.requestAnimationFrame = (cb) => setTimeout(() => cb(globalThis.performance.now()), 16);
     #|  globalThis.cancelAnimationFrame = (id) => clearTimeout(id);
     #|  globalThis.matchMedia = (q) => ({ matches: String(q).includes('dark'), media: String(q), addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} });
     #|  globalThis.MutationObserver = class MutationObserver { constructor(cb) { this._cb = cb; } observe() {} disconnect() {} takeRecords() { return []; } };
     #|  globalThis.ResizeObserver = class ResizeObserver { constructor(cb) { this._cb = cb; } observe() {} unobserve() {} disconnect() {} };
     #|  globalThis.getComputedStyle = (el) => (el && el.style) ? el.style : Object.create(null);
     #|  globalThis.navigator = { userAgent: 'emoon/0.1', platform: 'Linux', language: 'en-US', clipboard: { writeText: () => Promise.resolve() } };
+    #|  globalThis.Audio = class Audio { constructor() {} play() { return Promise.resolve(); } pause() {} };
+    #|  globalThis.Notification = class Notification { constructor() {} static requestPermission() { return Promise.resolve('granted'); } };
     #|  if (typeof globalThis.crypto === 'undefined') {
     #|    let _pUuid = 1;
     #|    globalThis.crypto = {
