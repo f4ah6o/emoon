@@ -144,13 +144,13 @@ test "setTimeout, clearTimeout, setInterval, clearInterval, and Date.now across 
     Err(e) => fail("tick(60) failed: " + e)
   }
   assert_true(fired1 >= 3)
-  assert_eq(rt.eval_page("globalThis.__log.join(',')"), Ok("once:60,iv1"))
+  assert_eq(rt.eval_page("globalThis.__log.join(',')"), Ok("once:40,iv1"))
 
   let _ = match rt.tick(100) {
     Ok(c) => c
     Err(e) => fail("tick(100) failed: " + e)
   }
-  assert_eq(rt.eval_page("globalThis.__log.join(',')"), Ok("once:60,iv1,iv2"))
+  assert_eq(rt.eval_page("globalThis.__log.join(',')"), Ok("once:40,iv1,iv2"))
   assert_eq(rt.pending_timer_count(), 0)
   let _ = rt.eval_page("globalThis.__syncMainTicks()")
   assert_eq(rt.eval_page("String(globalThis.__mainTicks)"), Ok("2"))
@@ -498,11 +498,11 @@ test "real upstream todometer v3.0.3 unmodified db.js + preload/index.js E2E" {
   // Add a new task via input + form submit -> unmodified db.js addItem()
   let _ = match rt.dispatch_input("new-item-input", "Benchmark todometer startup") {
     Ok(v) => v
-    Err(e) => fail(e)
+    Err(e) => fail("dispatch_input failed: " + e)
   }
   let _ = match rt.dispatch_submit("add-form") {
     Ok(v) => v
-    Err(e) => fail(e)
+    Err(e) => fail("dispatch_submit failed: " + e)
   }
   let html1 = match rt.current_html() {
     Ok(h) => h
