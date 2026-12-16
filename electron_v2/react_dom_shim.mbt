@@ -36,7 +36,27 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    constructor(type, init = {}) { super(type, init); this.detail = init.detail ?? null; }
     #|  }
     #|  class UIEvent extends Event {}
-    #|  class MouseEvent extends UIEvent {
+    #|  class ModifierEvent extends UIEvent {
+    #|    constructor(type, init = {}) {
+    #|      super(type, init);
+    #|      this.shiftKey = Boolean(init.shiftKey);
+    #|      this.ctrlKey = Boolean(init.ctrlKey);
+    #|      this.altKey = Boolean(init.altKey);
+    #|      this.metaKey = Boolean(init.metaKey);
+    #|      this._modifiers = new Set();
+    #|      for (const name of ['AltGraph','CapsLock','Fn','FnLock','Hyper','NumLock','ScrollLock','Super','Symbol','SymbolLock']) {
+    #|        if (init['modifier' + name]) this._modifiers.add(name);
+    #|      }
+    #|    }
+    #|    getModifierState(name) {
+    #|      if (name === 'Control') return this.ctrlKey;
+    #|      if (name === 'Shift') return this.shiftKey;
+    #|      if (name === 'Meta') return this.metaKey;
+    #|      if (name === 'Alt') return this.altKey;
+    #|      return this._modifiers.has(name);
+    #|    }
+    #|  }
+    #|  class MouseEvent extends ModifierEvent {
     #|    constructor(type, init = {}) {
     #|      super(type, init);
     #|      this.button = typeof init.button === 'number' ? init.button : 0;
@@ -44,15 +64,11 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|      this.clientY = typeof init.clientY === 'number' ? init.clientY : 0;
     #|    }
     #|  }
-    #|  class KeyboardEvent extends UIEvent {
+    #|  class KeyboardEvent extends ModifierEvent {
     #|    constructor(type, init = {}) {
     #|      super(type, init);
     #|      this.key = init.key ?? '';
     #|      this.code = init.code ?? '';
-    #|      this.shiftKey = Boolean(init.shiftKey);
-    #|      this.ctrlKey = Boolean(init.ctrlKey);
-    #|      this.altKey = Boolean(init.altKey);
-    #|      this.metaKey = Boolean(init.metaKey);
     #|      this.repeat = Boolean(init.repeat);
     #|      this.isComposing = Boolean(init.isComposing);
     #|    }

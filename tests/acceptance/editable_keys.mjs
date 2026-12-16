@@ -173,6 +173,11 @@ const result = await vm.runInContext(
     check(document.activeElement === three, 'Tab did not move focus to a tabindex element');
     check(keyupTargets.join('|') === 'two|three', 'second keyup did not move with focus after Tab: ' + keyupTargets.join('|'));
 
+    for (const C of [KeyboardEvent, MouseEvent]) {
+      const ev = new C('test', { ctrlKey: true, shiftKey: true, modifierAltGraph: true });
+      check(ev.getModifierState('Control') && ev.getModifierState('Shift') && ev.getModifierState('AltGraph'), 'active modifiers');
+      check(!ev.getModifierState('Alt') && !ev.getModifierState('Meta') && !ev.getModifierState('ctrl') && !ev.getModifierState('constructor'), 'inactive modifiers');
+    }
     const mixed = document.createElement('div');
     mixed.setAttribute('contentEditable', 'true');
     check(mixed.isContentEditable && mixed.getAttribute('CONTENTEDITABLE') === 'true', 'HTML attribute case');
