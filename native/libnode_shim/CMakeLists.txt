@@ -50,7 +50,7 @@ if(EMOON_LIBNODE_DIR AND EXISTS "${EMOON_LIBNODE_DIR}/lib/libnode.a")
   )
 else()
   message(STATUS "EMOON_LIBNODE_DIR not set or libnode.a missing; building ABI-compatible stub shim")
-  file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/libnode.rsp" "\n")
+  file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/libnode.rsp" "-lcrypto\n")
   target_link_libraries(emoon_node_shim PUBLIC pthread)
 endif()
 
