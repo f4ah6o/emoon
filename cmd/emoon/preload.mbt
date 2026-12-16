@@ -288,7 +288,8 @@ fn run_preload(
     #|})(__emoonPreloadArgs, __emoonPreloadPlatform, __emoonPreloadLocationJson)
   // Compile CommonJS separately in the isolated preload document realm.
   guard win.preload_ctx.eval_script(
-    @electron_v2.react19_dom_bootstrap_js() + ";" + @electron_v2.web_primitives_js(),
+    @electron_v2.react19_dom_bootstrap_js() + ";" + @electron_v2.web_primitives_js() +
+    ";\n" + @electron_v2.svg_parser_js(),
     "<preload-document>",
   ) is Ok(_) else { return -5 }
   guard win.preload_ctx.eval_script(setup, path) is Ok(_) else { return -5 }

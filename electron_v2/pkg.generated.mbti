@@ -46,6 +46,8 @@ pub fn sanitize_response_headers(Map[String, String], Bool) -> Map[String, Strin
 
 pub fn shell_open_external(String) -> Result[Unit, String]
 
+pub fn svg_parser_js() -> String
+
 pub fn tray_create() -> Result[Unit, String]
 
 pub fn unimplemented_electron_api(String, String) -> Result[Unit, String]

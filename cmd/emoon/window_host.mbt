@@ -946,6 +946,7 @@ fn run_renderer(
   guard rt.windows.get(id) is Some(win) else { return -1 }
   let setup = @electron_v2.react19_dom_bootstrap_js() +
     ";" + @electron_v2.web_primitives_js() +
+    ";\n" + @electron_v2.svg_parser_js() + ";\n" +
     "document.readyState = 'loading';"
   guard win.renderer_ctx.eval_script(setup, page) is Ok(_) else { return -7 }
   guard win.renderer_ctx.eval_script(renderer_location_script(input), page)
