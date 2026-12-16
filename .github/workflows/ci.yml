@@ -15,7 +15,7 @@ jobs:
       - name: Install native build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y cmake ninja-build pkg-config libx11-dev
+          sudo apt-get install -y cmake ninja-build pkg-config libx11-dev libzstd-dev libssl-dev
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -35,6 +35,10 @@ jobs:
           cmake -S native/libnode_shim -B native/libnode_shim/build -G Ninja
           cmake --build native/libnode_shim/build
           ./native/libnode_shim/build/emoon_node_smoke
+
+      - name: Build native C++ packed unpacker (libemoon_unpack.a)
+        run: |
+          make -C native/packed all test
 
       - name: Test & build native Rust gpui_ffi staticlib
         run: |
