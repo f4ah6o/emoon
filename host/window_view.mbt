@@ -149,6 +149,7 @@ pub impl @app.WindowView for ElectronWindowView with scene(self, metrics) {
       metrics.width(),
       metrics.height(),
       metrics.scale(),
+      svg_assets=self.runtime.svg_assets(),
     ) {
     Ok(f) => f
     Err(msg) =>

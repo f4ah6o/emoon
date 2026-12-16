@@ -190,3 +190,11 @@ pub fn live_http_fetch(
 pub fn live_http_fetch_handler(timeout_sec? : Int = 15) -> FetchHandler {
   fn(url, meth, body) { live_http_fetch(url, meth, body, timeout_sec~) }
 }
+
+///|
+/// Return a map of all `.svg` asset paths and raw SVG XML contents in this runtime's bundle.
+pub fn ElectronRuntime::svg_assets(
+  self : ElectronRuntime,
+) -> Map[String, String] {
+  self.bundle.svg_assets()
+}
