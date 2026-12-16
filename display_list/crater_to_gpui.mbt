@@ -192,7 +192,7 @@ pub fn render_html_to_display_list_scrolled(
     font_size: 0.0,
     image_id: 0U,
   })
-  collect_node(root, -scroll_x, -scroll_y, cmds, boxes, text_bytes)
+  collect_node(root, -scroll_x, -scroll_y, 1.0, cmds, boxes, text_bytes)
   cmds.push({
     op: 4, // EMOON_DRAW_POP_CLIP
     x: 0.0,
@@ -211,12 +211,42 @@ pub fn render_html_to_display_list_scrolled(
 }
 
 ///|
-fn pack_rgba(c : @values.Color) -> UInt {
-  let r = c.r.reinterpret_as_uint() & 0xFFU
-  let g = c.g.reinterpret_as_uint() & 0xFFU
-  let b = c.b.reinterpret_as_uint() & 0xFFU
-  let a = (c.a * 255.0).to_int().reinterpret_as_uint() & 0xFFU
+fn clamp_byte(v : Int) -> UInt {
+  if v < 0 {
+    0U
+  } else if v > 255 {
+    255U
+  } else {
+    v.reinterpret_as_uint()
+  }
+}
+
+///|
+fn pack_rgba_with_opacity(c : @values.Color, opacity : Double) -> UInt {
+  let r = clamp_byte(c.r)
+  let g = clamp_byte(c.g)
+  let b = clamp_byte(c.b)
+  let a = clamp_byte((c.a * opacity * 255.0 + 0.5).to_int())
   (r << 24) | (g << 16) | (b << 8) | a
+}
+
+///|
+fn effective_radius(props : @model.PaintProperties, w : Double, h : Double) -> Double {
+  let mut r = props.border_top_left_radius
+  if props.border_top_right_radius > r {
+    r = props.border_top_right_radius
+  }
+  if props.border_bottom_right_radius > r {
+    r = props.border_bottom_right_radius
+  }
+  if props.border_bottom_left_radius > r {
+    r = props.border_bottom_left_radius
+  }
+  if r <= 0.0 {
+    return 0.0
+  }
+  let max_r = (if w < h { w } else { h }) / 2.0
+  if r > max_r { max_r } else { r }
 }
 
 ///|
@@ -241,14 +271,27 @@ fn collect_node(
   node : @model.PaintNode,
   ox : Double,
   oy : Double,
+  parent_opacity : Double,
   cmds : Array[DrawCmd],
   boxes : Array[LayoutBox],
   text_bytes : Array[Byte],
 ) -> Unit {
+  if !node.paint.should_render() {
+    return
+  }
+  let opacity = parent_opacity * node.paint.opacity
+  if opacity <= 0.001 {
+    return
+  }
   let x = ox + node.x
   let y = oy + node.y
   let w = node.width
   let h = node.height
+  let radius = if w > 0.0 && h > 0.0 {
+    effective_radius(node.paint, w, h)
+  } else {
+    0.0
+  }
   if w > 0.0 && h > 0.0 {
     boxes.push({
       id: extract_dom_id(node.id),
@@ -259,95 +302,154 @@ fn collect_node(
       height: h,
     })
     if !node.paint.background_color.is_transparent() {
-      cmds.push({
-        op: 1, // EMOON_DRAW_FILL_RECT
-        x,
-        y,
-        w,
-        h,
-        rgba: pack_rgba(node.paint.background_color),
-        radius: 0.0,
-        border_width: 0.0,
-        text_offset: 0U,
-        text_len: 0U,
-        font_size: 0.0,
-        image_id: 0U,
-      })
+      let bg = pack_rgba_with_opacity(node.paint.background_color, opacity)
+      if (bg & 0xFFU) > 0U {
+        cmds.push({
+          op: 1, // EMOON_DRAW_FILL_RECT
+          x,
+          y,
+          w,
+          h,
+          rgba: bg,
+          radius,
+          border_width: 0.0,
+          text_offset: 0U,
+          text_len: 0U,
+          font_size: 0.0,
+          image_id: 0U,
+        })
+      }
     }
     let bt = node.paint.border_top_width
     let br = node.paint.border_right_width
     let bb = node.paint.border_bottom_width
     let bl = node.paint.border_left_width
     if bt > 0.0 && bt == br && bt == bb && bt == bl && !node.paint.border_top_color.is_transparent() {
-      cmds.push({
-        op: 2, // EMOON_DRAW_BORDER_RECT
-        x,
-        y,
-        w,
-        h,
-        rgba: pack_rgba(node.paint.border_top_color),
-        radius: 0.0,
-        border_width: bt,
-        text_offset: 0U,
-        text_len: 0U,
-        font_size: 0.0,
-        image_id: 0U,
-      })
+      let bc = pack_rgba_with_opacity(node.paint.border_top_color, opacity)
+      if (bc & 0xFFU) > 0U {
+        cmds.push({
+          op: 2, // EMOON_DRAW_BORDER_RECT
+          x,
+          y,
+          w,
+          h,
+          rgba: bc,
+          radius,
+          border_width: bt,
+          text_offset: 0U,
+          text_len: 0U,
+          font_size: 0.0,
+          image_id: 0U,
+        })
+      }
     } else {
       if bt > 0.0 && !node.paint.border_top_color.is_transparent() {
-        cmds.push({
-          op: 1, x, y, w, h: bt, rgba: pack_rgba(node.paint.border_top_color),
-          radius: 0.0, border_width: 0.0, text_offset: 0U, text_len: 0U, font_size: 0.0, image_id: 0U,
-        })
+        let bc = pack_rgba_with_opacity(node.paint.border_top_color, opacity)
+        if (bc & 0xFFU) > 0U {
+          cmds.push({
+            op: 1, x, y, w, h: bt, rgba: bc,
+            radius: 0.0, border_width: 0.0, text_offset: 0U, text_len: 0U, font_size: 0.0, image_id: 0U,
+          })
+        }
       }
       if bb > 0.0 && !node.paint.border_bottom_color.is_transparent() {
-        cmds.push({
-          op: 1, x, y: y + h - bb, w, h: bb, rgba: pack_rgba(node.paint.border_bottom_color),
-          radius: 0.0, border_width: 0.0, text_offset: 0U, text_len: 0U, font_size: 0.0, image_id: 0U,
-        })
+        let bc = pack_rgba_with_opacity(node.paint.border_bottom_color, opacity)
+        if (bc & 0xFFU) > 0U {
+          cmds.push({
+            op: 1, x, y: y + h - bb, w, h: bb, rgba: bc,
+            radius: 0.0, border_width: 0.0, text_offset: 0U, text_len: 0U, font_size: 0.0, image_id: 0U,
+          })
+        }
       }
       if bl > 0.0 && !node.paint.border_left_color.is_transparent() {
-        cmds.push({
-          op: 1, x, y, w: bl, h, rgba: pack_rgba(node.paint.border_left_color),
-          radius: 0.0, border_width: 0.0, text_offset: 0U, text_len: 0U, font_size: 0.0, image_id: 0U,
-        })
+        let bc = pack_rgba_with_opacity(node.paint.border_left_color, opacity)
+        if (bc & 0xFFU) > 0U {
+          cmds.push({
+            op: 1, x, y, w: bl, h, rgba: bc,
+            radius: 0.0, border_width: 0.0, text_offset: 0U, text_len: 0U, font_size: 0.0, image_id: 0U,
+          })
+        }
       }
       if br > 0.0 && !node.paint.border_right_color.is_transparent() {
-        cmds.push({
-          op: 1, x: x + w - br, y, w: br, h, rgba: pack_rgba(node.paint.border_right_color),
-          radius: 0.0, border_width: 0.0, text_offset: 0U, text_len: 0U, font_size: 0.0, image_id: 0U,
-        })
+        let bc = pack_rgba_with_opacity(node.paint.border_right_color, opacity)
+        if (bc & 0xFFU) > 0U {
+          cmds.push({
+            op: 1, x: x + w - br, y, w: br, h, rgba: bc,
+            radius: 0.0, border_width: 0.0, text_offset: 0U, text_len: 0U, font_size: 0.0, image_id: 0U,
+          })
+        }
       }
     }
     match node.text {
       Some(t) =>
         if t.length() > 0 {
-          let encoded = @utf8.encode(t)
-          let offset = text_bytes.length().reinterpret_as_uint()
-          let len = encoded.length().reinterpret_as_uint()
-          for i = 0; i < encoded.length(); i = i + 1 {
-            text_bytes.push(encoded[i])
+          let fg = pack_rgba_with_opacity(node.paint.color, opacity)
+          if (fg & 0xFFU) > 0U {
+            let encoded = @utf8.encode(t)
+            let offset = text_bytes.length().reinterpret_as_uint()
+            let len = encoded.length().reinterpret_as_uint()
+            for i = 0; i < encoded.length(); i = i + 1 {
+              text_bytes.push(encoded[i])
+            }
+            let font_size = if node.paint.font_size > 1.0 {
+              node.paint.font_size
+            } else {
+              16.0
+            }
+            cmds.push({
+              op: 5, // EMOON_DRAW_TEXT
+              x,
+              y,
+              w,
+              h,
+              rgba: fg,
+              radius: 0.0,
+              border_width: 0.0,
+              text_offset: offset,
+              text_len: len,
+              font_size,
+              image_id: 0U,
+            })
           }
-          cmds.push({
-            op: 5, // EMOON_DRAW_TEXT
-            x,
-            y,
-            w,
-            h,
-            rgba: pack_rgba(node.paint.color),
-            radius: 0.0,
-            border_width: 0.0,
-            text_offset: offset,
-            text_len: len,
-            font_size: 16.0,
-            image_id: 0U,
-          })
         }
       None => ()
     }
   }
+  let clips = w > 0.0 && h > 0.0 && node.clips_content()
+  if clips {
+    cmds.push({
+      op: 3, // EMOON_DRAW_PUSH_CLIP
+      x,
+      y,
+      w,
+      h,
+      rgba: 0U,
+      radius: 0.0,
+      border_width: 0.0,
+      text_offset: 0U,
+      text_len: 0U,
+      font_size: 0.0,
+      image_id: 0U,
+    })
+  }
   for child in node.children {
-    collect_node(child, x, y, cmds, boxes, text_bytes)
+    collect_node(child, x, y, opacity, cmds, boxes, text_bytes)
+  }
+  if clips {
+    cmds.push({
+      op: 4, // EMOON_DRAW_POP_CLIP
+      x: 0.0,
+      y: 0.0,
+      w: 0.0,
+      h: 0.0,
+      rgba: 0U,
+      radius: 0.0,
+      border_width: 0.0,
+      text_offset: 0U,
+      text_len: 0U,
+      font_size: 0.0,
+      image_id: 0U,
+    })
   }
 }
 

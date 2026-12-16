@@ -15,7 +15,7 @@ jobs:
       - name: Install native build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y cmake ninja-build pkg-config
+          sudo apt-get install -y cmake ninja-build pkg-config libx11-dev
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -41,13 +41,14 @@ jobs:
           cargo test --manifest-path native/gpui_ffi/Cargo.toml
           cargo build --release --manifest-path native/gpui_ffi/Cargo.toml
 
-      - name: MoonBit check & unit tests (all 8 packages)
+      - name: MoonBit check & unit tests (all 9 packages)
         run: |
           moon update
           moon check --target native
           moon run scripts/patch_gpui_mbtx.mbtx --target native
           moon test --target native \
             -p f4ah6o/emoon/assets \
+            -p f4ah6o/emoon/css_prepare \
             -p f4ah6o/emoon/paint_bridge \
             -p f4ah6o/emoon/electron \
             -p f4ah6o/emoon/host \
@@ -70,5 +71,6 @@ jobs:
           node targets/deepseek-harness/gate2_host_ipc.mjs --oracle-node
           node targets/deepseek-harness/audit_api_coverage.mjs
           moon run scripts/vlmkit_diff.mbtx --target native -- --self-test
+          node scripts/vlmkit_verify_dsh.mjs --self-test
           moon run scripts/size_report.mbtx --target native
           moon run scripts/bench_compare.mbtx --target native -- --runs 3

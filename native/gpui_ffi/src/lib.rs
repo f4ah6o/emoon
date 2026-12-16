@@ -142,6 +142,34 @@ fn glyph_5x7(ch: char) -> [u8; 7] {
         'T' => [0x1F, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04],
         'U' => [0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E],
         '0' => [0x0E, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0E],
+        '.' => [0x00, 0x00, 0x00, 0x00, 0x00, 0x0c, 0x0c],
+        ',' => [0x00, 0x00, 0x00, 0x00, 0x06, 0x04, 0x08],
+        ':' => [0x00, 0x0c, 0x0c, 0x00, 0x0c, 0x0c, 0x00],
+        ';' => [0x00, 0x0c, 0x0c, 0x00, 0x0c, 0x04, 0x08],
+        '-' => [0x00, 0x00, 0x00, 0x1f, 0x00, 0x00, 0x00],
+        '_' => [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x1f],
+        '/' => [0x01, 0x02, 0x02, 0x04, 0x08, 0x08, 0x10],
+        '\\' => [0x10, 0x08, 0x08, 0x04, 0x02, 0x02, 0x01],
+        '(' => [0x02, 0x04, 0x08, 0x08, 0x08, 0x04, 0x02],
+        ')' => [0x08, 0x04, 0x02, 0x02, 0x02, 0x04, 0x08],
+        '[' => [0x0e, 0x08, 0x08, 0x08, 0x08, 0x08, 0x0e],
+        ']' => [0x0e, 0x02, 0x02, 0x02, 0x02, 0x02, 0x0e],
+        '!' => [0x04, 0x04, 0x04, 0x04, 0x04, 0x00, 0x04],
+        '?' => [0x0e, 0x11, 0x01, 0x02, 0x04, 0x00, 0x04],
+        '\'' => [0x04, 0x04, 0x08, 0x00, 0x00, 0x00, 0x00],
+        '"' => [0x0a, 0x0a, 0x00, 0x00, 0x00, 0x00, 0x00],
+        '+' => [0x00, 0x04, 0x04, 0x1f, 0x04, 0x04, 0x00],
+        '=' => [0x00, 0x00, 0x1f, 0x00, 0x1f, 0x00, 0x00],
+        '@' => [0x0e, 0x11, 0x17, 0x15, 0x17, 0x10, 0x0e],
+        '#' => [0x0a, 0x0a, 0x1f, 0x0a, 0x1f, 0x0a, 0x0a],
+        '%' => [0x18, 0x19, 0x02, 0x04, 0x08, 0x13, 0x03],
+        '&' => [0x0c, 0x12, 0x14, 0x08, 0x15, 0x12, 0x0d],
+        '*' => [0x00, 0x04, 0x15, 0x0e, 0x15, 0x04, 0x00],
+        '<' => [0x02, 0x04, 0x08, 0x10, 0x08, 0x04, 0x02],
+        '>' => [0x08, 0x04, 0x02, 0x01, 0x02, 0x04, 0x08],
+        '|' => [0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04],
+        '~' => [0x00, 0x00, 0x08, 0x15, 0x02, 0x00, 0x00],
+        '$' => [0x04, 0x0f, 0x14, 0x0e, 0x05, 0x1e, 0x04],
         ' ' => [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
         _ => [0x1F, 0x11, 0x11, 0x11, 0x11, 0x11, 0x1F],
     }
@@ -152,7 +180,7 @@ fn ascii_letters_and_digits_are_distinct() {
     let mut seen = std::collections::HashSet::new();
     for ch in ('a'..='z').chain('A'..='Z').chain('0'..='9') {
         let rows = glyph_5x7(ch);
-        assert_ne!(rows, glyph_5x7('�'));
+        assert_ne!(rows, glyph_5x7(''));
         assert!(seen.insert(rows), "duplicate glyph: {ch}");
     }
 }
@@ -169,12 +197,66 @@ fn put_pixel(
         return;
     }
     let idx = ((py as usize) * w + (px as usize)) * 4;
-    if idx + 3 < buf.len() {
+    if idx + 3 >= buf.len() {
+        return;
+    }
+    let sa = rgba[3] as u32;
+    if sa == 255 || buf[idx + 3] == 0 {
         buf[idx] = rgba[0];
         buf[idx + 1] = rgba[1];
         buf[idx + 2] = rgba[2];
         buf[idx + 3] = rgba[3];
+    } else {
+        let da = buf[idx + 3] as u32;
+        let inv_sa = 255 - sa;
+        let out_a = sa + ((da * inv_sa + 127) / 255);
+        if out_a > 0 {
+            for c in 0..3 {
+                let s = rgba[c] as u32;
+                let d = buf[idx + c] as u32;
+                let num = s * sa * 255 + d * da * inv_sa;
+                buf[idx + c] = ((num + (out_a * 255) / 2) / (out_a * 255)).min(255) as u8;
+            }
+            buf[idx + 3] = out_a.min(255) as u8;
+        }
     }
+}
+
+fn point_in_rounded_rect(
+    cx: f32,
+    cy: f32,
+    x0: f32,
+    y0: f32,
+    x1: f32,
+    y1: f32,
+    radius: f32,
+) -> bool {
+    if cx < x0 || cy < y0 || cx > x1 || cy > y1 {
+        return false;
+    }
+    let r = radius.min((x1 - x0) * 0.5).min((y1 - y0) * 0.5);
+    if r <= 0.0 {
+        return true;
+    }
+    let inner_x0 = x0 + r;
+    let inner_x1 = x1 - r;
+    let inner_y0 = y0 + r;
+    let inner_y1 = y1 - r;
+    let dx = if cx < inner_x0 {
+        inner_x0 - cx
+    } else if cx > inner_x1 {
+        cx - inner_x1
+    } else {
+        0.0
+    };
+    let dy = if cy < inner_y0 {
+        inner_y0 - cy
+    } else if cy > inner_y1 {
+        cy - inner_y1
+    } else {
+        0.0
+    };
+    dx * dx + dy * dy <= r * r
 }
 
 #[no_mangle]
@@ -438,7 +520,7 @@ fn rasterize_window(rec: &WindowRecord, images: &HashMap<u32, ImageRecord>, buf:
                 }
             }
             1 => {
-                // FILL_RECT
+                // FILL_RECT (supports rounded corners via cmd.radius)
                 let x0 = (cmd.x as i32).max(cur.0).max(0);
                 let y0 = (cmd.y as i32).max(cur.1).max(0);
                 let x1 = ((cmd.x + cmd.w) as i32).min(cur.2).min(w as i32);
@@ -446,27 +528,70 @@ fn rasterize_window(rec: &WindowRecord, images: &HashMap<u32, ImageRecord>, buf:
                 if rgba[3] == 0 || x0 >= x1 || y0 >= y1 {
                     continue;
                 }
-                for py in y0..y1 {
-                    for px in x0..x1 {
-                        put_pixel(buf, w, cur, px, py, rgba);
+                let r = cmd.radius.max(0.0);
+                if r <= 0.0 {
+                    for py in y0..y1 {
+                        for px in x0..x1 {
+                            put_pixel(buf, w, cur, px, py, rgba);
+                        }
+                    }
+                } else {
+                    let rx0 = cmd.x;
+                    let ry0 = cmd.y;
+                    let rx1 = cmd.x + cmd.w;
+                    let ry1 = cmd.y + cmd.h;
+                    for py in y0..y1 {
+                        let cy = py as f32 + 0.5;
+                        for px in x0..x1 {
+                            if point_in_rounded_rect(px as f32 + 0.5, cy, rx0, ry0, rx1, ry1, r) {
+                                put_pixel(buf, w, cur, px, py, rgba);
+                            }
+                        }
                     }
                 }
             }
             2 => {
-                // BORDER_RECT
-                let bw = (cmd.border_width.max(1.0)) as i32;
+                // BORDER_RECT (supports rounded corners via cmd.radius)
+                let bw_f = cmd.border_width.max(1.0);
+                let bw = bw_f as i32;
                 let x0 = cmd.x as i32;
                 let y0 = cmd.y as i32;
                 let x1 = (cmd.x + cmd.w) as i32;
                 let y1 = (cmd.y + cmd.h) as i32;
-                for py in y0..y1 {
-                    for px in x0..x1 {
-                        let on_edge = px < x0 + bw
-                            || px >= x1 - bw
-                            || py < y0 + bw
-                            || py >= y1 - bw;
-                        if on_edge {
-                            put_pixel(buf, w, cur, px, py, rgba);
+                let r = cmd.radius.max(0.0);
+                if r <= 0.0 {
+                    for py in y0..y1 {
+                        for px in x0..x1 {
+                            let on_edge = px < x0 + bw
+                                || px >= x1 - bw
+                                || py < y0 + bw
+                                || py >= y1 - bw;
+                            if on_edge {
+                                put_pixel(buf, w, cur, px, py, rgba);
+                            }
+                        }
+                    }
+                } else {
+                    let rx0 = cmd.x;
+                    let ry0 = cmd.y;
+                    let rx1 = cmd.x + cmd.w;
+                    let ry1 = cmd.y + cmd.h;
+                    let ir = (r - bw_f).max(0.0);
+                    let ix0 = rx0 + bw_f;
+                    let iy0 = ry0 + bw_f;
+                    let ix1 = rx1 - bw_f;
+                    let iy1 = ry1 - bw_f;
+                    for py in y0..y1 {
+                        let cy = py as f32 + 0.5;
+                        for px in x0..x1 {
+                            let cx = px as f32 + 0.5;
+                            let in_outer = point_in_rounded_rect(cx, cy, rx0, ry0, rx1, ry1, r);
+                            let in_inner = ix0 < ix1
+                                && iy0 < iy1
+                                && point_in_rounded_rect(cx, cy, ix0, iy0, ix1, iy1, ir);
+                            if in_outer && !in_inner {
+                                put_pixel(buf, w, cur, px, py, rgba);
+                            }
                         }
                     }
                 }
@@ -766,6 +891,49 @@ mod tests {
             }
         }
         assert!(white_pixels > 10, "expected bitmap text pixels, got {}", white_pixels);
+
+        assert_eq!(emoon_gpui_window_destroy(win), 0);
+        assert_eq!(emoon_gpui_shutdown(), 0);
+    }
+
+    #[test]
+    fn blends_alpha_clips_rounded_corners_and_renders_punctuation() {
+        assert_eq!(emoon_gpui_init(), 0);
+        let title = b"alpha-round";
+        let win = emoon_gpui_window_create(title.as_ptr(), title.len(), 32.0, 32.0);
+        assert!(win > 0);
+
+        let cmds = [
+            // Solid white background
+            EmoonDrawCmd {
+                op: 1, x: 0.0, y: 0.0, w: 32.0, h: 32.0, rgba: 0xFFFFFFFF,
+                radius: 0.0, border_width: 0.0, text_offset: 0, text_len: 0, font_size: 0.0, image_id: 0,
+            },
+            // 50% black rounded rect at (4,4,24,24) with radius 8
+            EmoonDrawCmd {
+                op: 1, x: 4.0, y: 4.0, w: 24.0, h: 24.0, rgba: 0x00000080,
+                radius: 8.0, border_width: 0.0, text_offset: 0, text_len: 0, font_size: 0.0, image_id: 0,
+            },
+        ];
+        assert_eq!(
+            emoon_gpui_window_submit_display_list(win, cmds.as_ptr(), cmds.len(), std::ptr::null(), 0),
+            0
+        );
+        let mut out = vec![0u8; 32 * 32 * 4];
+        assert_eq!(emoon_gpui_window_capture_rgba(win, out.as_mut_ptr(), out.len()), out.len() as i32);
+
+        // Corner pixel (4, 4) is outside radius 8 circle -> stays solid white
+        assert_eq!(&out[(4 * 32 + 4) * 4..(4 * 32 + 4) * 4 + 4], &[255, 255, 255, 255]);
+        // Center pixel (16, 16) is alpha-blended gray (~127) with full opacity
+        let center = &out[(16 * 32 + 16) * 4..(16 * 32 + 16) * 4 + 4];
+        assert!(center[0] >= 120 && center[0] <= 135, "expected blended gray, got {:?}", center);
+        assert_eq!(center[3], 255);
+
+        // Punctuation glyphs are distinct from fallback box
+        let fallback = glyph_5x7('\u{FFFD}');
+        for ch in ['.', ',', ':', '-', '/', '(', ')', '!', '?'] {
+            assert_ne!(glyph_5x7(ch), fallback, "missing punctuation glyph: {ch}");
+        }
 
         assert_eq!(emoon_gpui_window_destroy(win), 0);
         assert_eq!(emoon_gpui_shutdown(), 0);

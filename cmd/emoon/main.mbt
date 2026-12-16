@@ -5,6 +5,36 @@ extern "C" fn c_exit(code : Int) -> Unit = "exit"
 extern "C" fn distribution_root() -> Bytes = "emoon_distribution_root"
 
 ///|
+fn parse_positive_int(s : String, fallback : Int) -> Int {
+  let mut acc = 0
+  let mut seen = false
+  for ch in s {
+    if ch >= '0' && ch <= '9' {
+      acc = acc * 10 + (ch.to_int() - '0'.to_int())
+      seen = true
+    } else {
+      return fallback
+    }
+  }
+  if seen && acc > 0 { acc } else { fallback }
+}
+
+///|
+fn inject_css_into_html(html : String, css : String) -> String {
+  if css.length() == 0 {
+    return html
+  }
+  let style_tag = "<style>" + css + "</style>"
+  match html.find("</head>") {
+    Some(idx) =>
+      html.substring(start=0, end=idx) +
+      style_tag +
+      html.substring(start=idx, end=html.length())
+    None => style_tag + html
+  }
+}
+
+///|
 fn parent_directory(path : String) -> String {
   let end = if path.has_suffix("/") && path.length() > 1 {
     path.length() - 1
@@ -48,6 +78,9 @@ fn main {
   let mut html_file_path = ""
   let mut verify_manifest_path = ""
   let mut app_dir = ""
+  let mut dump_width = 200
+  let mut dump_height = 100
+  let css_file_paths : Array[String] = []
   let mut i = 1
   while i < args.length() {
     if args[i] == "--self-test" {
@@ -57,6 +90,15 @@ fn main {
       i = i + 1
     } else if args[i] == "--html-file" && i + 1 < args.length() {
       html_file_path = args[i + 1]
+      i = i + 1
+    } else if args[i] == "--css-file" && i + 1 < args.length() {
+      css_file_paths.push(args[i + 1])
+      i = i + 1
+    } else if args[i] == "--width" && i + 1 < args.length() {
+      dump_width = parse_positive_int(args[i + 1], dump_width)
+      i = i + 1
+    } else if args[i] == "--height" && i + 1 < args.length() {
+      dump_height = parse_positive_int(args[i + 1], dump_height)
       i = i + 1
     } else if args[i] == "--verify-manifest" && i + 1 < args.length() {
       verify_manifest_path = args[i + 1]
@@ -159,8 +201,8 @@ fn main {
 
   // Headless self-test / RGBA dump path (renders embedded VFS index.html or --html-file)
   if self_test || dump_rgba_path != "" {
-    let w = 200
-    let h = 100
+    let w = dump_width
+    let h = dump_height
     let win_id = match rt.create_window(app_manifest.name, w.to_double(), h.to_double()) {
       Ok(id) => id
       Err(e) => {
@@ -170,7 +212,7 @@ fn main {
         0UL
       }
     }
-    let html = if html_file_path != "" {
+    let raw_html = if html_file_path != "" {
       try {
         @fs.read_file_to_string(html_file_path)
       } catch {
@@ -192,10 +234,31 @@ fn main {
         }
       }
     }
+    let css_buf = StringBuilder::new()
+    for css_path in css_file_paths {
+      let css_text = try {
+        @fs.read_file_to_string(css_path)
+      } catch {
+        _ => {
+          println("emoon: failed to read css: " + css_path)
+          let _ = rt.shutdown()
+          c_exit(1)
+          ""
+        }
+      }
+      css_buf.write_string(css_text)
+      css_buf.write_string("\n")
+    }
+    let html = inject_css_into_html(raw_html, css_buf.to_string())
     let _ = rt.window_set_html(win_id, html)
-    let rect_ok = match rt.window_get_bounding_client_rect(win_id, "btn") {
-      Ok(Some(b)) => b.width > 0.0 && b.height > 0.0
-      _ => false
+    let is_custom_html = html_file_path != "" && !self_test
+    let rect_ok = if is_custom_html {
+      true
+    } else {
+      match rt.window_get_bounding_client_rect(win_id, "btn") {
+        Ok(Some(b)) => b.width > 0.0 && b.height > 0.0
+        _ => false
+      }
     }
     let cmd_count = match rt.window_render_to_gpui(win_id) {
       Ok(n) => n
@@ -214,11 +277,16 @@ fn main {
             }
           }
         }
-        let idx = (80 * w + 150) * 4
-        let bg_ok = rgba[idx] == b'\x0d' &&
+        let bg_ok = if is_custom_html {
+          true
+        } else {
+          let idx = (80 * w + 150) * 4
+          idx + 3 < rgba.length() &&
+          rgba[idx] == b'\x0d' &&
           rgba[idx + 1] == b'\x11' &&
           rgba[idx + 2] == b'\x17' &&
           rgba[idx + 3] == b'\xff'
+        }
         let backend = match rt.gpui_backend_name() {
           Ok(b) => b
           Err(_) => "unknown"
@@ -230,6 +298,10 @@ fn main {
           app_manifest.main_entry +
           " backend=" +
           backend +
+          " size=" +
+          w.to_string() +
+          "x" +
+          h.to_string() +
           " rect_ok=" +
           rect_ok.to_string() +
           " cmd_count=" +

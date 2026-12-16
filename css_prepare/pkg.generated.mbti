@@ -4,11 +4,19 @@ package "f4ah6o/emoon/css_prepare"
 // Values
 pub fn fmt_num(Double) -> String
 
+pub fn normalize_css_colors(String) -> String
+
 pub fn prepare_external_css(Array[String], Double, Double) -> Array[String]
+
+pub fn resolve_color_mix(String) -> String
 
 pub fn resolve_css_variables(String, Map[String, String]) -> String
 
+pub fn resolve_light_dark(String) -> String
+
 pub fn resolve_viewport_units(String, Double, Double) -> String
+
+pub fn strip_inactive_dark_media(String) -> String
 
 // Errors
 

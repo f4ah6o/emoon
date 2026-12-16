@@ -117,8 +117,563 @@ fn normalize_grid_auto_tracks(css : String) -> String {
 }
 
 ///|
+fn is_hex_digit(c : Char) -> Bool {
+  (c >= '0' && c <= '9') ||
+  (c >= 'a' && c <= 'f') ||
+  (c >= 'A' && c <= 'F')
+}
+
+///|
+fn hex_val(c : Char) -> Int {
+  if c >= '0' && c <= '9' {
+    c.to_int() - '0'.to_int()
+  } else if c >= 'a' && c <= 'f' {
+    c.to_int() - 'a'.to_int() + 10
+  } else if c >= 'A' && c <= 'F' {
+    c.to_int() - 'A'.to_int() + 10
+  } else {
+    0
+  }
+}
+
+///|
+fn is_ident_char(c : Char) -> Bool {
+  (c >= 'a' && c <= 'z') ||
+  (c >= 'A' && c <= 'Z') ||
+  (c >= '0' && c <= '9') ||
+  c == '_' ||
+  c == '-'
+}
+
+///|
+fn fmt_alpha(a : Double) -> String {
+  let clamped = if a < 0.0 { 0.0 } else if a > 1.0 { 1.0 } else { a }
+  let scaled = (clamped * 1000.0 + 0.5).to_int()
+  if scaled <= 0 {
+    return "0"
+  }
+  if scaled >= 1000 {
+    return "1"
+  }
+  let frac = scaled % 1000
+  let s = if frac < 10 {
+    "0.00" + frac.to_string()
+  } else if frac < 100 {
+    "0.0" + frac.to_string()
+  } else {
+    "0." + frac.to_string()
+  }
+  // Trim trailing zeros
+  let arr = s.to_array()
+  let mut end = arr.length()
+  while end > 2 && arr[end - 1] == '0' {
+    end = end - 1
+  }
+  let out = StringBuilder()
+  for k = 0; k < end; k = k + 1 {
+    out.write_char(arr[k])
+  }
+  out.to_string()
+}
+
+///|
+fn parse_double_prefix(s : String) -> Double? {
+  let trimmed = s.trim().to_owned()
+  let chars = trimmed.to_array()
+  if chars.is_empty() {
+    return None
+  }
+  let mut i = 0
+  let mut neg = false
+  if chars[0] == '-' {
+    neg = true
+    i = 1
+  } else if chars[0] == '+' {
+    i = 1
+  }
+  let mut val = 0.0
+  let mut frac_scale = 0.1
+  let mut has_dot = false
+  let mut has_digit = false
+  while i < chars.length() {
+    let c = chars[i]
+    if c >= '0' && c <= '9' {
+      has_digit = true
+      let d = (c.to_int() - '0'.to_int()).to_double()
+      if !has_dot {
+        val = val * 10.0 + d
+      } else {
+        val = val + d * frac_scale
+        frac_scale = frac_scale * 0.1
+      }
+    } else if c == '.' && !has_dot {
+      has_dot = true
+    } else {
+      break
+    }
+    i = i + 1
+  }
+  if !has_digit {
+    None
+  } else {
+    Some(if neg { -val } else { val })
+  }
+}
+
+///|
+fn parse_rgb_triplet(expr : String) -> (Int, Int, Int)? {
+  let trimmed = expr.trim().to_owned()
+  if trimmed.has_prefix("#") {
+    let hex = trimmed.to_array()
+    if hex.length() == 4 &&
+      is_hex_digit(hex[1]) &&
+      is_hex_digit(hex[2]) &&
+      is_hex_digit(hex[3]) {
+      let r = hex_val(hex[1]) * 17
+      let g = hex_val(hex[2]) * 17
+      let b = hex_val(hex[3]) * 17
+      return Some((r, g, b))
+    }
+    if hex.length() == 7 &&
+      is_hex_digit(hex[1]) &&
+      is_hex_digit(hex[2]) &&
+      is_hex_digit(hex[3]) &&
+      is_hex_digit(hex[4]) &&
+      is_hex_digit(hex[5]) &&
+      is_hex_digit(hex[6]) {
+      let r = hex_val(hex[1]) * 16 + hex_val(hex[2])
+      let g = hex_val(hex[3]) * 16 + hex_val(hex[4])
+      let b = hex_val(hex[5]) * 16 + hex_val(hex[6])
+      return Some((r, g, b))
+    }
+    return None
+  }
+  if trimmed.has_prefix("rgb(") && trimmed.has_suffix(")") {
+    let inner = trimmed[4:trimmed.length() - 1].trim().to_owned()
+    let norm = inner.replace(old=",", new=" ")
+    let nums : Array[Int] = []
+    for part in norm.split(" ") {
+      let tok = part.trim().to_owned()
+      if tok == "" {
+        continue
+      }
+      if tok == "/" {
+        break
+      }
+      match parse_double_prefix(tok) {
+        Some(v) => nums.push(v.to_int())
+        None => return None
+      }
+    }
+    if nums.length() >= 3 {
+      return Some((nums[0], nums[1], nums[2]))
+    }
+  }
+  if trimmed == "white" {
+    return Some((255, 255, 255))
+  }
+  if trimmed == "black" {
+    return Some((0, 0, 0))
+  }
+  None
+}
+
+///|
+/// Strip `@media (prefers-color-scheme: dark) { ... }` blocks when rendering in
+/// the default light color scheme so dark-mode overrides do not clobber light
+/// custom properties or element styles.
+pub fn strip_inactive_dark_media(css : String) -> String {
+  let chars = css.to_array()
+  let n = chars.length()
+  let buf = StringBuilder()
+  let mut i = 0
+  while i < n {
+    // Preserve comments verbatim
+    if i + 1 < n && chars[i] == '/' && chars[i + 1] == '*' {
+      buf.write_char(chars[i])
+      buf.write_char(chars[i + 1])
+      i = i + 2
+      while i < n {
+        buf.write_char(chars[i])
+        if i + 1 < n && chars[i] == '*' && chars[i + 1] == '/' {
+          buf.write_char(chars[i + 1])
+          i = i + 2
+          break
+        }
+        i = i + 1
+      }
+      continue
+    }
+    if i + 6 <= n &&
+      chars[i] == '@' &&
+      chars[i + 1] == 'm' &&
+      chars[i + 2] == 'e' &&
+      chars[i + 3] == 'd' &&
+      chars[i + 4] == 'i' &&
+      chars[i + 5] == 'a' {
+      let mut j = i
+      let prelude = StringBuilder()
+      while j < n && chars[j] != '{' && chars[j] != ';' {
+        prelude.write_char(chars[j])
+        j = j + 1
+      }
+      let prelude_str = prelude.to_string().to_lower()
+      if j < n &&
+        chars[j] == '{' &&
+        prelude_str.contains("prefers-color-scheme") &&
+        prelude_str.contains("dark") {
+        // Skip balanced `{ ... }` block
+        let mut depth = 1
+        j = j + 1
+        while j < n && depth > 0 {
+          if chars[j] == '{' {
+            depth = depth + 1
+          } else if chars[j] == '}' {
+            depth = depth - 1
+          }
+          j = j + 1
+        }
+        i = j
+        continue
+      }
+    }
+    buf.write_char(chars[i])
+    i = i + 1
+  }
+  buf.to_string()
+}
+
+///|
+/// Resolve CSS `light-dark(<light>, <dark>)` to its light branch.
+pub fn resolve_light_dark(css : String) -> String {
+  if !css.contains("light-dark(") {
+    return css
+  }
+  let chars = css.to_array()
+  let n = chars.length()
+  let buf = StringBuilder()
+  let mut i = 0
+  while i < n {
+    if i + 11 <= n &&
+      chars[i] == 'l' &&
+      chars[i + 1] == 'i' &&
+      chars[i + 2] == 'g' &&
+      chars[i + 3] == 'h' &&
+      chars[i + 4] == 't' &&
+      chars[i + 5] == '-' &&
+      chars[i + 6] == 'd' &&
+      chars[i + 7] == 'a' &&
+      chars[i + 8] == 'r' &&
+      chars[i + 9] == 'k' &&
+      chars[i + 10] == '(' {
+      let mut j = i + 11
+      let mut depth = 1
+      let first_arg = StringBuilder()
+      let mut in_first = true
+      while j < n && depth > 0 {
+        let c = chars[j]
+        if c == '(' {
+          depth = depth + 1
+          if in_first {
+            first_arg.write_char(c)
+          }
+        } else if c == ')' {
+          depth = depth - 1
+          if depth > 0 && in_first {
+            first_arg.write_char(c)
+          }
+        } else if c == ',' && depth == 1 && in_first {
+          in_first = false
+        } else if in_first {
+          first_arg.write_char(c)
+        }
+        j = j + 1
+      }
+      if depth == 0 && !in_first {
+        buf.write_string(first_arg.to_string().trim().to_owned())
+        i = j
+        continue
+      }
+    }
+    buf.write_char(chars[i])
+    i = i + 1
+  }
+  buf.to_string()
+}
+
+///|
+/// Resolve `color-mix(in srgb, <color> <pct>%, transparent)` into `rgba(r, g, b, a)`.
+pub fn resolve_color_mix(css : String) -> String {
+  if !css.contains("color-mix(") {
+    return css
+  }
+  let chars = css.to_array()
+  let n = chars.length()
+  let buf = StringBuilder()
+  let mut i = 0
+  while i < n {
+    if i + 10 <= n &&
+      chars[i] == 'c' &&
+      chars[i + 1] == 'o' &&
+      chars[i + 2] == 'l' &&
+      chars[i + 3] == 'o' &&
+      chars[i + 4] == 'r' &&
+      chars[i + 5] == '-' &&
+      chars[i + 6] == 'm' &&
+      chars[i + 7] == 'i' &&
+      chars[i + 8] == 'x' &&
+      chars[i + 9] == '(' {
+      let mut j = i + 10
+      let mut depth = 1
+      let inner = StringBuilder()
+      while j < n && depth > 0 {
+        let c = chars[j]
+        if c == '(' {
+          depth = depth + 1
+          inner.write_char(c)
+        } else if c == ')' {
+          depth = depth - 1
+          if depth > 0 {
+            inner.write_char(c)
+          }
+        } else {
+          inner.write_char(c)
+        }
+        j = j + 1
+      }
+      if depth == 0 {
+        // Split top-level commas
+        let parts : Array[String] = []
+        let cur = StringBuilder()
+        let mut pdepth = 0
+        for c in inner.to_string() {
+          if c == '(' {
+            pdepth = pdepth + 1
+            cur.write_char(c)
+          } else if c == ')' {
+            pdepth = pdepth - 1
+            cur.write_char(c)
+          } else if c == ',' && pdepth == 0 {
+            parts.push(cur.to_string().trim().to_owned())
+            cur.reset()
+          } else {
+            cur.write_char(c)
+          }
+        }
+        parts.push(cur.to_string().trim().to_owned())
+        if parts.length() == 3 {
+          let a = parts[1]
+          let b = parts[2]
+          let target = if b == "transparent" {
+            Some(a)
+          } else if a == "transparent" {
+            Some(b)
+          } else {
+            None
+          }
+          match target {
+            Some(spec) => {
+              // Expect `<color> <pct>%`
+              match spec.rev_find(" ") {
+                Some(sp) => {
+                  let color_part = spec[:sp].trim().to_owned()
+                  let pct_part = spec[sp + 1:].trim().to_owned()
+                  if pct_part.has_suffix("%") {
+                    match
+                      (
+                        parse_rgb_triplet(color_part),
+                        parse_double_prefix(pct_part[:pct_part.length() - 1].to_owned()),
+                      ) {
+                      (Some((r, g, bl)), Some(pct)) => {
+                        buf.write_string("rgba(")
+                        buf.write_string(r.to_string())
+                        buf.write_string(", ")
+                        buf.write_string(g.to_string())
+                        buf.write_string(", ")
+                        buf.write_string(bl.to_string())
+                        buf.write_string(", ")
+                        buf.write_string(fmt_alpha(pct / 100.0))
+                        buf.write_string(")")
+                        i = j
+                        continue
+                      }
+                      _ => ()
+                    }
+                  }
+                }
+                None => ()
+              }
+            }
+            None => ()
+          }
+        }
+        // Fallback: keep original text
+        for k = i; k < j; k = k + 1 {
+          buf.write_char(chars[k])
+        }
+        i = j
+        continue
+      }
+    }
+    buf.write_char(chars[i])
+    i = i + 1
+  }
+  buf.to_string()
+}
+
+///|
+/// Convert 8-digit (`#RRGGBBAA`) and 4-digit (`#RGBA`) hex colors and CSS Color 4
+/// space-separated `rgb(r g b)` / `rgb(r g b / a)` into classic `rgba(r, g, b, a)`
+/// / `rgb(r, g, b)` syntax that Crater parses reliably.
+pub fn normalize_css_colors(css : String) -> String {
+  let chars = css.to_array()
+  let n = chars.length()
+  let buf = StringBuilder()
+  let mut i = 0
+  let mut brace_depth = 0
+  while i < n {
+    let ch = chars[i]
+    if ch == '{' {
+      brace_depth = brace_depth + 1
+      buf.write_char(ch)
+      i = i + 1
+      continue
+    }
+    if ch == '}' {
+      if brace_depth > 0 {
+        brace_depth = brace_depth - 1
+      }
+      buf.write_char(ch)
+      i = i + 1
+      continue
+    }
+    // Only rewrite hex colors inside declaration blocks (`brace_depth > 0`) so
+    // ID selectors like `#root` or `#auth-page` are never touched.
+    if ch == '#' && brace_depth > 0 {
+      let mut j = i + 1
+      while j < n && is_hex_digit(chars[j]) {
+        j = j + 1
+      }
+      let hex_len = j - (i + 1)
+      let next_is_ident = j < n && is_ident_char(chars[j])
+      if !next_is_ident && hex_len == 8 {
+        let r = hex_val(chars[i + 1]) * 16 + hex_val(chars[i + 2])
+        let g = hex_val(chars[i + 3]) * 16 + hex_val(chars[i + 4])
+        let b = hex_val(chars[i + 5]) * 16 + hex_val(chars[i + 6])
+        let a = hex_val(chars[i + 7]) * 16 + hex_val(chars[i + 8])
+        buf.write_string("rgba(")
+        buf.write_string(r.to_string())
+        buf.write_string(", ")
+        buf.write_string(g.to_string())
+        buf.write_string(", ")
+        buf.write_string(b.to_string())
+        buf.write_string(", ")
+        buf.write_string(fmt_alpha(a.to_double() / 255.0))
+        buf.write_string(")")
+        i = j
+        continue
+      } else if !next_is_ident && hex_len == 4 {
+        let r = hex_val(chars[i + 1]) * 17
+        let g = hex_val(chars[i + 2]) * 17
+        let b = hex_val(chars[i + 3]) * 17
+        let a = hex_val(chars[i + 4]) * 17
+        buf.write_string("rgba(")
+        buf.write_string(r.to_string())
+        buf.write_string(", ")
+        buf.write_string(g.to_string())
+        buf.write_string(", ")
+        buf.write_string(b.to_string())
+        buf.write_string(", ")
+        buf.write_string(fmt_alpha(a.to_double() / 255.0))
+        buf.write_string(")")
+        i = j
+        continue
+      }
+    }
+    // Space-separated `rgb(r g b)` or `rgb(r g b / a)`
+    if brace_depth > 0 &&
+      i + 4 <= n &&
+      chars[i] == 'r' &&
+      chars[i + 1] == 'g' &&
+      chars[i + 2] == 'b' &&
+      chars[i + 3] == '(' {
+      let mut j = i + 4
+      let inner = StringBuilder()
+      while j < n && chars[j] != ')' && chars[j] != '(' {
+        inner.write_char(chars[j])
+        j = j + 1
+      }
+      if j < n && chars[j] == ')' {
+        let content = inner.to_string().trim().to_owned()
+        if !content.contains(",") {
+          let tokens : Array[String] = []
+          for part in content.split(" ") {
+            let t = part.trim().to_owned()
+            if t != "" {
+              tokens.push(t)
+            }
+          }
+          if tokens.length() == 3 {
+            match
+              (
+                parse_double_prefix(tokens[0]),
+                parse_double_prefix(tokens[1]),
+                parse_double_prefix(tokens[2]),
+              ) {
+              (Some(r), Some(g), Some(b)) => {
+                buf.write_string("rgb(")
+                buf.write_string(r.to_int().to_string())
+                buf.write_string(", ")
+                buf.write_string(g.to_int().to_string())
+                buf.write_string(", ")
+                buf.write_string(b.to_int().to_string())
+                buf.write_string(")")
+                i = j + 1
+                continue
+              }
+              _ => ()
+            }
+          } else if tokens.length() == 5 && tokens[3] == "/" {
+            match
+              (
+                parse_double_prefix(tokens[0]),
+                parse_double_prefix(tokens[1]),
+                parse_double_prefix(tokens[2]),
+                parse_double_prefix(tokens[4]),
+              ) {
+              (Some(r), Some(g), Some(b), Some(a_raw)) => {
+                let a = if tokens[4].has_suffix("%") {
+                  a_raw / 100.0
+                } else {
+                  a_raw
+                }
+                buf.write_string("rgba(")
+                buf.write_string(r.to_int().to_string())
+                buf.write_string(", ")
+                buf.write_string(g.to_int().to_string())
+                buf.write_string(", ")
+                buf.write_string(b.to_int().to_string())
+                buf.write_string(", ")
+                buf.write_string(fmt_alpha(a))
+                buf.write_string(")")
+                i = j + 1
+                continue
+              }
+              _ => ()
+            }
+          }
+        }
+      }
+    }
+    buf.write_char(ch)
+    i = i + 1
+  }
+  buf.to_string()
+}
+
+///|
 /// Collect CSS custom properties (`--name: value`, including chained `var(--...)`
-/// indirections used by Primer / Tailwind / Gitify) across stylesheets and
+/// indirections used by Primer / Tailwind / Gitify / DSH) across stylesheets and
 /// substitute `var(--name)` / `var(--name, fallback)` references in multiple passes.
 pub fn resolve_css_variables(
   css : String,
@@ -215,11 +770,68 @@ fn resolve_css_variables_once(
 }
 
 ///|
+fn is_dark_theme_selector(selector : String) -> Bool {
+  let s = selector.to_lower()
+  s.contains("data-ds-dark-theme") ||
+  s.contains("data-theme=\"dark\"") ||
+  s.contains("data-theme='dark'") ||
+  s.contains("data-color-mode=\"dark\"") ||
+  s.contains("data-color-mode='dark'")
+}
+
+///|
 fn collect_css_variables(css : String, vars : Map[String, String]) -> Unit {
   let chars = css.to_array()
   let n = chars.length()
   let mut i = 0
+  let mut brace_depth = 0
+  let mut skip_depth = -1
+  let selector_buf = StringBuilder()
   while i < n {
+    // Skip comments
+    if i + 1 < n && chars[i] == '/' && chars[i + 1] == '*' {
+      i = i + 2
+      while i + 1 < n && !(chars[i] == '*' && chars[i + 1] == '/') {
+        i = i + 1
+      }
+      i = i + 2
+      continue
+    }
+    let ch = chars[i]
+    if ch == '{' {
+      let sel = selector_buf.to_string().trim().to_owned()
+      selector_buf.reset()
+      if skip_depth < 0 && is_dark_theme_selector(sel) {
+        skip_depth = brace_depth
+      }
+      brace_depth = brace_depth + 1
+      i = i + 1
+      continue
+    }
+    if ch == '}' {
+      if brace_depth > 0 {
+        brace_depth = brace_depth - 1
+      }
+      if skip_depth >= 0 && brace_depth <= skip_depth {
+        skip_depth = -1
+      }
+      selector_buf.reset()
+      i = i + 1
+      continue
+    }
+    if brace_depth == 0 {
+      if ch == ';' {
+        selector_buf.reset()
+      } else {
+        selector_buf.write_char(ch)
+      }
+      i = i + 1
+      continue
+    }
+    if skip_depth >= 0 {
+      i = i + 1
+      continue
+    }
     if i + 2 < n && chars[i] == '-' && chars[i + 1] == '-' {
       let name_buf = StringBuilder()
       let mut j = i
@@ -290,31 +902,40 @@ fn finalize_css_variables(vars : Map[String, String]) -> Unit {
 }
 
 ///|
-/// Prepare external stylesheets for Crater: resolve chained CSS `var(--...)`
-/// custom properties, resolve `vh`/`vw` units against the active viewport
-/// dimensions, constrain `grid-template` `auto` columns to `1fr`, and prepend
-/// minimal UA rules for `<progress>`, `<a>`, and `<img>`.
+/// Prepare external stylesheets for Crater: strip inactive dark-mode media
+/// blocks, resolve chained CSS `var(--...)` custom properties, resolve modern
+/// CSS colors (`light-dark()`, `color-mix()`, `#RRGGBBAA`, `rgb(r g b)`),
+/// resolve `vh`/`vw` units against the active viewport dimensions, constrain
+/// `grid-template` `auto` columns to `1fr`, and prepend minimal UA rules for
+/// `<progress>`, `<a>`, and `<img>`.
 pub fn prepare_external_css(
   external_css : Array[String],
   viewport_width : Double,
   viewport_height : Double,
 ) -> Array[String] {
-  let vars : Map[String, String] = Map([])
+  let active_sheets : Array[String] = []
   for sheet in external_css {
+    active_sheets.push(strip_inactive_dark_media(sheet))
+  }
+  let vars : Map[String, String] = Map([])
+  for sheet in active_sheets {
     collect_css_variables(sheet, vars)
   }
   finalize_css_variables(vars)
   let out : Array[String] = [
     "a { color: inherit; text-decoration: none; } img { background-color: transparent; } progress { display: inline-block; width: 200px; height: 6px; background-color: rgba(255,255,255,0.28); border-radius: 3px; }",
   ]
-  for sheet in external_css {
+  for sheet in active_sheets {
     let with_vars = if vars.length() > 0 {
       resolve_css_variables(sheet, vars)
     } else {
       sheet
     }
+    let with_ld = resolve_light_dark(with_vars)
+    let with_mix = resolve_color_mix(with_ld)
+    let with_colors = normalize_css_colors(with_mix)
     let resolved = resolve_viewport_units(
-      with_vars,
+      with_colors,
       viewport_width,
       viewport_height,
     )
