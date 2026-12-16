@@ -56,6 +56,10 @@ pub fn verify_manifest_json(@assets.Vfs, String) -> Result[Int32, Array[String]]
 
 pub fn web_primitives_js() -> String
 
+pub fn ws_owner_js() -> String
+
+pub fn ws_wire_js() -> String
+
 // Errors
 
 // Types and methods
