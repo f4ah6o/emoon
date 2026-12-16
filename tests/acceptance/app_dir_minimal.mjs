@@ -105,6 +105,8 @@ async function waitFor(fn, timeoutMs = 30000, intervalMs = 50) {
 }
 
 const packed = process.argv.includes('--packed')
+const isolated = process.argv.includes('--landlock')
+if (isolated) assert.ok(packed && process.env.XAUTHORITY, '--landlock requires --packed and XAUTHORITY')
 async function runOnce(label, appDir, tempRoot) {
   const work = join(tempRoot, label)
   const home = join(work, 'home'), tmp = join(work, 'tmp'), userdata = join(work, 'userdata')
@@ -115,7 +117,11 @@ async function runOnce(label, appDir, tempRoot) {
   const stdbuf = existsSync('/usr/bin/stdbuf')
   const exe = packed ? join(appDir, 'app') : binary
   const args = packed ? [] : ['--app-dir', appDir]
-  const child = spawn(stdbuf ? '/usr/bin/stdbuf' : exe, stdbuf ? ['-oL', '-eL', exe, ...args] : args, {
+  const command = isolated ? '/usr/bin/python3' : stdbuf ? '/usr/bin/stdbuf' : exe
+  const argv = isolated
+    ? ['-I', join(import.meta.dirname, 'packed_landlock.py'), exe, work, join(ROOT, 'cmd/emoon/main.mbt')]
+    : stdbuf ? ['-oL', '-eL', exe, ...args] : args
+  const child = spawn(command, argv, {
     cwd: work,
     env: {
       PATH: packed ? '/no-node' : '/usr/bin:/bin',

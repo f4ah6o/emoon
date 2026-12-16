@@ -38,3 +38,13 @@ sha256sum "$OUT"
 出力を引数なしで直接実行する。初回は `$XDG_CACHE_HOME/emoon/packed-v1`（未設定時は `$HOME/.cache/emoon/packed-v1`）に展開する。絶対パスで、展開後の全データを置ける容量と実行権限が必要。旧版や中断した一時展開がある場合は余分な空き容量を用意する。
 
 同じ配布物の展開はロックで直列化する。公開前にサイズ・ハッシュを照合し、同一ファイルシステム内でディレクトリ名を切り替える。再起動でも既存ツリーの所有者、権限、リンク、内容ハッシュと梱包データを確認するため、再展開しない場合にも読み取り時間がかかる。
+
+## 最小アプリでの隔離回帰試験
+
+Linux x86-64 で Landlock、Python 3、X11、xdotool、xwd を利用できる試験機を使う。`DISPLAY` と `XAUTHORITY` は専用の X セッションを指すこと。
+
+```sh
+node tests/acceptance/app_dir_minimal.mjs "$EMOON" --keys --wm-close --packed --landlock
+```
+
+試験ドライバーには Node が必要だが、対象プロセスには `PATH=/no-node` を渡し、引数なしの単体ファイルへ直接 exec する。実行前に checkout 内のソースと `/usr/bin/env`、存在する場合は `/usr/bin/node` の読み取り拒否を確認する。これはファイル読み取り・実行の制限であり、ディレクトリ列挙、通信、書き込みの完全隔離ではない。
