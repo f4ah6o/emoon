@@ -199,20 +199,204 @@ fn parse_attr_double(tag : String, attr : String) -> Double? {
 }
 
 ///|
-/// Prepare external stylesheets for Crater: resolve `vh`/`vw` units against the
-/// active viewport dimensions, constrain `grid-template` `auto` columns to `1fr`,
-/// and prepend minimal UA rules for `<progress>`, `<a>`, and `<img>`.
+/// Collect CSS custom properties (`--name: value`, including chained `var(--...)`
+/// indirections used by Primer / Tailwind / Gitify) across stylesheets and
+/// substitute `var(--name)` / `var(--name, fallback)` references in multiple passes.
+pub fn resolve_css_variables(
+  css : String,
+  vars : Map[String, String],
+) -> String {
+  let mut cur = css
+  for _pass = 0; _pass < 4; _pass = _pass + 1 {
+    if !cur.contains("var(") {
+      break
+    }
+    let next = resolve_css_variables_once(cur, vars)
+    if next == cur {
+      break
+    }
+    cur = next
+  }
+  cur
+}
+
+///|
+fn resolve_css_variables_once(
+  css : String,
+  vars : Map[String, String],
+) -> String {
+  // Limit substitution growth before appending. A pass count alone does not
+  // bound repeated references in cyclic definitions.
+  let mut budget = css.length() / 2 + 256
+  let chars = css.to_array()
+  let n = chars.length()
+  let buf = StringBuilder()
+  let mut i = 0
+  while i < n {
+    if i + 4 <= n &&
+      chars[i] == 'v' &&
+      chars[i + 1] == 'a' &&
+      chars[i + 2] == 'r' &&
+      chars[i + 3] == '(' {
+      let mut j = i + 4
+      let mut depth = 1
+      let inner_buf = StringBuilder()
+      while j < n && depth > 0 {
+        if chars[j] == '(' {
+          depth = depth + 1
+          inner_buf.write_char(chars[j])
+        } else if chars[j] == ')' {
+          depth = depth - 1
+          if depth > 0 {
+            inner_buf.write_char(chars[j])
+          }
+        } else {
+          inner_buf.write_char(chars[j])
+        }
+        j = j + 1
+      }
+      if depth == 0 {
+        let inner = inner_buf.to_string().trim().to_owned()
+        let (name, fallback) = match inner.find(",") {
+          Some(ci) =>
+            (
+              inner[:ci].trim().to_owned(),
+              Some(inner[ci + 1:].trim().to_owned()),
+            )
+          None => (inner, None)
+        }
+        match vars.get(name) {
+          Some(v) => {
+            let growth = v.length() - (j - i)
+            if growth > budget {
+              return css
+            }
+            if growth > 0 {
+              budget = budget - growth
+            }
+            buf.write_string(v)
+          }
+          None =>
+            match fallback {
+              Some(fb) => buf.write_string(fb)
+              None => {
+                for k = i; k < j; k = k + 1 {
+                  buf.write_char(chars[k])
+                }
+              }
+            }
+        }
+        i = j
+        continue
+      }
+    }
+    buf.write_char(chars[i])
+    i = i + 1
+  }
+  buf.to_string()
+}
+
+///|
+fn collect_css_variables(css : String, vars : Map[String, String]) -> Unit {
+  let chars = css.to_array()
+  let n = chars.length()
+  let mut i = 0
+  while i < n {
+    if i + 2 < n && chars[i] == '-' && chars[i + 1] == '-' {
+      let name_buf = StringBuilder()
+      let mut j = i
+      while j < n &&
+        chars[j] != ':' &&
+        chars[j] != ';' &&
+        chars[j] != '}' &&
+        chars[j] != '{' &&
+        chars[j] != ')' &&
+        chars[j] != ',' {
+        name_buf.write_char(chars[j])
+        j = j + 1
+      }
+      if j < n && chars[j] == ':' {
+        let name = name_buf.to_string().trim().to_owned()
+        j = j + 1
+        let val_buf = StringBuilder()
+        let mut pdepth = 0
+        while j < n {
+          let c = chars[j]
+          if c == '(' {
+            pdepth = pdepth + 1
+            val_buf.write_char(c)
+          } else if c == ')' {
+            if pdepth > 0 {
+              pdepth = pdepth - 1
+            }
+            val_buf.write_char(c)
+          } else if (c == ';' || c == '}') && pdepth == 0 {
+            break
+          } else {
+            val_buf.write_char(c)
+          }
+          j = j + 1
+        }
+        let val = val_buf.to_string().trim().to_owned()
+        if name.has_prefix("--") && val != "" {
+          vars.set(name, val)
+        }
+        i = j
+        continue
+      }
+    }
+    i = i + 1
+  }
+}
+
+///|
+fn finalize_css_variables(vars : Map[String, String]) -> Unit {
+  for _pass = 0; _pass < 4; _pass = _pass + 1 {
+    let updates : Array[(String, String)] = []
+    vars.each(fn(k, v) {
+      if v.contains("var(") {
+        let next = resolve_css_variables_once(v, vars)
+        if next != v {
+          updates.push((k, next))
+        }
+      }
+    })
+    if updates.is_empty() {
+      break
+    }
+    for pair in updates {
+      let (k, v) = pair
+      vars.set(k, v)
+    }
+  }
+}
+
+///|
+/// Prepare external stylesheets for Crater: resolve chained CSS `var(--...)`
+/// custom properties, resolve `vh`/`vw` units against the active viewport
+/// dimensions, constrain `grid-template` `auto` columns to `1fr`, and prepend
+/// minimal UA rules for `<progress>`, `<a>`, and `<img>`.
 fn prepare_external_css(
   external_css : Array[String],
   viewport_width : Double,
   viewport_height : Double,
 ) -> Array[String] {
+  let vars : Map[String, String] = Map([])
+  for sheet in external_css {
+    collect_css_variables(sheet, vars)
+  }
+  finalize_css_variables(vars)
   let out : Array[String] = [
     "a { color: inherit; text-decoration: none; } img { background-color: transparent; } progress { display: inline-block; width: 200px; height: 6px; background-color: rgba(255,255,255,0.28); border-radius: 3px; }",
   ]
   for sheet in external_css {
+    let with_vars = if vars.length() > 0 {
+      resolve_css_variables(sheet, vars)
+    } else {
+      sheet
+    }
     let resolved = resolve_viewport_units(
-      sheet,
+      with_vars,
       viewport_width,
       viewport_height,
     )

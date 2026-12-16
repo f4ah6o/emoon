@@ -80,3 +80,39 @@ test "resolve_viewport_units converts vh and vw to px and single-side border/rad
   }
   assert_true(frame.quad_count >= 3)
 }
+
+///|
+test "resolve_css_variables substitutes :root custom properties and fallbacks" {
+  let css = ":root { --bg: #403f4d; --green: #62dca5; } body { background: var(--bg); color: var(--missing, #fafafa); border-color: var(--green); }"
+  let prepared = prepare_external_css([css], 480.0, 560.0)
+  let out = prepared[1]
+  assert_true(out.contains("background: #403f4d"))
+  assert_true(out.contains("color: #fafafa"))
+  assert_true(out.contains("border-color: #62dca5"))
+}
+
+///|
+test "resolve_css_variables resolves multi-pass chained Primer and Tailwind custom properties" {
+  let css =
+    #|:root {
+    #|  --bgColor-default: #0d1117;
+    #|  --bgColor-neutral-muted: #161b22;
+    #|}
+    #|[data-color-mode] {
+    #|  --gitify-bg: var(--bgColor-default);
+    #|  --gitify-footer: var(--bgColor-neutral-muted);
+    #|}
+    #|body { background-color: var(--gitify-bg); }
+    #|footer { background-color: var(--gitify-footer); }
+  let prepared = prepare_external_css([css], 500.0, 400.0)
+  let out = prepared[1]
+  assert_true(out.contains("background-color: #0d1117"))
+  assert_true(out.contains("background-color: #161b22"))
+}
+
+///|
+test "repeated cyclic variables cannot expand without bound" {
+  let css = ":root { --x: var(--x)var(--x)var(--x); } p { color: var(--x); }"
+  let prepared = prepare_external_css([css], 400.0, 300.0)
+  assert_true(prepared[1].length() < 4096)
+}
