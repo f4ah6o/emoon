@@ -19,6 +19,15 @@ function evidence(dir) {
     matchingNotifications: deliveries.filter(d => boot && d[1] === boot[1] && d[2] === boot[2]).length,
     bootFailureReported: lines.some(line => line.startsWith('emoon: ipc stage ') && line.includes('channel="dsh-desktop:boot-failed"')),
     missingDOMParser: stderr.includes('ReferenceError: DOMParser is not defined'),
+    // Process-wide transport counters; not proof of a particular payload or UI state.
+    sockets: {
+      open: (stderr.match(/^emoon: transport ws-event open code=\d+ length=\d+\r?$/gm) || []).length,
+      message: (stderr.match(/^emoon: transport ws-event message code=\d+ length=\d+\r?$/gm) || []).length,
+      error: (stderr.match(/^emoon: transport ws-event error code=\d+ length=\d+\r?$/gm) || []).length,
+      close: (stderr.match(/^emoon: transport ws-event close code=\d+ length=\d+\r?$/gm) || []).length,
+      sendAttempts: (stderr.match(/^emoon: transport ws-start send\r?$/gm) || []).length,
+      failures: (stderr.match(/^emoon: transport ws-failure (?:EMOON_WS_[A-Z_]+|unknown)\r?$/gm) || []).length,
+    },
     screenshots,
   }
 }
