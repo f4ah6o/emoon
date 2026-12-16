@@ -52,6 +52,8 @@ pub fn unimplemented_electron_api(String, String) -> Result[Unit, String]
 
 pub fn verify_manifest_json(@assets.Vfs, String) -> Result[Int32, Array[String]]
 
+pub fn web_primitives_js() -> String
+
 // Errors
 
 // Types and methods
@@ -264,6 +266,7 @@ pub struct ManagedWindow {
 }
 pub fn ManagedWindow::add_ipc_pending(Self, UInt64, IpcPending) -> Unit
 pub fn ManagedWindow::begin_document(Self) -> Result[Unit, String]
+pub fn ManagedWindow::commit_url(Self, String) -> Unit
 pub fn ManagedWindow::discard_document(Self) -> Result[Unit, String]
 pub fn ManagedWindow::get_ipc_pending(Self, UInt64) -> IpcPending?
 pub fn ManagedWindow::ipc_document_token(Self) -> UInt64

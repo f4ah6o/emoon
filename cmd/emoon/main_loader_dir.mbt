@@ -8,6 +8,7 @@ fn main_bootstrap_dir(
   manifest : @electron_v2.AppManifest,
   user_data : String,
   resources_path : String,
+  packaged : Bool,
 ) -> String {
   let loader =
     #|(function(entry, appDir, factory, options) {
@@ -64,12 +65,28 @@ fn main_bootstrap_dir(
     #|        return typeof sendIpc === 'function' &&
     #|          sendIpc(windowId, channel, argsJson, sendId) === true;
     #|      },
-    #|      onLoadURL(windowId, generation, url) {
-    #|        const error = Error('emoon: loadURL is not implemented');
-    #|        // Standard Electron/Chromium cancellation code: no document was
-    #|        // committed, so callers may treat the navigation as aborted.
-    #|        error.code = 'ERR_ABORTED';
-    #|        return Promise.reject(error);
+    #|      onLoadURL(id, generation, bundle, preload, enqueue, current, extraArguments) {
+    #|        if (!bundle || typeof bundle !== 'object') throw Error('Invalid navigation bundle');
+    #|        if (preload !== undefined) {
+    #|          if (typeof preload !== 'string') throw Error('Invalid preload path');
+    #|          appRelative(preload);
+    #|        }
+    #|        const script = preload === undefined ? null : appRelative(preload);
+    #|        const args = Array.isArray(extraArguments)
+    #|          ? extraArguments.filter(value => typeof value === 'string') : [];
+    #|        const request = JSON.stringify(['loadURL', id, generation, bundle, script, args, process.platform]);
+    #|        if (!current()) throw Error('Document revoked');
+    #|        const result = call(request, enqueue);
+    #|        if (result === id && id > 0) return;
+    #|        if (result === -5) throw Error('Embedded preload failed');
+    #|        if (result === -2) throw Error('Missing navigation document');
+    #|        if (result === -3) throw Error('Document submission failed');
+    #|        if (result === -4) throw Error('emoon: renderer script collection failed');
+    #|        if (result === -6) throw Error('Missing navigation renderer script');
+    #|        if (result === -7) throw Error('Renderer script failed');
+    #|        if (result === -8) throw Error('Interactive GUI unavailable');
+    #|        if (result === -9) throw Error('Invalid navigation response');
+    #|        throw Error('Invalid BrowserWindow host request');
     #|      },
     #|      onFileRevoked(id, enqueue) { call(id, enqueue); },
     #|      onLoadFile(id, file, preload, enqueue, current, extraArguments) {
@@ -90,7 +107,7 @@ fn main_bootstrap_dir(
     #|        if (result === -5) throw Error('Embedded preload failed');
     #|        if (result === -2) throw Error('Missing embedded document');
     #|        if (result === -3) throw Error('Document submission failed');
-    #|        if (result === -4) throw Error('emoon: expected one local classic renderer script');
+    #|        if (result === -4) throw Error('emoon: renderer script collection failed');
     #|        if (result === -6) throw Error('Missing embedded renderer script');
     #|        if (result === -7) throw Error('Renderer script failed');
     #|        if (result === -8) throw Error('Interactive GUI unavailable');
@@ -108,6 +125,10 @@ fn main_bootstrap_dir(
     #|      utilityProcess, BrowserView, IncomingMessage, ClientRequest,
     #|      webContents
     #|    } = api;
+    #|    globalThis.__emoonCloseWindow = id => {
+    #|      const win = BrowserWindow.getAllWindows().find(candidate => candidate.id === id);
+    #|      if (win && !win.isDestroyed()) win.close();
+    #|    };
     #|    export default api;
     #|  `;
     #|  process.resourcesPath = options.resourcesPath;
@@ -136,7 +157,7 @@ fn main_bootstrap_dir(
       ("resourcesPath", Json::string(resources_path)),
       ("allowRegisteredHandlers", Json::boolean(true)),
       // `--app-dir` corresponds to `electron <app-dir>` (unpackaged launch).
-      ("isPackaged", Json::boolean(false)),
+      ("isPackaged", Json::boolean(packaged)),
       ("appPath", Json::string(app_dir)),
     ]),
   )

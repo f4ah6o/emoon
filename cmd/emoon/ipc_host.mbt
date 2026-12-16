@@ -276,17 +276,27 @@ fn ipc_handle_reply(
       } else {
         ""
       }
-      ipc_settle_preload(
-        rt,
-        id,
-        pending.js_id,
-        reply.request,
-        reply.success,
-        payload,
-        reply.document,
-        pending.channel,
-        true,
-      )
+      if pending.channel == renderer_resource_channel() {
+        renderer_resource_settle(
+          rt,
+          id,
+          pending.js_id,
+          reply.success,
+          payload,
+        )
+      } else {
+        ipc_settle_preload(
+          rt,
+          id,
+          pending.js_id,
+          reply.request,
+          reply.success,
+          payload,
+          reply.document,
+          pending.channel,
+          true,
+        )
+      }
     }
     None =>
       if ipc_diagnostics_enabled() {
@@ -409,6 +419,7 @@ fn ipc_pump(rt : @electron_v2.ElectronV2Runtime) -> Unit {
     match rt.windows.get(id) {
       Some(win) =>
         if win.document_started && win.ipc_document_token() != 0UL {
+          stage_renderer_resource_outbox(rt, id)
           ipc_stage_outbox(rt, id, false)
         }
       None => ()

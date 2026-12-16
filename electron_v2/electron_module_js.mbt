@@ -133,20 +133,50 @@ pub fn electron_virtual_module_js() -> String {
     #|
     #|  const ipcHandlers = new Map();
     #|  const ipcEmitter = new EventEmitter();
+    #|  const INTERNAL_IPC_PREFIX = 'emoon:internal:';
+    #|  const RENDERER_RESOURCE_CHANNEL = 'emoon:internal:renderer-resource';
+    #|  const RENDERER_SEND_CHANNEL = 'emoon:internal:renderer-send';
+    #|  function isReservedIpcChannel(channel) {
+    #|    return typeof channel === 'string' && channel.startsWith(INTERNAL_IPC_PREFIX);
+    #|  }
+    #|  function assertPublicIpcChannel(channel) {
+    #|    if (isReservedIpcChannel(channel)) throw new Error(`IPC channel '${channel}' is reserved`);
+    #|  }
     #|  const ipcMain = makeUnimplementedProxy('ipcMain', {
     #|    handle(channel, listener) {
+    #|      assertPublicIpcChannel(channel);
     #|      if (ipcHandlers.has(channel)) throw new Error(`Attempted to register a second handler for '${channel}'`);
     #|      ipcHandlers.set(channel, listener);
     #|      hostBridge.onHandle?.();
     #|    },
     #|    handleOnce(channel, listener) {
+    #|      assertPublicIpcChannel(channel);
     #|      ipcHandlers.set(channel, (...args) => { ipcHandlers.delete(channel); return listener(...args); });
     #|    },
     #|    removeHandler(channel) { ipcHandlers.delete(channel); },
-    #|    on: (ch, fn) => ipcEmitter.on(ch, fn),
-    #|    once: (ch, fn) => ipcEmitter.once(ch, fn),
-    #|    off: (ch, fn) => ipcEmitter.off(ch, fn),
-    #|    removeListener: (ch, fn) => ipcEmitter.removeListener(ch, fn),
+    #|    on(channel, fn) {
+    #|      assertPublicIpcChannel(channel);
+    #|      ipcEmitter.on(channel, fn);
+    #|      return ipcMain;
+    #|    },
+    #|    once(channel, fn) {
+    #|      assertPublicIpcChannel(channel);
+    #|      ipcEmitter.once(channel, fn);
+    #|      return ipcMain;
+    #|    },
+    #|    off(channel, fn) {
+    #|      ipcEmitter.off(channel, fn);
+    #|      return ipcMain;
+    #|    },
+    #|    removeListener(channel, fn) {
+    #|      ipcEmitter.removeListener(channel, fn);
+    #|      return ipcMain;
+    #|    },
+    #|    removeAllListeners(channel) {
+    #|      if (channel === undefined) ipcEmitter.removeAllListeners();
+    #|      else ipcEmitter.removeAllListeners(channel);
+    #|      return ipcMain;
+    #|    },
     #|    async _invoke(channel, event, ...args) {
     #|      const fn = ipcHandlers.get(channel);
     #|      if (!fn) throw new Error(`No handler registered for '${channel}'`);
@@ -164,6 +194,419 @@ pub fn electron_virtual_module_js() -> String {
     #|    unhandle(scheme) { protocolHandlers.delete(String(scheme)); },
     #|    isProtocolHandled: (scheme) => protocolHandlers.has(String(scheme)),
     #|  });
+    #|
+    #|  const NAVIGATION_BODY_LIMIT = 8 * 1024 * 1024;
+    #|  const NAVIGATION_RESOURCE_LIMIT = 64;
+    #|  const NAVIGATION_TOTAL_LIMIT = 24 * 1024 * 1024;
+    #|  function navigationError(code, message) {
+    #|    const error = Error(message);
+    #|    error.code = code;
+    #|    return error;
+    #|  }
+    #|  function navigationParts(target) {
+    #|    const parsed = new URL(String(target));
+    #|    const origin = parsed.host ? `${parsed.protocol}//${parsed.host}` : 'null';
+    #|    return {
+    #|      parsed,
+    #|      url: parsed.href,
+    #|      origin,
+    #|      protocol: parsed.protocol,
+    #|      host: parsed.host,
+    #|      hostname: parsed.hostname,
+    #|      port: parsed.port,
+    #|      pathname: parsed.pathname,
+    #|      search: parsed.search,
+    #|      hash: parsed.hash,
+    #|    };
+    #|  }
+    #|  function copyBodyBytes(value) {
+    #|    if (value instanceof ArrayBuffer) return new Uint8Array(value.slice(0));
+    #|    if (ArrayBuffer.isView(value)) {
+    #|      return new Uint8Array(value.buffer.slice(value.byteOffset, value.byteOffset + value.byteLength));
+    #|    }
+    #|    return null;
+    #|  }
+    #|  function appendBodyChunk(chunks, chunk) {
+    #|    let bytes = copyBodyBytes(chunk);
+    #|    if (!bytes && typeof chunk === 'string') bytes = new TextEncoder().encode(chunk);
+    #|    if (!bytes) throw TypeError('Unsupported protocol response body chunk');
+    #|    chunks.push(bytes);
+    #|    return bytes.length;
+    #|  }
+    #|  async function bodyToBytes(body) {
+    #|    if (body === undefined || body === null) return new Uint8Array(0);
+    #|    const direct = copyBodyBytes(body);
+    #|    if (direct) return direct;
+    #|    if (typeof body === 'string') return new TextEncoder().encode(body);
+    #|    if (typeof body.arrayBuffer === 'function') {
+    #|      return new Uint8Array(await body.arrayBuffer());
+    #|    }
+    #|    const chunks = [];
+    #|    let total = 0;
+    #|    if (body && typeof body.getReader === 'function') {
+    #|      const reader = body.getReader();
+    #|      while (true) {
+    #|        const part = await reader.read();
+    #|        if (part.done) break;
+    #|        total += appendBodyChunk(chunks, part.value);
+    #|        if (total > NAVIGATION_BODY_LIMIT) throw navigationError('ERR_INVALID_RESPONSE', 'Protocol response body is too large');
+    #|      }
+    #|    } else if (body && typeof body[Symbol.asyncIterator] === 'function') {
+    #|      for await (const chunk of body) {
+    #|        total += appendBodyChunk(chunks, chunk);
+    #|        if (total > NAVIGATION_BODY_LIMIT) throw navigationError('ERR_INVALID_RESPONSE', 'Protocol response body is too large');
+    #|      }
+    #|    } else {
+    #|      throw TypeError('Unsupported protocol response body');
+    #|    }
+    #|    const out = new Uint8Array(total);
+    #|    let offset = 0;
+    #|    for (const chunk of chunks) {
+    #|      out.set(chunk, offset);
+    #|      offset += chunk.length;
+    #|    }
+    #|    return out;
+    #|  }
+    #|  function encodeBase64(bytes) {
+    #|    const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+    #|    let out = '';
+    #|    for (let i = 0; i < bytes.length; i += 3) {
+    #|      const a = bytes[i];
+    #|      const hasB = i + 1 < bytes.length;
+    #|      const hasC = i + 2 < bytes.length;
+    #|      const b = hasB ? bytes[i + 1] : 0;
+    #|      const c = hasC ? bytes[i + 2] : 0;
+    #|      out += alphabet[a >> 2];
+    #|      out += alphabet[((a & 3) << 4) | (b >> 4)];
+    #|      out += hasB ? alphabet[((b & 15) << 2) | (c >> 6)] : '=';
+    #|      out += hasC ? alphabet[c & 63] : '=';
+    #|    }
+    #|    return out;
+    #|  }
+    #|  function normalizeHeaderMap(input) {
+    #|    const out = Object.create(null);
+    #|    if (!input) return out;
+    #|    const put = (key, value) => {
+    #|      if (typeof key !== 'string' || !key) return;
+    #|      const text = Array.isArray(value) ? value.map(String).join(', ') : String(value);
+    #|      out[key.toLowerCase()] = text;
+    #|    };
+    #|    if (typeof input.forEach === 'function') {
+    #|      input.forEach((value, key) => put(key, value));
+    #|    } else if (typeof input === 'object') {
+    #|      for (const [key, value] of Object.entries(input)) put(key, value);
+    #|    }
+    #|    return out;
+    #|  }
+    #|  async function normalizeProtocolResponse(value) {
+    #|    if (!value || typeof value !== 'object') {
+    #|      throw navigationError('ERR_INVALID_RESPONSE', 'Protocol handler did not return a response object');
+    #|    }
+    #|    let status;
+    #|    let headers;
+    #|    let bytes;
+    #|    if (typeof value.arrayBuffer === 'function' && value.headers) {
+    #|      status = Number(value.status);
+    #|      headers = normalizeHeaderMap(value.headers);
+    #|      bytes = new Uint8Array(await value.arrayBuffer());
+    #|    } else {
+    #|      status = Number(value.status ?? value.statusCode ?? 200);
+    #|      headers = normalizeHeaderMap(value.headers);
+    #|      const contentType = value.mimeType ?? value.contentType;
+    #|      if (contentType !== undefined && headers['content-type'] === undefined) {
+    #|        headers['content-type'] = String(contentType);
+    #|      }
+    #|      bytes = await bodyToBytes(value.body ?? value.data);
+    #|    }
+    #|    if (!Number.isInteger(status) || status < 100 || status > 599) {
+    #|      throw navigationError('ERR_INVALID_RESPONSE', 'Protocol response status is invalid');
+    #|    }
+    #|    if (bytes.length > NAVIGATION_BODY_LIMIT) {
+    #|      throw navigationError('ERR_INVALID_RESPONSE', 'Protocol response body is too large');
+    #|    }
+    #|    return {
+    #|      status,
+    #|      headers,
+    #|      bodyBase64: encodeBase64(bytes),
+    #|      byteLength: bytes.length,
+    #|    };
+    #|  }
+    #|  function decodeHtmlEntities(text) {
+    #|    return String(text)
+    #|      .replace(/&quot;/g, '"')
+    #|      .replace(/&#39;/g, "'")
+    #|      .replace(/&lt;/g, '<')
+    #|      .replace(/&gt;/g, '>')
+    #|      .replace(/&amp;/g, '&');
+    #|  }
+    #|  function parseTagAttributes(text) {
+    #|    const attrs = Object.create(null);
+    #|    const re = /([A-Za-z_][A-Za-z0-9_.:-]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/g;
+    #|    let match;
+    #|    while ((match = re.exec(text))) {
+    #|      attrs[match[1].toLowerCase()] = decodeHtmlEntities(match[2] ?? match[3] ?? match[4] ?? '');
+    #|    }
+    #|    return attrs;
+    #|  }
+    #|  function scanHtmlResourceReferences(html) {
+    #|    const source = String(html).replace(/<!--[\s\S]*?-->/g, '');
+    #|    const out = [];
+    #|    const scriptRe = /<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi;
+    #|    let match;
+    #|    while ((match = scriptRe.exec(source))) {
+    #|      const attrs = parseTagAttributes(match[1]);
+    #|      const type = String(attrs.type || '').trim().toLowerCase();
+    #|      const kind = type === 'module' ? 'module' : 'script';
+    #|      if (attrs.src) out.push({ reference: attrs.src, kind });
+    #|      else if (match[2] && match[2].trim()) out.push({ inline: match[2], kind });
+    #|    }
+    #|    const selfClosingScriptRe = /<script\b([^>]*)\/\s*>/gi;
+    #|    while ((match = selfClosingScriptRe.exec(source))) {
+    #|      const attrs = parseTagAttributes(match[1]);
+    #|      if (attrs.src) {
+    #|        const type = String(attrs.type || '').trim().toLowerCase();
+    #|        out.push({ reference: attrs.src, kind: type === 'module' ? 'module' : 'script' });
+    #|      }
+    #|    }
+    #|    const linkRe = /<link\b([^>]*)\/?\s*>/gi;
+    #|    while ((match = linkRe.exec(source))) {
+    #|      const attrs = parseTagAttributes(match[1]);
+    #|      if (attrs.href && String(attrs.rel || '').toLowerCase().split(/\s+/).includes('stylesheet')) {
+    #|        out.push({ reference: attrs.href, kind: 'css' });
+    #|      }
+    #|    }
+    #|    const styleRe = /<style\b[^>]*>([\s\S]*?)<\/style\s*>/gi;
+    #|    while ((match = styleRe.exec(source))) {
+    #|      if (match[1] && match[1].trim()) out.push({ inline: match[1], kind: 'css' });
+    #|    }
+    #|    return out;
+    #|  }
+    #|  function scanCssImports(source) {
+    #|    const out = [];
+    #|    const re = /@import\s+(?:url\(\s*)?["']?([^"')\s;]+)["']?\s*\)?\s*;/gi;
+    #|    let match;
+    #|    while ((match = re.exec(String(source)))) {
+    #|      if (!out.includes(match[1])) out.push(match[1]);
+    #|    }
+    #|    return out;
+    #|  }
+    #|  function scanJsImports(source) {
+    #|    const out = [];
+    #|    const add = (specifier) => {
+    #|      if (specifier && !out.includes(specifier)) out.push(specifier);
+    #|    };
+    #|    const text = String(source);
+    #|    let match;
+    #|    const staticRe = /(?:^|[;\s])(?:import|export)\s+[^'";]+?\s+from\s*['"]([^'"]+)['"]/g;
+    #|    while ((match = staticRe.exec(text))) add(match[1]);
+    #|    const sideEffectRe = /(?:^|[;\s])import\s*['"]([^'"]+)['"]/g;
+    #|    while ((match = sideEffectRe.exec(text))) add(match[1]);
+    #|    const dynamicRe = /\bimport\s*\(\s*['"]([^'"]+)['"]\s*\)/g;
+    #|    while ((match = dynamicRe.exec(text))) add(match[1]);
+    #|    return out;
+    #|  }
+    #|  async function fetchProtocolResponse(url) {
+    #|    const parts = navigationParts(url);
+    #|    const scheme = parts.protocol.endsWith(':') ? parts.protocol.slice(0, -1) : parts.protocol;
+    #|    const handler = protocolHandlers.get(scheme);
+    #|    if (typeof handler !== 'function') {
+    #|      throw navigationError('ERR_UNKNOWN_URL_SCHEME', `No protocol handler registered for scheme '${scheme}'`);
+    #|    }
+    #|    let request;
+    #|    try {
+    #|      if (typeof Request !== 'function') throw Error('Request unavailable');
+    #|      request = new Request(parts.url, {
+    #|        method: 'GET',
+    #|        headers: typeof Headers === 'function' ? new Headers() : undefined,
+    #|      });
+    #|    } catch {
+    #|      request = { url: parts.url, method: 'GET', headers: normalizeHeaderMap() };
+    #|    }
+    #|    return normalizeProtocolResponse(await handler(request));
+    #|  }
+    #|  async function handleRendererResourceRequest(input, job, windowId) {
+    #|    if (!input || typeof input !== 'object' || Array.isArray(input)) {
+    #|      throw TypeError('Invalid renderer resource request');
+    #|    }
+    #|    const nativeDocument = job && typeof job.nativeDocument === 'string' ? job.nativeDocument : '';
+    #|    if (!nativeDocument || String(input.document) !== nativeDocument ||
+    #|        Number(input.window) !== Number(windowId)) {
+    #|      throw Error('IPC denied');
+    #|    }
+    #|    const id = Number(input.id);
+    #|    const kind = String(input.kind || '');
+    #|    const reference = String(input.reference || '');
+    #|    const baseUrl = String(input.baseUrl || '');
+    #|    const method = String(input.method || 'GET').toUpperCase();
+    #|    if (!Number.isSafeInteger(id) || id < 1 ||
+    #|        (kind !== 'script' && kind !== 'fetch') || method !== 'GET' ||
+    #|        !reference || reference.length > 4096 || !baseUrl || baseUrl.length > 4096) {
+    #|      throw TypeError('Invalid renderer resource request');
+    #|    }
+    #|    let base;
+    #|    let resolved;
+    #|    try {
+    #|      base = navigationParts(baseUrl);
+    #|      resolved = navigationParts(new URL(reference, base.url).href);
+    #|    } catch {
+    #|      throw navigationError('ERR_INVALID_URL', 'Renderer resource URL is invalid');
+    #|    }
+    #|    if (!base.host || !resolved.host || resolved.protocol !== base.protocol || resolved.host !== base.host) {
+    #|      throw navigationError('ERR_ACCESS_DENIED', 'Renderer resource is not same-origin');
+    #|    }
+    #|    const scheme = resolved.protocol.endsWith(':') ? resolved.protocol.slice(0, -1) : resolved.protocol;
+    #|    if (scheme === 'http' || scheme === 'https' || scheme === 'file' || scheme === 'about' ||
+    #|        scheme === 'data' || scheme === 'blob' || scheme === 'javascript' || scheme === 'mailto') {
+    #|      throw navigationError('ERR_ACCESS_DENIED', 'Renderer resource scheme is not a custom protocol');
+    #|    }
+    #|    const response = await fetchProtocolResponse(resolved.url);
+    #|    return {
+    #|      id,
+    #|      kind,
+    #|      url: resolved.url,
+    #|      status: response.status,
+    #|      headers: response.headers,
+    #|      bodyBase64: response.bodyBase64,
+    #|      byteLength: response.byteLength,
+    #|    };
+    #|  }
+    #|  function parseRendererSendRequest(input) {
+    #|    if (!input || typeof input !== 'object' || Array.isArray(input)) {
+    #|      throw TypeError('Invalid renderer send request');
+    #|    }
+    #|    const fields = Object.keys(input);
+    #|    if (fields.length !== 2 || !fields.includes('channel') || !fields.includes('args')) {
+    #|      throw TypeError('Invalid renderer send request');
+    #|    }
+    #|    const channel = input.channel;
+    #|    if (typeof channel !== 'string' || !channel || channel.length > 256 || isReservedIpcChannel(channel)) {
+    #|      throw Error('IPC denied');
+    #|    }
+    #|    if (!Array.isArray(input.args)) throw TypeError('Invalid renderer send request');
+    #|    return { channel, args: input.args };
+    #|  }
+    #|  function decodeBase64(text) {
+    #|    const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+    #|    const clean = String(text).replace(/\s+/g, '');
+    #|    if (clean.length % 4 !== 0) throw navigationError('ERR_INVALID_RESPONSE', 'Invalid protocol body encoding');
+    #|    const bytes = [];
+    #|    for (let i = 0; i < clean.length; i += 4) {
+    #|      const c0 = clean[i];
+    #|      const c1 = clean[i + 1];
+    #|      const c2 = clean[i + 2];
+    #|      const c3 = clean[i + 3];
+    #|      const v0 = alphabet.indexOf(c0);
+    #|      const v1 = alphabet.indexOf(c1);
+    #|      const v2 = c2 === '=' ? 0 : alphabet.indexOf(c2);
+    #|      const v3 = c3 === '=' ? 0 : alphabet.indexOf(c3);
+    #|      if (v0 < 0 || v1 < 0 || (c2 !== '=' && v2 < 0) || (c3 !== '=' && v3 < 0)) {
+    #|        throw navigationError('ERR_INVALID_RESPONSE', 'Invalid protocol body encoding');
+    #|      }
+    #|      bytes.push((v0 << 2) | (v1 >> 4));
+    #|      if (c2 !== '=') bytes.push(((v1 & 15) << 4) | (v2 >> 2));
+    #|      if (c3 !== '=') bytes.push(((v2 & 3) << 6) | v3);
+    #|    }
+    #|    return new Uint8Array(bytes);
+    #|  }
+    #|  function responseText(response) {
+    #|    return new TextDecoder('utf-8').decode(decodeBase64(response.bodyBase64));
+    #|  }
+    #|  async function collectNavigationBundle(target) {
+    #|    const initial = navigationParts(target);
+    #|    const main = await fetchProtocolResponse(initial.url);
+    #|    const html = responseText(main);
+    #|    const resources = [];
+    #|    const seenEdges = new Set();
+    #|    const fetched = new Map();
+    #|    const scannedUrls = new Set();
+    #|    const work = [];
+    #|    let totalBytes = main.byteLength;
+    #|    const enqueue = (parent, reference, kind) => {
+    #|      if (typeof reference !== 'string' || !reference || reference.startsWith('#')) return;
+    #|      if (/^(?:javascript|data|blob|mailto):/i.test(reference)) return;
+    #|      let resolved;
+    #|      try {
+    #|        resolved = new URL(reference, parent).href;
+    #|      } catch {
+    #|        return;
+    #|      }
+    #|      let parts;
+    #|      try {
+    #|        parts = navigationParts(resolved);
+    #|      } catch {
+    #|        return;
+    #|      }
+    #|      const scheme = parts.protocol.endsWith(':') ? parts.protocol.slice(0, -1) : parts.protocol;
+    #|      if (!protocolHandlers.has(scheme)) return;
+    #|      const key = `${parent}\n${reference}`;
+    #|      if (seenEdges.has(key)) return;
+    #|      if (seenEdges.size >= NAVIGATION_RESOURCE_LIMIT) {
+    #|        throw navigationError('ERR_INVALID_RESPONSE', 'Navigation resource limit exceeded');
+    #|      }
+    #|      seenEdges.add(key);
+    #|      work.push({ parent, reference, url: parts.url, kind });
+    #|    };
+    #|    for (const item of scanHtmlResourceReferences(html)) {
+    #|      if (item.reference) {
+    #|        enqueue(initial.url, item.reference, item.kind);
+    #|      } else if (item.inline) {
+    #|        const imports = item.kind === 'css' ? scanCssImports(item.inline) : scanJsImports(item.inline);
+    #|        for (const specifier of imports) enqueue(initial.url, specifier, item.kind === 'css' ? 'css' : 'script');
+    #|      }
+    #|    }
+    #|    for (let index = 0; index < work.length; index++) {
+    #|      const item = work[index];
+    #|      let entry = fetched.get(item.url);
+    #|      if (!entry) {
+    #|        let response;
+    #|        try {
+    #|          response = await fetchProtocolResponse(item.url);
+    #|        } catch {
+    #|          continue;
+    #|        }
+    #|        totalBytes += response.byteLength;
+    #|        if (totalBytes > NAVIGATION_TOTAL_LIMIT) {
+    #|          throw navigationError('ERR_INVALID_RESPONSE', 'Navigation resources are too large');
+    #|        }
+    #|        entry = { response, imports: [], kind: item.kind };
+    #|        fetched.set(item.url, entry);
+    #|      }
+    #|      if (!scannedUrls.has(item.url)) {
+    #|        scannedUrls.add(item.url);
+    #|        const text = responseText(entry.response);
+    #|        entry.imports = entry.kind === 'css' ? scanCssImports(text) : scanJsImports(text);
+    #|        for (const specifier of entry.imports) {
+    #|          enqueue(item.url, specifier, entry.kind === 'css' ? 'css' : 'script');
+    #|        }
+    #|      }
+    #|      resources.push({
+    #|        parent: item.parent,
+    #|        reference: item.reference,
+    #|        url: item.url,
+    #|        status: entry.response.status,
+    #|        headers: entry.response.headers,
+    #|        bodyBase64: entry.response.bodyBase64,
+    #|        byteLength: entry.response.byteLength,
+    #|        imports: entry.imports,
+    #|      });
+    #|    }
+    #|    return {
+    #|      url: initial.url,
+    #|      origin: initial.origin,
+    #|      protocol: initial.protocol,
+    #|      host: initial.host,
+    #|      hostname: initial.hostname,
+    #|      port: initial.port,
+    #|      pathname: initial.pathname,
+    #|      search: initial.search,
+    #|      hash: initial.hash,
+    #|      status: main.status,
+    #|      headers: main.headers,
+    #|      bodyBase64: main.bodyBase64,
+    #|      byteLength: main.byteLength,
+    #|      resources,
+    #|    };
+    #|  }
     #|
     #|  const sessionEmitter = new EventEmitter();
     #|  const defaultSession = makeUnimplementedProxy('session.defaultSession', {
@@ -270,9 +713,11 @@ pub fn electron_virtual_module_js() -> String {
     #|        if (owner._destroyed || document !== generation ||
     #|            typeof channel !== 'string' || !channel)
     #|          throw Error('IPC denied');
-    #|        const allowed = typeof hostBridge.allowInvoke === 'function'
-    #|          ? hostBridge.allowInvoke(windowId, document, channel) === true
-    #|          : hostBridge.allowRegisteredHandlers === true && ipcHandlers.has(channel);
+    #|        const allowed = channel === RENDERER_RESOURCE_CHANNEL ||
+    #|          channel === RENDERER_SEND_CHANNEL ||
+    #|          (typeof hostBridge.allowInvoke === 'function'
+    #|            ? hostBridge.allowInvoke(windowId, document, channel) === true
+    #|            : hostBridge.allowRegisteredHandlers === true && ipcHandlers.has(channel));
     #|        if (!allowed) throw Error('IPC denied');
     #|      }
     #|      // A host can enqueue during load, but only Main can commit.
@@ -291,13 +736,31 @@ pub fn electron_virtual_module_js() -> String {
     #|          check(channel);
     #|          const args = JSON.parse(argsJson);
     #|          if (!Array.isArray(args)) throw TypeError('Invalid IPC arguments');
-    #|          const event = { sender: wc, senderFrame: wc.mainFrame };
+    #|          const event = {
+    #|            type: 'frame',
+    #|            processId: wc.mainFrame.processId,
+    #|            frameId: wc.mainFrame.routingId,
+    #|            sender: wc,
+    #|            senderFrame: wc.mainFrame,
+    #|          };
     #|          const diagBase = `window=${wcId} generation=${document} document=${job.nativeDocument ?? '?'} request=${job.nativeRequest ?? '?'} channel=${JSON.stringify(channel)}`;
     #|          if (ipcDiagnostics) console.error(`emoon: ipc main-handler-start ${diagBase}`);
     #|          let value;
     #|          let handlerError = null;
     #|          try {
-    #|            value = await ipcMain._invoke(channel, event, ...args);
+    #|            if (channel === RENDERER_RESOURCE_CHANNEL) {
+    #|              if (args.length !== 1) throw TypeError('Invalid renderer resource request');
+    #|              value = await handleRendererResourceRequest(args[0], job, windowId);
+    #|            } else if (channel === RENDERER_SEND_CHANNEL) {
+    #|              if (args.length !== 1) throw TypeError('Invalid renderer send request');
+    #|              const request = parseRendererSendRequest(args[0]);
+    #|              event.ports = [];
+    #|              event.reply = (replyChannel, ...replyArgs) => wc.send(replyChannel, ...replyArgs);
+    #|              ipcEmitter.emit(request.channel, event, ...request.args);
+    #|              value = undefined;
+    #|            } else {
+    #|              value = await ipcMain._invoke(channel, event, ...args);
+    #|            }
     #|          } catch (error) {
     #|            handlerError = error;
     #|          }
@@ -349,7 +812,7 @@ pub fn electron_virtual_module_js() -> String {
     #|    const wc = makeUnimplementedProxy('webContents', {
     #|      id: wcId,
     #|      session: defaultSession,
-    #|      mainFrame: { routingId: wcId, url: currentUrl, origin: 'null' },
+    #|      mainFrame: { processId: wcId, routingId: wcId, url: currentUrl, origin: 'null' },
     #|      on: (...a) => wcEmitter.on(...a),
     #|      once: (...a) => wcEmitter.once(...a),
     #|      off: (...a) => wcEmitter.off(...a),
@@ -384,17 +847,37 @@ pub fn electron_virtual_module_js() -> String {
     #|        if (owner._destroyed) throw Error('Window destroyed');
     #|        const target = String(url);
     #|        const nav = navigationLogParts(target);
-    #|        const navBase = `window=${wcId} generation=${generation} kind=loadURL`;
+    #|        const document = generation;
+    #|        const navBase = `window=${wcId} generation=${document} kind=loadURL`;
     #|        if (ipcDiagnostics) console.error(`emoon: navigation-request ${navBase} origin=${JSON.stringify(nav.origin)} path=${JSON.stringify(nav.path)}`);
     #|        if (typeof hostBridge.onLoadURL === 'function') {
     #|          loading = true;
     #|          try {
-    #|            await hostBridge.onLoadURL(wcId, generation, target);
+    #|            const bundle = await collectNavigationBundle(target);
+    #|            const id = owner.id;
+    #|            const current = () => !owner._destroyed && document === generation;
+    #|            if (!current()) throw navigationError('ERR_ABORTED', 'Navigation aborted');
+    #|            const { enqueue, commit, cancel } = receiver(document, id);
+    #|            revoke = cancel;
+    #|            const result = await hostBridge.onLoadURL(
+    #|              id, document, bundle, owner._preload, enqueue, current,
+    #|              owner._additionalArguments,
+    #|            );
+    #|            if (!current()) throw navigationError('ERR_ABORTED', 'Navigation aborted');
+    #|            currentUrl = bundle.url;
+    #|            wc.mainFrame.url = currentUrl;
+    #|            wc.mainFrame.origin = bundle.origin;
+    #|            hostBridge.onFileLoaded?.(id, document, enqueue);
+    #|            commit();
+    #|            owner._loaded = true;
+    #|            updateKeepAlive();
     #|            loading = false;
     #|            if (ipcDiagnostics) console.error(`emoon: navigation-done ${navBase} ok=true`);
-    #|            return;
+    #|            wcEmitter.emit('did-finish-load');
+    #|            return result;
     #|          } catch (error) {
-    #|            loading = false;
+    #|            if (document === generation || owner._destroyed) loading = false;
+    #|            if (document === generation) invalidate();
     #|            const code = error && typeof error.code === 'string' ? error.code : 'error';
     #|            if (ipcDiagnostics) console.error(`emoon: navigation-done ${navBase} ok=false code=${JSON.stringify(code)}`);
     #|            throw error;

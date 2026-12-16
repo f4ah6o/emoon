@@ -2,6 +2,9 @@
 extern "C" fn c_exit(code : Int) -> Unit = "exit"
 
 ///|
+extern "C" fn distribution_root() -> Bytes = "emoon_distribution_root"
+
+///|
 fn parent_directory(path : String) -> String {
   let end = if path.has_suffix("/") && path.length() > 1 {
     path.length() - 1
@@ -63,6 +66,19 @@ fn main {
       i = i + 1
     }
     i = i + 1
+  }
+  let mut packaged = false
+  if args.length() == 1 {
+    let root = distribution_root()
+    if root.length() > 0 {
+      let path = @utf8.decode_lossy(root[:])
+      if !path.has_prefix("/") || @utf8.encode(path) != root {
+        println("emoon: invalid distribution or extraction failure")
+        c_exit(1)
+      }
+      app_dir = path + "/resources/app"
+      packaged = true
+    }
   }
   let app_dir = if app_dir != "" {
     match @libnode_ffi.real_path(app_dir) {
@@ -257,6 +273,7 @@ fn main {
       app_manifest,
       user_data_dir,
       parent_directory(app_dir),
+      packaged,
     )
   } else {
     main_bootstrap(vfs, app_manifest, user_data_dir)

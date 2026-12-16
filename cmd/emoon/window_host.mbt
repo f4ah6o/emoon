@@ -78,6 +78,24 @@ fn dispatch_window(rt : @electron_v2.ElectronV2Runtime, request : String) -> Int
           }
           dispatch_load_file(rt, n, path, preload, arguments, platform)
         }
+        [String("loadURL"), Number(n, ..), Number(generation, ..), bundle, preload] =>
+          dispatch_load_url(rt, n, generation, bundle, preload, [], "linux")
+        [
+          String("loadURL"),
+          Number(n, ..),
+          Number(generation, ..),
+          bundle,
+          preload,
+          Array(argument_values),
+          String(platform),
+        ] => {
+          let arguments : Array[String] = []
+          for value in argument_values {
+            guard value is String(text) else { return -1 }
+            arguments.push(text)
+          }
+          dispatch_load_url(rt, n, generation, bundle, preload, arguments, platform)
+        }
         _ => -1
       }
     _ => -1
@@ -108,6 +126,307 @@ fn dispatch_create_window(
 }
 
 ///|
+struct NavigationResource {
+  parent : String
+  reference : String
+  url : String
+  status : Int
+  headers : Map[String, String]
+  body : Bytes
+  imports : Array[String]
+}
+
+///|
+struct NavigationBundle {
+  url : String
+  origin : String
+  protocol : String
+  host : String
+  hostname : String
+  port : String
+  pathname : String
+  search : String
+  hash : String
+  status : Int
+  headers : Map[String, String]
+  body : Bytes
+  resources : Map[String, NavigationResource]
+}
+
+///|
+enum DocumentResources {
+  AppResources
+  UrlResources(NavigationBundle)
+}
+
+///|
+struct DocumentInput {
+  page : String
+  html : String
+  resources : DocumentResources
+  location_url : String
+  location_origin : String
+  location_protocol : String
+  location_host : String
+  location_hostname : String
+  location_port : String
+  location_pathname : String
+  location_search : String
+  location_hash : String
+}
+
+///|
+fn base64_value(code : Int) -> Int {
+  if code >= 65 && code <= 90 {
+    code - 65
+  } else if code >= 97 && code <= 122 {
+    code - 97 + 26
+  } else if code >= 48 && code <= 57 {
+    code - 48 + 52
+  } else if code == 43 {
+    62
+  } else if code == 47 {
+    63
+  } else {
+    -1
+  }
+}
+
+///|
+fn decode_base64(text : String) -> Bytes? {
+  if text.length() % 4 != 0 {
+    return None
+  }
+  let out : Array[Byte] = []
+  let mut index = 0
+  while index < text.length() {
+    guard text.get_char(index) is Some(c0) else { return None }
+    guard text.get_char(index + 1) is Some(c1) else { return None }
+    guard text.get_char(index + 2) is Some(c2) else { return None }
+    guard text.get_char(index + 3) is Some(c3) else { return None }
+    if c0 == '=' || c1 == '=' {
+      return None
+    }
+    let pad2 = c2 == '='
+    let pad3 = c3 == '='
+    if (pad2 && !pad3) || ((pad2 || pad3) && index + 4 != text.length()) {
+      return None
+    }
+    let v0 = base64_value(c0.to_int())
+    let v1 = base64_value(c1.to_int())
+    let v2 = if pad2 { 0 } else { base64_value(c2.to_int()) }
+    let v3 = if pad3 { 0 } else { base64_value(c3.to_int()) }
+    if v0 < 0 || v1 < 0 || (!pad2 && v2 < 0) || (!pad3 && v3 < 0) {
+      return None
+    }
+    out.push(((v0 << 2) | (v1 >> 4)).to_byte())
+    if !pad2 {
+      out.push((((v1 & 15) << 4) | (v2 >> 2)).to_byte())
+    }
+    if !pad3 {
+      out.push((((v2 & 3) << 6) | v3).to_byte())
+    }
+    index = index + 4
+  }
+  Some(Bytes::from_array(out))
+}
+
+///|
+fn json_string_field(obj : Map[String, Json], key : String) -> String? {
+  match obj.get(key) {
+    Some(String(text)) => Some(text)
+    _ => None
+  }
+}
+
+///|
+fn json_integer(value : Json) -> Int? {
+  match value {
+    Number(n, ..) =>
+      if n >= -2147483648.0 && n <= 2147483647.0 && n == n.to_int().to_double() {
+        Some(n.to_int())
+      } else {
+        None
+      }
+    _ => None
+  }
+}
+
+///|
+fn parse_header_map(value : Json) -> Map[String, String]? {
+  guard value is Object(obj) else { return None }
+  let headers : Map[String, String] = Map([])
+  for key, item in obj {
+    match item {
+      String(text) => headers.set(key.to_lower(), text)
+      Array(values) => {
+        let parts : Array[String] = []
+        for part in values {
+          guard part is String(text) else { return None }
+          parts.push(text)
+        }
+        headers.set(key.to_lower(), parts.join(", "))
+      }
+      _ => return None
+    }
+  }
+  Some(headers)
+}
+
+///|
+fn parse_response_body(obj : Map[String, Json]) -> Bytes? {
+  guard json_string_field(obj, "bodyBase64") is Some(encoded) else { return None }
+  guard decode_base64(encoded) is Some(body) else { return None }
+  if body.length() > 8 * 1024 * 1024 {
+    return None
+  }
+  match obj.get("byteLength") {
+    Some(value) =>
+      match json_integer(value) {
+        Some(expected) => if expected != body.length() { return None }
+        None => return None
+      }
+    None => ()
+  }
+  Some(body)
+}
+
+///|
+fn parse_navigation_resource(value : Json) -> NavigationResource? {
+  guard value is Object(obj) else { return None }
+  guard json_string_field(obj, "parent") is Some(parent) else { return None }
+  guard json_string_field(obj, "reference") is Some(reference) else { return None }
+  guard json_string_field(obj, "url") is Some(url) else { return None }
+  if parent.length() > 4096 || reference.length() > 4096 || url.length() == 0 ||
+    url.length() > 4096 {
+    return None
+  }
+  guard obj.get("status") is Some(status_json) else { return None }
+  guard json_integer(status_json) is Some(status) else { return None }
+  if status < 100 || status > 599 {
+    return None
+  }
+  guard obj.get("headers") is Some(headers_json) else { return None }
+  guard parse_header_map(headers_json) is Some(raw_headers) else { return None }
+  guard parse_response_body(obj) is Some(body) else { return None }
+  let imports : Array[String] = []
+  match obj.get("imports") {
+    Some(Array(items)) =>
+      for item in items {
+        guard item is String(specifier) else { return None }
+        if specifier.length() > 4096 {
+          return None
+        }
+        imports.push(specifier)
+      }
+    Some(_) => return None
+    None => ()
+  }
+  Some({
+    parent,
+    reference,
+    url,
+    status,
+    headers: @electron_v2.sanitize_response_headers(raw_headers, false),
+    body,
+    imports,
+  })
+}
+
+///|
+fn navigation_resource_key(parent : String, reference : String) -> String {
+  parent + "\n" + reference
+}
+
+///|
+fn parse_navigation_bundle(value : Json) -> NavigationBundle? {
+  guard value is Object(obj) else { return None }
+  guard json_string_field(obj, "url") is Some(url) else { return None }
+  guard json_string_field(obj, "origin") is Some(origin) else { return None }
+  guard json_string_field(obj, "protocol") is Some(protocol) else { return None }
+  guard json_string_field(obj, "host") is Some(host) else { return None }
+  guard json_string_field(obj, "hostname") is Some(hostname) else { return None }
+  guard json_string_field(obj, "port") is Some(port) else { return None }
+  guard json_string_field(obj, "pathname") is Some(pathname) else { return None }
+  guard json_string_field(obj, "search") is Some(search) else { return None }
+  guard json_string_field(obj, "hash") is Some(hash) else { return None }
+  if url.length() == 0 || url.length() > 4096 || origin.length() > 512 ||
+    protocol.length() == 0 || protocol.length() > 64 || host.length() > 512 ||
+    hostname.length() > 512 || port.length() > 16 || pathname.length() > 4096 ||
+    search.length() > 4096 || hash.length() > 4096 {
+    return None
+  }
+  guard obj.get("status") is Some(status_json) else { return None }
+  guard json_integer(status_json) is Some(status) else { return None }
+  if status < 100 || status > 599 {
+    return None
+  }
+  guard obj.get("headers") is Some(headers_json) else { return None }
+  guard parse_header_map(headers_json) is Some(raw_headers) else { return None }
+  guard parse_response_body(obj) is Some(body) else { return None }
+  let resources : Map[String, NavigationResource] = Map([])
+  let mut total = body.length()
+  match obj.get("resources") {
+    Some(Array(items)) => {
+      if items.length() > 64 {
+        return None
+      }
+      for item in items {
+        guard parse_navigation_resource(item) is Some(resource) else { return None }
+        total = total + resource.body.length()
+        if total > 24 * 1024 * 1024 {
+          return None
+        }
+        resources.set(
+          navigation_resource_key(resource.parent, resource.reference),
+          resource,
+        )
+      }
+    }
+    Some(_) => return None
+    None => ()
+  }
+  Some({
+    url,
+    origin,
+    protocol,
+    host,
+    hostname,
+    port,
+    pathname,
+    search,
+    hash,
+    status,
+    headers: @electron_v2.sanitize_response_headers(raw_headers, false),
+    body,
+    resources,
+  })
+}
+
+///|
+fn begin_document_load(rt : @electron_v2.ElectronV2Runtime, id : UInt64) -> Bool {
+  let pending_before = ipc_pending_count(rt, id)
+  guard rt.windows.get(id) is Some(win) else { return false }
+  guard win.begin_document() is Ok(_) else { return false }
+  ipc_begin_load(rt, id)
+  ipc_pending_release(rt, id, "document-replacement", pending_before)
+  true
+}
+
+///|
+fn finish_document_load(
+  rt : @electron_v2.ElectronV2Runtime,
+  id : UInt64,
+  result : Int,
+) -> Int {
+  if result != id.to_int() {
+    guard rt.windows.get(id) is Some(win) else { return -1 }
+    guard win.discard_document() is Ok(_) else { return -1 }
+  }
+  result
+}
+
+///|
 fn dispatch_load_file(
   rt : @electron_v2.ElectronV2Runtime,
   window_number : Double,
@@ -122,35 +441,93 @@ fn dispatch_load_file(
   }
   let n = window_number.to_int()
   let id = n.to_uint64()
-  let pending_before = ipc_pending_count(rt, id)
-  guard rt.windows.get(id) is Some(win) else { return -1 }
-  guard win.begin_document() is Ok(_) else { return -1 }
-  ipc_begin_load(rt, id)
-  ipc_pending_release(rt, id, "document-replacement", pending_before)
+  guard rt.read_resource_utf8(path) is Some(html) else { return -2 }
+  let input : DocumentInput = {
+    page: path,
+    html,
+    resources: AppResources,
+    location_url: "about:blank",
+    location_origin: "null",
+    location_protocol: "about:",
+    location_host: "",
+    location_hostname: "",
+    location_port: "",
+    location_pathname: "blank",
+    location_search: "",
+    location_hash: "",
+  }
+  guard begin_document_load(rt, id) else { return -1 }
   let result = load_document(
     rt,
     id,
-    path,
+    input,
     preload,
     additional_arguments=arguments,
     platform~,
   )
-  if result != n {
-    guard win.discard_document() is Ok(_) else { return -1 }
+  finish_document_load(rt, id, result)
+}
+
+///|
+fn dispatch_load_url(
+  rt : @electron_v2.ElectronV2Runtime,
+  window_number : Double,
+  generation : Double,
+  bundle_json : Json,
+  preload : Json,
+  arguments : Array[String],
+  platform : String,
+) -> Int {
+  if window_number != window_number.to_int().to_double() ||
+    window_number < 1.0 || window_number > 2147483647.0 ||
+    generation < 0.0 || generation > 2147483647.0 ||
+    generation != generation.to_int().to_double() {
+    return -1
   }
-  result
+  guard parse_navigation_bundle(bundle_json) is Some(bundle) else { return -9 }
+  let n = window_number.to_int()
+  let id = n.to_uint64()
+  let input : DocumentInput = {
+    page: bundle.url,
+    html: @utf8.decode_lossy(bundle.body[:]),
+    resources: UrlResources(bundle),
+    location_url: bundle.url,
+    location_origin: bundle.origin,
+    location_protocol: bundle.protocol,
+    location_host: bundle.host,
+    location_hostname: bundle.hostname,
+    location_port: bundle.port,
+    location_pathname: bundle.pathname,
+    location_search: bundle.search,
+    location_hash: bundle.hash,
+  }
+  guard begin_document_load(rt, id) else { return -1 }
+  let result = load_document(
+    rt,
+    id,
+    input,
+    preload,
+    additional_arguments=arguments,
+    platform~,
+  )
+  if result == n {
+    match rt.windows.get(id) {
+      Some(win) => win.commit_url(bundle.url)
+      None => ()
+    }
+  }
+  finish_document_load(rt, id, result)
 }
 
 ///|
 fn load_document(
   rt : @electron_v2.ElectronV2Runtime,
   id : UInt64,
-  path : String,
+  input : DocumentInput,
   preload : Json,
   additional_arguments? : Array[String] = [],
   platform? : String = "linux",
 ) -> Int {
-  guard rt.read_resource_utf8(path) is Some(html) else { return -2 }
   match preload {
     Null => ()
     String(script) => {
@@ -160,19 +537,20 @@ fn load_document(
         script,
         additional_arguments,
         platform,
+        location_json=document_location_json(input),
       )
       if result != 0 { return result }
       ipc_stage_outbox(rt, id, true)
     }
     _ => return -1
   }
-  let css = collect_stylesheets(rt, path, html)
+  let css = collect_stylesheets(rt, input.page, input.html, input.resources)
   // Browser UA default: the HTML hidden attribute removes an element from layout.
   css.push("[hidden]{display:none !important}")
-  guard rt.window_set_html(id, html, css~) is Ok(_) else { return -1 }
+  guard rt.window_set_html(id, input.html, css~) is Ok(_) else { return -1 }
   guard rt.window_render_to_gpui(id) is Ok(commands) else { return -3 }
   println("emoon: submitted document id=\{id} commands=\{commands}")
-  let rendered = run_renderer(rt, id, path, html, css)
+  let rendered = run_renderer(rt, id, input, css, preload is String(_))
   if rendered == 0 {
     id.to_int()
   } else {
@@ -238,10 +616,40 @@ fn resolve_relative(page : String, reference : String) -> String? {
 }
 
 ///|
+/// Resolve one document subresource. Application documents use the existing
+/// path confinement rules; custom-protocol documents use only resources that
+/// were fetched by the trusted Main navigation collector for this exact edge.
+fn resolve_document_resource(
+  rt : @electron_v2.ElectronV2Runtime,
+  resources : DocumentResources,
+  base : String,
+  reference : String,
+) -> (String, String)? {
+  match resources {
+    AppResources =>
+      match resolve_relative(base, reference) {
+        Some(path) =>
+          match rt.read_resource_utf8(path) {
+            Some(text) => Some((path, text))
+            None => None
+          }
+        None => None
+      }
+    UrlResources(bundle) =>
+      match bundle.resources.get(navigation_resource_key(base, reference)) {
+        Some(resource) =>
+          Some((resource.url, @utf8.decode_lossy(resource.body[:])))
+        None => None
+      }
+  }
+}
+
+///|
 fn collect_stylesheets(
   rt : @electron_v2.ElectronV2Runtime,
   page : String,
   source : String,
+  resources : DocumentResources,
 ) -> Array[String] {
   let root = @html.parse_document_v2(source)
   let css : Array[String] = []
@@ -266,12 +674,8 @@ fn collect_stylesheets(
         if rel.contains("stylesheet") {
           match el.attributes.get("href") {
             Some(href) =>
-              match resolve_relative(page, href) {
-                Some(path) =>
-                  match load_css_with_imports(rt, path, 0) {
-                    Some(text) => css.push(text)
-                    None => ()
-                  }
+              match load_css_with_imports(rt, resources, page, href, 0) {
+                Some(text) => css.push(text)
                 None => ()
               }
             None => ()
@@ -343,10 +747,13 @@ fn css_import_target(statement : String) -> String? {
 ///|
 fn load_css_with_imports(
   rt : @electron_v2.ElectronV2Runtime,
-  path : String,
+  resources : DocumentResources,
+  base : String,
+  reference : String,
   depth : Int,
 ) -> String? {
-  guard rt.read_resource_utf8(path) is Some(source) else { return None }
+  guard resolve_document_resource(rt, resources, base, reference)
+    is Some((resource_base, source)) else { return None }
   if depth >= 4 {
     return Some(source)
   }
@@ -363,12 +770,8 @@ fn load_css_with_imports(
             let statement = after.exact_view(start=0, end=end).to_owned()
             match css_import_target(statement) {
               Some(target) =>
-                match resolve_relative(path, target) {
-                  Some(import_path) =>
-                    match load_css_with_imports(rt, import_path, depth + 1) {
-                      Some(imported) => out.write_string("\n" + imported + "\n")
-                      None => ()
-                    }
+                match load_css_with_imports(rt, resources, resource_base, target, depth + 1) {
+                  Some(imported) => out.write_string("\n" + imported + "\n")
                   None => ()
                 }
               None => ()
@@ -397,12 +800,26 @@ fn load_css_with_imports(
 }
 
 ///|
+#derive(Eq)
+enum ScriptKind {
+  Classic
+  Module
+}
+
+///|
+struct CollectedScript {
+  reference : String?
+  code : String
+  kind : ScriptKind
+}
+
+///|
 fn collect_scripts(
-  page : String,
+  _page : String,
   source : String,
-) -> Result[Array[(String?, String)], String] {
+) -> Result[Array[CollectedScript], String] {
   let root = @html.parse_document_v2(source)
-  let scripts : Array[(String?, String)] = []
+  let scripts : Array[CollectedScript] = []
   let mut error : String? = None
   fn visit(el : @html.Element) -> Unit {
     if error is Some(_) {
@@ -416,17 +833,17 @@ fn collect_scripts(
           Some(value) => value.trim().to_lower().to_owned()
           None => ""
         }
-        if script_type != "" && script_type != "text/javascript" &&
-          script_type != "application/javascript" {
+        let kind = if script_type == "" || script_type == "text/javascript" ||
+          script_type == "application/javascript" {
+          Classic
+        } else if script_type == "module" {
+          Module
+        } else {
           error = Some("unsupported script type: " + script_type)
           return
         }
         match el.attributes.get("src") {
-          Some(src) =>
-            match resolve_relative(page, src) {
-              Some(path) => scripts.push((Some(path), ""))
-              None => error = Some("invalid script source")
-            }
+          Some(src) => scripts.push({ reference: Some(src), code: "", kind })
           None => {
             let mut code = ""
             for child in el.children {
@@ -435,7 +852,7 @@ fn collect_scripts(
               }
             }
             if code != "" {
-              scripts.push((None, code))
+              scripts.push({ reference: None, code, kind })
             }
           }
         }
@@ -460,7 +877,7 @@ fn renderer_path(page : String, source : String) -> String? {
   match collect_scripts(page, source) {
     Ok(scripts) =>
       match scripts {
-        [(Some(path), _)] => Some(path)
+        [{ reference: Some(reference), .. }] => resolve_relative(page, reference)
         _ => None
       }
     Err(_) => None
@@ -468,55 +885,104 @@ fn renderer_path(page : String, source : String) -> String? {
 }
 
 ///|
+fn register_navigation_modules(
+  win : @electron_v2.ManagedWindow,
+  resources : DocumentResources,
+) -> Int {
+  match resources {
+    AppResources => 0
+    UrlResources(bundle) => {
+      for _, resource in bundle.resources {
+        let source = @utf8.decode_lossy(resource.body[:])
+        guard win.renderer_ctx.register_module(
+          resource.parent,
+          resource.reference,
+          resource.url,
+          source,
+        ) is Ok(_) else { return -7 }
+      }
+      0
+    }
+  }
+}
+
+///|
+fn document_location_json(input : DocumentInput) -> String {
+  Json::object(
+    Map([
+      ("href", Json::string(input.location_url)),
+      ("origin", Json::string(input.location_origin)),
+      ("protocol", Json::string(input.location_protocol)),
+      ("host", Json::string(input.location_host)),
+      ("hostname", Json::string(input.location_hostname)),
+      ("port", Json::string(input.location_port)),
+      ("pathname", Json::string(input.location_pathname)),
+      ("search", Json::string(input.location_search)),
+      ("hash", Json::string(input.location_hash)),
+    ]),
+  ).stringify()
+}
+
+///|
+fn renderer_location_script(input : DocumentInput) -> String {
+  "(() => { const data = " +
+  document_location_json(input) +
+  "; Object.assign(location, data); document.location = location; document.URL = data.href; document.documentURI = data.href; document.baseURI = data.href; return true; })()"
+}
+
+///|
 fn run_renderer(
   rt : @electron_v2.ElectronV2Runtime,
   id : UInt64,
-  page : String,
-  source : String,
+  input : DocumentInput,
   css : Array[String],
+  has_preload : Bool,
 ) -> Int {
-  let scripts = match collect_scripts(page, source) {
+  let page = input.page
+  let scripts = match collect_scripts(page, input.html) {
     Ok(items) => items
     Err(_) => return -4
   }
+  guard rt.windows.get(id) is Some(win) else { return -1 }
+  let setup = @electron_v2.react19_dom_bootstrap_js() +
+    ";" + @electron_v2.web_primitives_js() +
+    "document.readyState = 'loading';"
+  guard win.renderer_ctx.eval_script(setup, page) is Ok(_) else { return -7 }
+  guard win.renderer_ctx.eval_script(renderer_location_script(input), page)
+    is Ok(_) else { return -7 }
+  guard register_navigation_modules(win, input.resources) == 0 else { return -7 }
+  let body_call = "__emoonSetBodyHtml(" +
+    Json::string(input.html).stringify() +
+    ");"
+  guard win.renderer_ctx.eval_script(body_call, page) is Ok(_) else { return -7 }
+  install_renderer_resources(win)
+  guard win.isolate.perform_microtask_checkpoint() is Ok(_) else { return -7 }
   let mut renderer_log_path = page
   let mut found_renderer_path = false
   for script in scripts {
-    if !found_renderer_path {
-      match script {
-        (Some(path), _) => {
-          renderer_log_path = path
-          found_renderer_path = true
-        }
-        _ => ()
-      }
-    }
-  }
-  guard rt.windows.get(id) is Some(win) else { return -1 }
-  let setup = @electron_v2.react19_dom_bootstrap_js() +
-    "document.readyState = 'loading';"
-  guard win.renderer_ctx.eval_script(setup, page) is Ok(_) else { return -7 }
-  let body_call = "__emoonSetBodyHtml(" +
-    Json::string(source).stringify() +
-    ");"
-  guard win.renderer_ctx.eval_script(body_call, page) is Ok(_) else { return -7 }
-  guard win.isolate.perform_microtask_checkpoint() is Ok(_) else { return -7 }
-  for script in scripts {
-    let (code, filename) = match script {
-      (Some(path), _) =>
-        match rt.read_resource_utf8(path) {
-          Some(text) => (text, path)
+    let (code, filename) = match script.reference {
+      Some(reference) =>
+        match resolve_document_resource(rt, input.resources, page, reference) {
+          Some((resource_base, text)) => {
+            if !found_renderer_path {
+              renderer_log_path = resource_base
+              found_renderer_path = true
+            }
+            (text, resource_base)
+          }
           None => return -6
         }
-      (None, inline) => (inline, page)
+      None => (script.code, page)
     }
-    guard win.renderer_ctx.eval_script(code, filename) is Ok(_) else {
-      return -7
+    let result = match script.kind {
+      Classic => win.renderer_ctx.eval_script(code, filename)
+      Module => win.renderer_ctx.eval_module(code, filename)
     }
+    guard result is Ok(_) else { return -7 }
     guard win.isolate.perform_microtask_checkpoint() is Ok(_) else { return -7 }
   }
   // wait_dispatch owns this document until we return. Main is still
-  // waiting for loadFile, so never wait for IPC or retain a continuation.
+  // waiting for the navigation call, so never wait for IPC or retain a continuation.
   let interactive =
     #|document.readyState = 'interactive';
     #|document.dispatchEvent(new Event('readystatechange'));
@@ -526,6 +992,9 @@ fn run_renderer(
     #|document.dispatchEvent(new Event('readystatechange'));
     #|window.dispatchEvent(new Event('load'));
   for task in [interactive, complete] {
+    if has_preload {
+      guard win.preload_ctx.eval_script(task, page) is Ok(_) else { return -5 }
+    }
     guard win.renderer_ctx.eval_script(task, page) is Ok(_) else { return -7 }
     guard win.isolate.perform_microtask_checkpoint() is Ok(_) else { return -7 }
   }
@@ -585,7 +1054,7 @@ fn dispatch_pointer_click(
   guard rt.windows.get(window_id) is Some(win) else { return }
   let script = "(() => { const el = document.getElementById(" +
     Json::string(target).stringify() +
-    "); if (!el) return false; for (const type of ['mousedown', 'mouseup', 'click']) el.dispatchEvent(new MouseEvent(type, { bubbles: true, button: 0 })); return true; })()"
+    "); if (!el) return false; for (const type of ['mousedown', 'mouseup']) el.dispatchEvent(new MouseEvent(type, { bubbles: true, button: 0 })); el.click(); return true; })()"
   guard win.renderer_ctx.eval_json(script, "<input>") == Some("true") else {
     return
   }
@@ -640,7 +1109,7 @@ fn pump_ui(rt : @electron_v2.ElectronV2Runtime) -> Unit {
             }
           3 => dispatch_native_key(rt, event.window_id, event.button)
           4 => {
-            let _ = rt.window_set_visible(event.window_id, false)
+            ignore(@libnode_ffi.post_window_close(event.window_id))
           }
           _ => ()
         }

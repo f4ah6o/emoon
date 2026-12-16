@@ -14,9 +14,10 @@ supported_targets = "native"
 
 options(
   "is-main": true,
+  "native-stub": [ "distribution.c" ],
   link: {
     "native": {
-      "cc-link-flags": "-rdynamic -L./native/libnode_shim/build -lemoon_node_shim @./native/libnode_shim/build/libnode.rsp -L./native/gpui_ffi/target/release -lemoon_gpui_ffi -lX11 -lstdc++ -lpthread -ldl -lm",
+      "cc-link-flags": "-rdynamic -L./native/libnode_shim/build -lemoon_node_shim @./native/libnode_shim/build/libnode.rsp -L./native/gpui_ffi/target/release -lemoon_gpui_ffi -lX11 ./native/packed/build/libemoon_unpack.a -Wl,-Bstatic -lzstd -Wl,-Bdynamic -lstdc++ -lpthread -ldl -lm",
     },
   },
 )

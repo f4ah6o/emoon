@@ -1,4 +1,44 @@
 ///|
+fn default_preload_location_json() -> String {
+  Json::object(
+    Map([
+      ("href", Json::string("file:///index.html")),
+      ("origin", Json::string("null")),
+      ("protocol", Json::string("file:")),
+      ("host", Json::string("")),
+      ("hostname", Json::string("")),
+      ("port", Json::string("")),
+      ("pathname", Json::string("/index.html")),
+      ("search", Json::string("")),
+      ("hash", Json::string("")),
+    ]),
+  ).stringify()
+}
+
+///|
+fn normalize_preload_location_json(location_json : String?) -> String? {
+  let text = match location_json {
+    Some(value) => value
+    None => default_preload_location_json()
+  }
+  let parsed = try {
+    @json.parse(text)
+  } catch {
+    _ => return None
+  }
+  guard parsed is Object(obj) else { return None }
+  let normalized : Map[String, Json] = Map([])
+  for key in ["href", "origin", "protocol", "host", "hostname", "port", "pathname", "search", "hash"] {
+    guard obj.get(key) is Some(String(value)) else { return None }
+    normalized.set(key, Json::string(value))
+  }
+  if normalized.length() != obj.length() {
+    return None
+  }
+  Some(Json::object(normalized).stringify())
+}
+
+///|
 /// One synchronous preload per fresh window. Only names cross as JSON.
 /// The native bridge resolves the actual closures in the preload realm.
 fn run_preload(
@@ -7,29 +47,51 @@ fn run_preload(
   path : String,
   additional_arguments : Array[String],
   platform : String,
+  location_json? : String,
 ) -> Int32 {
   guard rt.windows.get(id) is Some(win) else { return -1 }
   guard rt.read_resource_utf8(path) is Some(source) else { return -5 }
+  guard normalize_preload_location_json(location_json) is Some(location_data_json) else {
+    return -5
+  }
   let args_json = Json::array(
     additional_arguments.map(arg => Json::string(arg)),
   ).stringify()
   let platform_json = Json::string(platform).stringify()
+  let preload_location_json = Json::string(location_data_json).stringify()
   let setup = "const __emoonPreloadArgs = " +
     args_json +
     ";\nconst __emoonPreloadPlatform = " +
     platform_json +
+    ";\nconst __emoonPreloadLocationJson = " +
+    preload_location_json +
     ";\n" +
-    #|const __emoonPreload = ((preloadArgs, preloadPlatform) => {
+    #|const __emoonPreload = ((preloadArgs, preloadPlatform, preloadLocationJson) => {
     #|  'use strict';
-    #|  if (typeof require !== 'undefined' ||
+    #|  if (typeof require !== 'undefined' || typeof module !== 'undefined' ||
+    #|      typeof exports !== 'undefined' || typeof global !== 'undefined' ||
     #|      typeof Buffer !== 'undefined' || typeof __emoonWindowCall !== 'undefined')
     #|    throw Error('Unexpected host globals');
+    #|  if (typeof document === 'undefined' || typeof EventTarget === 'undefined')
+    #|    throw Error('Preload document environment unavailable');
+    #|  const locationData = JSON.parse(preloadLocationJson);
+    #|  const locationKeys = ['href', 'origin', 'protocol', 'host', 'hostname', 'port', 'pathname', 'search', 'hash'];
+    #|  const currentLocation = globalThis.location && typeof globalThis.location === 'object' ? globalThis.location : {};
+    #|  for (const key of locationKeys) currentLocation[key] = String(locationData[key]);
+    #|  globalThis.location = currentLocation;
+    #|  document.location = currentLocation;
+    #|  document.URL = currentLocation.href;
+    #|  document.documentURI = currentLocation.href;
+    #|  document.baseURI = currentLocation.href;
+    #|  document.readyState = 'loading';
+    #|  globalThis.navigation = new EventTarget();
     #|  globalThis.process = Object.freeze({
     #|    argv: Object.freeze(['emoon', ...preloadArgs]),
     #|    platform: String(preloadPlatform),
     #|    env: Object.freeze({}),
     #|    versions: Object.freeze({}),
     #|    cwd: () => '/',
+    #|    isMainFrame: true,
     #|  });
     #|  const apis = Object.create(null);
     #|  const keys = Object.keys;
@@ -112,6 +174,17 @@ fn run_preload(
     #|  };
     #|  const pendingInvokes = new Map();
     #|  let nextInvokeId = 1;
+    #|  const INTERNAL_IPC_PREFIX = 'emoon:internal:';
+    #|  const RENDERER_SEND_CHANNEL = 'emoon:internal:renderer-send';
+    #|  function isPublicIpcChannel(channel) {
+    #|    return typeof channel === 'string' && !!channel && channel.length <= 256 &&
+    #|      !channel.startsWith(INTERNAL_IPC_PREFIX);
+    #|  }
+    #|  function serializeIpcArguments(args) {
+    #|    const json = JSON.stringify(args);
+    #|    if (typeof json !== 'string' || json.length > 65536) throw Error('IPC denied');
+    #|    return json;
+    #|  }
     #|  const ipcOutbox = [];
     #|  const ipcOutcomes = [];
     #|  globalThis.__emoonTakeIpcOutbox = () => {
@@ -146,12 +219,9 @@ fn run_preload(
     #|  };
     #|  const ipcRenderer = Object.freeze({
     #|    invoke(channel, ...args) {
-    #|      if (typeof channel !== 'string' || !channel || channel.length > 256)
-    #|        return Promise.reject(Error('IPC denied'));
+    #|      if (!isPublicIpcChannel(channel)) return Promise.reject(Error('IPC denied'));
     #|      let argsJson;
-    #|      try { argsJson = JSON.stringify(args); } catch (error) { return Promise.reject(error); }
-    #|      if (typeof argsJson !== 'string' || argsJson.length > 65536)
-    #|        return Promise.reject(Error('IPC denied'));
+    #|      try { argsJson = serializeIpcArguments(args); } catch (error) { return Promise.reject(error); }
     #|      const id = nextInvokeId++;
     #|      const entry = { settled: false, channel };
     #|      const promise = new Promise((resolve, reject) => {
@@ -172,7 +242,21 @@ fn run_preload(
     #|      );
     #|      return promise;
     #|    },
-    #|    send() { throw Error('IPC unavailable'); },
+    #|    send(channel, ...args) {
+    #|      if (typeof channel !== 'string' || !channel || channel.length > 256)
+    #|        throw TypeError('Invalid IPC channel');
+    #|      if (channel.startsWith(INTERNAL_IPC_PREFIX)) throw Error('IPC denied');
+    #|      let argsJson;
+    #|      try {
+    #|        argsJson = JSON.stringify([{ channel, args }]);
+    #|      } catch {
+    #|        throw TypeError('Invalid IPC arguments');
+    #|      }
+    #|      if (typeof argsJson !== 'string' || argsJson.length > 65536)
+    #|        throw TypeError('Invalid IPC arguments');
+    #|      const id = nextInvokeId++;
+    #|      ipcOutbox.push([id, RENDERER_SEND_CHANNEL, argsJson]);
+    #|    },
     #|    on(channel, listener) {
     #|      if (typeof listener !== 'function') throw TypeError('Expected listener');
     #|      bucket(channel).push({ listener, once: false });
@@ -201,8 +285,12 @@ fn run_preload(
     #|    return electron;
     #|  }
     #|  return Object.freeze({require: sandboxRequire, names: () => keys(apis), get: key => apis[key]});
-    #|})(__emoonPreloadArgs, __emoonPreloadPlatform)
-  // Compile CommonJS separately in the bare V8 realm.
+    #|})(__emoonPreloadArgs, __emoonPreloadPlatform, __emoonPreloadLocationJson)
+  // Compile CommonJS separately in the isolated preload document realm.
+  guard win.preload_ctx.eval_script(
+    @electron_v2.react19_dom_bootstrap_js() + ";" + @electron_v2.web_primitives_js(),
+    "<preload-document>",
+  ) is Ok(_) else { return -5 }
   guard win.preload_ctx.eval_script(setup, path) is Ok(_) else { return -5 }
   let code = "Function('require', " +
     Json::Json(source).stringify() +

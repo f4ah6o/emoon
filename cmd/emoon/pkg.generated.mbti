@@ -11,6 +11,18 @@ pub fn build_embedded_vfs() -> @assets.Vfs
 // Errors
 
 // Types and methods
+type CollectedScript
+
+type DocumentInput
+
+type DocumentResources
+
+type NavigationBundle
+
+type NavigationResource
+
+#derive(Eq)
+type ScriptKind
 
 // Type aliases
 
