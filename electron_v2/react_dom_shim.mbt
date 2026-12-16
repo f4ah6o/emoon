@@ -1273,7 +1273,11 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|      if (anonymous && k === 'id') continue;
     #|      if (k !== 'style') attrs += ` ${k}="${escapeAttr(v)}"`;
     #|    }
-    #|    const css = n.style.cssText;
+    #|    let css = n.style.cssText;
+    #|    // Empty editing hosts need one line for the caret even before text exists.
+    #|    if (targets && !n.childNodes.length && n.hasAttribute('contenteditable') && n.isContentEditable) {
+    #|      css = 'min-height:1.2em;' + css;
+    #|    }
     #|    if (css) attrs += ` style="${escapeAttr(css)}"`;
     #|    if (n.localName === 'input' || n.localName === 'textarea') {
     #|      return `<${n.localName}${attrs}>${escapeHtml(n.value)}</${n.localName}>`;

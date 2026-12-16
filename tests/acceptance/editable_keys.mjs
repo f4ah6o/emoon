@@ -183,6 +183,7 @@ const result = await vm.runInContext(
     const layout = __emoonSerializeLayout();
     check(layout.includes('id="emoonHit2"') && __emoonHitTarget('emoonHit2') === unnamedHost, 'anonymous editable layout target');
     check(!__emoonSerializeDocument().includes('emoonHit2') && unnamedHost.id === '', 'no public id mutation');
+    check(layout.includes('min-height:1.2em') && !unnamedHost.style.cssText, 'layout-only caret line for empty editing host');
     check(__emoonHitTarget('emoonHit1') === document.body.children[0], 'preserve explicit id');
     document.body.removeChild(unnamedHost);
     check(__emoonHitTarget('emoonHit2') === null, 'reject detached layout target');
