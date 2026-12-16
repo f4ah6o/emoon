@@ -248,6 +248,7 @@ mod x11 {
     pub struct X11Backend {
         display: *mut Display,
         windows: Mutex<HashMap<u64, X11Window>>,
+        wm_protocols: c_ulong,
         wm_delete: c_ulong,
         screen: c_int,
     }
@@ -262,10 +263,12 @@ mod x11 {
                 return None;
             }
             let screen = unsafe { XDefaultScreen(display) };
+            let wm_protocols = unsafe { XInternAtom(display, b"WM_PROTOCOLS\0".as_ptr() as *const c_char, 0) };
             let wm_delete = unsafe { XInternAtom(display, b"WM_DELETE_WINDOW\0".as_ptr() as *const c_char, 0) };
             Some(X11Backend {
                 display,
                 windows: Mutex::new(HashMap::new()),
+                wm_protocols,
                 wm_delete,
                 screen,
             })
@@ -481,8 +484,12 @@ mod x11 {
                         (0.0, 0.0, sym as i32, 3)
                     }
                     CLIENT_MESSAGE => {
-                        let atom = event.data[5];
-                        if self.wm_delete != 0 && atom == self.wm_delete {
+                        // XClientMessageEvent on LP64: message_type, format, data.l[0].
+                        if self.wm_delete != 0 && self.wm_protocols != 0
+                            && event.data[5] == self.wm_protocols
+                            && event.data[6] as i32 == 32
+                            && event.data[7] == self.wm_delete
+                        {
                             (0.0, 0.0, 0, 4)
                         } else {
                             continue;
