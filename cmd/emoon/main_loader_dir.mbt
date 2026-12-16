@@ -125,6 +125,22 @@ fn main_bootstrap_dir(
     #|      utilityProcess, BrowserView, IncomingMessage, ClientRequest,
     #|      webContents
     #|    } = api;
+    #|    globalThis.__emoonMenuQuit = id => {
+    #|      if (!BrowserWindow.getAllWindows().some(win => win.id === id && !win.isDestroyed())) return;
+    #|      const seen = new Set();
+    #|      function hasQuit(menu) {
+    #|        const items = Array.isArray(menu) ? menu : menu?.items;
+    #|        if (!Array.isArray(items) || seen.has(items)) return false;
+    #|        seen.add(items);
+    #|        return items.some(item => {
+    #|          if (!item || item.enabled === false || item.registerAccelerator === false) return false;
+    #|          if (item.visible === false && !item.acceleratorWorksWhenHidden) return false;
+    #|          if (item.role !== 'quit') return hasQuit(item.submenu);
+    #|          return /^(ctrl|control|cmdorctrl|commandorcontrol)[+]q$/i.test(item.accelerator ?? 'Ctrl+Q');
+    #|        });
+    #|      }
+    #|      if (hasQuit(Menu.getApplicationMenu())) app.quit();
+    #|    };
     #|    globalThis.__emoonCloseWindow = id => {
     #|      const win = BrowserWindow.getAllWindows().find(candidate => candidate.id === id);
     #|      if (win && !win.isDestroyed()) win.close();
