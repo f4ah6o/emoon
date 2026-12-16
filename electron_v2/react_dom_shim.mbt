@@ -144,6 +144,7 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|  }
     #|
     #|  let nextUid = 1;
+    #|  const importedOwners = new WeakMap();
     #|  class Node extends EventTarget {
     #|    constructor(nodeType, nodeName) {
     #|      super();
@@ -165,7 +166,7 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|      const idx = this.parentNode.childNodes.indexOf(this);
     #|      return idx > 0 ? this.parentNode.childNodes[idx - 1] : null;
     #|    }
-    #|    get ownerDocument() { return this.nodeType === 9 ? null : document; }
+    #|    get ownerDocument() { return this.nodeType === 9 ? null : importedOwners.get(this) ?? document; }
     #|    get parentElement() { return this.parentNode && this.parentNode.nodeType === 1 ? this.parentNode : null; }
     #|    contains(other) {
     #|      let cur = other;
@@ -1111,6 +1112,22 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    createElementNS(ns, tag) {
     #|      if (String(ns) === 'http://www.w3.org/2000/svg') return new SVGElement(tag, ns);
     #|      return new Element(tag, ns);
+    #|    }
+    #|    importNode(source, deep = false) {
+    #|      if (!(source instanceof Node)) throw new TypeError('Expected a Node');
+    #|      if (source.nodeType === 9) {
+    #|        const error = new Error('Cannot import a document');
+    #|        error.name = 'NotSupportedError';
+    #|        throw error;
+    #|      }
+    #|      const copy = source.cloneNode(Boolean(deep));
+    #|      const pending = [copy];
+    #|      while (pending.length) {
+    #|        const node = pending.pop();
+    #|        importedOwners.set(node, this);
+    #|        for (const child of node.childNodes) pending.push(child);
+    #|      }
+    #|      return copy;
     #|    }
     #|    createTextNode(t) { return new Text(t); }
     #|    createComment(t) { return new Comment(t); }

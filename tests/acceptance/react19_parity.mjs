@@ -194,4 +194,20 @@ if (!vm.runInContext(`(() => {
     attrs.getNamedItem('viewBox') === null && copy.attributes.getNamedItem('viewBox').value === '0 0 24 24'
 })()`, sandbox)) throw Error('DOM attribute iteration mismatch')
 
+if (!vm.runInContext(`(() => {
+  const ns = 'http://www.w3.org/2000/svg'
+  const other = new Document()
+  const src = document.createElementNS(ns, 'linearGradient')
+  src.setAttribute('id', 'a')
+  src.append('content', document.createComment('hidden'))
+  const shallow = other.importNode(src)
+  const deep = other.importNode(src, true)
+  src.removeAttribute('id')
+  if (shallow.firstChild || deep === src || deep.firstChild === src.firstChild) return false
+  if (deep.namespaceURI !== ns || deep.localName !== 'linearGradient' || deep.id !== 'a') return false
+  if (deep.ownerDocument !== other || deep.firstChild.ownerDocument !== other || deep.parentNode) return false
+  if (deep.firstChild.data !== 'content' || deep.lastChild.nodeType !== 8) return false
+  try { other.importNode(document); return false } catch (e) { return e.name === 'NotSupportedError' }
+})()`, sandbox)) throw Error('Document import mismatch')
+
 console.log('React 19 DOM parity PASS:', JSON.stringify(result))
