@@ -1099,6 +1099,11 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|      this.appendChild(this.documentElement);
     #|      this.activeElement = this.body;
     #|      this.readyState = 'complete';
+    #|      // No downloadable faces yet: the initial set is already settled.
+    #|      const fonts = new EventTarget();
+    #|      fonts.status = 'loaded';
+    #|      fonts.ready = Promise.resolve(fonts);
+    #|      Object.defineProperty(this, 'fonts', { value: fonts, enumerable: true });
     #|      this.oninput = null;
     #|    }
     #|    createElement(tag) {
