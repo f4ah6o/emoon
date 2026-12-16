@@ -50,11 +50,20 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|      this.key = init.key ?? '';
     #|      this.code = init.code ?? '';
     #|      this.shiftKey = Boolean(init.shiftKey);
+    #|      this.ctrlKey = Boolean(init.ctrlKey);
+    #|      this.altKey = Boolean(init.altKey);
+    #|      this.metaKey = Boolean(init.metaKey);
+    #|      this.repeat = Boolean(init.repeat);
     #|      this.isComposing = Boolean(init.isComposing);
     #|    }
     #|  }
     #|  class InputEvent extends UIEvent {
-    #|    constructor(type, init = {}) { super(type, init); this.data = init.data != null ? String(init.data) : null; }
+    #|    constructor(type, init = {}) {
+    #|      super(type, init);
+    #|      this.data = init.data != null ? String(init.data) : null;
+    #|      this.inputType = init.inputType ?? '';
+    #|      this.isComposing = Boolean(init.isComposing);
+    #|    }
     #|  }
     #|  class CompositionEvent extends UIEvent {
     #|    constructor(type, init = {}) { super(type, init); this.data = init.data ?? ''; }
@@ -129,6 +138,7 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|      }
     #|      ev.currentTarget = null;
     #|      ev.eventPhase = 0;
+    #|      if (ev.type === 'click' && !ev.defaultPrevented && this instanceof Element) focusFromClick(this);
     #|      return !ev.defaultPrevented;
     #|    }
     #|  }
@@ -298,10 +308,23 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    set id(v) { this.setAttribute('id', String(v)); }
     #|    get className() { return this.attributes.get('class') || ''; }
     #|    set className(v) { this.setAttribute('class', String(v)); }
+    #|    get tabIndex() {
+    #|      if (this.attributes.has('tabindex')) {
+    #|        const raw = Number(this.attributes.get('tabindex'));
+    #|        return Number.isFinite(raw) ? Math.trunc(raw) : 0;
+    #|      }
+    #|      return isFocusableElement(this) ? 0 : -1;
+    #|    }
+    #|    set tabIndex(v) { this.setAttribute('tabindex', String(v)); }
+    #|    get contentEditable() { return this.attributes.has('contenteditable') ? this.attributes.get('contenteditable') : 'inherit'; }
+    #|    set contentEditable(v) { this.setAttribute('contenteditable', String(v)); }
+    #|    get isContentEditable() { return isContentEditableElement(this); }
     #|    get children() { return this.childNodes.filter(c => c.nodeType === 1); }
     #|    get onclick() { return this._onclick; }
     #|    set onclick(fn) { this._onclick = typeof fn === 'function' ? fn : null; }
-    #|    click() { return this.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true })); }
+    #|    click() {
+    #|      return this.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+    #|    }
     #|    get options() { return this.querySelectorAll('option'); }
     #|    get selected() { return this.attributes.has('selected'); }
     #|    set selected(v) {
@@ -316,6 +339,7 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|        : document.createElementNS(this.namespaceURI, this.localName);
     #|      for (const [k, v] of this.attributes.entries()) el.setAttribute(k, v);
     #|      if ('_value' in this) el._value = this._value;
+    #|      if ('_valueDirty' in this) el._valueDirty = this._valueDirty;
     #|      if ('_checked' in this) el._checked = this._checked;
     #|      if (deep) {
     #|        for (const c of this.childNodes) {
@@ -330,10 +354,18 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|      const val = String(v);
     #|      if (key === 'style') this.style.cssText = val;
     #|      this.attributes.set(key, val);
+    #|      if (this.localName === 'input' && key === 'type') this.type = val || 'text';
+    #|      if (this.localName === 'input' && key === 'value' && !this._valueDirty) this._value = val;
     #|      if (typeof g.__emoonMarkDirty === 'function') g.__emoonMarkDirty();
     #|    }
     #|    getAttribute(k) { return this.attributes.has(String(k)) ? this.attributes.get(String(k)) : null; }
-    #|    removeAttribute(k) { this.attributes.delete(String(k)); if (typeof g.__emoonMarkDirty === 'function') g.__emoonMarkDirty(); }
+    #|    removeAttribute(k) {
+    #|      const key = String(k);
+    #|      this.attributes.delete(key);
+    #|      if (this.localName === 'input' && key === 'type') this.type = 'text';
+    #|      if (this.localName === 'input' && key === 'value' && !this._valueDirty) this._value = '';
+    #|      if (typeof g.__emoonMarkDirty === 'function') g.__emoonMarkDirty();
+    #|    }
     #|    toggleAttribute(k, force) {
     #|      const key = String(k);
     #|      const has = this.attributes.has(key);
@@ -370,6 +402,8 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|      return { x: 0, y: 0, width: 0, height: 0, top: 0, left: 0, right: 0, bottom: 0 };
     #|    }
     #|    focus() {
+    #|      if (this !== document.body && !isFocusableElement(this)) return;
+    #|      if (this.getRootNode() !== document) return;
     #|      const prev = document.activeElement;
     #|      if (prev === this) return;
     #|      if (prev && prev !== document.body) {
@@ -408,19 +442,28 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    constructor() {
     #|      super('input');
     #|      this._value = '';
+    #|      this._valueDirty = false;
     #|      this._checked = false;
     #|      this.type = 'text';
     #|      this.disabled = false;
+    #|      this.readOnly = false;
     #|      this.selectionStart = 0;
     #|      this.selectionEnd = 0;
+    #|      this.selectionDirection = 'none';
     #|    }
-    #|    setSelectionRange(start, end) { this.selectionStart = start; this.selectionEnd = end; }
+    #|    setSelectionRange(start, end) {
+    #|      const len = this.value.length;
+    #|      this.selectionStart = clampSelectionOffset(start, len);
+    #|      this.selectionEnd = clampSelectionOffset(end, len);
+    #|      this.selectionDirection = this.selectionStart === this.selectionEnd ? 'none' : 'forward';
+    #|    }
+    #|    select() { this.setSelectionRange(0, this.value.length); }
     #|  }
     #|  Object.defineProperty(HTMLInputElement.prototype, 'value', {
     #|    configurable: true,
     #|    enumerable: true,
     #|    get() { return this._value; },
-    #|    set(v) { this._value = String(v); if (typeof g.__emoonMarkDirty === 'function') g.__emoonMarkDirty(); }
+    #|    set(v) { this._value = String(v); this._valueDirty = true; if (typeof g.__emoonMarkDirty === 'function') g.__emoonMarkDirty(); }
     #|  });
     #|  Object.defineProperty(HTMLInputElement.prototype, 'checked', {
     #|    configurable: true,
@@ -429,15 +472,529 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    set(v) { this._checked = Boolean(v); if (typeof g.__emoonMarkDirty === 'function') g.__emoonMarkDirty(); }
     #|  });
     #|  class HTMLTextAreaElement extends HTMLElement {
-    #|    constructor() { super('textarea'); this._value = ''; this.selectionStart = 0; this.selectionEnd = 0; }
-    #|    setSelectionRange(start, end) { this.selectionStart = start; this.selectionEnd = end; }
+    #|    constructor() {
+    #|      super('textarea');
+    #|      this._value = '';
+    #|      this._valueDirty = false;
+    #|      this.disabled = false;
+    #|      this.readOnly = false;
+    #|      this.selectionStart = 0;
+    #|      this.selectionEnd = 0;
+    #|      this.selectionDirection = 'none';
+    #|    }
+    #|    setSelectionRange(start, end) {
+    #|      const len = this.value.length;
+    #|      this.selectionStart = clampSelectionOffset(start, len);
+    #|      this.selectionEnd = clampSelectionOffset(end, len);
+    #|      this.selectionDirection = this.selectionStart === this.selectionEnd ? 'none' : 'forward';
+    #|    }
+    #|    select() { this.setSelectionRange(0, this.value.length); }
     #|  }
     #|  Object.defineProperty(HTMLTextAreaElement.prototype, 'value', {
     #|    configurable: true,
     #|    enumerable: true,
     #|    get() { return this._value; },
-    #|    set(v) { this._value = String(v); if (typeof g.__emoonMarkDirty === 'function') g.__emoonMarkDirty(); }
+    #|    set(v) { this._value = String(v); this._valueDirty = true; if (typeof g.__emoonMarkDirty === 'function') g.__emoonMarkDirty(); }
     #|  });
+    #|  const inputValueDescriptor = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
+    #|  const textareaValueDescriptor = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value');
+    #|  const NAMED_KEYS = new Set([
+    #|    'Alt', 'AltGraph', 'CapsLock', 'Control', 'Dead', 'Escape', 'Meta', 'NumLock', 'ScrollLock', 'Shift',
+    #|    'Tab', 'Enter', 'Backspace', 'Delete', 'Insert', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown',
+    #|    'Home', 'End', 'PageUp', 'PageDown', 'ContextMenu', 'PrintScreen', 'Pause', 'Unidentified', 'Space', 'Spacebar',
+    #|    'F1', 'F2', 'F3', 'F4', 'F5', 'F6', 'F7', 'F8', 'F9', 'F10', 'F11', 'F12',
+    #|  ]);
+    #|  const NON_TEXT_INPUT_TYPES = new Set([
+    #|    'button', 'checkbox', 'color', 'file', 'hidden', 'image', 'radio', 'range', 'reset', 'submit',
+    #|  ]);
+    #|  function markDirty() { if (typeof g.__emoonMarkDirty === 'function') g.__emoonMarkDirty(); }
+    #|  function clampSelectionOffset(v, len) {
+    #|    const n = Number(v);
+    #|    if (!Number.isFinite(n)) return 0;
+    #|    return Math.max(0, Math.min(len, Math.trunc(n)));
+    #|  }
+    #|  function isPrintableKey(key) { return key.length > 0 && !NAMED_KEYS.has(key); }
+    #|  function containsNode(root, node) {
+    #|    let cur = node;
+    #|    while (cur) { if (cur === root) return true; cur = cur.parentNode; }
+    #|    return false;
+    #|  }
+    #|  function contentEditableRule(node) {
+    #|    let cur = node && node.nodeType === 3 ? node.parentNode : node;
+    #|    while (cur && cur.nodeType === 1) {
+    #|      const raw = typeof cur.getAttribute === 'function' ? cur.getAttribute('contenteditable') : null;
+    #|      if (raw != null) {
+    #|        const value = String(raw).toLowerCase();
+    #|        if (value === '' || value === 'true' || value === 'plaintext-only') return { enabled: true, root: cur };
+    #|        if (value === 'false') return { enabled: false, root: null };
+    #|      }
+    #|      cur = cur.parentNode;
+    #|    }
+    #|    return { enabled: false, root: null };
+    #|  }
+    #|  function editableRootFor(node) {
+    #|    const rule = contentEditableRule(node);
+    #|    return rule.enabled ? rule.root : null;
+    #|  }
+    #|  function isContentEditableElement(el) {
+    #|    return Boolean(el && el.nodeType === 1 && editableRootFor(el));
+    #|  }
+    #|  function elementIsDisabled(el) {
+    #|    if (!['input', 'textarea', 'select', 'button', 'fieldset', 'optgroup', 'option'].includes(el.localName)) return false;
+    #|    return Boolean(el.disabled) || el.attributes.has('disabled');
+    #|  }
+    #|  function elementIsReadOnly(el) {
+    #|    if (el.localName !== 'input' && el.localName !== 'textarea') return false;
+    #|    return Boolean(el.readOnly) || el.attributes.has('readonly');
+    #|  }
+    #|  function isFocusableElement(el) {
+    #|    if (!(el instanceof Element) || elementIsDisabled(el)) return false;
+    #|    if (editableRootFor(el) === el) return true;
+    #|    if (el.attributes.has('tabindex')) return true;
+    #|    if (el.localName === 'input') return el.type !== 'hidden';
+    #|    if (el.localName === 'textarea' || el.localName === 'select' || el.localName === 'button') return true;
+    #|    if (el.localName === 'a' && el.attributes.has('href')) return true;
+    #|    if ((el.localName === 'audio' || el.localName === 'video') && el.attributes.has('controls')) return true;
+    #|    return false;
+    #|  }
+    #|  function nearestFocusable(node) {
+    #|    let cur = node && node.nodeType === 3 ? node.parentNode : node;
+    #|    while (cur) {
+    #|      if (cur.nodeType === 1 && isFocusableElement(cur)) return cur;
+    #|      cur = cur.parentNode;
+    #|    }
+    #|    return null;
+    #|  }
+    #|  function focusFromClick(node) {
+    #|    const target = nearestFocusable(node);
+    #|    if (!target || target.getRootNode() !== document) return;
+    #|    target.focus();
+    #|    placeCaretAtEnd(target);
+    #|  }
+    #|  function focusableElementsInDocument() {
+    #|    const entries = [];
+    #|    let order = 0;
+    #|    const walk = (n) => {
+    #|      for (const child of n.childNodes) {
+    #|        if (child.nodeType !== 1) continue;
+    #|        if (isFocusableElement(child)) {
+    #|          const raw = child.attributes.has('tabindex') ? Number(child.attributes.get('tabindex')) : 0;
+    #|          const tabIndex = Number.isFinite(raw) ? Math.trunc(raw) : 0;
+    #|          entries.push({ el: child, tabIndex, order: order++ });
+    #|        }
+    #|        walk(child);
+    #|      }
+    #|    };
+    #|    walk(document.documentElement);
+    #|    const positive = entries.filter(e => e.tabIndex > 0).sort((a, b) => (a.tabIndex - b.tabIndex) || (a.order - b.order));
+    #|    const zero = entries.filter(e => e.tabIndex === 0).sort((a, b) => a.order - b.order);
+    #|    return positive.concat(zero).map(e => e.el);
+    #|  }
+    #|  function moveFocusForward() {
+    #|    const items = focusableElementsInDocument();
+    #|    if (items.length === 0) return false;
+    #|    const idx = items.indexOf(document.activeElement);
+    #|    const next = items[idx < 0 ? 0 : (idx + 1) % items.length];
+    #|    next.focus();
+    #|    placeCaretAtEnd(next);
+    #|    return true;
+    #|  }
+    #|  function textLength(node) {
+    #|    if (!node) return 0;
+    #|    if (node.nodeType === 3) return node.data.length;
+    #|    let len = 0;
+    #|    for (const child of node.childNodes || []) len += textLength(child);
+    #|    return len;
+    #|  }
+    #|  function commonAncestorOf(a, b) {
+    #|    const ancestors = new Set();
+    #|    let cur = a;
+    #|    while (cur) { ancestors.add(cur); cur = cur.parentNode; }
+    #|    cur = b;
+    #|    while (cur) { if (ancestors.has(cur)) return cur; cur = cur.parentNode; }
+    #|    return null;
+    #|  }
+    #|  class Range {
+    #|    constructor() {
+    #|      this.startContainer = null;
+    #|      this.startOffset = 0;
+    #|      this.endContainer = null;
+    #|      this.endOffset = 0;
+    #|    }
+    #|    get collapsed() { return this.startContainer === this.endContainer && this.startOffset === this.endOffset; }
+    #|    setStart(node, offset) { this.startContainer = node; this.startOffset = Math.max(0, Number(offset) || 0); }
+    #|    setEnd(node, offset) { this.endContainer = node; this.endOffset = Math.max(0, Number(offset) || 0); }
+    #|    collapse(toStart) {
+    #|      if (toStart) { this.endContainer = this.startContainer; this.endOffset = this.startOffset; }
+    #|      else { this.startContainer = this.endContainer; this.startOffset = this.endOffset; }
+    #|    }
+    #|    selectNodeContents(node) {
+    #|      this.startContainer = node;
+    #|      this.startOffset = 0;
+    #|      this.endContainer = node;
+    #|      this.endOffset = node && node.childNodes ? node.childNodes.length : 0;
+    #|    }
+    #|    toString() {
+    #|      if (!this.startContainer || !this.endContainer) return '';
+    #|      if (this.startContainer === this.endContainer && this.startContainer.nodeType === 3) {
+    #|        return this.startContainer.data.slice(this.startOffset, this.endOffset);
+    #|      }
+    #|      const root = commonAncestorOf(this.startContainer, this.endContainer);
+    #|      if (!root) return '';
+    #|      const start = textOffsetFromPosition(root, this.startContainer, this.startOffset);
+    #|      const end = textOffsetFromPosition(root, this.endContainer, this.endOffset);
+    #|      if (start == null || end == null) return '';
+    #|      return root.textContent.slice(Math.min(start, end), Math.max(start, end));
+    #|    }
+    #|  }
+    #|  let selectionSingleton = null;
+    #|  class Selection {
+    #|    constructor() {
+    #|      this._anchorNode = null;
+    #|      this._anchorOffset = 0;
+    #|      this._focusNode = null;
+    #|      this._focusOffset = 0;
+    #|    }
+    #|    get anchorNode() { return this._anchorNode; }
+    #|    get anchorOffset() { return this._anchorOffset; }
+    #|    get focusNode() { return this._focusNode; }
+    #|    get focusOffset() { return this._focusOffset; }
+    #|    get isCollapsed() { return this._anchorNode === this._focusNode && this._anchorOffset === this._focusOffset; }
+    #|    get rangeCount() { return this._anchorNode ? 1 : 0; }
+    #|    getRangeAt(index) {
+    #|      if (index !== 0 || !this._anchorNode) return null;
+    #|      const range = new Range();
+    #|      range.setStart(this._anchorNode, this._anchorOffset);
+    #|      range.setEnd(this._focusNode, this._focusOffset);
+    #|      return range;
+    #|    }
+    #|    addRange(range) {
+    #|      if (!range || !range.startContainer || !range.endContainer) return;
+    #|      this.setBaseAndExtent(range.startContainer, range.startOffset, range.endContainer, range.endOffset);
+    #|    }
+    #|    removeAllRanges() {
+    #|      this._anchorNode = null;
+    #|      this._anchorOffset = 0;
+    #|      this._focusNode = null;
+    #|      this._focusOffset = 0;
+    #|      markDirty();
+    #|    }
+    #|    collapse(node, offset = 0) { this.setBaseAndExtent(node, offset, node, offset); }
+    #|    extend(node, offset = 0) {
+    #|      if (!this._anchorNode) { this.collapse(node, offset); return; }
+    #|      this.setBaseAndExtent(this._anchorNode, this._anchorOffset, node, offset);
+    #|    }
+    #|    selectAllChildren(node) {
+    #|      if (!node) { this.removeAllRanges(); return; }
+    #|      this.setBaseAndExtent(node, 0, node, node.childNodes ? node.childNodes.length : 0);
+    #|    }
+    #|    setBaseAndExtent(anchorNode, anchorOffset, focusNode, focusOffset) {
+    #|      if (!anchorNode || !focusNode) { this.removeAllRanges(); return; }
+    #|      this._anchorNode = anchorNode;
+    #|      this._anchorOffset = Math.max(0, Number(anchorOffset) || 0);
+    #|      this._focusNode = focusNode;
+    #|      this._focusOffset = Math.max(0, Number(focusOffset) || 0);
+    #|      markDirty();
+    #|    }
+    #|    toString() {
+    #|      const range = this.getRangeAt(0);
+    #|      return range ? range.toString() : '';
+    #|    }
+    #|  }
+    #|  function collectTextNodes(root) {
+    #|    const out = [];
+    #|    const walk = (n) => {
+    #|      for (const child of n.childNodes || []) {
+    #|        if (child.nodeType === 3) out.push(child);
+    #|        else if (child.nodeType === 1 || child.nodeType === 11) walk(child);
+    #|      }
+    #|    };
+    #|    walk(root);
+    #|    return out;
+    #|  }
+    #|  function textOffsetFromPosition(root, node, offset) {
+    #|    if (!containsNode(root, node)) return null;
+    #|    let total = 0;
+    #|    let found = false;
+    #|    const visit = (n) => {
+    #|      if (found) return;
+    #|      if (n === node) {
+    #|        if (n.nodeType === 3) total += clampSelectionOffset(offset, n.data.length);
+    #|        else {
+    #|          const count = clampSelectionOffset(offset, n.childNodes.length);
+    #|          for (let i = 0; i < count; i++) total += textLength(n.childNodes[i]);
+    #|        }
+    #|        found = true;
+    #|        return;
+    #|      }
+    #|      if (n.nodeType === 3) { total += n.data.length; return; }
+    #|      for (const child of n.childNodes) {
+    #|        if (found) return;
+    #|        if (child === node || containsNode(child, node)) visit(child);
+    #|        else total += textLength(child);
+    #|      }
+    #|    };
+    #|    visit(root);
+    #|    return found ? total : null;
+    #|  }
+    #|  function positionFromTextOffset(root, offset) {
+    #|    const total = textLength(root);
+    #|    let remaining = clampSelectionOffset(offset, total);
+    #|    const nodes = collectTextNodes(root);
+    #|    for (const node of nodes) {
+    #|      const len = node.data.length;
+    #|      if (remaining <= len) return { node, offset: remaining };
+    #|      remaining -= len;
+    #|    }
+    #|    if (nodes.length > 0) {
+    #|      const last = nodes[nodes.length - 1];
+    #|      return { node: last, offset: last.data.length };
+    #|    }
+    #|    return { node: root, offset: root.childNodes ? root.childNodes.length : 0 };
+    #|  }
+    #|  function collapseSelectionAtTextOffset(root, offset) {
+    #|    if (!selectionSingleton) return;
+    #|    const pos = positionFromTextOffset(root, offset);
+    #|    selectionSingleton.collapse(pos.node, pos.offset);
+    #|  }
+    #|  function selectionOffsetsForRoot(root) {
+    #|    if (!selectionSingleton || !selectionSingleton.anchorNode || !selectionSingleton.focusNode) return null;
+    #|    if (editableRootFor(selectionSingleton.anchorNode) !== root || editableRootFor(selectionSingleton.focusNode) !== root) return null;
+    #|    const anchor = textOffsetFromPosition(root, selectionSingleton.anchorNode, selectionSingleton.anchorOffset);
+    #|    const focus = textOffsetFromPosition(root, selectionSingleton.focusNode, selectionSingleton.focusOffset);
+    #|    if (anchor == null || focus == null) return null;
+    #|    return { start: Math.min(anchor, focus), end: Math.max(anchor, focus), anchor, focus };
+    #|  }
+    #|  function deleteTextRange(root, start, end) {
+    #|    const entries = [];
+    #|    let pos = 0;
+    #|    for (const node of collectTextNodes(root)) {
+    #|      const len = node.data.length;
+    #|      entries.push({ node, start: pos, end: pos + len });
+    #|      pos += len;
+    #|    }
+    #|    for (const entry of entries) {
+    #|      const s = Math.max(start, entry.start);
+    #|      const e = Math.min(end, entry.end);
+    #|      if (s >= e) continue;
+    #|      const localStart = s - entry.start;
+    #|      const localEnd = e - entry.start;
+    #|      entry.node.nodeValue = entry.node.data.slice(0, localStart) + entry.node.data.slice(localEnd);
+    #|    }
+    #|  }
+    #|  function insertTextAtOffset(root, offset, text) {
+    #|    if (!text) return;
+    #|    const pos = positionFromTextOffset(root, offset);
+    #|    if (pos.node.nodeType === 3) {
+    #|      pos.node.nodeValue = pos.node.data.slice(0, pos.offset) + text + pos.node.data.slice(pos.offset);
+    #|    } else if (pos.node.nodeType === 1 || pos.node.nodeType === 11 || pos.node.nodeType === 9) {
+    #|      pos.node.insertBefore(new Text(text), pos.node.childNodes[pos.offset] || null);
+    #|    }
+    #|  }
+    #|  function replaceEditableText(root, start, end, replacement) {
+    #|    if (end > start) deleteTextRange(root, start, end);
+    #|    if (replacement) insertTextAtOffset(root, start, replacement);
+    #|    markDirty();
+    #|  }
+    #|  function placeCaretAtEnd(el) {
+    #|    if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
+    #|      const len = el.value.length;
+    #|      el.setSelectionRange(len, len);
+    #|      markDirty();
+    #|      return;
+    #|    }
+    #|    const root = editableRootFor(el);
+    #|    if (root) collapseSelectionAtTextOffset(root, textLength(root));
+    #|  }
+    #|  function previousCodePointBoundary(text, pos) {
+    #|    if (pos <= 0) return 0;
+    #|    let next = pos - 1;
+    #|    const low = text.charCodeAt(next);
+    #|    if (next > 0 && low >= 0xdc00 && low <= 0xdfff) {
+    #|      const high = text.charCodeAt(next - 1);
+    #|      if (high >= 0xd800 && high <= 0xdbff) next -= 1;
+    #|    }
+    #|    return next;
+    #|  }
+    #|  function nextCodePointBoundary(text, pos) {
+    #|    if (pos >= text.length) return text.length;
+    #|    let next = pos + 1;
+    #|    const high = text.charCodeAt(pos);
+    #|    if (next < text.length && high >= 0xd800 && high <= 0xdbff) {
+    #|      const low = text.charCodeAt(next);
+    #|      if (low >= 0xdc00 && low <= 0xdfff) next += 1;
+    #|    }
+    #|    return next;
+    #|  }
+    #|  function lineBounds(text, caret) {
+    #|    const pos = clampSelectionOffset(caret, text.length);
+    #|    const previousBreak = pos === 0 ? -1 : text.lastIndexOf('\n', pos - 1);
+    #|    const start = previousBreak + 1;
+    #|    let end = text.indexOf('\n', pos);
+    #|    if (end < 0) end = text.length;
+    #|    return { start, end };
+    #|  }
+    #|  function moveCaretByLine(text, caret, direction) {
+    #|    const bounds = lineBounds(text, caret);
+    #|    const column = clampSelectionOffset(caret, text.length) - bounds.start;
+    #|    if (direction < 0) {
+    #|      if (bounds.start === 0) return clampSelectionOffset(caret, text.length);
+    #|      const previousEnd = bounds.start - 1;
+    #|      const previousStart = previousEnd <= 0 ? 0 : text.lastIndexOf('\n', previousEnd - 1) + 1;
+    #|      return Math.min(previousStart + column, previousEnd);
+    #|    }
+    #|    if (bounds.end >= text.length) return clampSelectionOffset(caret, text.length);
+    #|    const nextStart = bounds.end + 1;
+    #|    let nextEnd = text.indexOf('\n', nextStart);
+    #|    if (nextEnd < 0) nextEnd = text.length;
+    #|    return Math.min(nextStart + column, nextEnd);
+    #|  }
+    #|  function caretOffsetForKey(text, start, end, key) {
+    #|    const collapsed = start === end;
+    #|    if (key === 'ArrowLeft') return collapsed ? previousCodePointBoundary(text, start) : start;
+    #|    if (key === 'ArrowRight') return collapsed ? nextCodePointBoundary(text, end) : end;
+    #|    if (key === 'Home' || key === 'End') {
+    #|      const caret = collapsed ? start : (key === 'Home' ? start : end);
+    #|      const bounds = lineBounds(text, caret);
+    #|      return key === 'Home' ? bounds.start : bounds.end;
+    #|    }
+    #|    if (key === 'ArrowUp' || key === 'ArrowDown') {
+    #|      const caret = collapsed ? start : (key === 'ArrowUp' ? start : end);
+    #|      return moveCaretByLine(text, caret, key === 'ArrowUp' ? -1 : 1);
+    #|    }
+    #|    return null;
+    #|  }
+    #|  function isCaretNavigationKey(key) {
+    #|    return key === 'ArrowLeft' || key === 'ArrowRight' || key === 'ArrowUp' || key === 'ArrowDown' || key === 'Home' || key === 'End';
+    #|  }
+    #|  function controlSelection(el) {
+    #|    const len = el.value.length;
+    #|    const anchor = clampSelectionOffset(el.selectionStart, len);
+    #|    const focus = clampSelectionOffset(el.selectionEnd, len);
+    #|    return { start: Math.min(anchor, focus), end: Math.max(anchor, focus) };
+    #|  }
+    #|  function setControlSelection(el, start, end) {
+    #|    el.setSelectionRange(start, end);
+    #|    markDirty();
+    #|  }
+    #|  function isEditableTextControl(el) {
+    #|    if (!(el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement)) return false;
+    #|    if (elementIsDisabled(el) || elementIsReadOnly(el)) return false;
+    #|    return !(el instanceof HTMLInputElement) || !NON_TEXT_INPUT_TYPES.has(String(el.type).toLowerCase());
+    #|  }
+    #|  function textEditPlan(text, start, end, key, allowNewline, enterInputType) {
+    #|    if (isPrintableKey(key)) {
+    #|      return { start, end, replacement: key, inputType: 'insertText', data: key };
+    #|    }
+    #|    if (key === 'Enter' && allowNewline) {
+    #|      return { start, end, replacement: '\n', inputType: enterInputType, data: null };
+    #|    }
+    #|    if (key === 'Backspace') {
+    #|      if (start !== end) return { start, end, replacement: '', inputType: 'deleteContentBackward', data: null };
+    #|      if (start > 0) {
+    #|        const deletionStart = previousCodePointBoundary(text, start);
+    #|        return { start: deletionStart, end: start, replacement: '', inputType: 'deleteContentBackward', data: null };
+    #|      }
+    #|      return null;
+    #|    }
+    #|    if (key === 'Delete') {
+    #|      if (start !== end) return { start, end, replacement: '', inputType: 'deleteContentForward', data: null };
+    #|      if (start < text.length) {
+    #|        const deletionEnd = nextCodePointBoundary(text, start);
+    #|        return { start, end: deletionEnd, replacement: '', inputType: 'deleteContentForward', data: null };
+    #|      }
+    #|      return null;
+    #|    }
+    #|    return null;
+    #|  }
+    #|  function performControlDefaultAction(el, key) {
+    #|    if (isCaretNavigationKey(key)) {
+    #|      const selection = controlSelection(el);
+    #|      const next = caretOffsetForKey(el.value, selection.start, selection.end, key);
+    #|      if (next != null) setControlSelection(el, next, next);
+    #|      return { handled: next != null, canceled: false, input: false };
+    #|    }
+    #|    if (!isEditableTextControl(el)) return { handled: false, canceled: false, input: false };
+    #|    const multiline = el instanceof HTMLTextAreaElement;
+    #|    const enterInputType = multiline ? 'insertLineBreak' : 'insertParagraph';
+    #|    const initialSelection = controlSelection(el);
+    #|    const initialPlan = textEditPlan(el.value, initialSelection.start, initialSelection.end, key, multiline, enterInputType);
+    #|    if (!initialPlan) return { handled: false, canceled: false, input: false };
+    #|    const beforeAllowed = el.dispatchEvent(new InputEvent('beforeinput', {
+    #|      bubbles: true, cancelable: true, data: initialPlan.data, inputType: initialPlan.inputType,
+    #|    }));
+    #|    if (!beforeAllowed) return { handled: true, canceled: true, input: false };
+    #|    const selection = controlSelection(el);
+    #|    const plan = textEditPlan(el.value, selection.start, selection.end, key, multiline, enterInputType);
+    #|    if (!plan) return { handled: true, canceled: false, input: false };
+    #|    const current = el.value;
+    #|    const nextValue = current.slice(0, plan.start) + plan.replacement + current.slice(plan.end);
+    #|    const descriptor = multiline ? textareaValueDescriptor : inputValueDescriptor;
+    #|    descriptor.set.call(el, nextValue);
+    #|    const caret = plan.start + plan.replacement.length;
+    #|    setControlSelection(el, caret, caret);
+    #|    el.dispatchEvent(new InputEvent('input', {
+    #|      bubbles: true, cancelable: false, data: plan.data, inputType: plan.inputType,
+    #|    }));
+    #|    return { handled: true, canceled: false, input: true };
+    #|  }
+    #|  function performContentEditableDefaultAction(target, root, key) {
+    #|    if (isCaretNavigationKey(key)) {
+    #|      const total = textLength(root);
+    #|      const selection = selectionOffsetsForRoot(root) || { start: total, end: total };
+    #|      const next = caretOffsetForKey(root.textContent, selection.start, selection.end, key);
+    #|      if (next != null) collapseSelectionAtTextOffset(root, next);
+    #|      return { handled: next != null, canceled: false, input: false };
+    #|    }
+    #|    const initialTotal = textLength(root);
+    #|    const initialSelection = selectionOffsetsForRoot(root) || { start: initialTotal, end: initialTotal };
+    #|    const initialPlan = textEditPlan(root.textContent, initialSelection.start, initialSelection.end, key, true, 'insertParagraph');
+    #|    if (!initialPlan) return { handled: false, canceled: false, input: false };
+    #|    const beforeAllowed = target.dispatchEvent(new InputEvent('beforeinput', {
+    #|      bubbles: true, cancelable: true, data: initialPlan.data, inputType: initialPlan.inputType,
+    #|    }));
+    #|    if (!beforeAllowed) return { handled: true, canceled: true, input: false };
+    #|    const total = textLength(root);
+    #|    const selection = selectionOffsetsForRoot(root) || { start: total, end: total };
+    #|    const plan = textEditPlan(root.textContent, selection.start, selection.end, key, true, 'insertParagraph');
+    #|    if (!plan) return { handled: true, canceled: false, input: false };
+    #|    replaceEditableText(root, plan.start, plan.end, plan.replacement);
+    #|    collapseSelectionAtTextOffset(root, plan.start + plan.replacement.length);
+    #|    target.dispatchEvent(new InputEvent('input', {
+    #|      bubbles: true, cancelable: false, data: plan.data, inputType: plan.inputType,
+    #|    }));
+    #|    return { handled: true, canceled: false, input: true };
+    #|  }
+    #|  function performKeyDefaultAction(target, key) {
+    #|    if (key === 'Tab') {
+    #|      return { handled: moveFocusForward(), canceled: false, input: false };
+    #|    }
+    #|    if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) {
+    #|      return performControlDefaultAction(target, key);
+    #|    }
+    #|    const editableRoot = editableRootFor(target);
+    #|    if (editableRoot) return performContentEditableDefaultAction(target, editableRoot, key);
+    #|    return { handled: false, canceled: false, input: false };
+    #|  }
+    #|  function keyboardCodeForKey(key) {
+    #|    if (key === ' ') return 'Space';
+    #|    if (/^[a-z]$/i.test(key)) return 'Key' + key.toUpperCase();
+    #|    if (/^[0-9]$/.test(key)) return 'Digit' + key;
+    #|    return key;
+    #|  }
+    #|  function dispatchKeyboardKey(key) {
+    #|    const keyString = String(key);
+    #|    let target = document.activeElement;
+    #|    if (!target || target.nodeType !== 1 || target.getRootNode() !== document) target = document.body;
+    #|    const init = { key: keyString, code: keyboardCodeForKey(keyString), bubbles: true, cancelable: true };
+    #|    const keydownAllowed = target.dispatchEvent(new KeyboardEvent('keydown', init));
+    #|    let action = { handled: false, canceled: false, input: false };
+    #|    if (keydownAllowed) action = performKeyDefaultAction(target, keyString);
+    #|    let keyupTarget = document.activeElement;
+    #|    if (!keyupTarget || keyupTarget.nodeType !== 1 || keyupTarget.getRootNode() !== document) keyupTarget = document.body;
+    #|    const keyupAllowed = keyupTarget.dispatchEvent(new KeyboardEvent('keyup', init));
+    #|    return keydownAllowed && !action.canceled && keyupAllowed;
+    #|  }
     #|  class Document extends Node {
     #|    constructor() {
     #|      super(9, '#document');
@@ -480,6 +1037,8 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    createComment(t) { return new Comment(t); }
     #|    createDocumentFragment() { return new DocumentFragment(); }
     #|    createEvent(type) { return new Event(type || 'Event', { bubbles: true, cancelable: true }); }
+    #|    createRange() { return new Range(); }
+    #|    getSelection() { return selectionSingleton; }
     #|    getElementById(id) {
     #|      const walk = (n) => {
     #|        if (n.nodeType === 1 && n.id === id) return n;
@@ -642,16 +1201,31 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|      if (!selfClosing) stack.push(el);
     #|    }
     #|  }
+    #|  function initializeParsedControlValues(root) {
+    #|    const walk = (n) => {
+    #|      for (const child of n.childNodes) {
+    #|        if (child.nodeType !== 1) continue;
+    #|        if (child.localName === 'textarea' && !child._valueDirty) child._value = child.textContent;
+    #|        walk(child);
+    #|      }
+    #|    };
+    #|    walk(root);
+    #|  }
     #|  g.__emoonSetBodyHtml = (html) => {
+    #|    for (const child of document.body.childNodes) child.parentNode = null;
     #|    document.body.childNodes = [];
+    #|    if (!document.contains(document.activeElement)) document.activeElement = document.body;
+    #|    if (selectionSingleton) selectionSingleton.removeAllRanges();
     #|    const src = String(html || '');
     #|    const bodyMatch = /<body\b[^>]*>([\s\S]*?)<\/body>/i.exec(src);
     #|    parseInto(document.body, bodyMatch ? bodyMatch[1] : src);
+    #|    initializeParsedControlValues(document.body);
     #|    const titleMatch = /<title\b[^>]*>([\s\S]*?)<\/title>/i.exec(src);
     #|    if (titleMatch) document.title = decodeEntities(titleMatch[1]);
     #|  };
     #|
     #|  const document = new Document();
+    #|  selectionSingleton = new Selection();
     #|  g._listeners = new Map();
     #|  g.addEventListener = EventTarget.prototype.addEventListener;
     #|  g.removeEventListener = EventTarget.prototype.removeEventListener;
@@ -694,6 +1268,8 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|  g.Text = Text;
     #|  g.Comment = Comment;
     #|  g.DocumentFragment = DocumentFragment;
+    #|  g.Range = Range;
+    #|  g.getSelection = () => selectionSingleton;
     #|  g.MessageChannel = MessageChannel;
     #|  g.MessagePort = MessagePort;
     #|  g.MutationObserver = MutationObserver;
@@ -711,6 +1287,7 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|  };
     #|  g.requestAnimationFrame = (cb) => { Promise.resolve().then(() => cb(Date.now())); return 1; };
     #|  g.cancelAnimationFrame = () => {};
+    #|  g.__emoonDispatchKey = (key) => dispatchKeyboardKey(key);
     #|  g.__emoonSerializeDocument = () => document.body.childNodes.map(serializeNode).join('');
     #|})();
     #|
