@@ -11,7 +11,8 @@ import { openSync, closeSync, readdirSync } from 'node:fs'
 
 const ROOT = resolve(import.meta.dirname, '../..')
 const binary = resolve(process.argv[2] ?? join(ROOT, '_build/native/release/build/cmd/emoon/emoon.exe'))
-const fixture = join(ROOT, 'tests/fixtures/app-dir-minimal')
+const keys = process.argv.includes('--keys')
+const fixture = join(ROOT, keys ? 'tests/fixtures/app-dir-edit' : 'tests/fixtures/app-dir-minimal')
 if (!existsSync(binary)) {
   console.log('app-dir minimal test skipped: binary not built')
   process.exit(0)
@@ -145,18 +146,23 @@ async function runOnce(label, appDir, tempRoot) {
     let after = null
     // On a shared X display another window can briefly take focus or overlap.
     // Re-send the same real click only if the rendered frame did not change.
-    for (let clickAttempt = 0; clickAttempt < 3 && !after; clickAttempt++) {
+    const attempts = keys ? 1 : 3
+    for (let clickAttempt = 0; clickAttempt < attempts && !after; clickAttempt++) {
       await clickAt(win, 70, 54)
+      if (keys) {
+        const r = spawnSync('xdotool', ['windowfocus', '--sync', String(win), 'key', 'a', 'b', 'c', 'BackSpace', 'd'])
+        assert.equal(r.status, 0, r.stderr?.toString())
+      }
       try {
         after = await waitFor(() => {
           capture(win, afterPath)
           const shot = parseXwd(afterPath)
-          const status = shot.pixel(10, 90)
-          const toggle = shot.pixel(10, 54)
+          const status = shot.pixel(310, 90)
+          const toggle = shot.pixel(130, 54)
           return status[0] === 0x1f && status[1] === 0x6f && status[2] === 0xeb && toggle[0] === 0x23 ? shot : null
         }, 2000, 100)
       } catch (error) {
-        if (clickAttempt === 2) throw error
+        if (clickAttempt === attempts - 1) throw error
       }
     }
     assert.ok(after, `${label}: click did not update the rendered frame; stdout=${readFileSync(stdoutPath, 'utf8')}`)
