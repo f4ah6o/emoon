@@ -257,6 +257,97 @@ const result = await vm.runInContext(
     check(ceEvents.join('|') === 'keydown:Enter|beforeinput:insertParagraph:null|input:insertParagraph:null|keyup:Enter', 'contenteditable Enter event order mismatch: ' + ceEvents.join('|'));
     check(__emoonSerializeDocument().includes('a\n<b></b>X'), 'contenteditable repaint serialization missing inserted line break');
 
+    __emoonSetBodyHtml('<input id="target-control" value="ab"><div id="target-ce" contenteditable="true">ab</div>');
+    const targetControl = document.getElementById('target-control');
+    targetControl.click();
+    targetControl.setSelectionRange(1, 1);
+    let controlTargetRanges = null;
+    let controlInputTargetRanges = null;
+    targetControl.addEventListener('beforeinput', (e) => { controlTargetRanges = e.getTargetRanges(); });
+    targetControl.addEventListener('input', (e) => { controlInputTargetRanges = e.getTargetRanges(); });
+    check(__emoonDispatchKey('q') === true, 'target-range control dispatch was unexpectedly canceled');
+    check(Array.isArray(controlTargetRanges) && controlTargetRanges.length === 0, 'control beforeinput target ranges were not empty');
+    check(Array.isArray(controlInputTargetRanges) && controlInputTargetRanges.length === 0, 'control input target ranges were not empty');
+
+    const targetCe = document.getElementById('target-ce');
+    const targetCeText = targetCe.firstChild;
+    targetCe.click();
+    getSelection().collapse(targetCeText, 1);
+    let ceTargetRanges = null;
+    let ceInputTargetRanges = null;
+    targetCe.addEventListener('beforeinput', (e) => {
+      getSelection().collapse(targetCeText, 2);
+      ceTargetRanges = e.getTargetRanges();
+    });
+    targetCe.addEventListener('input', (e) => { ceInputTargetRanges = e.getTargetRanges(); });
+    check(__emoonDispatchKey('q') === true, 'target-range contenteditable dispatch was unexpectedly canceled');
+    check(targetCe.textContent === 'abq', 'beforeinput selection mutation was not reflected by the edit');
+    check(Array.isArray(ceTargetRanges) && ceTargetRanges.length === 1, 'contenteditable beforeinput target range missing');
+    const targetSnapshot = ceTargetRanges[0];
+    check(targetSnapshot instanceof StaticRange, 'contenteditable target range was not static');
+    check(targetSnapshot.startContainer === targetCeText && targetSnapshot.startOffset === 1 &&
+      targetSnapshot.endContainer === targetCeText && targetSnapshot.endOffset === 1 && targetSnapshot.collapsed,
+      'contenteditable target range was not a pre-dispatch selection snapshot');
+    check(Array.isArray(ceInputTargetRanges) && ceInputTargetRanges.length === 0, 'contenteditable input target ranges were not empty');
+    check(new InputEvent('beforeinput').getTargetRanges().length === 0, 'detached InputEvent target ranges were not empty');
+
+    __emoonSetBodyHtml('<span>out</span><div id="mod-ce" contenteditable="true">a😀b<b>cd</b>e</div><span>tail</span>');
+    const modCe = document.getElementById('mod-ce');
+    const modFirst = modCe.firstChild;
+    const modBoldText = modCe.querySelector('b').firstChild;
+    const modLast = modCe.lastChild;
+    const selection = getSelection();
+    modCe.click();
+    selection.collapse(modFirst, 1);
+    selection.modify('move', 'forward', 'character');
+    check(selection.focusNode === modFirst && selection.focusOffset === 3, 'forward character movement split a surrogate pair');
+    selection.modify('move', 'backward', 'character');
+    check(selection.focusNode === modFirst && selection.focusOffset === 1, 'backward character movement split a surrogate pair');
+    selection.modify('move', 'right', 'character');
+    check(selection.focusNode === modFirst && selection.focusOffset === 3, 'right character movement mismatch');
+    selection.modify('move', 'left', 'character');
+    check(selection.focusNode === modFirst && selection.focusOffset === 1, 'left character movement mismatch');
+
+    selection.collapse(modFirst, 4);
+    selection.modify('move', 'forward', 'character');
+    check(selection.focusNode === modBoldText && selection.focusOffset === 1, 'forward character movement did not cross into the nested text node');
+    selection.modify('move', 'backward', 'character');
+    check(selection.focusNode === modFirst && selection.focusOffset === 4, 'backward character movement did not cross back to the preceding text node');
+
+    selection.collapse(modFirst, 3);
+    selection.modify('extend', 'backward', 'character');
+    check(selection.anchorNode === modFirst && selection.anchorOffset === 3 &&
+      selection.focusNode === modFirst && selection.focusOffset === 1 && selection.toString() === '😀',
+      'backward character extension did not select the whole surrogate pair');
+    selection.modify('extend', 'backward', 'character');
+    check(selection.focusOffset === 0 && selection.toString() === 'a😀', 'repeated backward character extension mismatch');
+    selection.modify('extend', 'right', 'character');
+    check(selection.focusOffset === 1 && selection.toString() === '😀', 'right character extension did not shrink toward the anchor');
+    check(__emoonDispatchKey('Backspace') === true, 'Backspace after character extension was unexpectedly canceled');
+    check(modCe.textContent === 'abcde', 'Backspace after character extension mismatch: ' + modCe.textContent);
+
+    selection.setBaseAndExtent(modFirst, 0, modFirst, 1);
+    selection.modify('move', 'forward', 'character');
+    check(selection.isCollapsed && selection.focusNode === modFirst && selection.focusOffset === 1, 'forward move did not collapse a non-collapsed selection to its end');
+    selection.collapse(modFirst, 0);
+    selection.modify('extend', 'backward', 'character');
+    check(selection.isCollapsed && selection.focusNode === modFirst && selection.focusOffset === 0, 'backward extension escaped the start of the editable root');
+    selection.collapse(modLast, modLast.data.length);
+    selection.modify('move', 'forward', 'character');
+    check(selection.focusNode === modLast && selection.focusOffset === modLast.data.length, 'forward movement escaped the end of the editable root');
+
+    __emoonSetBodyHtml('<div id="cancel-ce" contenteditable="true">ab</div>');
+    const cancelCe = document.getElementById('cancel-ce');
+    cancelCe.click();
+    const cancelCeEvents = [];
+    cancelCe.addEventListener('keydown', () => cancelCeEvents.push('keydown'));
+    cancelCe.addEventListener('beforeinput', (e) => { cancelCeEvents.push('beforeinput'); e.preventDefault(); });
+    cancelCe.addEventListener('input', () => cancelCeEvents.push('input'));
+    cancelCe.addEventListener('keyup', () => cancelCeEvents.push('keyup'));
+    check(__emoonDispatchKey('z') === false, 'prevented contenteditable beforeinput did not make dispatch return false');
+    check(cancelCe.textContent === 'ab', 'prevented contenteditable beforeinput still edited the root');
+    check(cancelCeEvents.join('|') === 'keydown|beforeinput|keyup', 'prevented contenteditable beforeinput event sequence mismatch: ' + cancelCeEvents.join('|'));
+
     __emoonSetBodyHtml('<input id="click-lock">');
     const locked = document.getElementById('click-lock');
     document.body.focus();

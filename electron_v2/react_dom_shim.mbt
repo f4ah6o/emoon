@@ -73,12 +73,31 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|      this.isComposing = Boolean(init.isComposing);
     #|    }
     #|  }
+    #|  class StaticRange {
+    #|    constructor(init = {}) {
+    #|      if (!init.startContainer || !init.endContainer) throw new TypeError('StaticRange requires start and end containers');
+    #|      this.startContainer = init.startContainer;
+    #|      this.startOffset = Math.max(0, Number(init.startOffset) || 0);
+    #|      this.endContainer = init.endContainer;
+    #|      this.endOffset = Math.max(0, Number(init.endOffset) || 0);
+    #|      Object.freeze(this);
+    #|    }
+    #|    get collapsed() { return this.startContainer === this.endContainer && this.startOffset === this.endOffset; }
+    #|  }
+    #|  const inputEventTargetRanges = new WeakMap();
+    #|  function setInputEventTargetRanges(ev, ranges) {
+    #|    inputEventTargetRanges.set(ev, Object.freeze(ranges.slice()));
+    #|  }
     #|  class InputEvent extends UIEvent {
     #|    constructor(type, init = {}) {
     #|      super(type, init);
     #|      this.data = init.data != null ? String(init.data) : null;
     #|      this.inputType = init.inputType ?? '';
     #|      this.isComposing = Boolean(init.isComposing);
+    #|    }
+    #|    getTargetRanges() {
+    #|      const ranges = inputEventTargetRanges.get(this);
+    #|      return ranges ? ranges.slice() : [];
     #|    }
     #|  }
     #|  class CompositionEvent extends UIEvent {
@@ -764,7 +783,7 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    toString() {
     #|      if (!this.startContainer || !this.endContainer) return '';
     #|      if (this.startContainer === this.endContainer && this.startContainer.nodeType === 3) {
-    #|        return this.startContainer.data.slice(this.startOffset, this.endOffset);
+    #|        return this.startContainer.data.slice(Math.min(this.startOffset, this.endOffset), Math.max(this.startOffset, this.endOffset));
     #|      }
     #|      const root = commonAncestorOf(this.startContainer, this.endContainer);
     #|      if (!root) return '';
@@ -810,6 +829,14 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    extend(node, offset = 0) {
     #|      if (!this._anchorNode) { this.collapse(node, offset); return; }
     #|      this.setBaseAndExtent(this._anchorNode, this._anchorOffset, node, offset);
+    #|    }
+    #|    modify(alter, direction, granularity) {
+    #|      const alterName = String(alter).toLowerCase();
+    #|      if (alterName !== 'move' && alterName !== 'extend') return;
+    #|      if (String(granularity).toLowerCase() !== 'character') return;
+    #|      const sign = characterDirectionSign(direction);
+    #|      if (sign === 0) return;
+    #|      modifySelectionByCharacter(this, alterName, sign);
     #|    }
     #|    selectAllChildren(node) {
     #|      if (!node) { this.removeAllRanges(); return; }
@@ -891,6 +918,59 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    const focus = textOffsetFromPosition(root, selectionSingleton.focusNode, selectionSingleton.focusOffset);
     #|    if (anchor == null || focus == null) return null;
     #|    return { start: Math.min(anchor, focus), end: Math.max(anchor, focus), anchor, focus };
+    #|  }
+    #|  function characterDirectionSign(direction) {
+    #|    const value = String(direction).toLowerCase();
+    #|    if (value === 'forward' || value === 'right') return 1;
+    #|    if (value === 'backward' || value === 'left') return -1;
+    #|    return 0;
+    #|  }
+    #|  function editableRootForSelection(selection) {
+    #|    if (!selection || !selection.anchorNode || !selection.focusNode) return null;
+    #|    const root = editableRootFor(selection.anchorNode);
+    #|    return root && root === editableRootFor(selection.focusNode) ? root : null;
+    #|  }
+    #|  function moveTextOffsetByCharacter(text, offset, sign) {
+    #|    const pos = clampSelectionOffset(offset, text.length);
+    #|    return sign < 0 ? previousCodePointBoundary(text, pos) : nextCodePointBoundary(text, pos);
+    #|  }
+    #|  function setSelectionTextOffsets(selection, root, anchorOffset, focusOffset) {
+    #|    const anchor = positionFromTextOffset(root, anchorOffset);
+    #|    const focus = positionFromTextOffset(root, focusOffset);
+    #|    selection.setBaseAndExtent(anchor.node, anchor.offset, focus.node, focus.offset);
+    #|  }
+    #|  function modifySelectionByCharacter(selection, alter, sign) {
+    #|    const root = editableRootForSelection(selection);
+    #|    if (!root) return;
+    #|    const text = root.textContent;
+    #|    const anchor = textOffsetFromPosition(root, selection.anchorNode, selection.anchorOffset);
+    #|    const focus = textOffsetFromPosition(root, selection.focusNode, selection.focusOffset);
+    #|    if (anchor == null || focus == null) return;
+    #|    let nextAnchor = anchor;
+    #|    let nextFocus = focus;
+    #|    if (alter === 'move') {
+    #|      const next = selection.isCollapsed
+    #|        ? moveTextOffsetByCharacter(text, focus, sign)
+    #|        : (sign < 0 ? Math.min(anchor, focus) : Math.max(anchor, focus));
+    #|      nextAnchor = next;
+    #|      nextFocus = next;
+    #|    } else {
+    #|      nextFocus = moveTextOffsetByCharacter(text, focus, sign);
+    #|    }
+    #|    setSelectionTextOffsets(selection, root, nextAnchor, nextFocus);
+    #|  }
+    #|  function staticRangeFromTextOffsets(root, start, end) {
+    #|    const total = textLength(root);
+    #|    const first = clampSelectionOffset(Math.min(start, end), total);
+    #|    const last = clampSelectionOffset(Math.max(start, end), total);
+    #|    const startPos = positionFromTextOffset(root, first);
+    #|    const endPos = positionFromTextOffset(root, last);
+    #|    return new StaticRange({
+    #|      startContainer: startPos.node,
+    #|      startOffset: startPos.offset,
+    #|      endContainer: endPos.node,
+    #|      endOffset: endPos.offset,
+    #|    });
     #|  }
     #|  function deleteTextRange(root, start, end) {
     #|    const entries = [];
@@ -1077,9 +1157,11 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    const initialSelection = selectionOffsetsForRoot(root) || { start: initialTotal, end: initialTotal };
     #|    const initialPlan = textEditPlan(root.textContent, initialSelection.start, initialSelection.end, key, true, 'insertParagraph');
     #|    if (!initialPlan) return { handled: false, canceled: false, input: false };
-    #|    const beforeAllowed = target.dispatchEvent(new InputEvent('beforeinput', {
+    #|    const beforeInput = new InputEvent('beforeinput', {
     #|      bubbles: true, cancelable: true, data: initialPlan.data, inputType: initialPlan.inputType,
-    #|    }));
+    #|    });
+    #|    setInputEventTargetRanges(beforeInput, [staticRangeFromTextOffsets(root, initialPlan.start, initialPlan.end)]);
+    #|    const beforeAllowed = target.dispatchEvent(beforeInput);
     #|    if (!beforeAllowed) return { handled: true, canceled: true, input: false };
     #|    const total = textLength(root);
     #|    const selection = selectionOffsetsForRoot(root) || { start: total, end: total };
@@ -1432,6 +1514,7 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|  g.Comment = Comment;
     #|  g.DocumentFragment = DocumentFragment;
     #|  g.Range = Range;
+    #|  g.StaticRange = StaticRange;
     #|  g.getSelection = () => selectionSingleton;
     #|  g.MessageChannel = MessageChannel;
     #|  g.MessagePort = MessagePort;
