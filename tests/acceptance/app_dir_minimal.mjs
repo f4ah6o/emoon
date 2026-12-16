@@ -104,6 +104,7 @@ async function waitFor(fn, timeoutMs = 30000, intervalMs = 50) {
   return null
 }
 
+const packed = process.argv.includes('--packed')
 async function runOnce(label, appDir, tempRoot) {
   const work = join(tempRoot, label)
   const home = join(work, 'home'), tmp = join(work, 'tmp'), userdata = join(work, 'userdata')
@@ -112,10 +113,12 @@ async function runOnce(label, appDir, tempRoot) {
   const stdoutPath = join(work, 'stdout.log'), stderrPath = join(work, 'stderr.log')
   const fdOut = openSync(stdoutPath, 'w'), fdErr = openSync(stderrPath, 'w')
   const stdbuf = existsSync('/usr/bin/stdbuf')
-  const child = spawn(stdbuf ? '/usr/bin/stdbuf' : binary, stdbuf ? ['-oL', '-eL', binary, '--app-dir', appDir] : ['--app-dir', appDir], {
+  const exe = packed ? join(appDir, 'app') : binary
+  const args = packed ? [] : ['--app-dir', appDir]
+  const child = spawn(stdbuf ? '/usr/bin/stdbuf' : exe, stdbuf ? ['-oL', '-eL', exe, ...args] : args, {
     cwd: work,
     env: {
-      PATH: '/usr/bin:/bin',
+      PATH: packed ? '/no-node' : '/usr/bin:/bin',
       HOME: home,
       TMPDIR: tmp,
       LANG: 'C.UTF-8',
@@ -196,12 +199,22 @@ async function runOnce(label, appDir, tempRoot) {
 
 const tempRoot = mkdtempSync(join(process.env.TMPDIR || ROOT, '.app-dir-test-'))
 try {
-  const originalHash = hashDir(fixture)
+  let originalHash = hashDir(fixture)
   const copyA = join(tempRoot, 'fixture-original')
   const copyB = join(tempRoot, 'moved-location', 'fixture-app')
-  cpSync(fixture, copyA, { recursive: true })
+  if (packed) {
+    const dist = join(tempRoot, 'dist')
+    cpSync(fixture, join(dist, 'resources/app'), { recursive: true })
+    mkdirSync(copyA)
+    const pack = spawnSync(join(ROOT, 'native/packed/build/emoon-pack'), [
+      '--runtime', binary, '--dir', dist, '--out', join(copyA, 'app'),
+    ])
+    assert.equal(pack.status, 0, String(pack.error || pack.stderr))
+    rmSync(dist, { recursive: true })
+    originalHash = hashDir(copyA)
+  } else cpSync(fixture, copyA, { recursive: true })
   mkdirSync(join(tempRoot, 'moved-location'), { recursive: true })
-  cpSync(fixture, copyB, { recursive: true })
+  cpSync(copyA, copyB, { recursive: true })
   const results = []
   for (const [label, dir] of [['run-a', copyA], ['run-b-moved', copyB]]) {
     const r = await runOnce(label, dir, tempRoot)
