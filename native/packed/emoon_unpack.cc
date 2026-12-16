@@ -10,6 +10,7 @@
 #include <fcntl.h>
 #include <stdio.h>
 #include <sys/file.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <unistd.h>
@@ -123,11 +124,76 @@ bool pread_all(int fd,
 }
 
 bool fsync_fd(int fd, const std::string& operation, std::string* error) {
-  if (fsync(fd) != 0) {
+  int result;
+  do {
+    result = fsync(fd);
+  } while (result != 0 && errno == EINTR);
+  if (result != 0) {
     return fail(error, errno_message(operation, errno));
   }
   return true;
 }
+
+bool is_fd_pressure(int error_number) {
+  return error_number == EMFILE || error_number == ENFILE;
+}
+
+std::size_t initial_fsync_batch_capacity() {
+  constexpr std::size_t desired = 64;
+  struct rlimit limit {};
+  if (getrlimit(RLIMIT_NOFILE, &limit) != 0 || limit.rlim_cur == RLIM_INFINITY) {
+    return desired;
+  }
+  constexpr rlim_t reserved = 32;
+  if (limit.rlim_cur <= reserved) {
+    return 1;
+  }
+  const rlim_t available = limit.rlim_cur - reserved;
+  return static_cast<std::size_t>(
+      std::min<rlim_t>(available, static_cast<rlim_t>(desired)));
+}
+
+class FsyncBatch {
+ public:
+  explicit FsyncBatch(std::size_t capacity)
+      : capacity_(std::max<std::size_t>(1, capacity)) {
+    pending_.reserve(capacity_);
+  }
+
+  bool empty() const { return pending_.empty(); }
+
+  void reduce_capacity() {
+    capacity_ = std::max<std::size_t>(1, capacity_ / 2);
+  }
+
+  bool add(Fd fd, const std::string& operation, std::string* error) {
+    pending_.push_back(Pending{std::move(fd), operation});
+    if (pending_.size() < capacity_) {
+      return true;
+    }
+    return flush(error);
+  }
+
+  bool flush(std::string* error) {
+    for (Pending& pending : pending_) {
+      if (!fsync_fd(pending.fd.get(), pending.operation, error)) {
+        pending_.clear();
+        return false;
+      }
+    }
+    pending_.clear();
+    return true;
+  }
+
+ private:
+  struct Pending {
+    Fd fd;
+    std::string operation;
+  };
+
+  std::vector<Pending> pending_;
+  std::size_t capacity_;
+};
 
 std::vector<std::string> split_relative_path(const std::string& path) {
   std::vector<std::string> components;
@@ -527,12 +593,16 @@ Fd create_staging_directory(int base_fd,
 
 Fd open_output_parent(int staging_fd,
                       const std::string& path,
+                      bool* fd_pressure_failure,
                       std::string* error) {
+  *fd_pressure_failure = false;
   const std::vector<std::string> components = split_relative_path(path);
   if (components.size() < 2) {
     const int duplicated = fcntl(staging_fd, F_DUPFD_CLOEXEC, 3);
     if (duplicated < 0) {
-      fail(error, errno_message("duplicate staging directory descriptor", errno));
+      const int saved = errno;
+      *fd_pressure_failure = is_fd_pressure(saved);
+      fail(error, errno_message("duplicate staging directory descriptor", saved));
       return Fd();
     }
     return Fd(duplicated);
@@ -540,7 +610,9 @@ Fd open_output_parent(int staging_fd,
 
   int current_raw = fcntl(staging_fd, F_DUPFD_CLOEXEC, 3);
   if (current_raw < 0) {
-    fail(error, errno_message("duplicate staging directory descriptor", errno));
+    const int saved = errno;
+    *fd_pressure_failure = is_fd_pressure(saved);
+    fail(error, errno_message("duplicate staging directory descriptor", saved));
     return Fd();
   }
   Fd current(current_raw);
@@ -554,15 +626,13 @@ Fd open_output_parent(int staging_fd,
         fail(error, errno_message("create extraction directory " + component, errno));
         return Fd();
       }
-      if (fsync(current.get()) != 0) {
-        fail(error, errno_message("fsync extraction parent directory", errno));
-        return Fd();
-      }
       next = openat(current.get(), component.c_str(),
                     O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
     }
     if (next < 0) {
-      fail(error, errno_message("open extraction directory " + component, errno));
+      const int saved = errno;
+      *fd_pressure_failure = is_fd_pressure(saved);
+      fail(error, errno_message("open extraction directory " + component, saved));
       return Fd();
     }
     struct stat status {};
@@ -579,6 +649,117 @@ Fd open_output_parent(int staging_fd,
     current.reset(next);
   }
   return current;
+}
+
+bool collect_directory_fsyncs(Fd directory,
+                              const std::string& logical_path,
+                              FsyncBatch* sync_batch,
+                              unsigned int depth,
+                              bool* fd_pressure_failure,
+                              std::string* error) {
+  if (depth > kMaxPathDepth) {
+    return fail(error, "extraction tree exceeds maximum depth");
+  }
+  const int duplicated = fcntl(directory.get(), F_DUPFD_CLOEXEC, 3);
+  if (duplicated < 0) {
+    const int saved = errno;
+    *fd_pressure_failure = is_fd_pressure(saved);
+    return fail(error, errno_message("duplicate extraction directory descriptor", saved));
+  }
+  DIR* stream = fdopendir(duplicated);
+  if (stream == nullptr) {
+    close(duplicated);
+    return fail(error, errno_message("open extraction directory stream", errno));
+  }
+
+  bool ok = true;
+  std::string local_error;
+  std::vector<std::string> child_directories;
+  for (;;) {
+    errno = 0;
+    dirent* item = readdir(stream);
+    if (item == nullptr) {
+      if (errno != 0) {
+        local_error = errno_message("read extraction directory", errno);
+        ok = false;
+      }
+      break;
+    }
+    const std::string name(item->d_name);
+    if (name == "." || name == "..") {
+      continue;
+    }
+    const std::string child = logical_path.empty() ? name : logical_path + "/" + name;
+    struct stat status {};
+    if (fstatat(directory.get(), name.c_str(), &status, AT_SYMLINK_NOFOLLOW) != 0) {
+      const int saved = errno;
+      local_error = errno_message("inspect extraction path " + child, saved);
+      ok = false;
+      break;
+    }
+    if (S_ISDIR(status.st_mode)) {
+      child_directories.push_back(name);
+      continue;
+    }
+    if (!S_ISREG(status.st_mode)) {
+      local_error = "extraction tree contains a symlink or non-regular object: " + child;
+      ok = false;
+      break;
+    }
+  }
+  closedir(stream);
+  if (!ok) {
+    return fail(error, local_error);
+  }
+
+  for (const std::string& child : child_directories) {
+    const int child_raw = openat(directory.get(), child.c_str(),
+                                 O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (child_raw < 0) {
+      const int saved = errno;
+      *fd_pressure_failure = is_fd_pressure(saved);
+      fail(error, errno_message("open extraction directory " + child, saved));
+      return false;
+    }
+    Fd child_directory(child_raw);
+    const std::string child_path = logical_path.empty() ? child : logical_path + "/" + child;
+    if (!collect_directory_fsyncs(std::move(child_directory), child_path, sync_batch,
+                                  depth + 1, fd_pressure_failure, error)) {
+      return false;
+    }
+  }
+
+  const std::string display_path = logical_path.empty() ? std::string(".") : logical_path;
+  return sync_batch->add(std::move(directory), "fsync extraction directory " + display_path,
+                         error);
+}
+
+bool fsync_staging_directories(int staging_fd, FsyncBatch* sync_batch, std::string* error) {
+  for (;;) {
+    bool fd_pressure_failure = false;
+    // A dup shares the offset consumed by readdir on a previous attempt.
+    // Restart at the beginning even after descriptor pressure mid-scan.
+    const int duplicated = openat(staging_fd, ".", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    bool scanned = false;
+    if (duplicated >= 0) {
+      scanned = collect_directory_fsyncs(Fd(duplicated), "", sync_batch, 0,
+                                         &fd_pressure_failure, error);
+    } else {
+      const int saved = errno;
+      fd_pressure_failure = is_fd_pressure(saved);
+      fail(error, errno_message("duplicate staging directory descriptor", saved));
+    }
+    if (scanned) {
+      return sync_batch->flush(error);
+    }
+    if (!fd_pressure_failure || sync_batch->empty()) {
+      return false;
+    }
+    if (!sync_batch->flush(error)) {
+      return false;
+    }
+    sync_batch->reduce_capacity();
+  }
 }
 
 Fd open_existing_file_no_symlinks(int root_fd,
@@ -865,33 +1046,61 @@ bool decompress_entry(int executable_fd,
   if (fchmod(output_fd, entry.executable ? 0700 : 0600) != 0) {
     return fail(error, errno_message("set extracted file permissions", errno));
   }
-  return fsync_fd(output_fd, "fsync extracted file", error);
+  return true;
 }
 
 bool extract_entry(int executable_fd,
                    const Footer& footer,
                    const ManifestEntry& entry,
                    int staging_fd,
+                   FsyncBatch* sync_batch,
                    Sha256Stream* compressed_payload_hash,
                    std::string* error) {
   const std::vector<std::string> components = split_relative_path(entry.path);
-  Fd parent = open_output_parent(staging_fd, entry.path, error);
+  Fd parent;
+  for (;;) {
+    bool fd_pressure_failure = false;
+    parent = open_output_parent(staging_fd, entry.path, &fd_pressure_failure, error);
+    if (parent || !fd_pressure_failure || sync_batch->empty()) {
+      break;
+    }
+    if (!sync_batch->flush(error)) {
+      return false;
+    }
+    sync_batch->reduce_capacity();
+  }
   if (!parent) {
     return false;
   }
-  const int output_raw = openat(parent.get(), components.back().c_str(),
-                                O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC,
-                                entry.executable ? 0700 : 0600);
-  if (output_raw < 0) {
-    return fail(error, errno_message("create extracted file " + entry.path, errno));
+
+  int output_raw = -1;
+  int output_error = 0;
+  for (;;) {
+    output_raw = openat(parent.get(), components.back().c_str(),
+                        O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC,
+                        entry.executable ? 0700 : 0600);
+    if (output_raw >= 0) {
+      break;
+    }
+    output_error = errno;
+    if (!is_fd_pressure(output_error) || sync_batch->empty()) {
+      break;
+    }
+    if (!sync_batch->flush(error)) {
+      return false;
+    }
+    sync_batch->reduce_capacity();
   }
+  if (output_raw < 0) {
+    return fail(error, errno_message("create extracted file " + entry.path, output_error));
+  }
+
   Fd output(output_raw);
   if (!decompress_entry(executable_fd, footer, entry, output.get(),
                         compressed_payload_hash, error)) {
     return false;
   }
-  output.reset();
-  return fsync_fd(parent.get(), "fsync extracted parent directory", error);
+  return sync_batch->add(std::move(output), "fsync extracted file " + entry.path, error);
 }
 
 bool extract_all(int executable_fd,
@@ -902,9 +1111,10 @@ bool extract_all(int executable_fd,
   if (!compressed_payload_hash.valid()) {
     return fail(error, "failed to initialize compressed payload SHA-256 context");
   }
+  FsyncBatch sync_batch(initial_fsync_batch_capacity());
   for (const ManifestEntry& entry : container.entries) {
     if (!extract_entry(executable_fd, container.footer, entry, staging_fd,
-                       &compressed_payload_hash, error)) {
+                       &sync_batch, &compressed_payload_hash, error)) {
       return false;
     }
   }
@@ -915,7 +1125,10 @@ bool extract_all(int executable_fd,
   if (!digest_equal(actual, container.footer.payload_sha256)) {
     return fail(error, "compressed payload SHA-256 mismatch");
   }
-  return fsync_fd(staging_fd, "fsync extraction staging directory", error);
+  if (!sync_batch.flush(error)) {
+    return false;
+  }
+  return fsync_staging_directories(staging_fd, &sync_batch, error);
 }
 
 bool unpack_container(int executable_fd,
