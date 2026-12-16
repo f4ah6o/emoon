@@ -1001,7 +1001,7 @@ fn run_renderer(
   }
   ipc_stage_outbox(rt, id, true)
   let serialized = match
-    win.renderer_ctx.eval_json("__emoonSerializeDocument()", page) {
+    win.renderer_ctx.eval_json("__emoonSerializeLayout()", page) {
     Some(json) =>
       match (try { @json.parse(json) } catch { _ => return -7 }) {
         String(text) => text
@@ -1022,7 +1022,7 @@ fn run_renderer(
 fn sync_renderer_dom(rt : @electron_v2.ElectronV2Runtime, id : UInt64) -> Bool {
   guard rt.windows.get(id) is Some(win) else { return false }
   let serialized = match
-    win.renderer_ctx.eval_json("__emoonSerializeDocument()", "<serialize>") {
+    win.renderer_ctx.eval_json("__emoonSerializeLayout()", "<serialize>") {
     Some(json) =>
       match (try { @json.parse(json) } catch { _ => return false }) {
         String(text) => Some(text)
@@ -1053,7 +1053,7 @@ fn dispatch_pointer_click(
     _ => return
   }
   guard rt.windows.get(window_id) is Some(win) else { return }
-  let script = "(() => { const el = document.getElementById(" +
+  let script = "(() => { const el = __emoonHitTarget(" +
     Json::string(target).stringify() +
     "); if (!el) return false; for (const type of ['mousedown', 'mouseup']) el.dispatchEvent(new MouseEvent(type, { bubbles: true, button: 0 })); el.click(); return true; })()"
   guard win.renderer_ctx.eval_json(script, "<input>") == Some("true") else {

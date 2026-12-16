@@ -178,6 +178,14 @@ const result = await vm.runInContext(
       check(ev.getModifierState('Control') && ev.getModifierState('Shift') && ev.getModifierState('AltGraph'), 'active modifiers');
       check(!ev.getModifierState('Alt') && !ev.getModifierState('Meta') && !ev.getModifierState('ctrl') && !ev.getModifierState('constructor'), 'inactive modifiers');
     }
+    __emoonSetBodyHtml('<div id="emoonHit1"></div><div id="" contenteditable="true"></div>');
+    const unnamedHost = document.body.children[1];
+    const layout = __emoonSerializeLayout();
+    check(layout.includes('id="emoonHit2"') && __emoonHitTarget('emoonHit2') === unnamedHost, 'anonymous editable layout target');
+    check(!__emoonSerializeDocument().includes('emoonHit2') && unnamedHost.id === '', 'no public id mutation');
+    check(__emoonHitTarget('emoonHit1') === document.body.children[0], 'preserve explicit id');
+    document.body.removeChild(unnamedHost);
+    check(__emoonHitTarget('emoonHit2') === null, 'reject detached layout target');
     const mixed = document.createElement('div');
     mixed.setAttribute('contentEditable', 'true');
     check(mixed.isContentEditable && mixed.getAttribute('CONTENTEDITABLE') === 'true', 'HTML attribute case');

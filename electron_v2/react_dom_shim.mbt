@@ -1255,11 +1255,22 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|  };
     #|  function escapeAttr(s) { return String(s).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;'); }
     #|  function escapeHtml(s) { return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
-    #|  function serializeNode(n) {
+    #|  // Layout-only identities: never mutate attributes or expose them in DOM serialization.
+    #|  let layoutTargets = new Map();
+    #|  function serializeNode(n, targets) {
     #|    if (n.nodeType === 3) return escapeHtml(n.data);
     #|    if (n.nodeType !== 1) return '';
     #|    let attrs = '';
+    #|    const anonymous = targets && !n.id && (n.localName === 'input' || n.localName === 'textarea' ||
+    #|      (n.hasAttribute('contenteditable') && n.isContentEditable));
+    #|    if (anonymous) {
+    #|      let key;
+    #|      do { key = 'emoonHit' + (++targets.serial); } while (document.getElementById(key));
+    #|      targets.set(key, n);
+    #|      attrs += ` id="${key}"`;
+    #|    }
     #|    for (const [k, v] of n.attributes.entries()) {
+    #|      if (anonymous && k === 'id') continue;
     #|      if (k !== 'style') attrs += ` ${k}="${escapeAttr(v)}"`;
     #|    }
     #|    const css = n.style.cssText;
@@ -1267,7 +1278,7 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    if (n.localName === 'input' || n.localName === 'textarea') {
     #|      return `<${n.localName}${attrs}>${escapeHtml(n.value)}</${n.localName}>`;
     #|    }
-    #|    return `<${n.localName}${attrs}>${n.childNodes.map(serializeNode).join('')}</${n.localName}>`;
+    #|    return `<${n.localName}${attrs}>${n.childNodes.map(c => serializeNode(c, targets)).join('')}</${n.localName}>`;
     #|  }
     #|  const VOID_TAGS = new Set(['area','base','br','col','embed','hr','img','input','link','meta','param','source','track','wbr']);
     #|  function decodeEntities(s) {
@@ -1425,7 +1436,22 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|  g.requestAnimationFrame = (cb) => { Promise.resolve().then(() => cb(Date.now())); return 1; };
     #|  g.cancelAnimationFrame = () => {};
     #|  g.__emoonDispatchKey = (key) => dispatchKeyboardKey(key);
-    #|  g.__emoonSerializeDocument = () => document.body.childNodes.map(serializeNode).join('');
+    #|  function serializeBody(targets) {
+    #|    return document.body.childNodes.map(n => serializeNode(n, targets)).join('');
+    #|  }
+    #|  g.__emoonSerializeDocument = () => serializeBody(null);
+    #|  g.__emoonSerializeLayout = () => {
+    #|    const targets = new Map();
+    #|    targets.serial = 0;
+    #|    const html = serializeBody(targets);
+    #|    layoutTargets = targets;
+    #|    return html;
+    #|  };
+    #|  g.__emoonHitTarget = key => {
+    #|    const node = layoutTargets.get(key);
+    #|    if (!node) return document.getElementById(key);
+    #|    return node.getRootNode() === document ? node : null;
+    #|  };
     #|})();
     #|
   s
