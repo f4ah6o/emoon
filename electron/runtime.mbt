@@ -1,4 +1,34 @@
 ///|
+/// Response returned by a host-provided `fetch()` transport callback.
+pub struct FetchResponse {
+  status : Int
+  body : String
+  content_type : String
+}
+
+///|
+pub fn FetchResponse::new(
+  status : Int,
+  body : String,
+  content_type? : String = "application/json",
+) -> FetchResponse {
+  { status, body, content_type }
+}
+
+///|
+pub fn FetchResponse::ok(
+  body : String,
+  content_type? : String = "application/json",
+) -> FetchResponse {
+  { status: 200, body, content_type }
+}
+
+///|
+/// Host-side HTTP/HTTPS transport callback for renderer `window.fetch()`.
+/// Arguments are `(url, method, request_body)`.
+pub type FetchHandler = (String, String, String) -> FetchResponse
+
+///|
 /// Electron BrowserWindow state tracked by the MoonBit runtime.
 pub struct WindowState {
   mut title : String
@@ -29,6 +59,8 @@ pub struct ElectronRuntime {
   ipc_renderer_listeners : Map[String, Array[@js_engine.Value]]
   pending_renderer_events : Array[(String, Array[@json.Json])]
   timers : TimerScheduler
+  data_dir : String
+  mut fetch_handler : FetchHandler?
   mut quit_requested : Bool
 }
 
@@ -50,6 +82,20 @@ pub fn ElectronRuntime::css_files(self : ElectronRuntime) -> Array[String] {
 ///|
 pub fn ElectronRuntime::is_quit_requested(self : ElectronRuntime) -> Bool {
   self.quit_requested
+}
+
+///|
+pub fn ElectronRuntime::data_dir(self : ElectronRuntime) -> String {
+  self.data_dir
+}
+
+///|
+/// Register or replace the host-side `fetch()` transport callback for `page_realm`.
+pub fn ElectronRuntime::set_fetch_handler(
+  self : ElectronRuntime,
+  handler : FetchHandler,
+) -> Unit {
+  self.fetch_handler = Some(handler)
 }
 
 ///|
@@ -107,6 +153,8 @@ fn ElectronRuntime::drain_all(self : ElectronRuntime) -> Unit {
 pub fn ElectronRuntime::boot(
   bundle : @assets.Bundle,
   main_entry : String,
+  data_dir? : String = "",
+  fetch_handler? : FetchHandler? = None,
 ) -> Result[ElectronRuntime, String] {
   let hooks = BundleModuleHooks::{ bundle, }
   let main_agent = @js_engine.Agent::Agent(hooks~)
@@ -173,6 +221,8 @@ pub fn ElectronRuntime::boot(
     ipc_renderer_listeners: {},
     pending_renderer_events: [],
     timers: TimerScheduler::new(),
+    data_dir,
+    fetch_handler,
     quit_requested: false,
   }
   match rt.install_timers() {
@@ -427,6 +477,77 @@ fn ElectronRuntime::install_main_bindings(
       rt.quit_requested = true
       rt.main_realm.undefined()
     })
+    rt.main_realm.define_function("__emoon_get_data_dir", fn(_ctx, _args) raise {
+      @js_engine.IntoValue::into_value(rt.data_dir, rt.main_realm)
+    })
+    rt.main_realm.define_function("__emoon_host_fs_exists", fn(_ctx, args) raise {
+      if rt.data_dir == "" || args.length() < 1 {
+        return @js_engine.IntoValue::into_value(false, rt.main_realm)
+      }
+      let p = args[0].as_string()
+      if !p.has_prefix(rt.data_dir) {
+        return @js_engine.IntoValue::into_value(false, rt.main_realm)
+      }
+      @js_engine.IntoValue::into_value(@fs.path_exists(p), rt.main_realm)
+    })
+    rt.main_realm.define_function("__emoon_host_fs_mkdir", fn(_ctx, args) raise {
+      if rt.data_dir == "" || args.length() < 1 {
+        return @js_engine.IntoValue::into_value(false, rt.main_realm)
+      }
+      let p = args[0].as_string()
+      if !p.has_prefix(rt.data_dir) {
+        return @js_engine.IntoValue::into_value(false, rt.main_realm)
+      }
+      ensure_dir_recursive(p)
+      @js_engine.IntoValue::into_value(true, rt.main_realm)
+    })
+    rt.main_realm.define_function("__emoon_host_fs_read", fn(_ctx, args) raise {
+      if rt.data_dir == "" || args.length() < 1 {
+        return rt.main_realm.null()
+      }
+      let p = args[0].as_string()
+      if !p.has_prefix(rt.data_dir) || !@fs.path_exists(p) {
+        return rt.main_realm.null()
+      }
+      let content = try {
+        @fs.read_file_to_string(p)
+      } catch {
+        _ => return rt.main_realm.null()
+      }
+      @js_engine.IntoValue::into_value(content, rt.main_realm)
+    })
+    rt.main_realm.define_function("__emoon_host_fs_write", fn(_ctx, args) raise {
+      if rt.data_dir == "" || args.length() < 2 {
+        return @js_engine.IntoValue::into_value(false, rt.main_realm)
+      }
+      let p = args[0].as_string()
+      if !p.has_prefix(rt.data_dir) {
+        return @js_engine.IntoValue::into_value(false, rt.main_realm)
+      }
+      let content = args[1].as_string()
+      ensure_parent_dir(p)
+      try {
+        @fs.write_string_to_file(p, content)
+        @js_engine.IntoValue::into_value(true, rt.main_realm)
+      } catch {
+        _ => @js_engine.IntoValue::into_value(false, rt.main_realm)
+      }
+    })
+    rt.main_realm.define_function("__emoon_host_fs_unlink", fn(_ctx, args) raise {
+      if rt.data_dir == "" || args.length() < 1 {
+        return @js_engine.IntoValue::into_value(false, rt.main_realm)
+      }
+      let p = args[0].as_string()
+      if !p.has_prefix(rt.data_dir) || !@fs.path_exists(p) {
+        return @js_engine.IntoValue::into_value(false, rt.main_realm)
+      }
+      try {
+        @fs.remove_file(p)
+        @js_engine.IntoValue::into_value(true, rt.main_realm)
+      } catch {
+        _ => @js_engine.IntoValue::into_value(false, rt.main_realm)
+      }
+    })
     let bootstrap =
       #|if (typeof globalThis.console === 'undefined') {
       #|  globalThis.console = { log() {}, warn() {}, error() {}, info() {}, debug() {} };
@@ -486,6 +607,9 @@ fn ElectronRuntime::install_main_bindings(
       #|}
       #|globalThis.__emoon_opened_urls = [];
       #|globalThis.__emoon_app_version = '0.1.0';
+      #|globalThis.__emoon_data_dir = globalThis.__emoon_get_data_dir();
+      #|if (typeof globalThis.__dirname === 'undefined') globalThis.__dirname = '.';
+      #|if (typeof globalThis.__filename === 'undefined') globalThis.__filename = 'main.js';
       #|const _nativeThemeListeners = [];
       #|const _nativeTheme = {
       #|  themeSource: 'system',
@@ -502,6 +626,7 @@ fn ElectronRuntime::install_main_bindings(
       #|  app: {
       #|    whenReady: () => Promise.resolve(),
       #|    getName: () => 'emoon-app',
+      #|    getPath: (_name) => (globalThis.__emoon_data_dir || '/emoon-data'),
       #|    getVersion: () => globalThis.__emoon_app_version,
       #|    setVersion: (v) => { globalThis.__emoon_app_version = String(v); },
       #|    setLoginItemSettings: () => {},
@@ -604,7 +729,6 @@ fn value_to_json(
   }
 }
 
-///|
 fn ElectronRuntime::install_preload_bindings(
   self : ElectronRuntime,
 ) -> Result[Unit, String] {
@@ -1023,8 +1147,25 @@ fn ElectronRuntime::clone_or_proxy_to_page(
 fn ElectronRuntime::install_page_dom(
   self : ElectronRuntime,
 ) -> Result[Unit, String] {
+  let rt = self
   try {
-    let _ = self.page_realm.eval(page_dom_bootstrap_js(), name="<page-dom>")
+    rt.page_realm.define_function("__emoon_host_fetch", fn(_ctx, args) raise {
+      match rt.fetch_handler {
+        Some(handler) => {
+          let url = if args.length() >= 1 { args[0].as_string() } else { "" }
+          let meth = if args.length() >= 2 { args[1].as_string() } else { "GET" }
+          let req_body = if args.length() >= 3 { args[2].as_string() } else { "" }
+          let res = handler(url, meth, req_body)
+          let obj = rt.page_realm.create_object()
+          obj.set("status", res.status)
+          obj.set("body", res.body)
+          obj.set("contentType", res.content_type)
+          obj
+        }
+        None => rt.page_realm.null()
+      }
+    })
+    let _ = rt.page_realm.eval(page_dom_bootstrap_js(), name="<page-dom>")
     Ok(())
   } catch {
     e => Err("install_page_dom failed: " + e.to_string())
@@ -1146,4 +1287,34 @@ fn is_esm_script(path : String, src : String) -> Bool {
     }
   }
   false
+}
+
+///|
+fn ensure_dir_recursive(path : String) -> Unit {
+  if path == "" || @fs.path_exists(path) {
+    return
+  }
+  match path.rev_find("/") {
+    Some(idx) =>
+      if idx > 0 {
+        ensure_dir_recursive(path[:idx].to_owned())
+      }
+    None => ()
+  }
+  try {
+    @fs.create_dir(path)
+  } catch {
+    _ => ()
+  }
+}
+
+///|
+fn ensure_parent_dir(file_path : String) -> Unit {
+  match file_path.rev_find("/") {
+    Some(idx) =>
+      if idx > 0 {
+        ensure_dir_recursive(file_path[:idx].to_owned())
+      }
+    None => ()
+  }
 }

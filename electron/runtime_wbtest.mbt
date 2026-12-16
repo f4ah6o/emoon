@@ -562,3 +562,113 @@ test "React 19.2.4 DOM constructors, select.options, getRootNode, and getAnimati
   }
   assert_eq(rt.eval_page("globalThis.__r19_check"), Ok("true,true,true,2,true,true"))
 }
+
+
+///|
+test "disk-backed SQLite persists todometer items across ElectronRuntime restarts" {
+  let dir = "/tmp/emoon-wbtest-sqlite-persist"
+  let db_file = dir + "/todometer.db"
+  if @fs.path_exists(db_file) {
+    @fs.remove_file(db_file) catch {
+      _ => ()
+    }
+  }
+  let bundle = @assets.todometer_real_bundle()
+  let rt1 = match
+    ElectronRuntime::boot(bundle, "emoon-todometer-main.mjs", data_dir=dir) {
+    Ok(r) => r
+    Err(e) => fail("rt1 boot failed: " + e)
+  }
+  assert_eq(rt1.data_dir(), dir)
+  let _ = match rt1.dispatch_input("new-item-input", "Persisted across restart") {
+    Ok(v) => v
+    Err(e) => fail("dispatch_input failed: " + e)
+  }
+  let _ = match rt1.dispatch_submit("add-form") {
+    Ok(v) => v
+    Err(e) => fail("dispatch_submit failed: " + e)
+  }
+  assert_true(@fs.path_exists(db_file))
+
+  // Boot a completely fresh runtime against the same data_dir and verify hydration.
+  let rt2 = match
+    ElectronRuntime::boot(bundle, "emoon-todometer-main.mjs", data_dir=dir) {
+    Ok(r) => r
+    Err(e) => fail("rt2 boot failed: " + e)
+  }
+  let html_after = match rt2.current_html() {
+    Ok(h) => h
+    Err(e) => fail("current_html failed: " + e)
+  }
+  assert_true(html_after.contains("Persisted across restart"))
+
+  // Clean up temporary test file.
+  if @fs.path_exists(db_file) {
+    @fs.remove_file(db_file) catch {
+      _ => ()
+    }
+  }
+}
+
+///|
+test "host FetchHandler transport, window.history, document.title, and getAttributeNames" {
+  let main_mjs =
+    #|import { BrowserWindow, app, ipcMain } from 'electron';
+    #|import os from 'node:os';
+    #|import { pathToFileURL } from 'node:url';
+    #|const meta = os.platform() + '|' + app.getPath('userData') + '|' + pathToFileURL('/tmp/a.js').href;
+    #|ipcMain.handle('get-meta', () => meta);
+    #|const win = new BrowserWindow({ width: 420, height: 300, title: 'Host Fetch Test', webPreferences: { preload: 'preload.js' } });
+    #|win.loadFile('index.html');
+  let preload_js =
+    #|const { contextBridge, ipcRenderer } = require('electron');
+    #|contextBridge.exposeInMainWorld('hostMeta', { get: () => ipcRenderer.invoke('get-meta') });
+  let html =
+    #|<!doctype html><html><head><title>Initial Title</title></head><body><div id="box" data-role="card" aria-label="demo"></div><script src="app.js"></script></body></html>
+  let app_js =
+    #|document.title = 'Updated Title';
+    #|window.history.pushState({ p: 1 }, '', '/notifications');
+    #|const attrs = document.getElementById('box').getAttributeNames().join(',');
+    #|globalThis.__dom_check = document.title + '|' + window.location.pathname + '|' + attrs;
+    #|window.hostMeta.get().then(function(m) { globalThis.__host_meta = m; });
+    #|fetch('https://api.github.com/notifications', { method: 'GET' })
+    #|  .then(function(r) { return r.json().then(function(j) { globalThis.__fetch_check = r.status + '|' + j.length + '|' + j[0].id; }); });
+  let bundle = @assets.Bundle::new()
+    .add("main.mjs", main_mjs)
+    .add("preload.js", preload_js)
+    .add("index.html", html)
+    .add("app.js", app_js)
+  let handler : FetchHandler = fn(url, _meth, _body) {
+    if url == "https://api.github.com/notifications" {
+      FetchResponse::ok("[{\"id\":\"n-42\"}]")
+    } else {
+      FetchResponse::new(404, "not found")
+    }
+  }
+  let rt = match
+    ElectronRuntime::boot(
+      bundle,
+      "main.mjs",
+      data_dir="/tmp/emoon-wbtest-meta",
+      fetch_handler=Some(handler),
+    ) {
+    Ok(r) => r
+    Err(e) => fail("boot failed: " + e)
+  }
+  let host_meta = match rt.eval_page("globalThis.__host_meta") {
+    Ok(v) => v
+    Err(e) => fail(e)
+  }
+  assert_true(host_meta.contains("/tmp/emoon-wbtest-meta"))
+  assert_true(host_meta.contains("file:///tmp/a.js"))
+  let dom_check = match rt.eval_page("globalThis.__dom_check") {
+    Ok(v) => v
+    Err(e) => fail(e)
+  }
+  assert_eq(dom_check, "Updated Title|/notifications|id,data-role,aria-label")
+  let fetch_check = match rt.eval_page("globalThis.__fetch_check") {
+    Ok(v) => v
+    Err(e) => fail(e)
+  }
+  assert_eq(fetch_check, "200|1|n-42")
+}
