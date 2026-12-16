@@ -143,7 +143,9 @@ fn emit_svg_node(
   offset_x : Double,
   offset_y : Double,
   parent_opacity : Double,
+  parent_dom_id : String,
   progress_ratio : Double,
+  icon_ctx : SvgIconContext,
   svg_buf : StringBuilder,
   nodes_json : Array[String],
   quad_count : Ref[Int],
@@ -160,9 +162,10 @@ fn emit_svg_node(
   }
   let abs_x = offset_x + node.x
   let abs_y = offset_y + node.y
+  let dom_id = extract_dom_id(node.id)
+  let next_parent_id = if dom_id != "" { dom_id } else { parent_dom_id }
 
   if node.width > 0.0 && node.height > 0.0 {
-    let dom_id = extract_dom_id(node.id)
     hit_count.val = hit_count.val + 1
     let mut text_field = ""
     let rx = props.border_top_left_radius
@@ -173,18 +176,50 @@ fn emit_svg_node(
     }
 
     if node.tag == "img" {
-      // Draw a subtle circular icon indicator instead of Crater's opaque gray box
-      let cx = abs_x + node.width / 2.0
-      let cy = abs_y + node.height / 2.0
-      let r = if node.height < node.width { node.height * 0.42 } else { node.width * 0.42 }
-      svg_buf.write_string("  <circle cx=\"")
-      svg_buf.write_string(fmt_num(cx))
-      svg_buf.write_string("\" cy=\"")
-      svg_buf.write_string(fmt_num(cy))
-      svg_buf.write_string("\" r=\"")
-      svg_buf.write_string(fmt_num(r))
-      svg_buf.write_string("\" fill=\"none\" stroke=\"rgba(255,255,255,0.85)\" stroke-width=\"1.2\" />\n")
-      quad_count.val = quad_count.val + 1
+      match icon_ctx.resolve_img_icon(dom_id, parent_dom_id) {
+        Some(icon) => {
+          let default_color = if icon_ctx.invert_img {
+            "rgba(255,255,255,0.92)"
+          } else {
+            match rgba_css(props.color, opacity) {
+              Some(c) => c
+              None => "rgba(255,255,255,0.92)"
+            }
+          }
+          let emitted = emit_svg_icon_markup(
+            svg_buf,
+            icon,
+            abs_x,
+            abs_y,
+            node.width,
+            node.height,
+            default_color,
+            opacity,
+          )
+          if emitted > 0 {
+            quad_count.val = quad_count.val + 1
+          }
+        }
+        None => {
+          let cx = abs_x + node.width / 2.0
+          let cy = abs_y + node.height / 2.0
+          let r = if node.height < node.width {
+            node.height * 0.42
+          } else {
+            node.width * 0.42
+          }
+          svg_buf.write_string("  <circle cx=\"")
+          svg_buf.write_string(fmt_num(cx))
+          svg_buf.write_string("\" cy=\"")
+          svg_buf.write_string(fmt_num(cy))
+          svg_buf.write_string("\" r=\"")
+          svg_buf.write_string(fmt_num(r))
+          svg_buf.write_string(
+            "\" fill=\"none\" stroke=\"rgba(255,255,255,0.85)\" stroke-width=\"1.2\" />\n",
+          )
+          quad_count.val = quad_count.val + 1
+        }
+      }
     } else {
       match rgba_css(props.background_color, opacity) {
         Some(bg) => {
@@ -202,6 +237,28 @@ fn emit_svg_node(
           svg_buf.write_string(bg)
           svg_buf.write_string("\" />\n")
           quad_count.val = quad_count.val + 1
+        }
+        None => ()
+      }
+      match icon_ctx.resolve_css_icon(node.id) {
+        Some(icon) => {
+          let default_color = match rgba_css(props.color, opacity) {
+            Some(c) => c
+            None => "rgba(255,255,255,0.92)"
+          }
+          let emitted = emit_svg_icon_markup(
+            svg_buf,
+            icon,
+            abs_x,
+            abs_y,
+            node.width,
+            node.height,
+            default_color,
+            opacity,
+          )
+          if emitted > 0 {
+            quad_count.val = quad_count.val + 1
+          }
         }
         None => ()
       }
@@ -360,7 +417,9 @@ fn emit_svg_node(
       abs_x,
       abs_y,
       opacity,
+      next_parent_id,
       progress_ratio,
+      icon_ctx,
       svg_buf,
       nodes_json,
       quad_count,
@@ -373,11 +432,13 @@ fn emit_svg_node(
 ///|
 /// Render an HTML document + external CSS stylesheets through Crater into a
 /// standalone SVG and structured layout JSON snapshot for VRT / `mizchi/vlmkit`.
+/// Optionally resolves bundled `.svg` `<img>` assets and CSS `url(data:image/svg+xml,...)` icons.
 pub fn render_html_to_visual_snapshot(
   html : String,
   external_css : Array[String],
   viewport_width : Double,
   viewport_height : Double,
+  svg_assets? : Map[String, String] = {},
 ) -> VisualSnapshot {
   let size = @values.Size::new(viewport_width, viewport_height)
   let prepared = prepare_external_css(
@@ -388,6 +449,7 @@ pub fn render_html_to_visual_snapshot(
   let root = @crater_renderer.render_html_to_paint_tree_with_external_css(
     html, size, prepared,
   )
+  let icon_ctx = build_svg_icon_context(html, external_css, svg_assets)
   let svg_buf = StringBuilder()
   svg_buf.write_string("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"")
   svg_buf.write_string(fmt_num(viewport_width))
@@ -408,7 +470,9 @@ pub fn render_html_to_visual_snapshot(
     0.0,
     0.0,
     1.0,
+    "",
     progress_ratio,
+    icon_ctx,
     svg_buf,
     nodes_json,
     quad_count,

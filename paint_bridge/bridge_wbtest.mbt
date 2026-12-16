@@ -109,3 +109,62 @@ test "resolve_css_variables resolves multi-pass chained Primer and Tailwind cust
   assert_true(out.contains("background-color: #0d1117"))
   assert_true(out.contains("background-color: #161b22"))
 }
+
+///|
+test "decode_svg_data_uri supports percent-encoded and base64 SVG icons" {
+  let pct_uri = "data:image/svg+xml;utf8,%3Csvg%20viewBox%3D%220%200%2020%2020%22%3E%3Cpath%20d%3D%22M2%2010L8%2016L18%204%22%20stroke%3D%22currentColor%22/%3E%3C/svg%3E"
+  match decode_svg_data_uri(pct_uri) {
+    Some(xml) => {
+      assert_true(xml.contains("<path"))
+      match parse_svg_icon(xml) {
+        Some(icon) => {
+          assert_eq(icon.view_w, 20.0)
+          assert_eq(icon.elements.length(), 1)
+        }
+        None => fail("expected parsed SVG icon")
+      }
+    }
+    None => fail("expected decoded percent SVG")
+  }
+  // Base64 of `<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="6"/></svg>`
+  let b64_uri = "data:image/svg+xml;base64,PHN2ZyB2aWV3Qm94PSIwIDAgMTYgMTYiPjxjaXJjbGUgY3g9IjgiIGN5PSI4IiByPSI2Ii8+PC9zdmc+"
+  match decode_svg_data_uri(b64_uri) {
+    Some(xml) =>
+      match parse_svg_icon(xml) {
+        Some(icon) => {
+          assert_eq(icon.view_w, 16.0)
+          assert_eq(icon.elements.length(), 1)
+        }
+        None => fail("expected parsed base64 SVG icon")
+      }
+    None => fail("expected decoded base64 SVG")
+  }
+}
+
+///|
+test "render_html_to_visual_snapshot renders bundled img SVG and CSS data URI SVG icons" {
+  let html =
+    #|<!doctype html><html><body>
+    #|  <a id="postpone"><img src="images/breaks/break-postpone.svg" style="width:20px;height:20px;" /></a>
+    #|  <button id="check-btn" class="icon-check" style="width:24px;height:24px;"></button>
+    #|</body></html>
+  let css =
+    #|body { background-color: #478484; color: #ffffff; }
+    #|a img { filter: invert(100%); width: 20px; height: 20px; }
+    #|.icon-check { background-image: url("data:image/svg+xml;utf8,%3Csvg%20viewBox%3D%220%200%2024%2024%22%3E%3Cpolyline%20points%3D%224,12%2010,18%2020,6%22%20stroke%3D%22%23ffffff%22%20stroke-width%3D%222%22%20fill%3D%22none%22/%3E%3C/svg%3E"); }
+  let assets : Map[String, String] = Map([
+    (
+      "images/breaks/break-postpone.svg",
+      "<svg viewBox=\"0 0 20 20\"><path d=\"M4 10h6V3\"/></svg>",
+    ),
+  ])
+  let snap = render_html_to_visual_snapshot(html, [css], 320.0, 200.0, svg_assets=assets)
+  assert_true(snap.svg.contains("<path d=\"M4 10h6V3\""))
+  assert_true(snap.svg.contains("fill=\"rgba(255,255,255,0.92)\""))
+  assert_true(snap.svg.contains("<polyline points=\"4,12 10,18 20,6\""))
+  let scene = render_html_to_scene(html, [css], 320.0, 200.0, 1.0, svg_assets=assets)
+  match scene {
+    Ok(frame) => assert_true(frame.quad_count >= 3)
+    Err(e) => fail(e)
+  }
+}

@@ -20,7 +20,7 @@ pub struct RenderedFrame {
 }
 
 ///|
-/// Render an HTML document (with optional external CSS strings) through Crater
+/// Render an HTML document (with optional external CSS strings and SVG assets) through Crater
 /// and convert the resulting PaintNode tree into a gpui.mbt SceneSnapshot + HitTable.
 pub fn render_html_to_scene(
   html : String,
@@ -28,6 +28,7 @@ pub fn render_html_to_scene(
   viewport_width : Double,
   viewport_height : Double,
   scale : Double,
+  svg_assets? : Map[String, String] = {},
 ) -> Result[RenderedFrame, String] {
   let size = @values.Size::new(viewport_width, viewport_height)
   let prepared = prepare_external_css(
@@ -39,8 +40,9 @@ pub fn render_html_to_scene(
     html, size, prepared,
   )
   let progress_ratio = extract_progress_ratio(html)
-  paint_tree_to_scene_with_progress(
-    root, viewport_width, viewport_height, scale, progress_ratio,
+  let icon_ctx = build_svg_icon_context(html, external_css, svg_assets)
+  paint_tree_to_scene_with_context(
+    root, viewport_width, viewport_height, scale, progress_ratio, icon_ctx,
   )
 }
 
@@ -52,18 +54,20 @@ pub fn paint_tree_to_scene(
   viewport_height : Double,
   scale : Double,
 ) -> Result[RenderedFrame, String] {
-  paint_tree_to_scene_with_progress(
-    root, viewport_width, viewport_height, scale, 0.0,
+  let empty_ctx = build_svg_icon_context("", [], {})
+  paint_tree_to_scene_with_context(
+    root, viewport_width, viewport_height, scale, 0.0, empty_ctx,
   )
 }
 
 ///|
-fn paint_tree_to_scene_with_progress(
+fn paint_tree_to_scene_with_context(
   root : @model.PaintNode,
   viewport_width : Double,
   viewport_height : Double,
   scale : Double,
   progress_ratio : Double,
+  icon_ctx : SvgIconContext,
 ) -> Result[RenderedFrame, String] {
   let viewport = match
     @primitives.Rect::new(0.0, 0.0, viewport_width, viewport_height) {
@@ -77,7 +81,19 @@ fn paint_tree_to_scene_with_progress(
   let hits : Array[HitEntry] = []
   let quad_count = Ref(0)
   let text_count = Ref(0)
-  emit_node(root, 0.0, 0.0, 1.0, progress_ratio, builder, hits, quad_count, text_count)
+  emit_node(
+    root,
+    0.0,
+    0.0,
+    1.0,
+    "",
+    progress_ratio,
+    icon_ctx,
+    builder,
+    hits,
+    quad_count,
+    text_count,
+  )
   let snapshot = match builder.snapshot() {
     Ok(s) => s
     Err(_) => return Err("failed to build SceneSnapshot")
@@ -172,12 +188,89 @@ fn emit_side_border(
 }
 
 ///|
+fn emit_gpui_svg_icon(
+  builder : @scene.SceneBuilder,
+  icon : SvgIcon,
+  x : Double,
+  y : Double,
+  width : Double,
+  height : Double,
+  color : @primitives.Color,
+  quad_count : Ref[Int],
+) -> Unit {
+  if icon.view_w <= 0.0 || icon.view_h <= 0.0 || width <= 0.0 || height <= 0.0 {
+    return
+  }
+  let sx = width / icon.view_w
+  let sy = height / icon.view_h
+  let scale = if sx < sy { sx } else { sy }
+  let draw_w = icon.view_w * scale
+  let draw_h = icon.view_h * scale
+  let ox = x + (width - draw_w) / 2.0 - icon.view_x * scale
+  let oy = y + (height - draw_h) / 2.0 - icon.view_y * scale
+  let mut emitted = false
+  for prim in icon.elements {
+    match prim {
+      Rect(x=rx0, y=ry0, w=rw, h=rh, ..) =>
+        match
+          @primitives.Rect::new(
+            ox + rx0 * scale,
+            oy + ry0 * scale,
+            rw * scale,
+            rh * scale,
+          ) {
+          Ok(r) =>
+            match builder.quad(r, color) {
+              Ok(_) => {
+                quad_count.val = quad_count.val + 1
+                emitted = true
+              }
+              Err(_) => ()
+            }
+          Err(_) => ()
+        }
+      Circle(cx~, cy~, r=rad, ..) =>
+        match
+          @primitives.Rect::new(
+            ox + (cx - rad) * scale,
+            oy + (cy - rad) * scale,
+            rad * 2.0 * scale,
+            rad * 2.0 * scale,
+          ) {
+          Ok(r) =>
+            match builder.border(r, 1.2, color) {
+              Ok(_) => {
+                quad_count.val = quad_count.val + 1
+                emitted = true
+              }
+              Err(_) => ()
+            }
+          Err(_) => ()
+        }
+      _ => ()
+    }
+  }
+  if !emitted {
+    match @primitives.Rect::new(x, y, width, height) {
+      Ok(r) =>
+        match builder.border(r, 1.2, color) {
+          Ok(_) => quad_count.val = quad_count.val + 1
+          Err(_) => ()
+        }
+      Err(_) => ()
+    }
+  }
+}
+
+///|
 fn emit_node(
   node : @model.PaintNode,
   offset_x : Double,
   offset_y : Double,
   parent_opacity : Double,
+  parent_dom_id : String,
   progress_ratio : Double,
+  icon_ctx : SvgIconContext,
   builder : @scene.SceneBuilder,
   hits : Array[HitEntry],
   quad_count : Ref[Int],
@@ -193,10 +286,12 @@ fn emit_node(
   }
   let abs_x = offset_x + node.x
   let abs_y = offset_y + node.y
+  let dom_id = extract_dom_id(node.id)
+  let next_parent_id = if dom_id != "" { dom_id } else { parent_dom_id }
 
   if node.width > 0.0 && node.height > 0.0 {
     hits.push({
-      id: extract_dom_id(node.id),
+      id: dom_id,
       tag: node.tag,
       x: abs_x,
       y: abs_y,
@@ -206,13 +301,56 @@ fn emit_node(
 
     match @primitives.Rect::new(abs_x, abs_y, node.width, node.height) {
       Ok(rect) => {
-        if node.tag != "img" {
+        if node.tag == "img" {
+          match icon_ctx.resolve_img_icon(dom_id, parent_dom_id) {
+            Some(icon) => {
+              let icon_col = if icon_ctx.invert_img {
+                @primitives.Color::rgba(255, 255, 255, 235).unwrap()
+              } else {
+                match css_color_to_gpui(props.color, opacity) {
+                  Some(c) => c
+                  None => @primitives.Color::rgba(255, 255, 255, 235).unwrap()
+                }
+              }
+              emit_gpui_svg_icon(
+                builder,
+                icon,
+                abs_x,
+                abs_y,
+                node.width,
+                node.height,
+                icon_col,
+                quad_count,
+              )
+            }
+            None => ()
+          }
+        } else {
           match css_color_to_gpui(props.background_color, opacity) {
             Some(bg) =>
               match builder.quad(rect, bg) {
                 Ok(_) => quad_count.val = quad_count.val + 1
                 Err(_) => ()
               }
+            None => ()
+          }
+          match icon_ctx.resolve_css_icon(node.id) {
+            Some(icon) => {
+              let icon_col = match css_color_to_gpui(props.color, opacity) {
+                Some(c) => c
+                None => @primitives.Color::rgba(255, 255, 255, 235).unwrap()
+              }
+              emit_gpui_svg_icon(
+                builder,
+                icon,
+                abs_x,
+                abs_y,
+                node.width,
+                node.height,
+                icon_col,
+                quad_count,
+              )
+            }
             None => ()
           }
           if node.tag == "progress" && progress_ratio > 0.0 {
@@ -332,7 +470,19 @@ fn emit_node(
   }
 
   for child in node.children {
-    emit_node(child, abs_x, abs_y, opacity, progress_ratio, builder, hits, quad_count, text_count)
+    emit_node(
+      child,
+      abs_x,
+      abs_y,
+      opacity,
+      next_parent_id,
+      progress_ratio,
+      icon_ctx,
+      builder,
+      hits,
+      quad_count,
+      text_count,
+    )
   }
 }
 
