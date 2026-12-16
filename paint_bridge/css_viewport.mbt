@@ -97,7 +97,88 @@ pub fn resolve_viewport_units(
 /// Constrain `auto` tracks inside `grid-template` column lists (`... / ... auto ...`)
 /// to `1fr` so Crater wraps long inline text within the remaining viewport track
 /// instead of expanding the grid column to unbounded `max-content`.
-fn normalize_grid_auto_tracks(css : String) -> String {
+fn parse_px_track(tok : String) -> Double? {
+  let t = tok.trim().to_owned().to_lower()
+  if !t.has_suffix("px") {
+    return None
+  }
+  let num_str = t[:t.length() - 2].to_owned()
+  let mut val = 0.0
+  let mut has_dot = false
+  let mut frac = 0.1
+  let mut any = false
+  for ch in num_str {
+    if ch >= '0' && ch <= '9' {
+      let d = (ch.to_int() - '0'.to_int()).to_double()
+      if !has_dot {
+        val = val * 10.0 + d
+      } else {
+        val = val + d * frac
+        frac = frac * 0.1
+      }
+      any = true
+    } else if ch == '.' && !has_dot {
+      has_dot = true
+    } else {
+      return None
+    }
+  }
+  if any { Some(val) } else { None }
+}
+
+///|
+fn resolve_grid_auto_column_track(line : String, viewport_width : Double) -> String {
+  match line.find("/") {
+    Some(slash_idx) => {
+      let prefix = line[:slash_idx + 1].to_owned()
+      let rest = line[slash_idx + 1:].to_owned()
+      let (cols_raw, suffix) = match rest.find(";") {
+        Some(semi) => (rest[:semi].to_owned(), rest[semi:].to_owned())
+        None => (rest, "")
+      }
+      let tokens : Array[String] = []
+      for tok_view in cols_raw.split(" ") {
+        let tok = tok_view.to_owned().trim().to_owned()
+        if tok != "" {
+          tokens.push(tok)
+        }
+      }
+      let mut auto_count = 0
+      let mut fixed_sum = 0.0
+      let mut all_px_or_auto = true
+      for tok in tokens {
+        if tok == "auto" {
+          auto_count = auto_count + 1
+        } else {
+          match parse_px_track(tok) {
+            Some(px) => fixed_sum = fixed_sum + px
+            None => all_px_or_auto = false
+          }
+        }
+      }
+      if auto_count == 1 && all_px_or_auto && viewport_width > fixed_sum + 20.0 {
+        let rem = fmt_num(viewport_width - fixed_sum) + "px"
+        let out = StringBuilder()
+        out.write_string(prefix)
+        for tok in tokens {
+          out.write_char(' ')
+          if tok == "auto" {
+            out.write_string(rem)
+          } else {
+            out.write_string(tok)
+          }
+        }
+        out.write_string(suffix)
+        return out.to_string()
+      }
+      line.replace(old=" auto ", new=" 1fr ")
+    }
+    None => line
+  }
+}
+
+///|
+fn normalize_grid_auto_tracks(css : String, viewport_width : Double) -> String {
   let lines = css.split("\n")
   let buf = StringBuilder()
   let mut first = true
@@ -108,7 +189,7 @@ fn normalize_grid_auto_tracks(css : String) -> String {
     first = false
     let line = line_view.to_owned()
     if line.contains("grid-template") && line.contains("/") && line.contains(" auto ") {
-      buf.write_string(line.replace(old=" auto ", new=" 1fr "))
+      buf.write_string(resolve_grid_auto_column_track(line, viewport_width))
     } else {
       buf.write_string(line)
     }
@@ -388,7 +469,7 @@ fn prepare_external_css(
       viewport_width,
       viewport_height,
     )
-    out.push(normalize_grid_auto_tracks(resolved))
+    out.push(normalize_grid_auto_tracks(resolved, viewport_width))
   }
   out
 }

@@ -36,6 +36,7 @@ pub struct WindowState {
   mut height : Double
   mut entry_html : String
   mut preload_path : String
+  mut node_integration : Bool
   css_files : Array[String]
 }
 
@@ -214,6 +215,7 @@ pub fn ElectronRuntime::boot(
       height: 480.0,
       entry_html: "",
       preload_path: "",
+      node_integration: false,
       css_files: [],
     },
     ipc_handlers: {},
@@ -282,6 +284,13 @@ pub fn ElectronRuntime::boot(
     rt.drain_all()
   }
 
+  // Install optional Electron nodeIntegration require() bridge when explicitly requested
+  if rt.window.node_integration {
+    match install_page_node_integration(rt) {
+      Ok(_) => ()
+      Err(e) => return Err(e)
+    }
+  }
   // Load renderer HTML + CSS + JS into page_realm
   if rt.window.entry_html != "" {
     match rt.load_renderer_html(rt.window.entry_html) {
@@ -439,6 +448,9 @@ fn ElectronRuntime::install_main_bindings(
         rt.window.title = args[2].as_string()
         rt.window.preload_path = args[3].as_string()
       }
+      if args.length() >= 5 {
+        rt.window.node_integration = args[4].as_bool()
+      }
       rt.main_realm.undefined()
     })
     rt.main_realm.define_function("__emoon_win_load_file", fn(
@@ -548,6 +560,31 @@ fn ElectronRuntime::install_main_bindings(
         _ => @js_engine.IntoValue::into_value(false, rt.main_realm)
       }
     })
+    rt.main_realm.define_function("__emoon_bundle_read", fn(_ctx, args) raise {
+      if args.length() < 1 {
+        return @js_engine.IntoValue::into_value("", rt.main_realm)
+      }
+      let raw = args[0].as_string()
+      let mut p = raw.trim().to_owned()
+      if p.has_prefix("./") {
+        p = p[2:].to_owned()
+      }
+      if p.has_prefix("/") {
+        p = p[1:].to_owned()
+      }
+      match rt.bundle.get(p) {
+        Some(content) => @js_engine.IntoValue::into_value(content, rt.main_realm)
+        None =>
+          match rt.bundle.get(p + ".js") {
+            Some(content) => @js_engine.IntoValue::into_value(content, rt.main_realm)
+            None =>
+              match rt.bundle.get(p + ".json") {
+                Some(content) => @js_engine.IntoValue::into_value(content, rt.main_realm)
+                None => @js_engine.IntoValue::into_value("", rt.main_realm)
+              }
+          }
+      }
+    })
     let bootstrap =
       #|if (typeof globalThis.console === 'undefined') {
       #|  globalThis.console = { log() {}, warn() {}, error() {}, info() {}, debug() {} };
@@ -622,6 +659,59 @@ fn ElectronRuntime::install_main_bindings(
       #|    }
       #|  },
       #|};
+      #|if (typeof globalThis.module === 'undefined') {
+      #|  globalThis.module = { exports: {} };
+      #|  globalThis.exports = globalThis.module.exports;
+      #|}
+      #|let _focusedWindow = null;
+      #|class _BrowserWindow {
+      #|  constructor(opts) {
+      #|    const o = opts || {};
+      #|    const wp = o.webPreferences || {};
+      #|    globalThis.__emoon_win_config(
+      #|      typeof o.width === 'number' ? o.width : 640,
+      #|      typeof o.height === 'number' ? o.height : 480,
+      #|      typeof o.title === 'string' ? o.title : 'emoon',
+      #|      typeof wp.preload === 'string' ? wp.preload : '',
+      #|      wp.nodeIntegration === true
+      #|    );
+      #|    this._visible = true;
+      #|    this.webContents = {
+      #|      send: (ch, ...rest) => globalThis.__emoon_webcontents_send(ch, ...rest),
+      #|      on: () => {},
+      #|      once: () => {},
+      #|      openDevTools: () => {},
+      #|    };
+      #|    _focusedWindow = this;
+      #|  }
+      #|  loadFile(p) {
+      #|    globalThis.__emoon_win_load_file(String(p));
+      #|    return Promise.resolve();
+      #|  }
+      #|  loadURL(u) {
+      #|    let p = String(u || '');
+      #|    if (p.startsWith('file://')) p = p.slice(7);
+      #|    if (p.startsWith('./')) p = p.slice(2);
+      #|    if (p.startsWith('/')) p = p.slice(1);
+      #|    globalThis.__emoon_win_load_file(p);
+      #|    return Promise.resolve();
+      #|  }
+      #|  setTitle(t) { globalThis.__emoon_win_set_title(String(t)); }
+      #|  on() {}
+      #|  once() {}
+      #|  hide() { this._visible = false; }
+      #|  show() { this._visible = true; }
+      #|  isVisible() { return this._visible; }
+      #|  focus() {}
+      #|  isMinimized() { return false; }
+      #|  restore() {}
+      #|  static getFocusedWindow() { return _focusedWindow; }
+      #|  static getAllWindows() { return _focusedWindow ? [_focusedWindow] : []; }
+      #|}
+      #|const _ipcMainObj = {
+      #|  handle: (ch, fn) => globalThis.__emoon_ipc_handle(String(ch), fn),
+      #|  on: (ch, fn) => globalThis.__emoon_ipc_on(String(ch), fn),
+      #|};
       #|const _electronMain = {
       #|  app: {
       #|    whenReady: () => Promise.resolve(),
@@ -631,34 +721,27 @@ fn ElectronRuntime::install_main_bindings(
       #|    setVersion: (v) => { globalThis.__emoon_app_version = String(v); },
       #|    setLoginItemSettings: () => {},
       #|    quit: () => globalThis.__emoon_app_quit(),
-      #|    on: () => {},
-      #|    once: () => {},
+      #|    hide: () => {},
+      #|    ipcMain: _ipcMainObj,
+      #|    on: (ev, fn) => { if (ev === 'ready' && typeof fn === 'function') fn(); },
+      #|    once: (ev, fn) => { if (ev === 'ready' && typeof fn === 'function') fn(); },
       #|  },
-      #|  BrowserWindow: class BrowserWindow {
-      #|    constructor(opts) {
-      #|      const o = opts || {};
-      #|      const wp = o.webPreferences || {};
-      #|      globalThis.__emoon_win_config(
-      #|        typeof o.width === 'number' ? o.width : 640,
-      #|        typeof o.height === 'number' ? o.height : 480,
-      #|        typeof o.title === 'string' ? o.title : 'emoon',
-      #|        typeof wp.preload === 'string' ? wp.preload : ''
-      #|      );
-      #|      this.webContents = {
-      #|        send: (ch, ...rest) => globalThis.__emoon_webcontents_send(ch, ...rest),
-      #|      };
-      #|    }
-      #|    loadFile(p) {
-      #|      globalThis.__emoon_win_load_file(String(p));
-      #|      return Promise.resolve();
-      #|    }
-      #|    setTitle(t) {
-      #|      globalThis.__emoon_win_set_title(String(t));
-      #|    }
+      #|  BrowserWindow: _BrowserWindow,
+      #|  ipcMain: _ipcMainObj,
+      #|  Menu: {
+      #|    buildFromTemplate: (tpl) => tpl || [],
+      #|    setApplicationMenu: () => {},
       #|  },
-      #|  ipcMain: {
-      #|    handle: (ch, fn) => globalThis.__emoon_ipc_handle(String(ch), fn),
-      #|    on: (ch, fn) => globalThis.__emoon_ipc_on(String(ch), fn),
+      #|  dialog: {
+      #|    showOpenDialog: () => Promise.resolve({ canceled: true, filePaths: [] }),
+      #|    showSaveDialog: () => Promise.resolve({ canceled: true }),
+      #|    showMessageBox: () => Promise.resolve({ response: 0 }),
+      #|  },
+      #|  Tray: class Tray {
+      #|    constructor() {}
+      #|    setToolTip() {}
+      #|    setContextMenu() {}
+      #|    on() {}
       #|  },
       #|  safeStorage: {
       #|    isEncryptionAvailable: () => true,
@@ -685,9 +768,67 @@ fn ElectronRuntime::install_main_bindings(
       #|    on: () => {},
       #|  },
       #|};
+      #|const _cjsPath = {
+      #|  join(...parts) {
+      #|    return parts.filter(Boolean).join('/').replace(/\/+/g, '/');
+      #|  },
+      #|  resolve(...parts) { return _cjsPath.join(...parts); },
+      #|  dirname(p) {
+      #|    const s = String(p || '');
+      #|    const i = s.lastIndexOf('/');
+      #|    return i <= 0 ? '.' : s.slice(0, i);
+      #|  },
+      #|  basename(p) {
+      #|    const s = String(p || '');
+      #|    const i = s.lastIndexOf('/');
+      #|    return i < 0 ? s : s.slice(i + 1);
+      #|  },
+      #|  extname(p) {
+      #|    const b = _cjsPath.basename(p);
+      #|    const i = b.lastIndexOf('.');
+      #|    return i <= 0 ? '' : b.slice(i);
+      #|  },
+      #|};
+      #|const _cjsOs = {
+      #|  platform: () => 'linux',
+      #|  arch: () => 'x64',
+      #|  homedir: () => (globalThis.__emoon_data_dir || '/tmp'),
+      #|  tmpdir: () => '/tmp',
+      #|  EOL: '\n',
+      #|};
+      #|const _cjsFs = {
+      #|  existsSync: (p) => globalThis.__emoon_host_fs_exists(String(p)),
+      #|  readFileSync: (p) => globalThis.__emoon_host_fs_read(String(p)),
+      #|  writeFileSync: (p, d) => globalThis.__emoon_host_fs_write(String(p), String(d)),
+      #|  mkdirSync: (p) => globalThis.__emoon_host_fs_mkdir(String(p)),
+      #|  unlinkSync: (p) => globalThis.__emoon_host_fs_unlink(String(p)),
+      #|};
+      #|const _cjsCache = {};
       #|globalThis.require = function(id) {
       #|  if (id === 'electron') return _electronMain;
       #|  if (id === 'electron-log') return { info() {}, warn() {}, error() {}, debug() {} };
+      #|  if (id === 'electron-localshortcut') return { register() {}, unregister() {}, unregisterAll() {} };
+      #|  if (id === 'fs' || id === 'node:fs') return _cjsFs;
+      #|  if (id === 'path' || id === 'node:path') return _cjsPath;
+      #|  if (id === 'os' || id === 'node:os') return _cjsOs;
+      #|  if (id === 'crypto' || id === 'node:crypto') return { randomUUID: () => 'emoon-uuid-1' };
+      #|  if (id.startsWith('./') || id.startsWith('../')) {
+      #|    if (_cjsCache[id]) return _cjsCache[id];
+      #|    const raw = globalThis.__emoon_bundle_read(id);
+      #|    if (raw) {
+      #|      if (id.endsWith('.json')) {
+      #|        const parsed = JSON.parse(raw);
+      #|        _cjsCache[id] = parsed;
+      #|        return parsed;
+      #|      }
+      #|      const mod = { exports: {} };
+      #|      _cjsCache[id] = mod.exports;
+      #|      const fn = new Function('exports', 'require', 'module', '__filename', '__dirname', raw);
+      #|      fn(mod.exports, globalThis.require, mod, id, globalThis.__dirname);
+      #|      _cjsCache[id] = mod.exports;
+      #|      return mod.exports;
+      #|    }
+      #|  }
       #|  throw new Error('Unsupported module in main: ' + id);
       #|};
     let _ = rt.main_realm.eval(bootstrap, name="<main-bootstrap>")
@@ -697,6 +838,7 @@ fn ElectronRuntime::install_main_bindings(
   }
 }
 
+///|
 ///|
 /// Convert a `js_engine.Value` to `@json.Json`, falling back to `JSON.stringify`
 /// when `dowdiness/js_engine`'s strict `to_json()` rejects arrays produced by
@@ -1316,5 +1458,140 @@ fn ensure_parent_dir(file_path : String) -> Unit {
         ensure_dir_recursive(file_path[:idx].to_owned())
       }
     None => ()
+  }
+}
+
+///|
+/// Install a minimal Electron `nodeIntegration: true` CommonJS `require()` bridge
+/// into `page_realm` for legacy Electron apps (e.g. Markdownify v1.4.1).
+fn install_page_node_integration(rt : ElectronRuntime) -> Result[Unit, String] {
+  try {
+    rt.page_realm.define_function("__emoon_page_bundle_read", fn(_ctx, args) raise {
+      if args.length() < 1 {
+        return @js_engine.IntoValue::into_value("", rt.page_realm)
+      }
+      let raw = args[0].as_string()
+      let mut p = raw.trim().to_owned()
+      if p.has_prefix("./") {
+        p = p[2:].to_owned()
+      }
+      if p.has_prefix("/") {
+        p = p[1:].to_owned()
+      }
+      match rt.bundle.get(p) {
+        Some(content) => @js_engine.IntoValue::into_value(content, rt.page_realm)
+        None =>
+          match rt.bundle.get(p + ".js") {
+            Some(content) => @js_engine.IntoValue::into_value(content, rt.page_realm)
+            None =>
+              match rt.bundle.get(p + ".json") {
+                Some(content) => @js_engine.IntoValue::into_value(content, rt.page_realm)
+                None => @js_engine.IntoValue::into_value("", rt.page_realm)
+              }
+          }
+      }
+    })
+    let shim =
+      #|const _pageCjsCache = {};
+      #|const _pageFs = {
+      #|  readFileSync: () => '',
+      #|  writeFileSync: () => {},
+      #|  existsSync: () => false,
+      #|  readFile: (_p, _e, cb) => { const f = typeof _e === 'function' ? _e : cb; if (f) f(null, ''); },
+      #|  writeFile: (_p, _d, cb) => { if (cb) cb(null); },
+      #|};
+      #|const _pageIpcRenderer = {
+      #|  on: () => {},
+      #|  once: () => {},
+      #|  send: () => {},
+      #|  invoke: () => Promise.resolve(null),
+      #|  removeListener: () => {},
+      #|};
+      #|const _pageRemote = {
+      #|  dialog: {
+      #|    showOpenDialog: () => undefined,
+      #|    showSaveDialog: () => undefined,
+      #|    showMessageBox: () => 0,
+      #|  },
+      #|  getCurrentWindow: () => ({
+      #|    setTitle: () => {},
+      #|    toggleDevTools: () => {},
+      #|    webContents: { send: () => {}, openDevTools: () => {} },
+      #|  }),
+      #|  require: (id) => globalThis.require(id),
+      #|};
+      #|const _pageElectron = {
+      #|  ipcRenderer: _pageIpcRenderer,
+      #|  remote: _pageRemote,
+      #|  shell: { openExternal: () => {} },
+      #|};
+      #|const _pageStorage = {};
+      #|globalThis.require = function(id) {
+      #|  if (id === 'electron') return _pageElectron;
+      #|  if (id === 'remote') return _pageRemote;
+      #|  if (id === 'fs' || id === 'node:fs') return _pageFs;
+      #|  if (id === 'console') return globalThis.console;
+      #|  if (id === 'electron-json-storage') {
+      #|    return {
+      #|      get: (k, cb) => { if (cb) cb(null, _pageStorage[k] || {}); },
+      #|      set: (k, v, cb) => { _pageStorage[k] = v; if (cb) cb(null); },
+      #|    };
+      #|  }
+      #|  if (id === 'electron-config') {
+      #|    return class ElectronConfig {
+      #|      constructor() { this._m = {}; }
+      #|      get(k) { return this._m[k]; }
+      #|      set(k, v) { this._m[k] = v; }
+      #|    };
+      #|  }
+      #|  if (id === 'showdown') {
+      #|    return {
+      #|      Converter: class Converter {
+      #|        makeHtml(md) {
+      #|          if (typeof globalThis.marked === 'function') return globalThis.marked(String(md || ''));
+      #|          return '<p>' + String(md || '') + '</p>';
+      #|        }
+      #|      },
+      #|    };
+      #|  }
+      #|  if (id === 'parse-filepath') {
+      #|    return (p) => {
+      #|      const s = String(p || '');
+      #|      const idx = s.lastIndexOf('/');
+      #|      return { base: idx >= 0 ? s.slice(idx + 1) : s, path: s };
+      #|    };
+      #|  }
+      #|  if (id === 'parse-katex') {
+      #|    return { renderLaTeX: (s) => String(s || '') };
+      #|  }
+      #|  if (id === 'electron-editor-context-menu') {
+      #|    return () => ({ popup() {} });
+      #|  }
+      #|  if (id === 'highlightjs') {
+      #|    return { highlightAuto: (code) => ({ value: String(code || '') }) };
+      #|  }
+      #|  if (id.startsWith('./') || id.startsWith('../')) {
+      #|    if (_pageCjsCache[id]) return _pageCjsCache[id];
+      #|    const raw = globalThis.__emoon_page_bundle_read(id);
+      #|    if (raw) {
+      #|      if (id.endsWith('.json')) {
+      #|        const parsed = JSON.parse(raw);
+      #|        _pageCjsCache[id] = parsed;
+      #|        return parsed;
+      #|      }
+      #|      const mod = { exports: {} };
+      #|      _pageCjsCache[id] = mod.exports;
+      #|      const fn = new Function('exports', 'require', 'module', raw);
+      #|      fn(mod.exports, globalThis.require, mod);
+      #|      _pageCjsCache[id] = mod.exports;
+      #|      return mod.exports;
+      #|    }
+      #|  }
+      #|  return {};
+      #|};
+    let _ = rt.page_realm.eval(shim, name="<page-node-integration>")
+    Ok(())
+  } catch {
+    e => Err("install_page_node_integration failed: " + e.to_string())
   }
 }

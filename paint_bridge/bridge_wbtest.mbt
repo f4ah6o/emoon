@@ -168,3 +168,29 @@ test "render_html_to_visual_snapshot renders bundled img SVG and CSS data URI SV
     Err(e) => fail(e)
   }
 }
+
+///|
+test "wrap_text_lines and text-align center render multi-line tspan and centered grid track" {
+  let lines = wrap_text_lines(
+    "Look away from the screen and focus on something 20 feet away.",
+    440.0,
+    30.0,
+  )
+  assert_true(lines.length() >= 2)
+  let html =
+    #|<!doctype html><html><body>
+    #|  <div class="breaks">
+    #|    <div><div class="idea">Look away from the screen and focus on something 20 feet away.</div><progress value="18" max="20"></progress></div>
+    #|  </div>
+    #|</body></html>
+  let css =
+    #|body { margin: 0; }
+    #|.breaks { display: grid; grid-template: 85vh 10vh / 100px auto 100px; justify-items: center; }
+    #|.breaks > * { grid-column: 2 / span 1; }
+    #|.breaks > :nth-child(1) { text-align: center; }
+    #|.idea { font-size: 30px; color: #ffffff; }
+  let snap = render_html_to_visual_snapshot(html, [css], 640.0, 400.0)
+  assert_true(snap.svg.contains("text-anchor=\"middle\""))
+  assert_true(snap.svg.contains("<tspan"))
+  assert_true(snap.svg.contains("x=\"320\""))
+}

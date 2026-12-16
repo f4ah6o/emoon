@@ -41,8 +41,9 @@ pub fn render_html_to_scene(
   )
   let progress_ratio = extract_progress_ratio(html)
   let icon_ctx = build_svg_icon_context(html, external_css, svg_assets)
+  let text_ctx = build_text_layout_context(prepared, icon_ctx.id_to_classes)
   paint_tree_to_scene_with_context(
-    root, viewport_width, viewport_height, scale, progress_ratio, icon_ctx,
+    root, viewport_width, viewport_height, scale, progress_ratio, icon_ctx, text_ctx,
   )
 }
 
@@ -55,8 +56,9 @@ pub fn paint_tree_to_scene(
   scale : Double,
 ) -> Result[RenderedFrame, String] {
   let empty_ctx = build_svg_icon_context("", [], {})
+  let empty_text_ctx = build_text_layout_context([], {})
   paint_tree_to_scene_with_context(
-    root, viewport_width, viewport_height, scale, 0.0, empty_ctx,
+    root, viewport_width, viewport_height, scale, 0.0, empty_ctx, empty_text_ctx,
   )
 }
 
@@ -68,6 +70,7 @@ fn paint_tree_to_scene_with_context(
   scale : Double,
   progress_ratio : Double,
   icon_ctx : SvgIconContext,
+  text_ctx : TextLayoutContext,
 ) -> Result[RenderedFrame, String] {
   let viewport = match
     @primitives.Rect::new(0.0, 0.0, viewport_width, viewport_height) {
@@ -87,8 +90,13 @@ fn paint_tree_to_scene_with_context(
     0.0,
     1.0,
     "",
+    0.0,
+    viewport_width,
+    TextAlignment::Left,
+    1,
     progress_ratio,
     icon_ctx,
+    text_ctx,
     builder,
     hits,
     quad_count,
@@ -269,8 +277,13 @@ fn emit_node(
   offset_y : Double,
   parent_opacity : Double,
   parent_dom_id : String,
+  parent_box_x : Double,
+  parent_box_w : Double,
+  inherited_align : TextAlignment,
+  child_index_1based : Int,
   progress_ratio : Double,
   icon_ctx : SvgIconContext,
+  text_ctx : TextLayoutContext,
   builder : @scene.SceneBuilder,
   hits : Array[HitEntry],
   quad_count : Ref[Int],
@@ -288,6 +301,23 @@ fn emit_node(
   let abs_y = offset_y + node.y
   let dom_id = extract_dom_id(node.id)
   let next_parent_id = if dom_id != "" { dom_id } else { parent_dom_id }
+  let effective_align = text_ctx.resolve_align(
+    node.tag,
+    node.id,
+    dom_id,
+    child_index_1based,
+    inherited_align,
+  )
+  let next_box_x = if node.tag != "#text" && node.width > 0.0 {
+    abs_x
+  } else {
+    parent_box_x
+  }
+  let next_box_w = if node.tag != "#text" && node.width > 0.0 {
+    node.width
+  } else {
+    parent_box_w
+  }
 
   if node.width > 0.0 && node.height > 0.0 {
     hits.push({
@@ -445,20 +475,51 @@ fn emit_node(
               } else {
                 14.0
               }
-              match
-                builder.text(
-                  rect,
-                  trimmed,
-                  font_size,
-                  fg,
-                  @scene.TextAlign::Left,
-                  @scene.TextVerticalAlign::Top,
-                  rect.size().width(),
-                  rect.size().height(),
-                  None,
-                ) {
-                Ok(_) => text_count.val = text_count.val + 1
-                Err(_) => ()
+              let avail_w = if parent_box_w > 0.0 && (node.width > parent_box_w || effective_align != TextAlignment::Left) {
+                parent_box_w
+              } else {
+                node.width
+              }
+              let box_x = if parent_box_w > 0.0 && (node.width > parent_box_w || effective_align != TextAlignment::Left) {
+                parent_box_x
+              } else {
+                abs_x
+              }
+              let gpui_align = match effective_align {
+                TextAlignment::Center => @scene.TextAlign::Center
+                TextAlignment::Right => @scene.TextAlign::Right
+                TextAlignment::Left => @scene.TextAlign::Left
+              }
+              let lines = wrap_text_lines(trimmed, avail_w, font_size)
+              let line_height = font_size * 1.32
+              let mut any_emitted = false
+              for idx = 0; idx < lines.length(); idx = idx + 1 {
+                let line = lines[idx]
+                let est_w = estimate_text_width(line, font_size)
+                let draw_w = if est_w < avail_w { est_w } else { avail_w }
+                let line_y = abs_y + idx.to_double() * line_height
+                match @primitives.Rect::new(box_x, line_y, avail_w, line_height) {
+                  Ok(line_rect) =>
+                    match
+                      builder.text(
+                        line_rect,
+                        line,
+                        font_size,
+                        fg,
+                        gpui_align,
+                        @scene.TextVerticalAlign::Top,
+                        draw_w,
+                        line_height,
+                        None,
+                      ) {
+                      Ok(_) => any_emitted = true
+                      Err(_) => ()
+                    }
+                  Err(_) => ()
+                }
+              }
+              if any_emitted {
+                text_count.val = text_count.val + 1
               }
             }
           }
@@ -469,15 +530,24 @@ fn emit_node(
     }
   }
 
+  let mut elem_idx = 0
   for child in node.children {
+    if child.tag != "#text" {
+      elem_idx = elem_idx + 1
+    }
     emit_node(
       child,
       abs_x,
       abs_y,
       opacity,
       next_parent_id,
+      next_box_x,
+      next_box_w,
+      effective_align,
+      if child.tag != "#text" { elem_idx } else { 0 },
       progress_ratio,
       icon_ctx,
+      text_ctx,
       builder,
       hits,
       quad_count,
