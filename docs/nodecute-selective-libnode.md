@@ -7,7 +7,7 @@
 1. **Plan Resolution & DeepSeek Harness Contract (`nodecute_libnode` + `scripts/build_libnode.mbtx`)**:
    - Invokes `cute plan <profile>` from a `f4ah6o/nodecute` checkout (default profile: `cute-desktop`, pinned to Node.js `v26.15.0`).
    - Validates that all capabilities required by DeepSeek Harness Desktop (`docs/dsh-desktop-baseline.json` — `core`, `filesystem`, `networking`, `dns`, `http`, `crypto`, `tls`, `compression`, `subprocess`, `workers`) remain included. Profiles such as `cute-minimal` (which strip `crypto`/`tls`) are rejected unless `--skip-dsh-check` is passed.
-   - Adapts `nodecute`'s configure flags for static embedding in `emoon`: replaces `--shared` with `--enable-static`, disables `--enable-lto` by default for `ld -r --force-group-allocation` compatibility (pass `--enable-lto` to opt in), and ensures `--without-npm`, `--without-corepack`, `--without-node-snapshot`, and `--with-intl=small-icu` (unless `--without-intl` is explicitly set).
+   - Adapts `nodecute`'s configure flags for static embedding in `emoon`: replaces `--shared` with `--enable-static`, disables `--enable-lto` by default for `ld -r --force-group-allocation` compatibility (pass `--enable-lto` to opt in), and ensures `--without-npm`, `--without-node-snapshot` (without `--without-corepack`, which was removed in Node.js v25+), and `--with-intl=small-icu` (unless `--without-intl` is explicitly set).
    - Applies `nodecute` patches (e.g. `patches/v26.15.0/0001-without-wasi.patch`) and writes `nodecute-manifest.json` alongside `lib/libnode.a`.
 
 2. **Native Shim Detection (`native/libnode_shim/CMakeLists.txt`, `scripts/build_linux_runtime.sh`)**:

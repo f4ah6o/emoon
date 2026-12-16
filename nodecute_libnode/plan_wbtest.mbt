@@ -113,7 +113,7 @@ test "parse cute-desktop plan and adapt for static libnode" {
   assert_true(spec.effective_configure_flags.contains("--without-wasi"))
   assert_true(spec.effective_configure_flags.contains("--without-sqlite"))
   assert_true(spec.effective_configure_flags.contains("--without-inspector"))
-  assert_true(spec.effective_configure_flags.contains("--without-corepack"))
+  assert_true(!spec.effective_configure_flags.contains("--without-corepack"))
   assert_true(spec.effective_configure_flags.contains("--without-node-snapshot"))
   assert_true(spec.effective_configure_flags.contains("--with-intl=small-icu"))
   assert_eq(spec.patches, ["patches/v26.15.0/0001-without-wasi.patch"])

@@ -240,7 +240,6 @@ fn build_nodecute_libnode(
   }
   push_unique(flags, "--enable-static")
   push_unique(flags, "--without-npm")
-  push_unique(flags, "--without-corepack")
   push_unique(flags, "--without-node-snapshot")
   if enable_lto {
     push_unique(flags, "--enable-lto")

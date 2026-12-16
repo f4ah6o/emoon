@@ -220,7 +220,7 @@ fn derive_elimination_expectations(
 /// Adapt a `nodecute` BuildPlan for `emoon`'s static `libnode.a` embedding pipeline.
 /// - Drops `--shared` and adds `--enable-static`
 /// - Drops `--enable-lto` unless `enable_lto=true` (preserves `ld -r` archive bundling compatibility)
-/// - Ensures `--without-npm`, `--without-corepack`, `--without-node-snapshot`
+/// - Ensures `--without-npm`, `--without-node-snapshot` (omits `--without-corepack`, removed in Node.js v25+)
 /// - Adds `--with-intl=small-icu` unless `--without-intl` is already set
 pub fn adapt_for_static_libnode(
   plan : NodecutePlan,
@@ -246,7 +246,6 @@ pub fn adapt_for_static_libnode(
   }
   push_unique(flags, "--enable-static")
   push_unique(flags, "--without-npm")
-  push_unique(flags, "--without-corepack")
   push_unique(flags, "--without-node-snapshot")
   if enable_lto {
     push_unique(flags, "--enable-lto")
