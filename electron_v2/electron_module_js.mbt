@@ -608,6 +608,269 @@ pub fn electron_virtual_module_js() -> String {
     #|    };
     #|  }
     #|
+    #|  const WEB_REQUEST_CALLBACK_TIMEOUT_MS = 5000;
+    #|  const WEB_REQUEST_HEADER_NAME = /^[!#$%&'*+.^_`{|}~0-9A-Za-z-]+$/;
+    #|  const WEB_REQUEST_MAX_HEADERS = 128;
+    #|  const WEB_REQUEST_MAX_HEADER_BYTES = 65536;
+    #|  function invalidWebRequestRegistration(message) {
+    #|    return new TypeError(`Invalid webRequest registration: ${message}`);
+    #|  }
+    #|  function cloneWebRequestHeaders(input, lowercaseNames) {
+    #|    if (!input || typeof input !== 'object' || Array.isArray(input)) return null;
+    #|    const out = Object.create(null);
+    #|    let count = 0;
+    #|    let totalBytes = 0;
+    #|    try {
+    #|      for (const [name, value] of Object.entries(input)) {
+    #|        if (!WEB_REQUEST_HEADER_NAME.test(name)) return null;
+    #|        const values = Array.isArray(value) ? value : [value];
+    #|        if (values.length === 0 || values.length > 32) return null;
+    #|        const parts = [];
+    #|        for (const item of values) {
+    #|          if (item === undefined || item === null) return null;
+    #|          const text = String(item);
+    #|          if (text.length > 16384 || /[\r\n\0]/.test(text)) return null;
+    #|          totalBytes += name.length + text.length;
+    #|          parts.push(text);
+    #|        }
+    #|        ++count;
+    #|        if (count > WEB_REQUEST_MAX_HEADERS || totalBytes > WEB_REQUEST_MAX_HEADER_BYTES) return null;
+    #|        out[lowercaseNames ? name.toLowerCase() : name] = parts.join(', ');
+    #|      }
+    #|    } catch {
+    #|      return null;
+    #|    }
+    #|    return out;
+    #|  }
+    #|  function copyWebRequestHeaders(headers) {
+    #|    const out = Object.create(null);
+    #|    for (const name of Object.keys(headers)) out[name] = headers[name];
+    #|    return out;
+    #|  }
+    #|  function escapeWebRequestPattern(text) {
+    #|    return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    #|  }
+    #|  function parseWebRequestPatternAuthority(text) {
+    #|    let host = '';
+    #|    let port;
+    #|    let bracketed = false;
+    #|    if (text.startsWith('[')) {
+    #|      bracketed = true;
+    #|      const end = text.indexOf(']');
+    #|      if (end < 0) return null;
+    #|      host = text.slice(0, end + 1);
+    #|      const remainder = text.slice(end + 1);
+    #|      if (remainder) {
+    #|        if (!remainder.startsWith(':')) return null;
+    #|        port = remainder.slice(1);
+    #|      }
+    #|    } else {
+    #|      const colon = text.lastIndexOf(':');
+    #|      if (colon >= 0) {
+    #|        host = text.slice(0, colon);
+    #|        port = text.slice(colon + 1);
+    #|      } else {
+    #|        host = text;
+    #|      }
+    #|    }
+    #|    host = host.toLowerCase();
+    #|    if (host.endsWith('.')) host = host.slice(0, -1);
+    #|    if (!host || host.length > 253 || /[\s/?#@]/.test(host)) return null;
+    #|    if (bracketed) {
+    #|      if (!/^\[[0-9A-Fa-f:.%]+\]$/.test(host)) return null;
+    #|    } else if (host.includes(':') || host.includes('[') || host.includes(']')) {
+    #|      return null;
+    #|    }
+    #|    if (host.includes('*')) {
+    #|      if (host !== '*' && !host.startsWith('*.')) return null;
+    #|      if (host.startsWith('*.') && (host.length <= 2 || host.slice(2).includes('*'))) return null;
+    #|    }
+    #|    if (port !== undefined && port !== '*') {
+    #|      if (!/^\d{1,5}$/.test(port)) return null;
+    #|      const portNumber = Number(port);
+    #|      if (portNumber > 65535) return null;
+    #|      port = String(portNumber);
+    #|    }
+    #|    return { host, port };
+    #|  }
+    #|  function compileWebRequestUrlPattern(pattern) {
+    #|    if (typeof pattern !== 'string' || !pattern || pattern.length > 4096) {
+    #|      throw invalidWebRequestRegistration('URL patterns must be non-empty strings');
+    #|    }
+    #|    if (pattern === '<all_urls>') return { allUrls: true };
+    #|    const schemeEnd = pattern.indexOf('://');
+    #|    if (schemeEnd <= 0) throw invalidWebRequestRegistration('URL pattern scheme is invalid');
+    #|    const scheme = pattern.slice(0, schemeEnd).toLowerCase();
+    #|    if (!/^(?:\*|[a-z][a-z0-9+.-]*)$/.test(scheme)) {
+    #|      throw invalidWebRequestRegistration('URL pattern scheme is invalid');
+    #|    }
+    #|    const rest = pattern.slice(schemeEnd + 3);
+    #|    const slash = rest.indexOf('/');
+    #|    const authority = slash < 0 ? rest : rest.slice(0, slash);
+    #|    const path = slash < 0 ? '/*' : rest.slice(slash);
+    #|    if (!authority || authority.length > 2048 || path.length > 2048) {
+    #|      throw invalidWebRequestRegistration('URL pattern authority is invalid');
+    #|    }
+    #|    const parsedAuthority = parseWebRequestPatternAuthority(authority);
+    #|    if (!parsedAuthority) throw invalidWebRequestRegistration('URL pattern authority is invalid');
+    #|    const pathSource = path.split('*').map(escapeWebRequestPattern).join('.*');
+    #|    return {
+    #|      allUrls: false,
+    #|      scheme,
+    #|      host: parsedAuthority.host,
+    #|      port: parsedAuthority.port,
+    #|      pathRegex: new RegExp(`^${pathSource}$`),
+    #|    };
+    #|  }
+    #|  function defaultWebRequestPort(scheme) {
+    #|    if (scheme === 'http' || scheme === 'ws') return '80';
+    #|    if (scheme === 'https' || scheme === 'wss') return '443';
+    #|    return '';
+    #|  }
+    #|  function webRequestHostMatches(patternHost, actualHost) {
+    #|    const host = String(actualHost).toLowerCase().replace(/\.$/, '');
+    #|    if (patternHost === '*') return true;
+    #|    if (patternHost.startsWith('*.')) {
+    #|      const base = patternHost.slice(2);
+    #|      return host === base || host.endsWith(`.${base}`);
+    #|    }
+    #|    return host === patternHost;
+    #|  }
+    #|  function webRequestUrlPatternMatches(compiled, target) {
+    #|    let url;
+    #|    try {
+    #|      url = new URL(String(target));
+    #|    } catch {
+    #|      return false;
+    #|    }
+    #|    if (compiled.allUrls) return true;
+    #|    const scheme = url.protocol.endsWith(':') ? url.protocol.slice(0, -1).toLowerCase() : url.protocol.toLowerCase();
+    #|    if (compiled.scheme === '*') {
+    #|      if (scheme !== 'http' && scheme !== 'https' && scheme !== 'ws' && scheme !== 'wss') return false;
+    #|    } else if (scheme !== compiled.scheme) {
+    #|      return false;
+    #|    }
+    #|    if (!webRequestHostMatches(compiled.host, url.hostname)) return false;
+    #|    if (compiled.port !== undefined && compiled.port !== '*') {
+    #|      const actualPort = url.port || defaultWebRequestPort(scheme);
+    #|      if (actualPort !== compiled.port) return false;
+    #|    }
+    #|    return compiled.pathRegex.test(url.pathname);
+    #|  }
+    #|  function compileWebRequestFilter(filter) {
+    #|    if (filter === undefined) return null;
+    #|    if (!filter || typeof filter !== 'object' || Array.isArray(filter) || !Array.isArray(filter.urls)) {
+    #|      throw invalidWebRequestRegistration('filter.urls must be an array');
+    #|    }
+    #|    return { patterns: filter.urls.map(compileWebRequestUrlPattern) };
+    #|  }
+    #|  function webRequestFilterMatches(matcher, url) {
+    #|    if (matcher === null) return true;
+    #|    return matcher.patterns.some((pattern) => webRequestUrlPatternMatches(pattern, url));
+    #|  }
+    #|  function createWebRequestSlot() {
+    #|    return { listener: null, matcher: null };
+    #|  }
+    #|  function registerWebRequestListener(slot, filterOrListener, maybeListener) {
+    #|    let filter = filterOrListener;
+    #|    let listener = maybeListener;
+    #|    if (maybeListener === undefined &&
+    #|        (typeof filterOrListener === 'function' || filterOrListener === null)) {
+    #|      filter = undefined;
+    #|      listener = filterOrListener;
+    #|    }
+    #|    if (listener === null) {
+    #|      slot.listener = null;
+    #|      slot.matcher = null;
+    #|      return;
+    #|    }
+    #|    if (typeof listener !== 'function') {
+    #|      throw invalidWebRequestRegistration('listener must be a function or null');
+    #|    }
+    #|    const matcher = compileWebRequestFilter(filter);
+    #|    slot.listener = listener;
+    #|    slot.matcher = matcher;
+    #|  }
+    #|  const webRequestSlots = {
+    #|    beforeSendHeaders: createWebRequestSlot(),
+    #|  };
+    #|  function failClosedWebRequestResult() {
+    #|    return { cancel: true, requestHeaders: null };
+    #|  }
+    #|  function normalizeBeforeSendHeadersResponse(response, originalHeaders) {
+    #|    if (!response || typeof response !== 'object' || Array.isArray(response)) {
+    #|      return failClosedWebRequestResult();
+    #|    }
+    #|    if (response.cancel) return failClosedWebRequestResult();
+    #|    let headers = originalHeaders;
+    #|    if (Object.prototype.hasOwnProperty.call(response, 'requestHeaders')) {
+    #|      headers = cloneWebRequestHeaders(response.requestHeaders, false);
+    #|      if (!headers) return failClosedWebRequestResult();
+    #|    }
+    #|    return { cancel: false, requestHeaders: copyWebRequestHeaders(headers) };
+    #|  }
+    #|  function prepareBeforeSendHeadersDetails(details) {
+    #|    if (!details || typeof details !== 'object' || Array.isArray(details)) return null;
+    #|    try {
+    #|      if (typeof details.url !== 'string' || !details.url || details.url.length > 8192) return null;
+    #|      const normalizedUrl = new URL(details.url).href;
+    #|      const originalHeaders = cloneWebRequestHeaders(details.requestHeaders, true);
+    #|      if (!originalHeaders) return null;
+    #|      return {
+    #|        url: normalizedUrl,
+    #|        originalHeaders,
+    #|        details: {
+    #|          ...details,
+    #|          url: normalizedUrl,
+    #|          requestHeaders: copyWebRequestHeaders(originalHeaders),
+    #|        },
+    #|      };
+    #|    } catch {
+    #|      return null;
+    #|    }
+    #|  }
+    #|  async function emoonBeforeSendHeaders(details) {
+    #|    const prepared = prepareBeforeSendHeadersDetails(details);
+    #|    if (!prepared) return failClosedWebRequestResult();
+    #|    const slot = webRequestSlots.beforeSendHeaders;
+    #|    const listener = slot.listener;
+    #|    const matcher = slot.matcher;
+    #|    if (typeof listener !== 'function' || !webRequestFilterMatches(matcher, prepared.url)) {
+    #|      return { cancel: false, requestHeaders: null };
+    #|    }
+    #|    return await new Promise((resolve) => {
+    #|      let settled = false;
+    #|      let timer;
+    #|      const finish = (result) => {
+    #|        if (settled) return;
+    #|        settled = true;
+    #|        if (timer !== undefined) clearTimeout(timer);
+    #|        resolve(result);
+    #|      };
+    #|      timer = setTimeout(() => {
+    #|        finish(failClosedWebRequestResult());
+    #|      }, WEB_REQUEST_CALLBACK_TIMEOUT_MS);
+    #|      const callback = (response) => {
+    #|        if (settled) return;
+    #|        let result;
+    #|        try {
+    #|          result = normalizeBeforeSendHeadersResponse(response, prepared.originalHeaders);
+    #|        } catch {
+    #|          result = failClosedWebRequestResult();
+    #|        }
+    #|        finish(result);
+    #|      };
+    #|      try {
+    #|        const returned = listener(prepared.details, callback);
+    #|        if (returned && typeof returned.then === 'function') {
+    #|          returned.then(undefined, () => finish(failClosedWebRequestResult()));
+    #|        }
+    #|      } catch {
+    #|        finish(failClosedWebRequestResult());
+    #|      }
+    #|    });
+    #|  }
+    #|
     #|  const sessionEmitter = new EventEmitter();
     #|  const defaultSession = makeUnimplementedProxy('session.defaultSession', {
     #|    protocol,
@@ -616,11 +879,11 @@ pub fn electron_virtual_module_js() -> String {
     #|    off: (...a) => sessionEmitter.off(...a),
     #|    removeListener: (...a) => sessionEmitter.removeListener(...a),
     #|    emit: (...a) => sessionEmitter.emit(...a),
-    #|    webRequest: {
-    #|      onBeforeSendHeaders() {},
-    #|      onHeadersReceived() {},
-    #|      onBeforeRequest() {},
-    #|    },
+    #|    webRequest: makeUnimplementedProxy('session.webRequest', {
+    #|      onBeforeSendHeaders(filter, listener) {
+    #|        registerWebRequestListener(webRequestSlots.beforeSendHeaders, filter, listener);
+    #|      },
+    #|    }),
     #|    setPermissionRequestHandler() {},
     #|    setPermissionCheckHandler() {},
     #|    cookies: makeUnimplementedProxy('session.cookies', {
