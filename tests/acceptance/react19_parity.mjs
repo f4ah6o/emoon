@@ -29,6 +29,17 @@ const sandbox = vm.createContext({
 
 vm.runInContext(bootstrapJs, sandbox, { filename: 'emoon-react19-bootstrap.js' })
 
+if (!vm.runInContext(`(() => {
+  const el = document.createElement('div')
+  const data = el.dataset
+  data.appMode = 'test'
+  if (el.getAttribute('data-app-mode') !== 'test') return false
+  el.setAttribute('data-app-mode', 'updated')
+  if (data.appMode !== 'updated' || Object.keys(data).join() !== 'appMode') return false
+  delete data.appMode
+  return data === el.dataset && !el.hasAttribute('data-app-mode')
+})()`, sandbox)) throw new Error('dataset reflection mismatch')
+
 const result = await vm.runInContext(
   `
   (async () => {

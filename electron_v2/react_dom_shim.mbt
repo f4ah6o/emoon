@@ -304,6 +304,25 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|        },
     #|      };
     #|    }
+    #|    get dataset() {
+    #|      if (this._dataset) return this._dataset;
+    #|      const attr = k => 'data-' + k.replace(/[A-Z]/g, c => '-' + c.toLowerCase());
+    #|      const el = this;
+    #|      return this._dataset = new Proxy(Object.create(null), {
+    #|        get: (_, k) => typeof k === 'string' ? el.getAttribute(attr(k)) ?? undefined : undefined,
+    #|        has: (_, k) => typeof k === 'string' && el.hasAttribute(attr(k)),
+    #|        set(_, k, v) {
+    #|          if (typeof k !== 'string') return false;
+    #|          if (/-[a-z]/.test(k)) throw new SyntaxError('Invalid dataset key');
+    #|          el.setAttribute(attr(k), String(v)); return true;
+    #|        },
+    #|        deleteProperty(_, k) { if (typeof k === 'string') el.removeAttribute(attr(k)); return true; },
+    #|        ownKeys: () => [...el.attributes.keys()].filter(k => /^data-[^A-Z]*$/.test(k)).map(k => k.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase())),
+    #|        getOwnPropertyDescriptor(_, k) {
+    #|          if (this.has(_, k)) return { enumerable: true, configurable: true, writable: true, value: this.get(_, k) };
+    #|        },
+    #|      });
+    #|    }
     #|    get id() { return this.attributes.get('id') || ''; }
     #|    set id(v) { this.setAttribute('id', String(v)); }
     #|    get className() { return this.attributes.get('class') || ''; }
