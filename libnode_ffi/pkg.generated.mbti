@@ -14,6 +14,8 @@ pub fn platform_init(threads? : Int32) -> Result[Unit, String]
 
 pub fn platform_shutdown() -> Result[Unit, String]
 
+pub fn post_menu_quit(UInt64) -> Int32
+
 pub fn post_window_close(UInt64) -> Bool
 
 pub fn real_path(String) -> String?

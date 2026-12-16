@@ -12,6 +12,8 @@ import { openSync, closeSync, readdirSync } from 'node:fs'
 const ROOT = resolve(import.meta.dirname, '../..')
 const binary = resolve(process.argv[2] ?? join(ROOT, '_build/native/release/build/cmd/emoon/emoon.exe'))
 const keys = process.argv.includes('--keys')
+const menuQuit = process.argv.includes('--menu-quit')
+if (menuQuit) assert.ok(keys && !process.argv.includes('--wm-close'), 'use --menu-quit with --keys instead of --wm-close')
 const fixture = join(ROOT, keys ? 'tests/fixtures/app-dir-edit' : 'tests/fixtures/app-dir-minimal')
 if (!existsSync(binary)) {
   console.log('app-dir minimal test skipped: binary not built')
@@ -184,12 +186,14 @@ async function runOnce(label, appDir, tempRoot) {
     assert.match(log, /emoon: executed renderer id=1 path=renderer\.js/)
     assert.match(log, /emoon: dispatched click id=1 target=toggle/)
     assert.deepEqual(hashDir(appDir), beforeHashes, `${label}: application directory changed during run`)
-    if (process.argv.includes('--wm-close')) {
-      const close = spawnSync('xdotool', ['windowactivate', '--sync', String(win), 'key', 'alt+F4'])
+    if (menuQuit || process.argv.includes('--wm-close')) {
+      const shortcut = menuQuit ? 'ctrl+q' : 'alt+F4'
+      const close = spawnSync('xdotool', ['windowactivate', '--sync', String(win), 'key', shortcut])
       assert.equal(close.status, 0, close.stderr?.toString())
-      assert.ok(await waitFor(() => exited, 5000), `${label}: WM close did not exit`)
+      assert.ok(await waitFor(() => exited, 5000), `${label}: ${shortcut} did not exit`)
       assert.equal(child.signalCode, null)
       assert.equal(child.exitCode, 0, readFileSync(stderrPath, "utf8"))
+      if (menuQuit) assert.match(readFileSync(stderrPath, 'utf8'), /^fixture: before-quit$/m)
     }
     return { win, work, before, after }
   } finally {

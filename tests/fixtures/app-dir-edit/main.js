@@ -1,7 +1,9 @@
-import { app, BrowserWindow } from 'electron'
+import { app, BrowserWindow, Menu } from 'electron'
 import { join } from 'node:path'
 
 app.whenReady().then(() => {
+  Menu.setApplicationMenu(Menu.buildFromTemplate([{ label: 'File', submenu: [{ role: 'quit' }] }]))
+  app.on('before-quit', () => console.error('fixture: before-quit'))
   const win = new BrowserWindow({
     title: 'emoon AppDir Fixture',
     width: 320,

@@ -69,12 +69,53 @@ mod x11 {
     use std::collections::HashMap;
     use std::ffi::{c_char, c_int, c_uint, c_ulong, c_void, CString};
     use std::ptr;
+    use std::sync::atomic::{AtomicU32, Ordering};
     use std::sync::Mutex;
 
     type Display = c_void;
     type Window = c_ulong;
     type Visual = c_void;
     type XImage = c_void;
+    type KeyCode = u8;
+
+    #[allow(dead_code)]
+    #[repr(C)]
+    struct XKeyEvent {
+        type_: c_int,
+        serial: c_ulong,
+        send_event: c_int,
+        display: *mut Display,
+        window: Window,
+        root: Window,
+        subwindow: Window,
+        time: c_ulong,
+        x: c_int,
+        y: c_int,
+        x_root: c_int,
+        y_root: c_int,
+        state: c_uint,
+        keycode: c_uint,
+        same_screen: c_int,
+    }
+
+    #[allow(dead_code)]
+    #[repr(C)]
+    struct XMappingEvent {
+        type_: c_int,
+        serial: c_ulong,
+        send_event: c_int,
+        display: *mut Display,
+        window: Window,
+        request: c_int,
+        first_keycode: c_int,
+        count: c_int,
+    }
+
+    #[repr(C)]
+    struct XModifierKeymap {
+        max_keypermod: c_int,
+        modifiermap: *mut KeyCode,
+    }
 
     #[link(name = "X11")]
     extern "C" {
@@ -116,12 +157,16 @@ mod x11 {
         fn XPending(display: *mut Display) -> c_int;
         fn XNextEvent(display: *mut Display, event: *mut XEvent) -> c_int;
         fn XLookupString(
-            event: *mut XEvent,
+            event: *mut XKeyEvent,
             buffer: *mut std::ffi::c_char,
             len: c_int,
             keysym: *mut c_ulong,
             compose: *mut std::ffi::c_void,
         ) -> c_int;
+        fn XKeysymToKeycode(display: *mut Display, keysym: c_ulong) -> KeyCode;
+        fn XRefreshKeyboardMapping(event: *mut XMappingEvent) -> c_int;
+        fn XGetModifierMapping(display: *mut Display) -> *mut XModifierKeymap;
+        fn XFreeModifiermap(map: *mut XModifierKeymap) -> c_int;
         fn XCreateImage(
             display: *mut Display,
             visual: *mut Visual,
@@ -169,12 +214,77 @@ mod x11 {
     const EXPOSE: i32 = 12;
     const CONFIGURE_NOTIFY: i32 = 22;
     const CLIENT_MESSAGE: i32 = 33;
+    const MAPPING_NOTIFY: i32 = 34;
     const KEY_PRESS_MASK: c_ulong = 1 << 0;
     const BUTTON_PRESS_MASK: c_ulong = 1 << 2;
     const BUTTON_RELEASE_MASK: c_ulong = 1 << 3;
     const EXPOSURE_MASK: c_ulong = 1 << 15;
     const STRUCTURE_NOTIFY_MASK: c_ulong = 1 << 17;
     const ZPIXMAP: c_int = 2;
+
+    const XK_Q_UPPERCASE: c_ulong = 0x0051;
+    const XK_Q_LOWERCASE: c_ulong = 0x0071;
+    const XK_NUM_LOCK: c_ulong = 0xff7f;
+    const SHIFT_MASK: c_uint = 1 << 0;
+    const LOCK_MASK: c_uint = 1 << 1;
+    const CONTROL_MASK: c_uint = 1 << 2;
+    const MOD1_MASK: c_uint = 1 << 3;
+    const MOD2_MASK: c_uint = 1 << 4;
+    const MOD3_MASK: c_uint = 1 << 5;
+    const MOD4_MASK: c_uint = 1 << 6;
+    const MOD5_MASK: c_uint = 1 << 7;
+    const KEYBOARD_MODIFIER_MASK: c_uint = SHIFT_MASK
+        | LOCK_MASK
+        | CONTROL_MASK
+        | MOD1_MASK
+        | MOD2_MASK
+        | MOD3_MASK
+        | MOD4_MASK
+        | MOD5_MASK;
+    const REMAPPABLE_MODIFIER_MASK: c_uint =
+        MOD1_MASK | MOD2_MASK | MOD3_MASK | MOD4_MASK | MOD5_MASK;
+    const MENU_QUIT_EVENT_KIND: i32 = 7;
+
+    fn is_ctrl_menu_quit(keysym: c_ulong, state: c_uint, numlock_mask: c_uint) -> bool {
+        if keysym != XK_Q_LOWERCASE && keysym != XK_Q_UPPERCASE {
+            return false;
+        }
+        let numlock_mask = numlock_mask & REMAPPABLE_MODIFIER_MASK;
+        let permitted = CONTROL_MASK | LOCK_MASK | numlock_mask;
+        let modifiers = state & KEYBOARD_MODIFIER_MASK;
+        modifiers & CONTROL_MASK != 0 && modifiers & !permitted == 0
+    }
+
+    unsafe fn detect_numlock_mask(display: *mut Display) -> c_uint {
+        if display.is_null() {
+            return 0;
+        }
+        let keycode = XKeysymToKeycode(display, XK_NUM_LOCK);
+        if keycode == 0 {
+            return 0;
+        }
+        let mapping = XGetModifierMapping(display);
+        if mapping.is_null() {
+            return 0;
+        }
+        let mut mask: c_uint = 0;
+        let per_modifier = (*mapping).max_keypermod;
+        let modifiermap = (*mapping).modifiermap;
+        if per_modifier > 0 && !modifiermap.is_null() {
+            let count = per_modifier as usize;
+            for modifier_index in 3usize..8 {
+                for slot in 0..count {
+                    let index = modifier_index * count + slot;
+                    if *modifiermap.add(index) == keycode {
+                        mask |= 1u32 << (modifier_index as u32);
+                        break;
+                    }
+                }
+            }
+        }
+        XFreeModifiermap(mapping);
+        mask
+    }
 
     struct X11Window {
         id: Window,
@@ -251,6 +361,7 @@ mod x11 {
         wm_protocols: c_ulong,
         wm_delete: c_ulong,
         screen: c_int,
+        numlock_mask: AtomicU32,
     }
 
     unsafe impl Send for X11Backend {}
@@ -265,12 +376,14 @@ mod x11 {
             let screen = unsafe { XDefaultScreen(display) };
             let wm_protocols = unsafe { XInternAtom(display, b"WM_PROTOCOLS\0".as_ptr() as *const c_char, 0) };
             let wm_delete = unsafe { XInternAtom(display, b"WM_DELETE_WINDOW\0".as_ptr() as *const c_char, 0) };
+            let numlock_mask = unsafe { detect_numlock_mask(display) };
             Some(X11Backend {
                 display,
                 windows: Mutex::new(HashMap::new()),
                 wm_protocols,
                 wm_delete,
                 screen,
+                numlock_mask: AtomicU32::new(numlock_mask),
             })
         }
     }
@@ -477,11 +590,27 @@ mod x11 {
                     ),
                     KEY_PRESS => {
                         // Translate using the active X keyboard map, not hardware keycodes.
+                        let key_event = &mut event as *mut XEvent as *mut XKeyEvent;
                         let mut sym = 0;
                         unsafe {
-                            XLookupString(&mut event, std::ptr::null_mut(), 0, &mut sym, std::ptr::null_mut());
+                            XLookupString(
+                                key_event,
+                                std::ptr::null_mut(),
+                                0,
+                                &mut sym,
+                                std::ptr::null_mut(),
+                            );
                         }
-                        (0.0, 0.0, sym as i32, 3)
+                        let state = unsafe { (*key_event).state };
+                        if is_ctrl_menu_quit(
+                            sym,
+                            state,
+                            self.numlock_mask.load(Ordering::Relaxed),
+                        ) {
+                            (0.0, 0.0, 0, MENU_QUIT_EVENT_KIND)
+                        } else {
+                            (0.0, 0.0, sym as i32, 3)
+                        }
                     }
                     CLIENT_MESSAGE => {
                         // XClientMessageEvent on LP64: message_type, format, data.l[0].
@@ -494,6 +623,15 @@ mod x11 {
                         } else {
                             continue;
                         }
+                    }
+                    MAPPING_NOTIFY => {
+                        let mapping_event = &mut event as *mut XEvent as *mut XMappingEvent;
+                        let mask = unsafe {
+                            XRefreshKeyboardMapping(mapping_event);
+                            detect_numlock_mask(self.display)
+                        };
+                        self.numlock_mask.store(mask, Ordering::Relaxed);
+                        continue;
                     }
                     EXPOSE => {
                         let repaint = match self.windows.lock() {
@@ -531,6 +669,55 @@ mod x11 {
                     });
                 }
             }
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn ctrl_q_requires_control_without_extra_modifiers() {
+            assert!(is_ctrl_menu_quit(XK_Q_LOWERCASE, CONTROL_MASK, MOD2_MASK));
+            assert!(is_ctrl_menu_quit(XK_Q_UPPERCASE, CONTROL_MASK, MOD2_MASK));
+            assert!(is_ctrl_menu_quit(
+                XK_Q_UPPERCASE,
+                CONTROL_MASK | LOCK_MASK,
+                MOD2_MASK,
+            ));
+            assert!(is_ctrl_menu_quit(
+                XK_Q_LOWERCASE,
+                CONTROL_MASK | MOD2_MASK,
+                MOD2_MASK,
+            ));
+            assert!(is_ctrl_menu_quit(
+                XK_Q_LOWERCASE,
+                CONTROL_MASK | MOD5_MASK,
+                MOD5_MASK,
+            ));
+
+            assert!(!is_ctrl_menu_quit(XK_Q_LOWERCASE, 0, MOD2_MASK));
+            assert!(!is_ctrl_menu_quit(
+                XK_Q_LOWERCASE,
+                CONTROL_MASK | SHIFT_MASK,
+                MOD2_MASK,
+            ));
+            assert!(!is_ctrl_menu_quit(
+                XK_Q_LOWERCASE,
+                CONTROL_MASK | MOD1_MASK,
+                MOD2_MASK,
+            ));
+            assert!(!is_ctrl_menu_quit(
+                XK_Q_LOWERCASE,
+                CONTROL_MASK | MOD4_MASK,
+                MOD2_MASK,
+            ));
+            assert!(!is_ctrl_menu_quit(
+                XK_Q_UPPERCASE,
+                CONTROL_MASK | LOCK_MASK | SHIFT_MASK,
+                MOD2_MASK,
+            ));
+            assert!(!is_ctrl_menu_quit(0x0063, CONTROL_MASK, MOD2_MASK));
         }
     }
 

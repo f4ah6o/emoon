@@ -62,16 +62,16 @@ struct Invoke {
   std::string channel, args;
 };
 
-enum class OwnerJobKind { Invoke, WindowClose };
+enum class OwnerJobKind { Invoke, WindowClose, MenuQuit };
 
 // Posted by the owner after startup. Document invokes are checked against the
-// live document map before entering Main; window-close jobs carry only an
-// opaque window ID and never depend on an IPC document.
+// live document map before entering Main; window-close and menu-quit jobs carry
+// only an opaque native window ID and never depend on an IPC document.
 struct OwnerJob {
   OwnerJobKind kind = OwnerJobKind::Invoke;
   int32_t window = 0;
   uint64_t document = 0, request = 0;
-  uint64_t close_id = 0;
+  uint64_t native_window_id = 0;
   std::string channel, args;
 };
 
@@ -169,6 +169,7 @@ struct NodeEnvState {
   std::string request;
   int32_t response = 0;
   int exit_code = 1;
+  std::optional<int> requested_exit;  // Main worker only; Stop makes SpinEventLoop empty.
   std::thread worker;
   uv_loop_t* loop = nullptr;
   uv_async_t wakeup{};
@@ -457,6 +458,44 @@ struct WindowCalls {
     return true;
   }
 
+  // Worker loop only. Resolve the trusted menu-quit entry point in the Main
+  // context at delivery time, pass the exact opaque native window ID as a JS
+  // safe integer, and never wait for a result. A Promise result is observed
+  // only to prevent an unhandled rejection; delivery remains fire-and-forget.
+  bool invoke_menu_quit(uint64_t id) {
+    auto* iso = v8::Isolate::GetCurrent();
+    if (!iso || !on_worker() || !state->env || state->stopping.load() || !id ||
+        id > max_safe_js_integer)
+      return false;
+    v8::HandleScope handles(iso);
+    auto ctx = node::GetMainContext(state->env);
+    if (ctx.IsEmpty() || ctx->GetIsolate() != iso) return false;
+    v8::Context::Scope context_scope(ctx);
+    node::CallbackScope scope(state->env, ctx->Global(), {0, 0});
+    v8::TryCatch caught(iso);
+    v8::Local<v8::Value> quit_value;
+    if (!ctx->Global()
+             ->Get(ctx, v8::String::NewFromUtf8Literal(iso, "__emoonMenuQuit"))
+             .ToLocal(&quit_value) ||
+        !quit_value->IsFunction())
+      return false;
+    v8::Local<v8::Value> argv[] = {
+        v8::Number::New(iso, static_cast<double>(id))};
+    v8::Local<v8::Value> result;
+    if (state->stopping.load() ||
+        !quit_value.As<v8::Function>()
+             ->Call(ctx, ctx->Global(), 1, argv)
+             .ToLocal(&result))
+      return false;
+    if (result->IsPromise()) {
+      v8::Local<v8::Function> discard;
+      if (v8::Function::New(ctx, [](const v8::FunctionCallbackInfo<v8::Value>&) {})
+              .ToLocal(&discard))
+        (void)result.As<v8::Promise>()->Catch(ctx, discard).IsEmpty();
+    }
+    return true;
+  }
+
   void drain_owner() {
     std::vector<OwnerJob> jobs;
     {
@@ -466,7 +505,11 @@ struct WindowCalls {
     for (auto& queued : jobs) {
       if (state->stopping.load()) break;
       if (queued.kind == OwnerJobKind::WindowClose) {
-        invoke_window_close(queued.close_id);
+        invoke_window_close(queued.native_window_id);
+        continue;
+      }
+      if (queued.kind == OwnerJobKind::MenuQuit) {
+        invoke_menu_quit(queued.native_window_id);
         continue;
       }
       Invoke job{queued.window, queued.document, queued.request,
@@ -1447,7 +1490,8 @@ EmoonResult emoon_node_env_start(const EmoonNodeEnvConfig* config) {
       raw->env = setup->env();
       calls.reply_loop = loop;
       // An uncaught JS error must not tear down the whole embedding process.
-      node::SetProcessExitHandler(raw->env, [](node::Environment* env, int) {
+      node::SetProcessExitHandler(raw->env, [raw](node::Environment* env, int code) {
+        raw->requested_exit = code;
         node::Stop(env);
       });
       if (uv_async_init(loop, &raw->wakeup, [](uv_async_t* h) {
@@ -1492,7 +1536,8 @@ EmoonResult emoon_node_env_start(const EmoonNodeEnvConfig* config) {
             !node::LoadEnvironment(raw->env, bootstrap.c_str()).IsEmpty()) {
           raw->exit_code = node::SpinEventLoop(raw->env).FromMaybe(1);
         }
-        if (caught.HasCaught()) raw->exit_code = 1;
+        if (raw->requested_exit) raw->exit_code = *raw->requested_exit;
+        if (caught.HasCaught() && !caught.HasTerminated()) raw->exit_code = 1;
         for (auto& [id, doc] : calls.documents)
           doc.authority->revoke();
         {
@@ -1636,7 +1681,32 @@ int32_t emoon_node_post_window_close(uint64_t id) {
   try {
     OwnerJob job{};
     job.kind = OwnerJobKind::WindowClose;
-    job.close_id = id;
+    job.native_window_id = id;
+    std::lock_guard lock(state->queue_mu);
+    if (state->stopping.load()) return 0;
+    state->owner_jobs.push_back(std::move(job));
+    if (state->loop) uv_async_send(&state->wakeup);
+    return 1;
+  } catch (...) {
+    return 0;
+  }
+#else
+  (void)id;
+  return 0;
+#endif
+}
+
+int32_t emoon_node_post_menu_quit(uint64_t id) {
+#ifdef EMOON_HAS_LIBNODE
+  auto* state = current_owner_env;
+  // Menu-quit posting is scoped to the owner pump for one Node environment. It
+  // is never valid inside synchronous load dispatch or outside an owner wait.
+  if (!state || state->stopping.load() || current_load) return 0;
+  if (!id || id > max_safe_js_integer) return 0;
+  try {
+    OwnerJob job{};
+    job.kind = OwnerJobKind::MenuQuit;
+    job.native_window_id = id;
     std::lock_guard lock(state->queue_mu);
     if (state->stopping.load()) return 0;
     state->owner_jobs.push_back(std::move(job));

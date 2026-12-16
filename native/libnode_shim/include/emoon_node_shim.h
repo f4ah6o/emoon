@@ -149,6 +149,14 @@ uint64_t emoon_node_stage_live_invoke(int32_t window, uint64_t document,
  * this environment's owner-to-Main queue. */
 int32_t emoon_node_post_window_close(uint64_t id);
 
+/* Queue one native menu-quit accelerator while the owner pump is running. The
+ * nonzero native window ID must be exactly representable as a JS safe integer.
+ * Delivery is asynchronous and fire-and-forget: the worker resolves
+ * globalThis.__emoonMenuQuit in the Main context at delivery time. No IPC
+ * document is consulted. Returns nonzero only when the job was admitted to
+ * this environment's owner-to-Main queue. */
+int32_t emoon_node_post_menu_quit(uint64_t id);
+
 EmoonResult emoon_node_env_wait_dispatch(
     EmoonNodeEnvHandle env, EmoonWindowDispatch dispatch, void* context);
 

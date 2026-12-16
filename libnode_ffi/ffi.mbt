@@ -610,6 +610,19 @@ pub fn post_window_close(id : UInt64) -> Bool {
 }
 
 ///|
+extern "C" fn c_post_menu_quit(id : UInt64) -> Int = "emoon_ffi_post_menu_quit"
+
+///|
+/// Queue one native menu-quit accelerator for asynchronous delivery to Main.
+/// Returns the native admission status: nonzero only when the current owner
+/// pump admitted the job. The original native window ID is passed to
+/// `globalThis.__emoonMenuQuit` as an exact JavaScript safe integer; no IPC
+/// document is required.
+pub fn post_menu_quit(id : UInt64) -> Int {
+  c_post_menu_quit(id)
+}
+
+///|
 #borrow(source, filename)
 extern "C" fn c_eval_json(
   ctx : UInt64,

@@ -352,6 +352,10 @@ int32_t emoon_ffi_post_window_close(uint64_t id) {
   return emoon_node_post_window_close(id);
 }
 
+int32_t emoon_ffi_post_menu_quit(uint64_t id) {
+  return emoon_node_post_menu_quit(id);
+}
+
 // Empty bytes signal failure or an absent JSON result.
 moonbit_bytes_t emoon_ffi_eval_json(uint64_t ctx, moonbit_bytes_t source,
                                    int32_t len, moonbit_bytes_t name, int32_t n) {

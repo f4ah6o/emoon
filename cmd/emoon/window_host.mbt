@@ -1112,6 +1112,7 @@ fn pump_ui(rt : @electron_v2.ElectronV2Runtime) -> Unit {
           4 => {
             ignore(@libnode_ffi.post_window_close(event.window_id))
           }
+          7 => ignore(@libnode_ffi.post_menu_quit(event.window_id))
           _ => ()
         }
       None => running = false
