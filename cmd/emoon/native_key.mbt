@@ -19,7 +19,7 @@ fn dispatch_native_key(
     0xff54 => "ArrowDown"
     0xff57 => "End"
     0xffff => "Delete"
-    _ if sym >= 32 && sym <= 126 => sym.to_char().to_string()
+    _ if sym >= 32 && sym <= 126 => sym.to_char().unwrap().to_string()
     _ => return
   }
   let script = "typeof __emoonDispatchKey === 'function' && (__emoonDispatchKey(" +
