@@ -22,7 +22,7 @@ on:
 jobs:
   build-and-verify-dsh:
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 120
     env:
       NODECUTE_PROFILE: ${{ github.event.inputs.profile || 'cute-desktop' }}
       LIBNODE_STAGE_DIR: third_party/libnode-v26.15.0-nodecute-${{ github.event.inputs.profile || 'cute-desktop' }}-linux-x64
@@ -56,12 +56,12 @@ jobs:
           moon run --target native cmd/cute -- plan "$NODECUTE_PROFILE" > /tmp/nodecute-plan.json
           cat /tmp/nodecute-plan.json
 
-      - name: Cache staged nodecute static libnode
+      - name: Restore staged nodecute static libnode cache
         id: cache-libnode
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: ${{ env.LIBNODE_STAGE_DIR }}
-          key: nodecute-libnode-ubuntu2404-${{ env.NODECUTE_PROFILE }}-${{ hashFiles('/tmp/nodecute-plan.json') }}
+          key: nodecute-libnode-fat-v2-ubuntu2404-${{ env.NODECUTE_PROFILE }}-${{ hashFiles('/tmp/nodecute-plan.json') }}
 
       - name: Build selective static libnode via nodecute
         if: steps.cache-libnode.outputs.cache-hit != 'true'
@@ -71,9 +71,17 @@ jobs:
             --patches-dir /tmp/nodecute \
             --out "$LIBNODE_STAGE_DIR"
 
+      - name: Save staged nodecute static libnode cache
+        if: steps.cache-libnode.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.LIBNODE_STAGE_DIR }}
+          key: nodecute-libnode-fat-v2-ubuntu2404-${{ env.NODECUTE_PROFILE }}-${{ hashFiles('/tmp/nodecute-plan.json') }}
+
       - name: Prepare MoonBit workspace
         run: |
           moon update
+          moon check --target native || true
           moon run scripts/patch_gpui_mbtx.mbtx --target native
           moon test --target native -p f4ah6o/emoon/nodecute_libnode
 

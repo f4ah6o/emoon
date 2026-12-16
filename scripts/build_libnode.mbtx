@@ -100,10 +100,23 @@ fn strip_v_prefix(tag : String) -> String {
 
 ///|
 fn stage_libnode_artifacts(src_dir : String, out_dir : String) -> Unit {
-  run_or_die(
-    "find '" + src_dir + "/out/Release/obj.target' -name '*.a' -exec cp -f {} '" + out_dir + "/lib/' \\;",
-  )
-  run_or_die("cp -f '" + src_dir + "/out/Release/libnode.a' '" + out_dir + "/lib/' 2>/dev/null || true")
+  // Materialize GNU thin archives (!<thin>) produced by Node.js GYP into self-contained
+  // static archives (!<arch>) so the staged directory works standalone and across CI caches.
+  let materialize_cmd =
+    "bash -euo pipefail -c '" +
+    "src=\"$1\"; out=\"$(realpath \"$2\")\"; " +
+    "copy_archive() { " +
+    "  local a=\"$1\"; local base=\"$(basename \"$a\")\"; local dst=\"$out/lib/$base\"; " +
+    "  if [ \"$(head -c 7 \"$a\" 2>/dev/null)\" = \"!<thin>\" ]; then " +
+    "    local rel=\"${a#$src/out/Release/}\"; rm -f \"$dst\"; " +
+    "    (cd \"$src/out/Release\" && printf \"CREATE %s\\nADDLIB %s\\nSAVE\\nEND\\n\" \"$dst\" \"$rel\" | ar -M) " +
+    "      || (cd \"$(dirname \"$a\")\" && printf \"CREATE %s\\nADDLIB %s\\nSAVE\\nEND\\n\" \"$dst\" \"$base\" | ar -M); " +
+    "  else cp -f \"$a\" \"$dst\"; fi; " +
+    "}; " +
+    "while IFS= read -r a; do copy_archive \"$a\"; done < <(find \"$src/out/Release/obj.target\" -name \"*.a\" | sort); " +
+    "if [ -f \"$src/out/Release/libnode.a\" ]; then copy_archive \"$src/out/Release/libnode.a\"; fi" +
+    "' _ '" + src_dir + "' '" + out_dir + "'"
+  run_or_die(materialize_cmd)
   run_or_die(
     "cp -f '" + src_dir + "/src/node.h' '" + src_dir + "/src/node_version.h' '" + src_dir + "/src/node_api.h' '" + src_dir + "/src/node_api_types.h' '" + src_dir + "/src/js_native_api.h' '" + src_dir + "/src/js_native_api_types.h' '" + out_dir + "/include/node/'",
   )
