@@ -392,6 +392,8 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    get contentEditable() { return this.attributes.has('contenteditable') ? this.attributes.get('contenteditable') : 'inherit'; }
     #|    set contentEditable(v) { this.setAttribute('contenteditable', String(v)); }
     #|    get isContentEditable() { return isContentEditableElement(this); }
+    #|    // No open shadow tree is attached in this DOM.
+    #|    get shadowRoot() { return null; }
     #|    get children() { return this.childNodes.filter(c => c.nodeType === 1); }
     #|    get onclick() { return this._onclick; }
     #|    set onclick(fn) { this._onclick = typeof fn === 'function' ? fn : null; }

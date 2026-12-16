@@ -98,6 +98,7 @@ file('/assets/main.js', [
   "  if (posted.status !== 201 || await posted.text() !== 'accepted') throw Error('POST mismatch')",
   "  const missing = await fetch(\"./absent\")",
   "  if (missing.status !== 404 || await missing.text() !== \"missing\") throw Error(\"missing response\")",
+  "  if (document.activeElement.shadowRoot !== null) throw Error('missing shadow boundary')",
   "  const fonts = document.fonts",
   "  if (await fonts.ready !== fonts || fonts.status !== \"loaded\") throw Error(\"font readiness\")",
   "  let fontLoads = 0",
