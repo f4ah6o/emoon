@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { closeSync, mkdirSync, mkdtempSync, openSync, readSync, renameSync, rmSync,
+  lstatSync, readdirSync, readFileSync, symlinkSync, unlinkSync,
   statSync, truncateSync, writeFileSync, writeSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -58,6 +59,25 @@ try {
   const moved = join(cwd, 'renamed app')
   renameSync(out, moved)
   assert.match(run(moved, []), /portable ready: true/)
+  // Reject stale bytes even when size and permissions match. Never follow a
+  // substituted link when invalidating the old tree or publishing a repair.
+  const base = join(env.XDG_CACHE_HOME, 'emoon/packed-v1')
+  const keys = readdirSync(base).filter(name => /^[a-f0-9]{64}$/.test(name))
+  assert.equal(keys.length, 1)
+  const probe = join(base, keys[0], 'resources/probe')
+  const valid = Buffer.from([0, 255, 128])
+  const corrupt = Buffer.from([1, 255, 128])
+  writeFileSync(probe, corrupt)
+  assert.match(run(moved, []), /portable ready: true/)
+  assert.deepEqual(readFileSync(probe), valid)
+  const outside = join(cwd, 'outside')
+  writeFileSync(outside, corrupt)
+  unlinkSync(probe)
+  symlinkSync(outside, probe)
+  assert.match(run(moved, []), /portable ready: true/)
+  assert.ok(lstatSync(probe).isFile())
+  assert.deepEqual(readFileSync(probe), valid)
+  assert.deepEqual(readFileSync(outside), corrupt)
   // A previously verified cache must never hide damage to the executable.
   const rejectDamage = () => {
     const r = spawnSync(moved, [], { env, cwd, timeout: 10000, encoding: 'utf8' })
