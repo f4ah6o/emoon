@@ -78,6 +78,15 @@ file('/assets/main.js', [
   "  })",
   "  if (globalThis.counter !== 42) throw Error(\"large script failed\")",
   "  if (errors !== 1 || listeners !== 1 || loads !== 0) throw Error(\"resource error delivery mismatch\")",
+  "  const outcomes = await Promise.allSettled([",
+  "    fetch(\"fixture://other/forbidden\"),",
+  "    fetch(\"./forbidden\", {method: \"POST\"}),",
+  "    fetch(\"./thrown\"),",
+  "    fetch(\"./assets/dep.js\"),",
+  "  ])",
+  "  if (outcomes.slice(0,3).some(r => r.status !== \"rejected\")) throw Error(\"unexpected resource success\")",
+  "  const good = outcomes[3].value",
+  "  if (!good.ok || good.headers.get(\"X-Fixture-Protocol\") !== \"async-binary\" || !(await good.text()).includes(\"staticValue\")) throw Error(\"mixed resource replies\")",
   "  const missing = await fetch(\"./absent\")",
   "  if (missing.status !== 404 || await missing.text() !== \"missing\") throw Error(\"missing response\")",
   "  const result = await window.protocolProbe.probe({",
@@ -103,9 +112,12 @@ file('/assets/dep.js', 'export const staticValue = 42;\n', 200, 'text/javascript
 file('/assets/dynamic.js', 'export const dynamicValue = "雪";\n', 200, 'text/javascript')
 
 app.whenReady().then(async () => {
+  let forbiddenCalls = 0
   protocol.handle('fixture', async (request) => {
     await new Promise((resolve) => setTimeout(resolve, 2))
     const url = new URL(request.url)
+    if (url.pathname === '/forbidden') forbiddenCalls++
+    if (url.pathname === '/thrown') throw Error('fixture rejected request')
     const item = files.get(url.pathname)
     if (!item) {
       return new Response(encoder.encode('missing'), {
@@ -140,6 +152,7 @@ app.whenReady().then(async () => {
         url === 'fixture://fixture/index.html') console.error('protocol-fixture-preload loaded')
   })
   ipcMain.handle('fixture:probe', (event, payload) => {
+    if (forbiddenCalls) throw Error('forbidden request reached Main')
     if (event.sender !== win.webContents) throw Error('sender mismatch')
     const frame = event.senderFrame
     if (!frame || frame.url !== 'fixture://fixture/index.html' || frame.origin !== 'fixture://fixture') {
