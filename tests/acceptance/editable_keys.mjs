@@ -183,6 +183,15 @@ const result = await vm.runInContext(
     const layout = __emoonSerializeLayout();
     check(layout.includes('id="emoonHit2"') && __emoonHitTarget('emoonHit2') === unnamedHost, 'anonymous editable layout target');
     check(!__emoonSerializeDocument().includes('emoonHit2') && unnamedHost.id === '', 'no public id mutation');
+    const measured = document.createRange();
+    check(measured.getBoundingClientRect().height === 0, 'empty range');
+    unnamedHost.getBoundingClientRect = () => ({left:5, right:25, width:20, height:16});
+    unnamedHost.textContent = 'test';
+    measured.setStart(unnamedHost.firstChild, 1);
+    measured.setEnd(unnamedHost.firstChild, 2);
+    check(measured.getBoundingClientRect().width === 20, 'range enclosing box');
+    measured.collapse(true);
+    check(measured.getBoundingClientRect().width === 0 && measured.getBoundingClientRect().right === 5, 'collapsed range');
     check(layout.includes('min-height:1.2em') && !unnamedHost.style.cssText, 'layout-only caret line for empty editing host');
     check(__emoonHitTarget('emoonHit1') === document.body.children[0], 'preserve explicit id');
     document.body.removeChild(unnamedHost);

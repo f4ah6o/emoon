@@ -738,6 +738,17 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|      this.endOffset = 0;
     #|    }
     #|    get collapsed() { return this.startContainer === this.endContainer && this.startOffset === this.endOffset; }
+    #|    getBoundingClientRect() {
+    #|      // Crater exposes element boxes, not individual glyph runs. Approximate
+    #|      // a range by its enclosing element, with a zero-width collapsed caret.
+    #|      let node = this.startContainer && this.endContainer && commonAncestorOf(this.startContainer, this.endContainer);
+    #|      if (node?.nodeType === 3) node = node.parentElement;
+    #|      if (node?.nodeType !== 1 || node.getRootNode() !== document) {
+    #|        return { x:0, y:0, width:0, height:0, top:0, left:0, right:0, bottom:0 };
+    #|      }
+    #|      const box = node.getBoundingClientRect();
+    #|      return this.collapsed ? { ...box, width:0, right:box.left } : box;
+    #|    }
     #|    setStart(node, offset) { this.startContainer = node; this.startOffset = Math.max(0, Number(offset) || 0); }
     #|    setEnd(node, offset) { this.endContainer = node; this.endOffset = Math.max(0, Number(offset) || 0); }
     #|    collapse(toStart) {
