@@ -30,6 +30,19 @@ const sandbox = vm.createContext({
 vm.runInContext(bootstrapJs, sandbox, { filename: 'emoon-react19-bootstrap.js' })
 
 if (!vm.runInContext(`(() => {
+  const ns = 'http://www.w3.org/2000/svg'
+  const svg = document.createElementNS(ns, 'svg')
+  const [a,b,c] = ['linearGradient','symbol','clipPath'].map(t => document.createElementNS(ns,t))
+  svg.append(a,b,c)
+  a.replaceWith(b, 'text', a)
+  if (svg.firstChild !== b || b.nextSibling.data !== 'text' || a.nextSibling !== c) return false
+  if (svg.querySelector('clipPath') !== c || svg.querySelector('clippath')) return false
+  b.replaceWith()
+  b.replaceWith(c)
+  return !b.parentNode && svg.lastChild === c && a.cloneNode().localName === 'linearGradient' && c.tagName === 'clipPath'
+})()`, sandbox)) throw Error('SVG case or sibling replacement mismatch')
+
+if (!vm.runInContext(`(() => {
   const host = document.createElement('div'), style = host.style
   style.setProperty('--Token', 'blue', 'IMPORTANT')
   style.setProperty('--Token', 'red', 'bogus')

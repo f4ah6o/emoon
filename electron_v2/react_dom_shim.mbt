@@ -182,6 +182,15 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|      this.removeChild(oldChild);
     #|      return oldChild;
     #|    }
+    #|    replaceWith(...nodes) {
+    #|      const parent = this.parentNode;
+    #|      if (!parent) return;
+    #|      let after = this.nextSibling;
+    #|      while (after && nodes.includes(after)) after = after.nextSibling;
+    #|      const fragment = parent._collectNodes(nodes);
+    #|      if (this.parentNode === parent) parent.removeChild(this);
+    #|      parent.insertBefore(fragment, after);
+    #|    }
     #|    remove() {
     #|      if (this.parentNode) this.parentNode.removeChild(this);
     #|    }
@@ -433,7 +442,7 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|              (/^\[[\w:-]+\]$/.test(s) && c.hasAttribute(s.slice(1, -1))) ||
     #|              (s.startsWith('#') && c.id === s.slice(1)) ||
     #|              (s.startsWith('.') && c.classList.contains(s.slice(1))) ||
-    #|              c.localName === s.toLowerCase()
+    #|              c.localName === (c.namespaceURI === 'http://www.w3.org/1999/xhtml' ? s.toLowerCase() : s)
     #|            )) out.push(c);
     #|            walk(c);
     #|          }
@@ -485,7 +494,12 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|  class HTMLHeadingElement extends HTMLElement {}
     #|  class HTMLParagraphElement extends HTMLElement {}
     #|  class HTMLCanvasElement extends HTMLElement {}
-    #|  class SVGElement extends Element {}
+    #|  class SVGElement extends Element {
+    #|    constructor(tag, ns) {
+    #|      super(tag, ns);
+    #|      this.nodeName = this.tagName = this.localName = String(tag);
+    #|    }
+    #|  }
     #|  class HTMLInputElement extends HTMLElement {
     #|    constructor() {
     #|      super('input');
