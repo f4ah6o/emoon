@@ -47,11 +47,12 @@ jobs:
           curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
           echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
 
-      - name: Checkout f4ah6o/nodecute
+      - name: Checkout f4ah6o/nodecute & resolve build plan
         run: |
           git clone --depth 1 https://github.com/f4ah6o/nodecute.git /tmp/nodecute
           cd /tmp/nodecute
           git rev-parse HEAD
+          moon update
           moon run --target native cmd/cute -- plan "$NODECUTE_PROFILE" > /tmp/nodecute-plan.json
           cat /tmp/nodecute-plan.json
 
@@ -66,8 +67,8 @@ jobs:
         if: steps.cache-libnode.outputs.cache-hit != 'true'
         run: |
           moon run scripts/build_libnode.mbtx --target native -- \
-            --nodecute-dir /tmp/nodecute \
-            --profile "$NODECUTE_PROFILE" \
+            --plan /tmp/nodecute-plan.json \
+            --patches-dir /tmp/nodecute \
             --out "$LIBNODE_STAGE_DIR"
 
       - name: Prepare MoonBit workspace
