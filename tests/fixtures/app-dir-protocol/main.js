@@ -33,6 +33,7 @@ file(
 file('/assets/site.css', '@import "./nested.css";\n#status { width: 320px; height: 80px; background: #21262d; color: #ffffff; font: 16px sans-serif; }\n', 200, 'text/css')
 file('/assets/nested.css', 'body { box-sizing: border-box; width: 320px; height: 160px; margin: 0; padding-top: 20px; background: #0d1117; color: #ffffff; }\n', 200, 'text/css')
 file('/large.js', '/*' + 'x'.repeat(220000) + '*/globalThis.counter += 2', 200, 'text/javascript')
+file('/unavailable.js', 'globalThis.counter = -1', 503, 'text/javascript')
 file('/assets/main.js', [
   "import { staticValue } from \"./dep.js\";",
   "const status = document.getElementById(\"status\");",
@@ -54,6 +55,20 @@ file('/assets/main.js', [
   "  inline.textContent = \"globalThis.counter = 40\"",
   "  document.head.append(inline)",
   "  if (globalThis.counter !== 40) throw Error(\"inline not synchronous\")",
+  "  const failed = document.createElement(\"script\")",
+  "  failed.src = \"./unavailable.js\"",
+  "  let errors = 0, loads = 0, listeners = 0, appended = false",
+  "  failed.addEventListener(\"error\", () => { listeners++ })",
+  "  await new Promise((resolve, reject) => {",
+  "    failed.onerror = () => {",
+  "      errors++",
+  "      if (!appended) reject(Error(\"synchronous resource error\"))",
+  "      else resolve()",
+  "    }",
+  "    failed.onload = () => { loads++; reject(Error(\"loaded rejected resource\")) }",
+  "    document.head.append(failed)",
+  "    appended = true",
+  "  })",
   "  const external = document.createElement(\"script\")",
   "  external.src = \"./large.js\"",
   "  await new Promise((resolve, reject) => {",
@@ -62,6 +77,7 @@ file('/assets/main.js', [
   "    document.head.append(external)",
   "  })",
   "  if (globalThis.counter !== 42) throw Error(\"large script failed\")",
+  "  if (errors !== 1 || listeners !== 1 || loads !== 0) throw Error(\"resource error delivery mismatch\")",
   "  const missing = await fetch(\"./absent\")",
   "  if (missing.status !== 404 || await missing.text() !== \"missing\") throw Error(\"missing response\")",
   "  const result = await window.protocolProbe.probe({",
