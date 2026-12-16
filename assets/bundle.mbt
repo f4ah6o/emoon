@@ -32,6 +32,18 @@ pub fn Bundle::len(self : Bundle) -> Int {
 }
 
 ///|
+/// Return a map of all `.svg` asset paths and raw SVG XML contents in this bundle.
+pub fn Bundle::svg_assets(self : Bundle) -> Map[String, String] {
+  let out : Map[String, String] = Map([])
+  self.files.each(fn(k, v) {
+    if k.to_lower().has_suffix(".svg") {
+      out.set(k, v)
+    }
+  })
+  out
+}
+
+///|
 fn normalize_path(path : String) -> String {
   let mut s = path
   if s.has_prefix("./") {

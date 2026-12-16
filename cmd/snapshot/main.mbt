@@ -9,6 +9,16 @@ fn find_arg(args : Array[String], flag : String) -> String? {
 }
 
 ///|
+fn has_flag(args : Array[String], flag : String) -> Bool {
+  for a in args {
+    if a == flag {
+      return true
+    }
+  }
+  false
+}
+
+///|
 fn parse_int_or(s : String, fallback : Int) -> Int {
   let mut acc = 0
   let mut any = false
@@ -61,8 +71,8 @@ fn load_fetch_fixtures(
 ///|
 /// Pure MoonBit visual snapshot exporter for VRT and `mizchi/vlmkit` comparisons.
 /// Boots an emoon bundle, optionally enables disk persistence (`--data-dir`),
-/// host `fetch()` fixtures (`--fetch-fixtures`), advances timers (`--tick-ms`),
-/// and dispatches a click (`--click <element-id>`), writing:
+/// host `fetch()` fixtures (`--fetch-fixtures`) or real OS HTTP/HTTPS (`--live-fetch`),
+/// advances timers (`--tick-ms`), and dispatches a click (`--click <element-id>`), writing:
 /// - `<out>.svg`  (exact Crater -> gpui.mbt SceneSnapshot vector render)
 /// - `<out>.json` (structured layout / quad / text / hit-box metadata)
 /// - `<out>.html` (live serialized DOM after JS/ESM execution)
@@ -81,6 +91,7 @@ fn main {
     Some(d) => d
     None => ""
   }
+  let live_fetch = has_flag(args, "--live-fetch")
   let fetch_handler : @electron.FetchHandler? = match
     find_arg(args, "--fetch-fixtures") {
     Some(p) =>
@@ -91,7 +102,12 @@ fn main {
           return
         }
       }
-    None => None
+    None =>
+      if live_fetch {
+        Some(@electron.live_http_fetch_handler())
+      } else {
+        None
+      }
   }
   let selected = match @host.resolve_bundle_from_args(args) {
     Ok(s) => s
@@ -138,6 +154,7 @@ fn main {
     rt.css_files(),
     w,
     h,
+    svg_assets=rt.svg_assets(),
   )
   let svg_path = out_prefix + ".svg"
   let json_path = out_prefix + ".json"
