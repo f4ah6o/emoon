@@ -173,6 +173,18 @@ const result = await vm.runInContext(
     check(document.activeElement === three, 'Tab did not move focus to a tabindex element');
     check(keyupTargets.join('|') === 'two|three', 'second keyup did not move with focus after Tab: ' + keyupTargets.join('|'));
 
+    const mixed = document.createElement('div');
+    mixed.setAttribute('contentEditable', 'true');
+    check(mixed.isContentEditable && mixed.getAttribute('CONTENTEDITABLE') === 'true', 'HTML attribute case');
+    mixed.toggleAttribute('ContentEditable', false);
+    check(!mixed.hasAttribute('contenteditable'), 'mixed case toggle');
+    mixed.setAttribute('DATA-Ä', '1');
+    check(mixed.hasAttribute('data-Ä') && !mixed.hasAttribute('data-ä'), 'ASCII folding only');
+    mixed.removeAttribute('Data-Ä');
+    check(!mixed.hasAttribute('data-Ä'), 'mixed case removal');
+    const vector = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    vector.setAttribute('viewBox', '0 0 1 1');
+    check(!vector.hasAttribute('viewbox') && vector.hasAttribute('viewBox'), 'SVG case');
     __emoonSetBodyHtml('<div id="ce" contenteditable="true">a<b>bc</b>d<span id="inner"></span></div>');
     const ce = document.getElementById('ce');
     const bold = ce.querySelector('b');

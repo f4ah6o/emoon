@@ -423,9 +423,14 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|      }
     #|      return el;
     #|    }
-    #|    hasAttribute(k) { return this.attributes.has(String(k)); }
+    #|    _attributeKey(k) {
+    #|      const name = String(k);
+    #|      return this.namespaceURI === 'http://www.w3.org/1999/xhtml'
+    #|        ? name.replace(/[A-Z]/g, c => c.toLowerCase()) : name;
+    #|    }
+    #|    hasAttribute(k) { return this.attributes.has(this._attributeKey(k)); }
     #|    setAttribute(k, v) {
-    #|      const key = String(k);
+    #|      const key = this._attributeKey(k);
     #|      const val = String(v);
     #|      if (key === 'style') this.style.cssText = val;
     #|      this.attributes.set(key, val);
@@ -433,16 +438,16 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|      if (this.localName === 'input' && key === 'value' && !this._valueDirty) this._value = val;
     #|      if (typeof g.__emoonMarkDirty === 'function') g.__emoonMarkDirty();
     #|    }
-    #|    getAttribute(k) { return this.attributes.has(String(k)) ? this.attributes.get(String(k)) : null; }
+    #|    getAttribute(k) { return this.attributes.get(this._attributeKey(k)) ?? null; }
     #|    removeAttribute(k) {
-    #|      const key = String(k);
+    #|      const key = this._attributeKey(k);
     #|      this.attributes.delete(key);
     #|      if (this.localName === 'input' && key === 'type') this.type = 'text';
     #|      if (this.localName === 'input' && key === 'value' && !this._valueDirty) this._value = '';
     #|      if (typeof g.__emoonMarkDirty === 'function') g.__emoonMarkDirty();
     #|    }
     #|    toggleAttribute(k, force) {
-    #|      const key = String(k);
+    #|      const key = this._attributeKey(k);
     #|      const has = this.attributes.has(key);
     #|      const next = force === undefined ? !has : Boolean(force);
     #|      if (next) this.attributes.set(key, '');
