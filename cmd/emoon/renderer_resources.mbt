@@ -836,6 +836,55 @@ fn renderer_resources_js() -> String {
     #|      return result;
     #|    };
     #|  }
+    #|  // Limited hierarchical URL subset adapted from electron/page_dom.mbt (9e11f1b).
+    #|  // Main independently validates destinations; never use this parser for access control.
+    #|  if (typeof globalThis.URL !== "function") {
+    #|    class EmoonURLSearchParams {
+    #|      constructor(init) {
+    #|        this._map = Object.create(null);
+    #|        const raw = String(init || '').replace(/^\?/, '');
+    #|        if (raw) {
+    #|          for (const pair of raw.split('&')) {
+    #|            if (!pair) continue;
+    #|            const eq = pair.indexOf('=');
+    #|            if (eq === -1) this._map[decodeURIComponent(pair)] = '';
+    #|            else this._map[decodeURIComponent(pair.slice(0, eq))] = decodeURIComponent(pair.slice(eq + 1));
+    #|          }
+    #|        }
+    #|      }
+    #|      get(k) { return k in this._map ? this._map[k] : null; }
+    #|      set(k, v) { this._map[String(k)] = String(v); }
+    #|      has(k) { return String(k) in this._map; }
+    #|      delete(k) { delete this._map[String(k)]; }
+    #|      toString() {
+    #|        return Object.keys(this._map).map(k => encodeURIComponent(k) + '=' + encodeURIComponent(this._map[k])).join('&');
+    #|      }
+    #|    }
+    #|    class EmoonURL {
+    #|      constructor(raw, base) {
+    #|        let s = String(raw);
+    #|        if (base && !/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(s)) {
+    #|          const b = String(base).replace(/^([a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^/?#]+)$/, '$1/').replace(/\/[^/]*$/, '/');
+    #|          s = s.startsWith('/') ? (b.match(/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^/]+/)?.[0] || '') + s : b + s;
+    #|        }
+    #|        const m = s.match(/^([a-zA-Z][a-zA-Z0-9+.-]*:)\/\/([^/?#]*)([^?#]*)(\?[^#]*)?(#.*)?$/);
+    #|        this.protocol = m ? m[1] : 'https:';
+    #|        this.host = m ? m[2] : '';
+    #|        const hp = this.host.split(':');
+    #|        this.hostname = hp[0] || '';
+    #|        this.port = hp[1] || '';
+    #|        this.pathname = (m && m[3]) ? m[3] : '/';
+    #|        this.search = (m && m[4]) ? m[4] : '';
+    #|        this.hash = (m && m[5]) ? m[5] : '';
+    #|        this.origin = this.protocol + '//' + this.host;
+    #|        this.searchParams = new EmoonURLSearchParams(this.search);
+    #|      }
+    #|      get href() { return this.protocol + '//' + this.host + this.pathname + this.search + this.hash; }
+    #|      toString() { return this.href; }
+    #|    }
+    #|    globalThis.URLSearchParams = EmoonURLSearchParams;
+    #|    globalThis.URL = EmoonURL;
+    #|  }
     #|  /* socket-client */
     #|  if (typeof installSocketClient === 'function') installSocketClient(g, command => new Promise((resolve, reject) => {
     #|    if (!enqueue('ws', JSON.stringify(command), 'GET', {resolve, reject})) reject(Error('Socket queue full'));
