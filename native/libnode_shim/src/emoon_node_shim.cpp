@@ -7,11 +7,14 @@
 #include <cstdlib>
 #include <cstring>
 #include <list>
+#include <memory>
 #include <mutex>
+#include <new>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <iterator>
+#include <limits>
 #include <thread>
 #include <unordered_map>
 #include <vector>
@@ -20,6 +23,7 @@
 #include <node.h>
 #include <uv.h>
 #include <v8.h>
+#include "web_random.h"
 #endif
 
 namespace {
@@ -58,13 +62,20 @@ struct Invoke {
   std::string channel, args;
 };
 
-// Posted by the owner after a load has committed. The worker checks the live
-// document map before handing the job to the enqueue callback.
-struct OwnerInvoke {
-  int32_t window;
-  uint64_t document, request;
+enum class OwnerJobKind { Invoke, WindowClose };
+
+// Posted by the owner after startup. Document invokes are checked against the
+// live document map before entering Main; window-close jobs carry only an
+// opaque window ID and never depend on an IPC document.
+struct OwnerJob {
+  OwnerJobKind kind = OwnerJobKind::Invoke;
+  int32_t window = 0;
+  uint64_t document = 0, request = 0;
+  uint64_t close_id = 0;
   std::string channel, args;
 };
+
+constexpr uint64_t max_safe_js_integer = (uint64_t{1} << 53) - 1;
 
 // Main-to-owner one-way event. The worker resolves the target document at
 // enqueue time; the owner rechecks it before entering the preload realm.
@@ -163,7 +174,7 @@ struct NodeEnvState {
   uv_async_t wakeup{};
   std::mutex queue_mu;
   std::vector<std::pair<std::string, std::string>> inbox;
-  std::vector<OwnerInvoke> owner_invokes;
+  std::vector<OwnerJob> owner_jobs;
   std::list<Notification> notifications;
   std::atomic<bool> stopping{false};
   node::Environment* env = nullptr;
@@ -178,7 +189,11 @@ struct WindowCalls {
     v8::Global<v8::Function> enqueue;
     std::shared_ptr<DocumentAuthority> authority{};
     uint64_t last_observed = 0;
-    std::unordered_map<uint64_t, v8::Global<v8::Promise>> observed{};
+    struct Observed {
+      v8::Global<v8::Promise> promise;
+      bool resource;
+    };
+    std::unordered_map<uint64_t, Observed> observed{};
   };
   std::unordered_map<int32_t, Document> documents;
   std::list<Invoke> ready;
@@ -206,7 +221,9 @@ struct WindowCalls {
     if (it == documents.end() || it->second.token != job.document) return false;
     auto& doc = it->second;
     if (job.request <= doc.last_observed || doc.observed.size() >= 64) return false;
-    doc.observed.emplace(job.request, v8::Global<v8::Promise>(worker_isolate, promise));
+    doc.observed.emplace(job.request, decltype(doc.observed)::mapped_type{
+        v8::Global<v8::Promise>(worker_isolate, promise),
+        job.channel == "emoon:internal:renderer-resource"});
     doc.last_observed = job.request;
     return true;
   }
@@ -219,10 +236,11 @@ struct WindowCalls {
     auto slot = observed.find(job.request);
     if (slot == observed.end()) return {};
     v8::HandleScope scope(worker_isolate);
-    auto promise = slot->second.Get(worker_isolate);
+    auto promise = slot->second.promise.Get(worker_isolate);
+    const bool resource = slot->second.resource;
     if (promise->State() == v8::Promise::kPending) return {};
     observed.erase(slot);
-    return snapshot(job, promise);
+    return snapshot(job, promise, resource);
   }
 
   void revoke(int32_t id) {
@@ -253,7 +271,7 @@ struct WindowCalls {
   // Worker only. The caller owns the Promise and handles rejection. Never
   // inspect a rejection reason, coerce an object or retain a V8 handle here.
   std::optional<InvokeReply> snapshot(const Invoke& job,
-                                      v8::Local<v8::Promise> promise) const {
+                                      v8::Local<v8::Promise> promise, bool resource) const {
     if (!on_worker() || promise.IsEmpty() || promise->GetIsolate() != worker_isolate) return {};
     auto it = documents.find(job.window);
     if (state->stopping.load() || job.window <= 0 || !job.document || !job.request ||
@@ -262,15 +280,17 @@ struct WindowCalls {
     InvokeReply reply{job.window, job.document, job.request, {}};
     if (promise->State() == v8::Promise::kRejected) return reply;
     auto value = promise->Result();
-    if (!value->IsString() || value.As<v8::String>()->Length() > 65536) return reply;
+    // Only the reserved asset channel carries base64 bodies up to 8 MiB.
+    const int limit = resource ? 12 * 1024 * 1024 : 65536;
+    if (!value->IsString() || value.As<v8::String>()->Length() > limit) return reply;
     auto* iso = v8::Isolate::GetCurrent();
     v8::String::Utf8Value bytes(iso, value);
-    if (!*bytes || bytes.length() > 3 * 65536) return reply;
+    if (!*bytes || bytes.length() > (resource ? limit : 3 * limit)) return reply;
     try {
       std::string payload(*bytes, bytes.length());
       // Reject lone surrogates instead of silently replacing them.
       v8::Local<v8::String> decoded;
-      if (decode(iso, payload, 65536, &decoded) && decoded->StrictEquals(value)) {
+      if (decode(iso, payload, limit, &decoded) && decoded->StrictEquals(value)) {
         reply.bytes = std::move(payload);
         reply.success = true;
       }
@@ -331,7 +351,8 @@ struct WindowCalls {
 
   void finish_invoke(const Invoke& job, v8::Global<v8::Promise>& sampled) {
     if (sampled.IsEmpty() || !state->capture_replies) return;
-    auto reply = snapshot(job, sampled.Get(worker_isolate));
+    auto reply = snapshot(job, sampled.Get(worker_isolate),
+                          job.channel == "emoon:internal:renderer-resource");
     if (reply) {
       publish_reply(std::move(*reply));
       return;
@@ -398,14 +419,56 @@ struct WindowCalls {
     uv_unref(reinterpret_cast<uv_handle_t*>(&state->wakeup));
   }
 
+  // Worker loop only. Resolve the trusted close entry point in the Main
+  // context at delivery time, pass the exact opaque ID as a JS safe integer,
+  // and never wait for a result. A Promise result is observed only to prevent
+  // an unhandled rejection; close delivery remains fire-and-forget.
+  bool invoke_window_close(uint64_t id) {
+    auto* iso = v8::Isolate::GetCurrent();
+    if (!iso || !on_worker() || !state->env || state->stopping.load() || !id ||
+        id > max_safe_js_integer)
+      return false;
+    v8::HandleScope handles(iso);
+    auto ctx = node::GetMainContext(state->env);
+    if (ctx.IsEmpty() || ctx->GetIsolate() != iso) return false;
+    v8::Context::Scope context_scope(ctx);
+    node::CallbackScope scope(state->env, ctx->Global(), {0, 0});
+    v8::TryCatch caught(iso);
+    v8::Local<v8::Value> close_value;
+    if (!ctx->Global()
+             ->Get(ctx, v8::String::NewFromUtf8Literal(iso, "__emoonCloseWindow"))
+             .ToLocal(&close_value) ||
+        !close_value->IsFunction())
+      return false;
+    v8::Local<v8::Value> argv[] = {
+        v8::Number::New(iso, static_cast<double>(id))};
+    v8::Local<v8::Value> result;
+    if (state->stopping.load() ||
+        !close_value.As<v8::Function>()
+             ->Call(ctx, ctx->Global(), 1, argv)
+             .ToLocal(&result))
+      return false;
+    if (result->IsPromise()) {
+      v8::Local<v8::Function> discard;
+      if (v8::Function::New(ctx, [](const v8::FunctionCallbackInfo<v8::Value>&) {})
+              .ToLocal(&discard))
+        (void)result.As<v8::Promise>()->Catch(ctx, discard).IsEmpty();
+    }
+    return true;
+  }
+
   void drain_owner() {
-    std::vector<OwnerInvoke> jobs;
+    std::vector<OwnerJob> jobs;
     {
       std::lock_guard lock(state->queue_mu);
-      jobs.swap(state->owner_invokes);
+      jobs.swap(state->owner_jobs);
     }
     for (auto& queued : jobs) {
       if (state->stopping.load()) break;
+      if (queued.kind == OwnerJobKind::WindowClose) {
+        invoke_window_close(queued.close_id);
+        continue;
+      }
       Invoke job{queued.window, queued.document, queued.request,
                  std::move(queued.channel), std::move(queued.args)};
       invoke_job(job);
@@ -442,18 +505,35 @@ int32_t load_window(v8::Isolate* iso, v8::Local<v8::String> json) {
   if (!v8::JSON::Parse(ctx, json).ToLocal(&value) || !value->IsArray()) return 0;
   auto a = value.As<v8::Array>();
   uint32_t length = a->Length();
-  if ((length != 4 && length != 6) || !a->Get(ctx, 0).ToLocal(&op) ||
-      !op->StrictEquals(v8::String::NewFromUtf8Literal(iso, "loadFile")) ||
-      !a->Get(ctx, 1).ToLocal(&id) || !id->IsInt32() ||
-      !a->Get(ctx, 2).ToLocal(&path) || !path->IsString() ||
-      !a->Get(ctx, 3).ToLocal(&preload) ||
-      !(preload->IsNull() || preload->IsString())) return 0;
-  if (length == 6) {
-    v8::Local<v8::Value> extra, platform;
-    if (!a->Get(ctx, 4).ToLocal(&extra) || !extra->IsArray() ||
-        !a->Get(ctx, 5).ToLocal(&platform) || !platform->IsString()) return 0;
+  if (!a->Get(ctx, 0).ToLocal(&op) || !op->IsString() ||
+      !a->Get(ctx, 1).ToLocal(&id) || !id->IsInt32()) return 0;
+  if (op->StrictEquals(v8::String::NewFromUtf8Literal(iso, "loadFile"))) {
+    if ((length != 4 && length != 6) ||
+        !a->Get(ctx, 2).ToLocal(&path) || !path->IsString() ||
+        !a->Get(ctx, 3).ToLocal(&preload) ||
+        !(preload->IsNull() || preload->IsString())) return 0;
+    if (length == 6) {
+      v8::Local<v8::Value> extra, platform;
+      if (!a->Get(ctx, 4).ToLocal(&extra) || !extra->IsArray() ||
+          !a->Get(ctx, 5).ToLocal(&platform) || !platform->IsString()) return 0;
+    }
+    return id.As<v8::Int32>()->Value();
   }
-  return id.As<v8::Int32>()->Value();
+  if (op->StrictEquals(v8::String::NewFromUtf8Literal(iso, "loadURL"))) {
+    v8::Local<v8::Value> generation, bundle;
+    if ((length != 5 && length != 7) ||
+        !a->Get(ctx, 2).ToLocal(&generation) || !generation->IsNumber() ||
+        !a->Get(ctx, 3).ToLocal(&bundle) || !bundle->IsObject() ||
+        !a->Get(ctx, 4).ToLocal(&preload) ||
+        !(preload->IsNull() || preload->IsString())) return 0;
+    if (length == 7) {
+      v8::Local<v8::Value> extra, platform;
+      if (!a->Get(ctx, 5).ToLocal(&extra) || !extra->IsArray() ||
+          !a->Get(ctx, 6).ToLocal(&platform) || !platform->IsString()) return 0;
+    }
+    return id.As<v8::Int32>()->Value();
+  }
+  return 0;
 }
 
 void window_call(const v8::FunctionCallbackInfo<v8::Value>& args) {
@@ -568,6 +648,11 @@ struct V8IsolateState {
   bool loop_initialized = false;
 };
 
+struct ModuleRecord {
+  std::string source;
+  v8::Global<v8::Module> module;
+};
+
 struct V8ContextState {
   uint64_t isolate_handle = 0;
   v8::Isolate* isolate = nullptr;
@@ -593,6 +678,10 @@ struct V8ContextState {
   std::unordered_map<uint64_t, Pending> pending;
   std::shared_ptr<DocumentAuthority> authority;
   Policy policy = nullptr;
+  // Trusted owner-registered module graph. Keys are canonical resource URLs;
+  // edges are parent URL + newline + exact import specifier.
+  std::unordered_map<std::string, ModuleRecord> modules;
+  std::unordered_map<std::string, std::string> module_edges;
 
   void revoke() {
     revoked->store(true);
@@ -695,6 +784,510 @@ struct V8ContextState {
         isolate, "emoon: invoke failed")).FromMaybe(false);
   }
 };
+
+std::string module_edge_key(const std::string& parent, const std::string& specifier) {
+  std::string key(parent);
+  key.push_back('\n');
+  key += specifier;
+  return key;
+}
+
+v8::Local<v8::Private> module_state_key(v8::Isolate* iso) {
+  return v8::Private::ForApi(
+      iso, v8::String::NewFromUtf8Literal(iso, "emoon.module-state"));
+}
+
+V8ContextState* module_state_from_context(v8::Local<v8::Context> ctx) {
+  auto* iso = ctx->GetIsolate();
+  v8::Local<v8::Value> raw;
+  if (!ctx->Global()->GetPrivate(ctx, module_state_key(iso)).ToLocal(&raw) ||
+      !raw->IsExternal()) return nullptr;
+  return static_cast<V8ContextState*>(raw.As<v8::External>()->Value());
+}
+
+std::string utf8_value(v8::Isolate* iso, v8::Local<v8::Value> value) {
+  v8::String::Utf8Value text(iso, value);
+  if (!*text) return {};
+  return std::string(*text, static_cast<size_t>(text.length()));
+}
+
+v8::MaybeLocal<v8::Module> compile_registered_module(
+    V8ContextState* state, v8::Local<v8::Context> ctx, const std::string& url) {
+  auto* iso = ctx->GetIsolate();
+  if (!state || state->revoked->load()) return {};
+  auto it = state->modules.find(url);
+  if (it == state->modules.end()) {
+    iso->ThrowException(v8::Exception::Error(v8::String::NewFromUtf8Literal(
+        iso, "emoon: module resolution failed")));
+    return {};
+  }
+  if (!it->second.module.IsEmpty()) return it->second.module.Get(iso);
+  v8::Local<v8::String> source_text;
+  if (!v8::String::NewFromUtf8(iso, it->second.source.data(),
+                               v8::NewStringType::kNormal,
+                               static_cast<int>(it->second.source.size()))
+           .ToLocal(&source_text)) {
+    iso->ThrowException(v8::Exception::Error(v8::String::NewFromUtf8Literal(
+        iso, "emoon: invalid module source")));
+    return {};
+  }
+  v8::Local<v8::String> resource_name;
+  if (!v8::String::NewFromUtf8(iso, url.data(), v8::NewStringType::kNormal,
+                               static_cast<int>(url.size()))
+           .ToLocal(&resource_name)) {
+    iso->ThrowException(v8::Exception::Error(v8::String::NewFromUtf8Literal(
+        iso, "emoon: invalid module resource name")));
+    return {};
+  }
+  v8::ScriptOrigin origin(resource_name, 0, 0, false, -1, v8::Local<v8::Value>(),
+                          false, false, true);
+  v8::ScriptCompiler::Source source(source_text, origin);
+  v8::Local<v8::Module> module;
+  if (!v8::ScriptCompiler::CompileModule(iso, &source).ToLocal(&module)) return {};
+  it->second.module.Reset(iso, module);
+  return module;
+}
+
+v8::MaybeLocal<v8::Module> resolve_registered_module(
+    v8::Local<v8::Context> context, v8::Local<v8::String> specifier,
+    v8::Local<v8::FixedArray> import_attributes, v8::Local<v8::Module> referrer) {
+  (void)import_attributes;
+  auto* iso = context->GetIsolate();
+  auto* state = module_state_from_context(context);
+  if (!state || state->revoked->load()) {
+    iso->ThrowException(v8::Exception::Error(v8::String::NewFromUtf8Literal(
+        iso, "emoon: module context revoked")));
+    return {};
+  }
+  std::string parent;
+  for (const auto& [url, entry] : state->modules) {
+    if (!entry.module.IsEmpty() && entry.module.Get(iso) == referrer) {
+      parent = url;
+      break;
+    }
+  }
+  const std::string exact = utf8_value(iso, specifier);
+  auto edge = state->module_edges.find(module_edge_key(parent, exact));
+  if (edge == state->module_edges.end()) {
+    iso->ThrowException(v8::Exception::Error(v8::String::NewFromUtf8Literal(
+        iso, "emoon: module resolution failed")));
+    return {};
+  }
+  return compile_registered_module(state, context, edge->second);
+}
+
+struct DynamicImportState {
+  std::shared_ptr<std::atomic<bool>> revoked;
+  v8::Global<v8::Module> module;
+  v8::Global<v8::Promise::Resolver> resolver;
+};
+
+void finish_dynamic_import(DynamicImportState* state) {
+  state->module.Reset();
+  state->resolver.Reset();
+  delete state;
+}
+
+void dynamic_import_fulfilled(const v8::FunctionCallbackInfo<v8::Value>& info) {
+  auto* iso = info.GetIsolate();
+  v8::HandleScope handles(iso);
+  auto* state = static_cast<DynamicImportState*>(
+      info.Data().As<v8::External>()->Value());
+  auto context = iso->GetCurrentContext();
+  auto resolver = state->resolver.Get(iso);
+  if (state->revoked->load()) {
+    (void)resolver->Reject(
+        context,
+        v8::String::NewFromUtf8Literal(iso, "emoon: module context revoked"));
+  } else {
+    (void)resolver->Resolve(
+        context, state->module.Get(iso)->GetModuleNamespace());
+  }
+  finish_dynamic_import(state);
+}
+
+void dynamic_import_rejected(const v8::FunctionCallbackInfo<v8::Value>& info) {
+  auto* iso = info.GetIsolate();
+  v8::HandleScope handles(iso);
+  auto* state = static_cast<DynamicImportState*>(
+      info.Data().As<v8::External>()->Value());
+  auto context = iso->GetCurrentContext();
+  auto resolver = state->resolver.Get(iso);
+  v8::Local<v8::Value> reason = info.Length() > 0
+      ? info[0]
+      : v8::String::NewFromUtf8Literal(iso, "emoon: module evaluation failed").As<v8::Value>();
+  if (state->revoked->load()) {
+    reason = v8::String::NewFromUtf8Literal(iso, "emoon: module context revoked");
+  }
+  (void)resolver->Reject(context, reason);
+  finish_dynamic_import(state);
+}
+
+v8::MaybeLocal<v8::Promise> import_registered_module_dynamically(
+    v8::Local<v8::Context> context, v8::Local<v8::Data> host_defined_options,
+    v8::Local<v8::Value> resource_name, v8::Local<v8::String> specifier,
+    v8::Local<v8::FixedArray> import_attributes) {
+  (void)host_defined_options;
+  (void)import_attributes;
+  auto* iso = context->GetIsolate();
+  v8::EscapableHandleScope escape(iso);
+  v8::Local<v8::Promise::Resolver> resolver;
+  if (!v8::Promise::Resolver::New(context).ToLocal(&resolver)) return {};
+  auto promise = resolver->GetPromise();
+  auto reject_text = [&](const char* text) {
+    (void)resolver->Reject(context, v8::String::NewFromUtf8(iso, text).ToLocalChecked());
+    return escape.Escape(promise);
+  };
+  auto* state = module_state_from_context(context);
+  if (!state || state->revoked->load()) {
+    return reject_text("emoon: module context revoked");
+  }
+  const std::string parent = utf8_value(iso, resource_name);
+  const std::string exact = utf8_value(iso, specifier);
+  auto edge = state->module_edges.find(module_edge_key(parent, exact));
+  if (edge == state->module_edges.end()) {
+    return reject_text("emoon: module resolution failed");
+  }
+  v8::TryCatch caught(iso);
+  v8::Local<v8::Module> module;
+  if (!compile_registered_module(state, context, edge->second).ToLocal(&module)) {
+    v8::Local<v8::Value> reason = caught.HasCaught()
+        ? caught.Exception()
+        : v8::String::NewFromUtf8Literal(iso, "emoon: module compilation failed").As<v8::Value>();
+    caught.Reset();
+    (void)resolver->Reject(context, reason);
+    return escape.Escape(promise);
+  }
+  if (module->GetStatus() == v8::Module::kUninstantiated &&
+      !module->InstantiateModule(context, resolve_registered_module).FromMaybe(false)) {
+    v8::Local<v8::Value> reason = caught.HasCaught()
+        ? caught.Exception()
+        : v8::String::NewFromUtf8Literal(iso, "emoon: module instantiation failed").As<v8::Value>();
+    caught.Reset();
+    (void)resolver->Reject(context, reason);
+    return escape.Escape(promise);
+  }
+  if (module->GetStatus() == v8::Module::kErrored) {
+    (void)resolver->Reject(context, module->GetException());
+    return escape.Escape(promise);
+  }
+  if (module->GetStatus() == v8::Module::kEvaluating) {
+    return reject_text("emoon: cyclic dynamic module import is unsupported");
+  }
+  if (module->GetStatus() == v8::Module::kInstantiated) {
+    v8::Local<v8::Value> evaluated;
+    if (!module->Evaluate(context).ToLocal(&evaluated)) {
+      v8::Local<v8::Value> reason = caught.HasCaught()
+          ? caught.Exception()
+          : v8::String::NewFromUtf8Literal(iso, "emoon: module evaluation failed").As<v8::Value>();
+      caught.Reset();
+      (void)resolver->Reject(context, reason);
+      return escape.Escape(promise);
+    }
+    if (evaluated->IsPromise()) {
+      auto evaluation = evaluated.As<v8::Promise>();
+      if (evaluation->State() == v8::Promise::kRejected) {
+        (void)resolver->Reject(context, evaluation->Result());
+        return escape.Escape(promise);
+      }
+      if (evaluation->State() == v8::Promise::kPending) {
+        auto* continuation = new DynamicImportState();
+        continuation->revoked = state->revoked;
+        continuation->module.Reset(iso, module);
+        continuation->resolver.Reset(iso, resolver);
+        auto external = v8::External::New(iso, continuation);
+        v8::Local<v8::Function> on_fulfilled;
+        v8::Local<v8::Function> on_rejected;
+        if (!v8::Function::New(context, dynamic_import_fulfilled, external)
+                 .ToLocal(&on_fulfilled) ||
+            !v8::Function::New(context, dynamic_import_rejected, external)
+                 .ToLocal(&on_rejected)) {
+          finish_dynamic_import(continuation);
+          return reject_text("emoon: dynamic module continuation failed");
+        }
+        v8::Local<v8::Promise> chained;
+        if (!evaluation->Then(context, on_fulfilled, on_rejected).ToLocal(&chained)) {
+          finish_dynamic_import(continuation);
+          return reject_text("emoon: dynamic module continuation failed");
+        }
+        return escape.Escape(promise);
+      }
+    }
+  }
+  (void)resolver->Resolve(context, module->GetModuleNamespace());
+  return escape.Escape(promise);
+}
+
+void throw_data_clone_error(v8::Isolate* isolate, v8::Local<v8::String> message) {
+  auto exception = v8::Exception::Error(message);
+  if (exception->IsObject()) {
+    auto ctx = isolate->GetCurrentContext();
+    (void)exception.As<v8::Object>()
+        ->DefineOwnProperty(ctx, v8::String::NewFromUtf8Literal(isolate, "name"),
+                            v8::String::NewFromUtf8Literal(isolate, "DataCloneError"),
+                            v8::DontEnum)
+        .FromMaybe(false);
+  }
+  isolate->ThrowException(exception);
+}
+
+struct StructuredCloneSharedArrayBuffer {
+  v8::Global<v8::SharedArrayBuffer> source;
+  v8::Global<v8::SharedArrayBuffer> clone;
+};
+
+struct StructuredCloneWasmModule {
+  v8::Global<v8::WasmModuleObject> source;
+  v8::Global<v8::WasmModuleObject> clone;
+  std::unique_ptr<v8::CompiledWasmModule> compiled;
+};
+
+struct StructuredCloneSharedState {
+  std::vector<std::unique_ptr<StructuredCloneSharedArrayBuffer>> shared_array_buffers;
+  std::vector<std::unique_ptr<StructuredCloneWasmModule>> wasm_modules;
+};
+
+class StructuredCloneSerializerDelegate final : public v8::ValueSerializer::Delegate {
+ public:
+  StructuredCloneSerializerDelegate(v8::Isolate* isolate,
+                                    StructuredCloneSharedState* shared)
+      : isolate_(isolate), shared_(shared) {}
+
+  void ThrowDataCloneError(v8::Local<v8::String> message) override {
+    throw_data_clone_error(isolate_, message);
+  }
+
+  v8::Maybe<bool> WriteHostObject(v8::Isolate* isolate,
+                                  v8::Local<v8::Object> object) override {
+    (void)object;
+    ThrowDataCloneError(v8::String::NewFromUtf8Literal(
+        isolate, "structuredClone unsupported type"));
+    return v8::Nothing<bool>();
+  }
+
+  v8::Maybe<uint32_t> GetSharedArrayBufferId(
+      v8::Isolate* isolate,
+      v8::Local<v8::SharedArrayBuffer> shared_array_buffer) override {
+    for (size_t i = 0; i < shared_->shared_array_buffers.size(); ++i) {
+      if (shared_->shared_array_buffers[i]->source.Get(isolate) == shared_array_buffer)
+        return v8::Just(static_cast<uint32_t>(i));
+    }
+    if (shared_->shared_array_buffers.size() > std::numeric_limits<uint32_t>::max()) {
+      ThrowDataCloneError(v8::String::NewFromUtf8Literal(
+          isolate, "too many shared array buffers"));
+      return v8::Nothing<uint32_t>();
+    }
+    try {
+      const uint32_t id = static_cast<uint32_t>(shared_->shared_array_buffers.size());
+      auto entry = std::make_unique<StructuredCloneSharedArrayBuffer>();
+      entry->source.Reset(isolate, shared_array_buffer);
+      shared_->shared_array_buffers.push_back(std::move(entry));
+      return v8::Just(id);
+    } catch (const std::bad_alloc&) {
+      ThrowDataCloneError(v8::String::NewFromUtf8Literal(
+          isolate, "structuredClone allocation failed"));
+      return v8::Nothing<uint32_t>();
+    }
+  }
+
+  v8::Maybe<uint32_t> GetWasmModuleTransferId(
+      v8::Isolate* isolate, v8::Local<v8::WasmModuleObject> module) override {
+    for (size_t i = 0; i < shared_->wasm_modules.size(); ++i) {
+      if (shared_->wasm_modules[i]->source.Get(isolate) == module)
+        return v8::Just(static_cast<uint32_t>(i));
+    }
+    if (shared_->wasm_modules.size() > std::numeric_limits<uint32_t>::max()) {
+      ThrowDataCloneError(v8::String::NewFromUtf8Literal(
+          isolate, "too many WebAssembly modules"));
+      return v8::Nothing<uint32_t>();
+    }
+    try {
+      const uint32_t id = static_cast<uint32_t>(shared_->wasm_modules.size());
+      auto entry = std::make_unique<StructuredCloneWasmModule>();
+      entry->source.Reset(isolate, module);
+      entry->compiled = std::make_unique<v8::CompiledWasmModule>(module->GetCompiledModule());
+      shared_->wasm_modules.push_back(std::move(entry));
+      return v8::Just(id);
+    } catch (const std::bad_alloc&) {
+      ThrowDataCloneError(v8::String::NewFromUtf8Literal(
+          isolate, "structuredClone allocation failed"));
+      return v8::Nothing<uint32_t>();
+    }
+  }
+
+  bool AdoptSharedValueConveyor(v8::Isolate* isolate,
+                                v8::SharedValueConveyor&& conveyor) override {
+    (void)conveyor;
+    ThrowDataCloneError(v8::String::NewFromUtf8Literal(
+        isolate, "shared objects are not supported"));
+    return false;
+  }
+
+ private:
+  v8::Isolate* isolate_;
+  StructuredCloneSharedState* shared_;
+};
+
+class StructuredCloneDeserializerDelegate final : public v8::ValueDeserializer::Delegate {
+ public:
+  explicit StructuredCloneDeserializerDelegate(StructuredCloneSharedState* shared)
+      : shared_(shared) {}
+
+  v8::MaybeLocal<v8::Object> ReadHostObject(v8::Isolate* isolate) override {
+    throw_data_clone_error(isolate, v8::String::NewFromUtf8Literal(
+        isolate, "structuredClone unsupported type"));
+    return {};
+  }
+
+  v8::MaybeLocal<v8::SharedArrayBuffer> GetSharedArrayBufferFromId(
+      v8::Isolate* isolate, uint32_t clone_id) override {
+    if (clone_id >= shared_->shared_array_buffers.size()) return {};
+    auto& entry = shared_->shared_array_buffers[clone_id];
+    if (entry->clone.IsEmpty()) {
+      auto source = entry->source.Get(isolate);
+      auto clone = v8::SharedArrayBuffer::New(isolate, source->GetBackingStore());
+      if (clone.IsEmpty()) return {};
+      entry->clone.Reset(isolate, clone);
+    }
+    return entry->clone.Get(isolate);
+  }
+
+  v8::MaybeLocal<v8::WasmModuleObject> GetWasmModuleFromId(
+      v8::Isolate* isolate, uint32_t transfer_id) override {
+    if (transfer_id >= shared_->wasm_modules.size()) return {};
+    auto& entry = shared_->wasm_modules[transfer_id];
+    if (!entry->compiled) return {};
+    if (entry->clone.IsEmpty()) {
+      v8::Local<v8::WasmModuleObject> clone;
+      if (!v8::WasmModuleObject::FromCompiledModule(isolate, *entry->compiled)
+               .ToLocal(&clone))
+        return {};
+      entry->clone.Reset(isolate, clone);
+    }
+    return entry->clone.Get(isolate);
+  }
+
+ private:
+  StructuredCloneSharedState* shared_;
+};
+
+struct StructuredCloneBuffer {
+  v8::ValueSerializer::Delegate* delegate = nullptr;
+  uint8_t* data = nullptr;
+
+  ~StructuredCloneBuffer() {
+    if (data) delegate->FreeBufferMemory(data);
+  }
+};
+
+bool structured_clone_transfer_accepted(
+    const v8::FunctionCallbackInfo<v8::Value>& info,
+    v8::Local<v8::Context> ctx) {
+  auto* isolate = info.GetIsolate();
+  if (info.Length() < 2 || info[1]->IsUndefined() || info[1]->IsNull()) return true;
+  if (!info[1]->IsObject()) {
+    isolate->ThrowException(v8::Exception::TypeError(v8::String::NewFromUtf8Literal(
+        isolate, "structuredClone options must be an object")));
+    return false;
+  }
+  v8::Local<v8::Value> transfer;
+  if (!info[1].As<v8::Object>()
+           ->Get(ctx, v8::String::NewFromUtf8Literal(isolate, "transfer"))
+           .ToLocal(&transfer))
+    return false;
+  if (transfer->IsUndefined() || transfer->IsNull() ||
+      (transfer->IsArray() && transfer.As<v8::Array>()->Length() == 0))
+    return true;
+  throw_data_clone_error(isolate, v8::String::NewFromUtf8Literal(
+      isolate, "structuredClone transfer is unsupported"));
+  return false;
+}
+
+void throw_structured_clone_failure(v8::Isolate* isolate, const char* stage) {
+  if (std::strcmp(stage, "serialization") == 0) {
+    throw_data_clone_error(isolate, v8::String::NewFromUtf8Literal(
+        isolate, "structuredClone serialization failed"));
+  } else {
+    throw_data_clone_error(isolate, v8::String::NewFromUtf8Literal(
+        isolate, "structuredClone deserialization failed"));
+  }
+}
+
+void rethrow_structured_clone_exception(v8::TryCatch* caught) {
+  if (caught->HasCaught()) (void)caught->ReThrow();
+}
+
+void structured_clone_callback(const v8::FunctionCallbackInfo<v8::Value>& info) {
+  auto* isolate = info.GetIsolate();
+  v8::HandleScope handles(isolate);
+  auto ctx = isolate->GetCurrentContext();
+  v8::TryCatch caught(isolate);
+  if (!structured_clone_transfer_accepted(info, ctx)) {
+    rethrow_structured_clone_exception(&caught);
+    return;
+  }
+
+  v8::Local<v8::Value> input = info.Length() > 0
+      ? info[0]
+      : v8::Undefined(isolate).As<v8::Value>();
+  StructuredCloneSharedState shared;
+  StructuredCloneSerializerDelegate serializer_delegate(isolate, &shared);
+  v8::ValueSerializer serializer(isolate, &serializer_delegate);
+  serializer.WriteHeader();
+  if (!serializer.WriteValue(ctx, input).FromMaybe(false)) {
+    if (!caught.HasCaught()) throw_structured_clone_failure(isolate, "serialization");
+    rethrow_structured_clone_exception(&caught);
+    return;
+  }
+  if (caught.HasCaught()) {
+    rethrow_structured_clone_exception(&caught);
+    return;
+  }
+
+  const auto released = serializer.Release();
+  StructuredCloneBuffer buffer{&serializer_delegate, released.first};
+  if (!released.first || !released.second) {
+    throw_structured_clone_failure(isolate, "serialization");
+    rethrow_structured_clone_exception(&caught);
+    return;
+  }
+
+  v8::Local<v8::Value> cloned;
+  {
+    StructuredCloneDeserializerDelegate deserializer_delegate(&shared);
+    v8::ValueDeserializer deserializer(isolate, released.first, released.second,
+                                       &deserializer_delegate);
+    if (!deserializer.ReadHeader(ctx).FromMaybe(false)) {
+      if (!caught.HasCaught()) throw_structured_clone_failure(isolate, "deserialization");
+      rethrow_structured_clone_exception(&caught);
+      return;
+    }
+    if (!deserializer.ReadValue(ctx).ToLocal(&cloned)) {
+      if (!caught.HasCaught()) throw_structured_clone_failure(isolate, "deserialization");
+      rethrow_structured_clone_exception(&caught);
+      return;
+    }
+  }
+  if (caught.HasCaught()) {
+    rethrow_structured_clone_exception(&caught);
+    return;
+  }
+  info.GetReturnValue().Set(cloned);
+}
+
+bool install_structured_clone(v8::Isolate* isolate, v8::Local<v8::Context> ctx) {
+  auto name = v8::String::NewFromUtf8Literal(isolate, "structuredClone");
+  auto function_template = v8::FunctionTemplate::New(
+      isolate, structured_clone_callback, v8::Local<v8::Value>(),
+      v8::Local<v8::Signature>(), 1, v8::ConstructorBehavior::kThrow);
+  function_template->SetLength(1);
+  v8::Local<v8::Function> function;
+  if (!function_template->GetFunction(ctx).ToLocal(&function)) return false;
+  function->SetName(name);
+  return ctx->Global()
+      ->DefineOwnProperty(ctx, name, function, v8::DontEnum)
+      .FromMaybe(false);
+}
 
 std::unordered_map<uint64_t, std::unique_ptr<NodeEnvState>> g_node_envs;
 std::unordered_map<uint64_t, std::unique_ptr<V8IsolateState>> g_isolates;
@@ -911,7 +1504,7 @@ EmoonResult emoon_node_env_start(const EmoonNodeEnvConfig* config) {
         calls.documents.clear();
         {
           std::lock_guard<std::mutex> lock(raw->queue_mu);
-          raw->owner_invokes.clear();
+          raw->owner_jobs.clear();
           raw->notifications.clear();
         }
         if (calls.reply_timer_running) {
@@ -1013,12 +1606,12 @@ uint64_t emoon_node_stage_live_invoke(int32_t window, uint64_t document,
     return 0;
   try {
     auto request = g_next_handle.fetch_add(1);
-    OwnerInvoke job{window, document, request,
+    OwnerJob job{OwnerJobKind::Invoke, window, document, request, 0,
         std::string(reinterpret_cast<const char*>(channel.ptr), channel.len),
         std::string(reinterpret_cast<const char*>(args.ptr), args.len)};
     std::lock_guard lock(state->queue_mu);
     if (state->stopping.load()) return 0;
-    state->owner_invokes.push_back(std::move(job));
+    state->owner_jobs.push_back(std::move(job));
     if (state->loop) uv_async_send(&state->wakeup);
     return request;
   } catch (...) {
@@ -1029,6 +1622,31 @@ uint64_t emoon_node_stage_live_invoke(int32_t window, uint64_t document,
   (void)document;
   (void)channel;
   (void)args;
+  return 0;
+#endif
+}
+
+int32_t emoon_node_post_window_close(uint64_t id) {
+#ifdef EMOON_HAS_LIBNODE
+  auto* state = current_owner_env;
+  // Close posting is scoped to the owner pump for one Node environment. It is
+  // never valid inside synchronous load dispatch or outside an owner wait.
+  if (!state || state->stopping.load() || current_load) return 0;
+  if (!id || id > max_safe_js_integer) return 0;
+  try {
+    OwnerJob job{};
+    job.kind = OwnerJobKind::WindowClose;
+    job.close_id = id;
+    std::lock_guard lock(state->queue_mu);
+    if (state->stopping.load()) return 0;
+    state->owner_jobs.push_back(std::move(job));
+    if (state->loop) uv_async_send(&state->wakeup);
+    return 1;
+  } catch (...) {
+    return 0;
+  }
+#else
+  (void)id;
   return 0;
 #endif
 }
@@ -1230,6 +1848,8 @@ EmoonResult emoon_v8_isolate_create(void) {
     state->isolate = v8::Isolate::Allocate();
     g_platform->RegisterIsolate(state->isolate, &state->loop);
     v8::Isolate::Initialize(state->isolate, params);
+    state->isolate->SetHostImportModuleDynamicallyCallback(
+        import_registered_module_dynamically);
     g_isolates.emplace(handle, std::move(state));
 #else
     auto state = std::make_unique<StubIsolate>();
@@ -1306,6 +1926,19 @@ EmoonResult emoon_v8_context_create(
     state->kind = kind;
     state->host_dispatch = host_dispatch;
     state->user_data = user_data;
+    v8::Context::Scope context_scope(ctx);
+    if (!install_web_random(v8_iso, ctx)) {
+      return make_err(EMOON_ERR_INTERNAL, "failed to install crypto");
+    }
+    if (!install_structured_clone(v8_iso, ctx)) {
+      return make_err(EMOON_ERR_INTERNAL, "failed to install structuredClone");
+    }
+    if (!ctx->Global()
+             ->SetPrivate(ctx, module_state_key(v8_iso),
+                          v8::External::New(v8_iso, state.get()))
+             .FromMaybe(false)) {
+      return make_err(EMOON_ERR_INTERNAL, "failed to attach module state");
+    }
     g_contexts.emplace(handle, std::move(state));
 #else
     (void)host_dispatch;
@@ -1433,12 +2066,146 @@ EmoonResult emoon_v8_eval_script(
   }
 }
 
+EmoonResult emoon_node_module_register(
+    EmoonV8ContextHandle ctx,
+    EmoonSlice parent_url,
+    EmoonSlice specifier,
+    EmoonSlice url,
+    EmoonSlice source) {
+  try {
+    if ((parent_url.ptr == nullptr && parent_url.len != 0) ||
+        (specifier.ptr == nullptr && specifier.len != 0) ||
+        url.ptr == nullptr || url.len == 0 || url.len > 4096 ||
+        parent_url.len > 4096 || specifier.len > 4096 ||
+        (source.ptr == nullptr && source.len != 0) || source.len > 8 * 1024 * 1024) {
+      return make_err(EMOON_ERR_INVALID_ARG, "invalid module registration");
+    }
+    std::lock_guard<std::mutex> lock(g_state_mu);
+#ifdef EMOON_HAS_LIBNODE
+    auto it = g_contexts.find(ctx);
+    if (it == g_contexts.end() || it->second->revoked->load()) {
+      return make_err(EMOON_ERR_HANDLE_REVOKED, "context revoked or invalid");
+    }
+    const std::string parent = parent_url.len
+        ? std::string(reinterpret_cast<const char*>(parent_url.ptr), parent_url.len)
+        : std::string();
+    const std::string exact = specifier.len
+        ? std::string(reinterpret_cast<const char*>(specifier.ptr), specifier.len)
+        : std::string();
+    const std::string canonical(reinterpret_cast<const char*>(url.ptr), url.len);
+    const std::string text = source.len
+        ? std::string(reinterpret_cast<const char*>(source.ptr), source.len)
+        : std::string();
+    auto& record = it->second->modules[canonical];
+    if (record.module.IsEmpty()) record.source = text;
+    if (!parent.empty() && !exact.empty()) {
+      it->second->module_edges[module_edge_key(parent, exact)] = canonical;
+    }
+    return make_ok(0);
+#else
+    auto it = g_stub_contexts.find(ctx);
+    if (it == g_stub_contexts.end() || it->second->revoked) {
+      return make_err(EMOON_ERR_HANDLE_REVOKED, "context revoked or invalid");
+    }
+    return make_err(EMOON_ERR_NOT_INITIALIZED, "libnode module support unavailable");
+#endif
+  } catch (const std::exception& e) {
+    return make_err(EMOON_ERR_INTERNAL, e.what());
+  } catch (...) {
+    return make_err(EMOON_ERR_INTERNAL, "unknown C++ exception in emoon_node_module_register");
+  }
+}
+
 EmoonResult emoon_v8_eval_module(
     EmoonV8ContextHandle ctx,
     EmoonSlice source,
     EmoonSlice specifier,
     EmoonOwnedBuf* out_json) {
-  return emoon_v8_eval_script(ctx, source, specifier, out_json);
+  try {
+    if (out_json != nullptr) {
+      *out_json = EmoonOwnedBuf{nullptr, 0};
+    }
+    std::lock_guard<std::mutex> lock(g_state_mu);
+#ifdef EMOON_HAS_LIBNODE
+    auto it = g_contexts.find(ctx);
+    if (it == g_contexts.end() || it->second->revoked->load()) {
+      return make_err(EMOON_ERR_HANDLE_REVOKED, "context revoked or invalid");
+    }
+    v8::Isolate* iso = it->second->isolate;
+    v8::Locker locker(iso);
+    v8::Isolate::Scope iso_scope(iso);
+    v8::HandleScope hs(iso);
+    v8::Local<v8::Context> local_ctx = it->second->context.Get(iso);
+    v8::Context::Scope ctx_scope(local_ctx);
+    v8::TryCatch try_catch(iso);
+
+    const std::string url = specifier.len
+        ? std::string(reinterpret_cast<const char*>(specifier.ptr), specifier.len)
+        : std::string();
+    const std::string text = source.len
+        ? std::string(reinterpret_cast<const char*>(source.ptr), source.len)
+        : std::string();
+    auto& record = it->second->modules[url];
+    if (record.module.IsEmpty()) record.source = text;
+    v8::Local<v8::Module> module;
+    if (!compile_registered_module(it->second.get(), local_ctx, url).ToLocal(&module)) {
+      v8::String::Utf8Value err(iso, try_catch.Exception());
+      return make_err(EMOON_ERR_JS_EXCEPTION, *err ? *err : "module compile error");
+    }
+    if (module->GetStatus() == v8::Module::kUninstantiated &&
+        !module->InstantiateModule(local_ctx, resolve_registered_module).FromMaybe(false)) {
+      v8::String::Utf8Value err(iso, try_catch.Exception());
+      return make_err(EMOON_ERR_JS_EXCEPTION, *err ? *err : "module instantiation error");
+    }
+    if (module->GetStatus() == v8::Module::kErrored) {
+      v8::String::Utf8Value err(iso, module->GetException());
+      return make_err(EMOON_ERR_JS_EXCEPTION, *err ? *err : "module evaluation error");
+    }
+    v8::Local<v8::Value> res = v8::Undefined(iso);
+    if (module->GetStatus() == v8::Module::kInstantiated) {
+      if (!module->Evaluate(local_ctx).ToLocal(&res)) {
+        v8::String::Utf8Value err(iso, try_catch.Exception());
+        return make_err(EMOON_ERR_JS_EXCEPTION, *err ? *err : "module evaluation error");
+      }
+      if (res->IsPromise()) {
+        auto evaluation = res.As<v8::Promise>();
+        if (evaluation->State() == v8::Promise::kRejected) {
+          v8::String::Utf8Value err(iso, evaluation->Result());
+          return make_err(EMOON_ERR_JS_EXCEPTION, *err ? *err : "module evaluation rejected");
+        }
+        if (evaluation->State() == v8::Promise::kFulfilled) {
+          res = evaluation->Result();
+        } else {
+          res = v8::Undefined(iso);
+        }
+      }
+    }
+    if (out_json != nullptr && !res->IsUndefined()) {
+      v8::Local<v8::String> json_str;
+      if (v8::JSON::Stringify(local_ctx, res).ToLocal(&json_str)) {
+        v8::String::Utf8Value utf8(iso, json_str);
+        if (*utf8) {
+          *out_json = alloc_owned_string(std::string(*utf8, utf8.length()));
+        }
+      }
+    }
+    return make_ok(0);
+#else
+    (void)source;
+    (void)specifier;
+    auto it = g_stub_contexts.find(ctx);
+    if (it == g_stub_contexts.end() || it->second->revoked) {
+      return make_err(EMOON_ERR_HANDLE_REVOKED, "context revoked or invalid");
+    }
+    return make_err(
+        EMOON_ERR_NOT_INITIALIZED,
+        "libnode static library not linked (build via moon run scripts/build_libnode.mbtx --target native)");
+#endif
+  } catch (const std::exception& e) {
+    return make_err(EMOON_ERR_INTERNAL, e.what());
+  } catch (...) {
+    return make_err(EMOON_ERR_INTERNAL, "unknown C++ exception in emoon_v8_eval_module");
+  }
 }
 
 #ifdef EMOON_HAS_LIBNODE

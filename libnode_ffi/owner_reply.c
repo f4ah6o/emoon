@@ -12,7 +12,8 @@ typedef struct {
 static void dispatch_reply(void* context, int32_t window, uint64_t document,
                            uint64_t request, int32_t success, EmoonSlice payload) {
   OwnerHandlers* h = context;
-  if (payload.len > 3 * 65536 || (payload.len && !payload.ptr)) return;
+  // The worker applies the narrower ordinary IPC limit before dispatch.
+  if (payload.len > 12 * 1024 * 1024 || (payload.len && !payload.ptr)) return;
   moonbit_bytes_t bytes = moonbit_make_bytes((int32_t)payload.len, 0);
   if (payload.len) memcpy(bytes, payload.ptr, payload.len);
   // The wait borrows the closure. Each MoonBit call consumes its own reference.

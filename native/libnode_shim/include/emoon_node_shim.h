@@ -141,6 +141,13 @@ uint64_t emoon_node_stage_invoke(uint64_t document, EmoonSlice channel, EmoonSli
  * worker checks the live document token before calling Main. */
 uint64_t emoon_node_stage_live_invoke(int32_t window, uint64_t document,
                                       EmoonSlice channel, EmoonSlice args_json);
+/* Queue one native window-close request while the owner pump is running. The
+ * nonzero ID must be exactly representable as a JS safe integer. Delivery is
+ * asynchronous and fire-and-forget: the worker resolves
+ * globalThis.__emoonCloseWindow in the Main context at delivery time. No IPC
+ * document is consulted. Returns nonzero only when the job was admitted to
+ * this environment's owner-to-Main queue. */
+int32_t emoon_node_post_window_close(uint64_t id);
 
 EmoonResult emoon_node_env_wait_dispatch(
     EmoonNodeEnvHandle env, EmoonWindowDispatch dispatch, void* context);
@@ -203,6 +210,16 @@ EmoonResult emoon_v8_eval_script(
     EmoonSlice source,
     EmoonSlice filename,
     EmoonOwnedBuf* out_json);
+
+/** Register one UTF-8 module source and its parent/specifier resolution edge.
+ * The trusted owner supplies canonical resource URLs; V8 module resolution never
+ * performs IO or trusts renderer-provided paths. Registration is context-local. */
+EmoonResult emoon_node_module_register(
+    EmoonV8ContextHandle ctx,
+    EmoonSlice parent_url,
+    EmoonSlice specifier,
+    EmoonSlice url,
+    EmoonSlice source);
 
 /** Evaluate an ES module in a Context. */
 EmoonResult emoon_v8_eval_module(

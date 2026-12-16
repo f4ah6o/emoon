@@ -264,6 +264,84 @@ pub fn V8Context::eval_script(
 }
 
 ///|
+#borrow(source, specifier)
+extern "C" fn c_eval_module(
+  ctx : UInt64,
+  source : Bytes,
+  source_len : Int,
+  specifier : Bytes,
+  specifier_len : Int,
+) -> Int = "emoon_ffi_eval_module"
+
+///|
+pub fn V8Context::eval_module(
+  self : V8Context,
+  source : String,
+  specifier : String,
+) -> Result[Unit, String] {
+  let src_bytes = @utf8.encode(source)
+  let name_bytes = @utf8.encode(specifier)
+  let code = c_eval_module(
+    self.raw,
+    src_bytes,
+    src_bytes.length(),
+    name_bytes,
+    name_bytes.length(),
+  )
+  if code == 0 {
+    Ok(())
+  } else {
+    Err("emoon_v8_eval_module failed with status " + code.to_string())
+  }
+}
+
+///|
+#borrow(parent, specifier, url, source)
+extern "C" fn c_module_register(
+  ctx : UInt64,
+  parent : Bytes,
+  parent_len : Int,
+  specifier : Bytes,
+  specifier_len : Int,
+  url : Bytes,
+  url_len : Int,
+  source : Bytes,
+  source_len : Int,
+) -> Int = "emoon_ffi_module_register"
+
+///|
+/// Register a trusted canonical module body and the exact parent/specifier edge
+/// used to reach it. The owner performs URL resolution before registration.
+pub fn V8Context::register_module(
+  self : V8Context,
+  parent : String,
+  specifier : String,
+  url : String,
+  source : String,
+) -> Result[Unit, String] {
+  let parent_bytes = @utf8.encode(parent)
+  let specifier_bytes = @utf8.encode(specifier)
+  let url_bytes = @utf8.encode(url)
+  let source_bytes = @utf8.encode(source)
+  let code = c_module_register(
+    self.raw,
+    parent_bytes,
+    parent_bytes.length(),
+    specifier_bytes,
+    specifier_bytes.length(),
+    url_bytes,
+    url_bytes.length(),
+    source_bytes,
+    source_bytes.length(),
+  )
+  if code == 0 {
+    Ok(())
+  } else {
+    Err("emoon_node_module_register failed with status " + code.to_string())
+  }
+}
+
+///|
 /// Opaque handle to a running Main Node.js Environment on the dedicated Node thread.
 #derive(Eq)
 pub struct NodeEnv {
@@ -517,6 +595,18 @@ pub fn stage_live_invoke(
   let c = @utf8.encode(channel)
   let a = @utf8.encode(args)
   c_stage_live_invoke(window, document, c, c.length(), a, a.length())
+}
+
+///|
+extern "C" fn c_post_window_close(id : UInt64) -> Int = "emoon_ffi_post_window_close"
+
+///|
+/// Queue one native window-close request for asynchronous delivery to Main.
+/// Returns true only when the current owner pump admitted the job. The ID is
+/// passed to `globalThis.__emoonCloseWindow` as an exact JavaScript safe
+/// integer; no IPC document is required.
+pub fn post_window_close(id : UInt64) -> Bool {
+  c_post_window_close(id) != 0
 }
 
 ///|

@@ -18,6 +18,10 @@ target_include_directories(emoon_node_shim PUBLIC
 if(EMOON_LIBNODE_DIR AND EXISTS "${EMOON_LIBNODE_DIR}/lib/libnode.a")
   message(STATUS "Linking static libnode from ${EMOON_LIBNODE_DIR}")
   target_compile_definitions(emoon_node_shim PUBLIC EMOON_HAS_LIBNODE=1)
+  # The staged V8 serializer delegates do not export RTTI.
+  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(emoon_node_shim PRIVATE -fno-rtti)
+  endif()
   target_include_directories(emoon_node_shim PRIVATE
     "${EMOON_LIBNODE_DIR}/include/node"
     "${EMOON_LIBNODE_DIR}/include"

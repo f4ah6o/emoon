@@ -141,6 +141,40 @@ int32_t emoon_ffi_eval_script(
   return r.status;
 }
 
+int32_t emoon_ffi_eval_module(
+    uint64_t ctx,
+    moonbit_bytes_t source,
+    int32_t source_len,
+    moonbit_bytes_t specifier,
+    int32_t specifier_len) {
+  EmoonSlice s = {(const uint8_t*)source, (size_t)source_len};
+  EmoonSlice f = {(const uint8_t*)specifier, (size_t)specifier_len};
+  EmoonOwnedBuf out = {NULL, 0};
+  EmoonResult r = emoon_v8_eval_module(ctx, s, f, &out);
+  emoon_buf_free(out);
+  emoon_buf_free(r.error);
+  return r.status;
+}
+
+int32_t emoon_ffi_module_register(
+    uint64_t ctx,
+    moonbit_bytes_t parent,
+    int32_t parent_len,
+    moonbit_bytes_t specifier,
+    int32_t specifier_len,
+    moonbit_bytes_t url,
+    int32_t url_len,
+    moonbit_bytes_t source,
+    int32_t source_len) {
+  EmoonSlice p = {(const uint8_t*)parent, (size_t)parent_len};
+  EmoonSlice s = {(const uint8_t*)specifier, (size_t)specifier_len};
+  EmoonSlice u = {(const uint8_t*)url, (size_t)url_len};
+  EmoonSlice body = {(const uint8_t*)source, (size_t)source_len};
+  EmoonResult r = emoon_node_module_register(ctx, p, s, u, body);
+  emoon_buf_free(r.error);
+  return r.status;
+}
+
 uint64_t emoon_ffi_node_env_start(
     moonbit_bytes_t exec_path,
     int32_t exec_path_len,
@@ -229,7 +263,8 @@ static void dispatch_owner_reply(void* context, int32_t window,
                                  uint64_t document, uint64_t request,
                                  int32_t success, EmoonSlice payload) {
   PumpReplyHandler* h = context;
-  if (payload.len > 3 * 65536 || (payload.len && !payload.ptr)) return;
+  // The worker applies the narrower ordinary IPC limit before dispatch.
+  if (payload.len > 12 * 1024 * 1024 || (payload.len && !payload.ptr)) return;
   moonbit_bytes_t bytes = moonbit_make_bytes((int32_t)payload.len, 0);
   if (payload.len) memcpy(bytes, payload.ptr, payload.len);
   moonbit_incref(h->recipient);
@@ -311,6 +346,10 @@ uint64_t emoon_ffi_stage_live_invoke(int32_t window, uint64_t document,
   EmoonSlice c = {(const uint8_t*)channel, (size_t)channel_len};
   EmoonSlice a = {(const uint8_t*)args, (size_t)args_len};
   return emoon_node_stage_live_invoke(window, document, c, a);
+}
+
+int32_t emoon_ffi_post_window_close(uint64_t id) {
+  return emoon_node_post_window_close(id);
 }
 
 // Empty bytes signal failure or an absent JSON result.

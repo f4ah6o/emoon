@@ -14,6 +14,8 @@ pub fn platform_init(threads? : Int32) -> Result[Unit, String]
 
 pub fn platform_shutdown() -> Result[Unit, String]
 
+pub fn post_window_close(UInt64) -> Bool
+
 pub fn real_path(String) -> String?
 
 pub fn run_as_node_cli(Array[String]) -> Int32
@@ -70,7 +72,9 @@ pub struct V8Context {
 }
 pub fn V8Context::destroy(Self) -> Result[Unit, String]
 pub fn V8Context::eval_json(Self, String, String) -> String?
+pub fn V8Context::eval_module(Self, String, String) -> Result[Unit, String]
 pub fn V8Context::eval_script(Self, String, String) -> Result[Unit, String]
+pub fn V8Context::register_module(Self, String, String, String, String) -> Result[Unit, String]
 pub fn V8Context::revoke_handles(Self) -> Result[Unit, String]
 
 #derive(Eq)
