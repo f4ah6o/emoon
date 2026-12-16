@@ -6,7 +6,8 @@ lib = c.CDLL(None, use_errno=True)
 def check(n):
     if n < 0: raise OSError(c.get_errno(), os.strerror(c.get_errno()))
     return n
-exe, profile, denied = sys.argv[1:]
+xdg = sys.argv[1:2] == ["--xdg-user-dir"]
+exe, profile, denied = sys.argv[2:] if xdg else sys.argv[1:]
 if not os.path.isabs(exe) or os.path.abspath(profile) != profile:
     raise ValueError("absolute paths required")
 if os.environ.get("PATH") != "/no-node":
@@ -19,6 +20,10 @@ def allow(path, rights):
     os.close(fd)
 for path in ["/etc", "/dev", "/proc", "/sys", "/usr/share/X11", os.environ["XAUTHORITY"]]: allow(path, read)
 for path in ["/lib/x86_64-linux-gnu", "/lib64", exe, profile, os.environ["XDG_CACHE_HOME"]]: allow(path, read | execute)
+# Desktop resolves the system Documents directory with the OS shell helper.
+if xdg:
+    for path in ["/usr/bin/xdg-user-dir", "/bin/sh"]: allow(path, read | execute)
+    os.environ["PATH"] = "/usr/bin"
 check(lib.prctl(38, 1, 0, 0, 0))
 check(lib.syscall(446, rules, 0))
 os.close(rules)
