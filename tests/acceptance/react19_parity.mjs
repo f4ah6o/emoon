@@ -30,6 +30,22 @@ const sandbox = vm.createContext({
 vm.runInContext(bootstrapJs, sandbox, { filename: 'emoon-react19-bootstrap.js' })
 
 if (!vm.runInContext(`(() => {
+  const host = document.createElement('div'), style = host.style
+  style.setProperty('--Token', 'blue', 'IMPORTANT')
+  style.setProperty('--Token', 'red', 'bogus')
+  if (style.getPropertyPriority('--Token') !== 'important' || style.getPropertyValue('--Token') !== 'blue' || style.getPropertyValue('--token')) return false
+  style.cssText = style.cssText + ';color:green !important'
+  if (style.getPropertyPriority('color') !== 'important' || style.color !== 'green') return false
+  style.color = 'black'
+  if (style.getPropertyPriority('color') || style.removeProperty('--Token') !== 'blue' || style.getPropertyPriority('--Token')) return false
+  const first = document.createElement('script'), second = document.createElement('style')
+  first.setAttribute('id', 'item')
+  host.append(first, second)
+  const matches = host.querySelectorAll('style, script, [id]')
+  return matches.length === 2 && matches[0] === first && host.querySelector('[id]') === first && !host.querySelector('[hidden]')
+})()`, sandbox)) throw Error('style priority or selector list mismatch')
+
+if (!vm.runInContext(`(() => {
   const el = document.createElement('div')
   const data = el.dataset
   const span = document.createElement('span')

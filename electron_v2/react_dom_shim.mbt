@@ -268,18 +268,28 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    }
     #|  }
     #|  function createStyleObject(el) {
-    #|    const map = new Map();
-    #|    const toKebab = (k) => String(k).replace(/[A-Z]/g, (m) => '-' + m.toLowerCase());
+    #|    const map = new Map(), important = new Set();
+    #|    const toKebab = (k) => String(k).startsWith('--') ? String(k) : String(k).replace(/[A-Z]/g, (m) => '-' + m.toLowerCase());
     #|    const target = {
-    #|      setProperty(k, v) { map.set(toKebab(k), String(v)); if (typeof g.__emoonMarkDirty === 'function') g.__emoonMarkDirty(); },
+    #|      getPropertyPriority(k) { return important.has(toKebab(k)) ? 'important' : ''; },
+    #|      setProperty(k, v, priority = '') {
+    #|        if (v == null || v === '') { target.removeProperty(k); return; }
+    #|        const key = toKebab(k), p = String(priority ?? '').toLowerCase();
+    #|        if (p && p !== 'important') return;
+    #|        if (p) important.add(key); else important.delete(key);
+    #|        map.set(key, String(v)); if (typeof g.__emoonMarkDirty === 'function') g.__emoonMarkDirty(); },
     #|      getPropertyValue(k) { return map.get(toKebab(k)) || ''; },
-    #|      removeProperty(k) { const key = toKebab(k); const prev = map.get(key) || ''; map.delete(key); if (typeof g.__emoonMarkDirty === 'function') g.__emoonMarkDirty(); return prev; },
-    #|      get cssText() { return [...map.entries()].map(([k, v]) => `${k}:${v}`).join(';'); },
+    #|      removeProperty(k) { const key = toKebab(k); const prev = map.get(key) || ''; important.delete(key); map.delete(key); if (typeof g.__emoonMarkDirty === 'function') g.__emoonMarkDirty(); return prev; },
+    #|      get cssText() { return [...map.entries()].map(([k, v]) => `${k}:${v}${important.has(k) ? ' !important' : ''}`).join(';'); },
     #|      set cssText(v) {
-    #|        map.clear();
+    #|        map.clear(); important.clear();
     #|        for (const part of String(v || '').split(';')) {
     #|          const idx = part.indexOf(':');
-    #|          if (idx > 0) map.set(part.slice(0, idx).trim(), part.slice(idx + 1).trim());
+    #|          if (idx <= 0) continue;
+    #|          const key = part.slice(0, idx).trim(), value = part.slice(idx + 1).trim();
+    #|          const suffix = /!\s*important$/i;
+    #|          if (suffix.test(value)) important.add(key); else important.delete(key);
+    #|          map.set(key, value.replace(suffix, '').trim());
     #|        }
     #|        if (typeof g.__emoonMarkDirty === 'function') g.__emoonMarkDirty();
     #|      },
@@ -288,6 +298,7 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|      get(t, prop) { return prop in t ? t[prop] : (map.get(toKebab(prop)) || ''); },
     #|      set(t, prop, val) {
     #|        if (prop === 'cssText') { t.cssText = val; return true; }
+    #|        important.delete(toKebab(prop));
     #|        if (val === '' || val == null) map.delete(toKebab(prop));
     #|        else map.set(toKebab(prop), String(val));
     #|        if (typeof g.__emoonMarkDirty === 'function') g.__emoonMarkDirty();
@@ -412,16 +423,18 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    }
     #|    querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
     #|    querySelectorAll(sel) {
-    #|      const s = String(sel).trim();
+    #|      const selectors = String(sel).split(',').map(s => s.trim()).filter(Boolean);
     #|      const out = [];
     #|      const walk = (n) => {
     #|        for (const c of n.childNodes) {
     #|          if (c.nodeType === 1) {
-    #|            if (
+    #|            if (selectors.some(s =>
+    #|              s === '*' ||
+    #|              (/^\[[\w:-]+\]$/.test(s) && c.hasAttribute(s.slice(1, -1))) ||
     #|              (s.startsWith('#') && c.id === s.slice(1)) ||
     #|              (s.startsWith('.') && c.classList.contains(s.slice(1))) ||
     #|              c.localName === s.toLowerCase()
-    #|            ) out.push(c);
+    #|            )) out.push(c);
     #|            walk(c);
     #|          }
     #|        }
