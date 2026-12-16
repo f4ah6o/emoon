@@ -30,4 +30,15 @@ fn dispatch_native_key(
   }
   ignore(win.isolate.perform_microtask_checkpoint())
   ignore(sync_renderer_dom(rt, id))
+  // Opt-in test assertion. Never log the expected string, keystrokes or DOM text.
+  guard @env.get_env_var("EMOON_IPC_DIAGNOSTICS") == Some("1") else { return }
+  guard @env.get_env_var("EMOON_TEST_EXPECT_EDITABLE") is Some(expected) else {
+    return
+  }
+  guard expected.length() > 0 && expected.length() <= 128 else { return }
+  let probe = "(() => { const e = document.activeElement; return !!e?.isContentEditable && e.textContent === " +
+    Json::string(expected).stringify() +
+    "; })()"
+  let matched = win.renderer_ctx.eval_json(probe, "<editable-check>") == Some("true")
+  println("emoon: editable-check id=\{id} matched=\{matched}")
 }
