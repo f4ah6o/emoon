@@ -448,6 +448,25 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|      if (typeof g.__emoonMarkDirty === 'function') g.__emoonMarkDirty();
     #|      return next;
     #|    }
+    #|    matches(sel) {
+    #|      return this._matchesAny(String(sel).split(",").map(s => s.trim()).filter(Boolean));
+    #|    }
+    #|    closest(sel) {
+    #|      const selectors = String(sel).split(',').map(s => s.trim()).filter(Boolean);
+    #|      for (let el = this; el; el = el.parentElement) {
+    #|        if (el._matchesAny(selectors)) return el;
+    #|      }
+    #|      return null;
+    #|    }
+    #|    _matchesAny(selectors) {
+    #|      return selectors.some(s =>
+    #|        s === '*' ||
+    #|        (/^\[[\w:-]+\]$/.test(s) && this.hasAttribute(s.slice(1, -1))) ||
+    #|        (s.startsWith('#') && this.id === s.slice(1)) ||
+    #|        (s.startsWith('.') && this.classList.contains(s.slice(1))) ||
+    #|        this.localName === (this.namespaceURI === 'http://www.w3.org/1999/xhtml' ? s.toLowerCase() : s)
+    #|      );
+    #|    }
     #|    querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
     #|    querySelectorAll(sel) {
     #|      const selectors = String(sel).split(',').map(s => s.trim()).filter(Boolean);
@@ -455,13 +474,7 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|      const walk = (n) => {
     #|        for (const c of n.childNodes) {
     #|          if (c.nodeType === 1) {
-    #|            if (selectors.some(s =>
-    #|              s === '*' ||
-    #|              (/^\[[\w:-]+\]$/.test(s) && c.hasAttribute(s.slice(1, -1))) ||
-    #|              (s.startsWith('#') && c.id === s.slice(1)) ||
-    #|              (s.startsWith('.') && c.classList.contains(s.slice(1))) ||
-    #|              c.localName === (c.namespaceURI === 'http://www.w3.org/1999/xhtml' ? s.toLowerCase() : s)
-    #|            )) out.push(c);
+    #|            if (c._matchesAny(selectors)) out.push(c);
     #|            walk(c);
     #|          }
     #|        }

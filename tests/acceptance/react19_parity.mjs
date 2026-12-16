@@ -54,6 +54,9 @@ if (!vm.runInContext(`(() => {
   const first = document.createElement('script'), second = document.createElement('style')
   first.setAttribute('id', 'item')
   host.append(first, second)
+  host.setAttribute('data-owner', 'yes')
+  if (!first.matches('SCRIPT, style') || first.closest('#item') !== first ||
+      first.closest('[data-owner]') !== host || first.closest('style') !== null) return false
   const matches = host.querySelectorAll('style, script, [id]')
   return matches.length === 2 && matches[0] === first && host.querySelector('[id]') === first && !host.querySelector('[hidden]')
 })()`, sandbox)) throw Error('style priority or selector list mismatch')
