@@ -144,8 +144,13 @@ fn emit_svg_node(
   offset_y : Double,
   parent_opacity : Double,
   parent_dom_id : String,
+  parent_box_x : Double,
+  parent_box_w : Double,
+  inherited_align : TextAlignment,
+  child_index_1based : Int,
   progress_ratio : Double,
   icon_ctx : SvgIconContext,
+  text_ctx : TextLayoutContext,
   svg_buf : StringBuilder,
   nodes_json : Array[String],
   quad_count : Ref[Int],
@@ -164,6 +169,23 @@ fn emit_svg_node(
   let abs_y = offset_y + node.y
   let dom_id = extract_dom_id(node.id)
   let next_parent_id = if dom_id != "" { dom_id } else { parent_dom_id }
+  let effective_align = text_ctx.resolve_align(
+    node.tag,
+    node.id,
+    dom_id,
+    child_index_1based,
+    inherited_align,
+  )
+  let next_box_x = if node.tag != "#text" && node.width > 0.0 {
+    abs_x
+  } else {
+    parent_box_x
+  }
+  let next_box_w = if node.tag != "#text" && node.width > 0.0 {
+    node.width
+  } else {
+    parent_box_w
+  }
 
   if node.width > 0.0 && node.height > 0.0 {
     hit_count.val = hit_count.val + 1
@@ -201,6 +223,7 @@ fn emit_svg_node(
           }
         }
         None => {
+          // Fallback circular icon indicator when no SVG asset is available
           let cx = abs_x + node.width / 2.0
           let cy = abs_y + node.height / 2.0
           let r = if node.height < node.width {
@@ -370,17 +393,60 @@ fn emit_svg_node(
           } else {
             14.0
           }
-          svg_buf.write_string("  <text x=\"")
-          svg_buf.write_string(fmt_num(abs_x))
-          svg_buf.write_string("\" y=\"")
-          svg_buf.write_string(fmt_num(abs_y + font_size * 0.85))
-          svg_buf.write_string("\" fill=\"")
-          svg_buf.write_string(fg)
-          svg_buf.write_string("\" font-family=\"sans-serif\" font-size=\"")
-          svg_buf.write_string(fmt_num(font_size))
-          svg_buf.write_string("\">")
-          svg_buf.write_string(xml_escape(trimmed))
-          svg_buf.write_string("</text>\n")
+          let avail_w = if parent_box_w > 0.0 && (node.width > parent_box_w || effective_align != TextAlignment::Left) {
+            parent_box_w
+          } else {
+            node.width
+          }
+          let box_x = if parent_box_w > 0.0 && (node.width > parent_box_w || effective_align != TextAlignment::Left) {
+            parent_box_x
+          } else {
+            abs_x
+          }
+          let lines = wrap_text_lines(trimmed, avail_w, font_size)
+          let line_height = font_size * 1.32
+          let (text_x, anchor_attr) = match effective_align {
+            TextAlignment::Center => (box_x + avail_w / 2.0, " text-anchor=\"middle\"")
+            TextAlignment::Right => (box_x + avail_w, " text-anchor=\"end\"")
+            TextAlignment::Left => (box_x, "")
+          }
+          if lines.length() <= 1 {
+            svg_buf.write_string("  <text x=\"")
+            svg_buf.write_string(fmt_num(text_x))
+            svg_buf.write_string("\" y=\"")
+            svg_buf.write_string(fmt_num(abs_y + font_size * 0.85))
+            svg_buf.write_string("\" fill=\"")
+            svg_buf.write_string(fg)
+            svg_buf.write_string("\" font-family=\"sans-serif\" font-size=\"")
+            svg_buf.write_string(fmt_num(font_size))
+            svg_buf.write_string("\"")
+            svg_buf.write_string(anchor_attr)
+            svg_buf.write_string(">")
+            svg_buf.write_string(xml_escape(trimmed))
+            svg_buf.write_string("</text>\n")
+          } else {
+            svg_buf.write_string("  <text x=\"")
+            svg_buf.write_string(fmt_num(text_x))
+            svg_buf.write_string("\" y=\"")
+            svg_buf.write_string(fmt_num(abs_y + font_size * 0.85))
+            svg_buf.write_string("\" fill=\"")
+            svg_buf.write_string(fg)
+            svg_buf.write_string("\" font-family=\"sans-serif\" font-size=\"")
+            svg_buf.write_string(fmt_num(font_size))
+            svg_buf.write_string("\"")
+            svg_buf.write_string(anchor_attr)
+            svg_buf.write_string(">")
+            for idx = 0; idx < lines.length(); idx = idx + 1 {
+              svg_buf.write_string("<tspan x=\"")
+              svg_buf.write_string(fmt_num(text_x))
+              svg_buf.write_string("\" dy=\"")
+              svg_buf.write_string(if idx == 0 { "0" } else { fmt_num(line_height) })
+              svg_buf.write_string("\">")
+              svg_buf.write_string(xml_escape(lines[idx]))
+              svg_buf.write_string("</tspan>")
+            }
+            svg_buf.write_string("</text>\n")
+          }
           text_count.val = text_count.val + 1
         }
       }
@@ -411,15 +477,24 @@ fn emit_svg_node(
     nodes_json.push(node_json)
   }
 
+  let mut elem_idx = 0
   for child in node.children {
+    if child.tag != "#text" {
+      elem_idx = elem_idx + 1
+    }
     emit_svg_node(
       child,
       abs_x,
       abs_y,
       opacity,
       next_parent_id,
+      next_box_x,
+      next_box_w,
+      effective_align,
+      if child.tag != "#text" { elem_idx } else { 0 },
       progress_ratio,
       icon_ctx,
+      text_ctx,
       svg_buf,
       nodes_json,
       quad_count,
@@ -450,6 +525,7 @@ pub fn render_html_to_visual_snapshot(
     html, size, prepared,
   )
   let icon_ctx = build_svg_icon_context(html, external_css, svg_assets)
+  let text_ctx = build_text_layout_context(prepared, icon_ctx.id_to_classes)
   let svg_buf = StringBuilder()
   svg_buf.write_string("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"")
   svg_buf.write_string(fmt_num(viewport_width))
@@ -471,8 +547,13 @@ pub fn render_html_to_visual_snapshot(
     0.0,
     1.0,
     "",
+    0.0,
+    viewport_width,
+    TextAlignment::Left,
+    1,
     progress_ratio,
     icon_ctx,
+    text_ctx,
     svg_buf,
     nodes_json,
     quad_count,
