@@ -12,6 +12,8 @@ import { openSync, closeSync, readdirSync } from 'node:fs'
 const ROOT = resolve(import.meta.dirname, '../..')
 const binary = resolve(process.argv[2] ?? join(ROOT, '_build/native/release/build/cmd/emoon/emoon.exe'))
 const keys = process.argv.includes('--keys')
+const anonymous = process.argv.includes('--anonymous')
+if (anonymous) assert.ok(keys, 'use --anonymous with --keys')
 const menuQuit = process.argv.includes('--menu-quit')
 if (menuQuit) assert.ok(keys && !process.argv.includes('--wm-close'), 'use --menu-quit with --keys instead of --wm-close')
 const fixture = join(ROOT, keys ? 'tests/fixtures/app-dir-edit' : 'tests/fixtures/app-dir-minimal')
@@ -184,7 +186,7 @@ async function runOnce(label, appDir, tempRoot) {
     assert.match(log, /emoon: managed window id=1 size=320x200 count=1/)
     assert.match(log, /emoon: executed preload id=1 exposed=1/)
     assert.match(log, /emoon: executed renderer id=1 path=renderer\.js/)
-    assert.match(log, /emoon: dispatched click id=1 target=toggle/)
+    if (!anonymous) assert.match(log, /emoon: dispatched click id=1 target=toggle/)
     assert.deepEqual(hashDir(appDir), beforeHashes, `${label}: application directory changed during run`)
     if (menuQuit || process.argv.includes('--wm-close')) {
       const shortcut = menuQuit ? 'ctrl+q' : 'alt+F4'
@@ -207,22 +209,33 @@ async function runOnce(label, appDir, tempRoot) {
   }
 }
 
+// Change only the temporary fixture. Require a real click on the unnamed field,
+// not just a key sequence reaching a pre-focused element.
+function copyFixture(dir) {
+  cpSync(fixture, dir, { recursive: true })
+  if (!anonymous) return
+  const html = join(dir, 'index.html')
+  const source = readFileSync(html, 'utf8')
+  assert.match(source, /<textarea id="toggle">/)
+  writeFileSync(html, source.replace('#toggle {', 'textarea {')
+    .replace('<textarea id="toggle">', '<textarea data-anonymous>'))
+}
+
 const tempRoot = mkdtempSync(join(process.env.TMPDIR || ROOT, '.app-dir-test-'))
 try {
-  let originalHash = hashDir(fixture)
   const copyA = join(tempRoot, 'fixture-original')
   const copyB = join(tempRoot, 'moved-location', 'fixture-app')
   if (packed) {
     const dist = join(tempRoot, 'dist')
-    cpSync(fixture, join(dist, 'resources/app'), { recursive: true })
+    copyFixture(join(dist, 'resources/app'))
     mkdirSync(copyA)
     const pack = spawnSync(join(ROOT, 'native/packed/build/emoon-pack'), [
       '--runtime', binary, '--dir', dist, '--out', join(copyA, 'app'),
     ])
     assert.equal(pack.status, 0, String(pack.error || pack.stderr))
     rmSync(dist, { recursive: true })
-    originalHash = hashDir(copyA)
-  } else cpSync(fixture, copyA, { recursive: true })
+  } else copyFixture(copyA)
+  const originalHash = hashDir(copyA)
   mkdirSync(join(tempRoot, 'moved-location'), { recursive: true })
   cpSync(copyA, copyB, { recursive: true })
   const results = []
