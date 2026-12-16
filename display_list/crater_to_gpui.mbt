@@ -168,8 +168,11 @@ pub fn render_html_to_display_list_scrolled(
   scroll_y : Double,
 ) -> DisplayList {
   let size = @values.Size::new(viewport_width, viewport_height)
+  let prepared = @css_prepare.prepare_external_css(
+    external_css, viewport_width, viewport_height,
+  )
   let root = @crater_renderer.render_html_to_paint_tree_with_external_css(
-    html, size, external_css,
+    html, size, prepared,
   )
   let cmds : Array[DrawCmd] = []
   let boxes : Array[LayoutBox] = []
