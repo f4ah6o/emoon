@@ -675,12 +675,15 @@ fn ElectronRuntime::install_main_bindings(
       #|      typeof wp.preload === 'string' ? wp.preload : '',
       #|      wp.nodeIntegration === true
       #|    );
+      #|    this._width = typeof o.width === 'number' ? o.width : 640;
+      #|    this._height = typeof o.height === 'number' ? o.height : 480;
       #|    this._visible = true;
       #|    this.webContents = {
       #|      send: (ch, ...rest) => globalThis.__emoon_webcontents_send(ch, ...rest),
       #|      on: () => {},
       #|      once: () => {},
       #|      openDevTools: () => {},
+      #|      isDevToolsOpened: () => false,
       #|    };
       #|    _focusedWindow = this;
       #|  }
@@ -705,6 +708,11 @@ fn ElectronRuntime::install_main_bindings(
       #|  focus() {}
       #|  isMinimized() { return false; }
       #|  restore() {}
+      #|  getBounds() { return { x: 0, y: 0, width: this._width, height: this._height }; }
+      #|  setPosition() {}
+      #|  emit() {}
+      #|  destroy() {}
+      #|  openDevTools() {}
       #|  static getFocusedWindow() { return _focusedWindow; }
       #|  static getAllWindows() { return _focusedWindow ? [_focusedWindow] : []; }
       #|}
@@ -722,6 +730,7 @@ fn ElectronRuntime::install_main_bindings(
       #|    setLoginItemSettings: () => {},
       #|    quit: () => globalThis.__emoon_app_quit(),
       #|    hide: () => {},
+      #|    dock: { hide: () => {}, show: () => {} },
       #|    ipcMain: _ipcMainObj,
       #|    on: (ev, fn) => { if (ev === 'ready' && typeof fn === 'function') fn(); },
       #|    once: (ev, fn) => { if (ev === 'ready' && typeof fn === 'function') fn(); },
@@ -741,7 +750,21 @@ fn ElectronRuntime::install_main_bindings(
       #|    constructor() {}
       #|    setToolTip() {}
       #|    setContextMenu() {}
+      #|    setIgnoreDoubleClickEvents() {}
+      #|    setTitle() {}
+      #|    getBounds() { return { x: 0, y: 0, width: 24, height: 24 }; }
       #|    on() {}
+      #|  },
+      #|  screen: {
+      #|    getPrimaryDisplay: () => ({
+      #|      bounds: { x: 0, y: 0, width: 1440, height: 900 },
+      #|      workArea: { x: 0, y: 0, width: 1440, height: 900 },
+      #|    }),
+      #|  },
+      #|  powerSaveBlocker: {
+      #|    start: () => 1,
+      #|    stop: () => {},
+      #|    isStarted: () => false,
       #|  },
       #|  safeStorage: {
       #|    isEncryptionAvailable: () => true,
@@ -808,6 +831,15 @@ fn ElectronRuntime::install_main_bindings(
       #|  if (id === 'electron') return _electronMain;
       #|  if (id === 'electron-log') return { info() {}, warn() {}, error() {}, debug() {} };
       #|  if (id === 'electron-localshortcut') return { register() {}, unregister() {}, unregisterAll() {} };
+      #|  if (id === 'electron-json-storage') {
+      #|    const _ms = {};
+      #|    return {
+      #|      setDataPath: () => {},
+      #|      get: (k, cb) => { if (cb) cb(null, _ms[k] || {}); },
+      #|      set: (k, v, cb) => { _ms[k] = v; if (cb) cb(null); },
+      #|      remove: (k, cb) => { delete _ms[k]; if (cb) cb(null); },
+      #|    };
+      #|  }
       #|  if (id === 'fs' || id === 'node:fs') return _cjsFs;
       #|  if (id === 'path' || id === 'node:path') return _cjsPath;
       #|  if (id === 'os' || id === 'node:os') return _cjsOs;
@@ -1327,19 +1359,26 @@ fn ElectronRuntime::load_renderer_html(
   }
   let parsed = parse_html_assets(html, html_path)
 
-  // Load stylesheets declared via <link rel="stylesheet" href="..."> (or fallback style.css)
+  // Load stylesheets declared via <link rel="stylesheet" href="..."> (expanding @import)
+  let css_seen : Map[String, Bool] = Map([])
   if parsed.stylesheets.length() > 0 {
     for css_path in parsed.stylesheets {
-      match self.bundle.get(css_path) {
-        Some(css) => self.window.css_files.push(css)
-        None => ()
-      }
+      load_css_with_imports(
+        self.bundle,
+        css_path,
+        css_seen,
+        0,
+        self.window.css_files,
+      )
     }
   } else {
-    match self.bundle.get("style.css") {
-      Some(css) => self.window.css_files.push(css)
-      None => ()
-    }
+    load_css_with_imports(
+      self.bundle,
+      "style.css",
+      css_seen,
+      0,
+      self.window.css_files,
+    )
   }
 
   // Populate document.body from the HTML file's <body>...</body> markup
@@ -1355,16 +1394,21 @@ fn ElectronRuntime::load_renderer_html(
     }
   }
 
-  // Execute <script [type="module"] src="..."> entries (or fallback renderer.js)
+  // Execute <script [type="module"] [src="..."]> entries (or fallback renderer.js)
   let script_refs : Array[ScriptRef] = if parsed.scripts.length() > 0 {
     parsed.scripts
   } else if self.bundle.has("renderer.js") {
-    [{ path: "renderer.js", is_module: false }]
+    [{ path: "renderer.js", is_module: false, inline_code: "" }]
   } else {
     []
   }
   for sref in script_refs {
-    match self.bundle.get(sref.path) {
+    let js_opt : String? = if sref.inline_code != "" {
+      Some(sref.inline_code)
+    } else {
+      self.bundle.get(sref.path)
+    }
+    match js_opt {
       Some(js_src) =>
         try {
           if sref.is_module {
@@ -1471,6 +1515,8 @@ fn install_page_node_integration(rt : ElectronRuntime) -> Result[Unit, String] {
         return @js_engine.IntoValue::into_value("", rt.page_realm)
       }
       let raw = args[0].as_string()
+      let base_dir = dir_of_path(rt.window.entry_html)
+      let rel_resolved = resolve_relative_asset(base_dir, raw)
       let mut p = raw.trim().to_owned()
       if p.has_prefix("./") {
         p = p[2:].to_owned()
@@ -1478,20 +1524,27 @@ fn install_page_node_integration(rt : ElectronRuntime) -> Result[Unit, String] {
       if p.has_prefix("/") {
         p = p[1:].to_owned()
       }
-      match rt.bundle.get(p) {
-        Some(content) => @js_engine.IntoValue::into_value(content, rt.page_realm)
-        None =>
-          match rt.bundle.get(p + ".js") {
-            Some(content) => @js_engine.IntoValue::into_value(content, rt.page_realm)
-            None =>
-              match rt.bundle.get(p + ".json") {
-                Some(content) => @js_engine.IntoValue::into_value(content, rt.page_realm)
-                None => @js_engine.IntoValue::into_value("", rt.page_realm)
-              }
-          }
+      let candidates = [
+        rel_resolved,
+        rel_resolved + ".js",
+        rel_resolved + ".json",
+        p,
+        p + ".js",
+        p + ".json",
+      ]
+      for cand in candidates {
+        match rt.bundle.get(cand) {
+          Some(content) =>
+            return @js_engine.IntoValue::into_value(content, rt.page_realm)
+          None => ()
+        }
       }
+      @js_engine.IntoValue::into_value("", rt.page_realm)
     })
     let shim =
+      #|if (typeof globalThis.process === 'undefined') {
+      #|  globalThis.process = { platform: 'linux', env: { NODE_ENV: 'production' }, versions: { electron: '28.0.0', node: '20.0.0' } };
+      #|}
       #|const _pageCjsCache = {};
       #|const _pageFs = {
       #|  readFileSync: () => '',
@@ -1516,6 +1569,12 @@ fn install_page_node_integration(rt : ElectronRuntime) -> Result[Unit, String] {
       #|  getCurrentWindow: () => ({
       #|    setTitle: () => {},
       #|    toggleDevTools: () => {},
+      #|    on: (ev, fn) => { if (ev === 'show' && typeof fn === 'function') setTimeout(fn, 0); },
+      #|    once: (ev, fn) => { if (ev === 'show' && typeof fn === 'function') setTimeout(fn, 0); },
+      #|    hide: () => {},
+      #|    show: () => {},
+      #|    close: () => {},
+      #|    isVisible: () => true,
       #|    webContents: { send: () => {}, openDevTools: () => {} },
       #|  }),
       #|  require: (id) => globalThis.require(id),

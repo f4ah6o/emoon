@@ -445,6 +445,75 @@ fn finalize_css_variables(vars : Map[String, String]) -> Unit {
 /// custom properties, resolve `vh`/`vw` units against the active viewport
 /// dimensions, constrain `grid-template` `auto` columns to `1fr`, and prepend
 /// minimal UA rules for `<progress>`, `<a>`, and `<img>`.
+///|
+/// Expand CSS Grid `repeat(N, <track>)` (e.g. `repeat(3, 1fr)` -> `1fr 1fr 1fr`)
+/// and normalize `border-radius: 50%` to `border-radius: 999px` for Crater.
+pub fn expand_grid_repeat_and_radii(css : String) -> String {
+  let step1 = css.replace(old="border-radius:50%", new="border-radius:999px")
+    .replace(old="border-radius: 50%", new="border-radius: 999px")
+  if !step1.contains("repeat(") {
+    return step1
+  }
+  let buf = StringBuilder()
+  let mut pos = 0
+  let n = step1.length()
+  while pos < n {
+    let rem = step1[pos:].to_owned()
+    match rem.find("repeat(") {
+      None => {
+        buf.write_string(rem)
+        break
+      }
+      Some(rel) => {
+        buf.write_string(rem[:rel].to_owned())
+        let after = rem[rel + 7:].to_owned()
+        match after.find(")") {
+          None => {
+            buf.write_string("repeat(")
+            buf.write_string(after)
+            break
+          }
+          Some(rp) => {
+            let inner = after[:rp].to_owned()
+            let expanded = match inner.find(",") {
+              Some(comma) => {
+                let count_str = inner[:comma].to_owned().trim().to_owned()
+                let track = inner[comma + 1:].to_owned().trim().to_owned()
+                let mut count = 0
+                let mut ok = count_str.length() > 0
+                for ch in count_str {
+                  if ch >= '0' && ch <= '9' {
+                    count = count * 10 + (ch.to_int() - '0'.to_int())
+                  } else {
+                    ok = false
+                    break
+                  }
+                }
+                if ok && count >= 1 && count <= 24 && track != "" {
+                  let tb = StringBuilder()
+                  for k = 0; k < count; k = k + 1 {
+                    if k > 0 {
+                      tb.write_char(' ')
+                    }
+                    tb.write_string(track)
+                  }
+                  tb.to_string()
+                } else {
+                  "repeat(" + inner + ")"
+                }
+              }
+              None => "repeat(" + inner + ")"
+            }
+            buf.write_string(expanded)
+            pos = pos + rel + 7 + rp + 1
+          }
+        }
+      }
+    }
+  }
+  buf.to_string()
+}
+
 fn prepare_external_css(
   external_css : Array[String],
   viewport_width : Double,
@@ -469,7 +538,7 @@ fn prepare_external_css(
       viewport_width,
       viewport_height,
     )
-    out.push(normalize_grid_auto_tracks(resolved, viewport_width))
+    out.push(expand_grid_repeat_and_radii(normalize_grid_auto_tracks(resolved, viewport_width)))
   }
   out
 }

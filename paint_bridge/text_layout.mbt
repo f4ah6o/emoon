@@ -15,10 +15,26 @@ pub struct TextAlignRule {
 }
 
 ///|
-/// Context carrying parsed `text-align` rules and HTML `id -> classes` map
-/// for accurate `text-align: center|right|left` inheritance across Crater PaintNodes.
+/// Parsed CSS `font-weight` selector rule (numeric 100..900).
+pub struct FontWeightRule {
+  selector : String
+  weight : Int
+}
+
+///|
+/// Parsed CSS `line-height` selector rule (unitless multiplier relative to font-size).
+pub struct LineHeightRule {
+  selector : String
+  factor : Double
+}
+
+///|
+/// Context carrying parsed `text-align`, `font-weight`, and `line-height` rules
+/// plus the HTML `id -> classes` map for accurate inheritance across Crater PaintNodes.
 pub struct TextLayoutContext {
   rules : Array[TextAlignRule]
+  weight_rules : Array[FontWeightRule]
+  line_height_rules : Array[LineHeightRule]
   id_to_classes : Map[String, Array[String]]
 }
 
@@ -38,17 +54,104 @@ pub fn parse_text_align_value(raw : String) -> TextAlignment? {
 }
 
 ///|
+/// Parse a CSS `font-weight` value into a numeric weight (100..900).
+pub fn parse_font_weight_value(raw : String) -> Int? {
+  let v = raw.trim().to_owned().to_lower()
+  if v.has_prefix("lighter") || v.has_prefix("light") {
+    return Some(300)
+  }
+  if v.has_prefix("normal") {
+    return Some(400)
+  }
+  if v.has_prefix("bold") {
+    return Some(700)
+  }
+  let mut acc = 0
+  let mut any = false
+  for ch in v {
+    if ch >= '0' && ch <= '9' {
+      acc = acc * 10 + (ch.to_int() - '0'.to_int())
+      any = true
+    } else if any {
+      break
+    } else {
+      return None
+    }
+  }
+  if any && acc >= 100 && acc <= 900 {
+    Some(acc)
+  } else {
+    None
+  }
+}
+
+///|
+/// Parse a CSS `line-height` value into a unitless multiplier (e.g. `1.4` or `1.4em`).
+pub fn parse_line_height_value(raw : String) -> Double? {
+  let v = raw.trim().to_owned().to_lower()
+  if v == "" || v == "normal" {
+    return None
+  }
+  // Ignore px/rem/% values here; only accept unitless numbers or `em`
+  if v.has_suffix("px") || v.has_suffix("rem") || v.has_suffix("%") {
+    return None
+  }
+  let clean = if v.has_suffix("em") {
+    v[:v.length() - 2].to_owned().trim().to_owned()
+  } else {
+    v
+  }
+  let mut val = 0.0
+  let mut has_dot = false
+  let mut frac = 0.1
+  let mut any = false
+  for ch in clean {
+    if ch >= '0' && ch <= '9' {
+      let d = (ch.to_int() - '0'.to_int()).to_double()
+      if !has_dot {
+        val = val * 10.0 + d
+      } else {
+        val = val + d * frac
+        frac = frac * 0.1
+      }
+      any = true
+    } else if ch == '.' && !has_dot {
+      has_dot = true
+    } else {
+      return None
+    }
+  }
+  if any && val >= 0.8 && val <= 3.0 {
+    Some(val)
+  } else {
+    None
+  }
+}
+
+///|
 /// Extract CSS rules declaring `text-align: ...` from external stylesheets.
 pub fn extract_text_align_rules(
   external_css : Array[String],
 ) -> Array[TextAlignRule] {
-  let out : Array[TextAlignRule] = []
+  let ctx = build_text_layout_context(external_css, Map([]))
+  ctx.rules
+}
+
+///|
+/// Build a `TextLayoutContext` from external CSS and the HTML `id -> classes` map,
+/// extracting `text-align`, `font-weight`, and `line-height` rules in a single pass.
+pub fn build_text_layout_context(
+  external_css : Array[String],
+  id_to_classes : Map[String, Array[String]],
+) -> TextLayoutContext {
+  let rules : Array[TextAlignRule] = []
+  let weight_rules : Array[FontWeightRule] = []
+  let line_height_rules : Array[LineHeightRule] = []
   for css in external_css {
     let chars = css.to_array()
     let n = chars.length()
     let mut i = 0
     while i < n {
-      // Skip comments
       if i + 1 < n && chars[i] == '/' && chars[i + 1] == '*' {
         i = i + 2
         while i + 1 < n && !(chars[i] == '*' && chars[i + 1] == '/') {
@@ -81,20 +184,31 @@ pub fn extract_text_align_rules(
         i = i + 1
       }
       let body = css[body_start:i - 1].to_owned()
-      // Skip @media / @keyframes wrapper bodies that contain nested blocks
       if selector_raw.has_prefix("@") {
         continue
       }
       let mut found_align : TextAlignment? = None
+      let mut found_weight : Int? = None
+      let mut found_lh : Double? = None
       for decl_view in body.split(";") {
         let decl = decl_view.to_owned().trim().to_owned()
         match decl.find(":") {
           Some(colon) => {
             let prop = decl[:colon].to_owned().trim().to_owned().to_lower()
+            let val = decl[colon + 1:].to_owned()
             if prop == "text-align" {
-              let val = decl[colon + 1:].to_owned()
               match parse_text_align_value(val) {
                 Some(a) => found_align = Some(a)
+                None => ()
+              }
+            } else if prop == "font-weight" {
+              match parse_font_weight_value(val) {
+                Some(w) => found_weight = Some(w)
+                None => ()
+              }
+            } else if prop == "line-height" {
+              match parse_line_height_value(val) {
+                Some(lh) => found_lh = Some(lh)
                 None => ()
               }
             }
@@ -102,28 +216,29 @@ pub fn extract_text_align_rules(
           None => ()
         }
       }
-      match found_align {
-        Some(align) =>
-          for part_view in selector_raw.split(",") {
-            let part = part_view.to_owned().trim().to_owned()
-            if part != "" {
-              out.push({ selector: part, align })
-            }
+      if found_align is Some(_) || found_weight is Some(_) || found_lh is Some(_) {
+        for part_view in selector_raw.split(",") {
+          let part = part_view.to_owned().trim().to_owned()
+          if part == "" {
+            continue
           }
-        None => ()
+          match found_align {
+            Some(align) => rules.push({ selector: part, align })
+            None => ()
+          }
+          match found_weight {
+            Some(weight) => weight_rules.push({ selector: part, weight })
+            None => ()
+          }
+          match found_lh {
+            Some(factor) => line_height_rules.push({ selector: part, factor })
+            None => ()
+          }
+        }
       }
     }
   }
-  out
-}
-
-///|
-/// Build a `TextLayoutContext` from external CSS and the HTML `id -> classes` map.
-pub fn build_text_layout_context(
-  external_css : Array[String],
-  id_to_classes : Map[String, Array[String]],
-) -> TextLayoutContext {
-  { rules: extract_text_align_rules(external_css), id_to_classes }
+  { rules, weight_rules, line_height_rules, id_to_classes }
 }
 
 ///|
@@ -215,7 +330,6 @@ fn rule_matches_node(
       if child_index_1based != n {
         return false
       }
-      // If selector has a tag prefix before `:nth-child`, verify it too.
       match leaf.find(":nth-child(") {
         Some(pos) => {
           let prefix = leaf[:pos].to_owned().trim().to_owned()
@@ -245,24 +359,51 @@ fn rule_matches_node(
   if base == "" || base == "*" {
     return false
   }
-  if base.has_prefix("#") {
-    return dom_id != "" && dom_id == base[1:].to_owned()
-  }
+  // Handle Svelte-style compound class selectors `.foo.svelte-xxx.svelte-xxx`
   if base.has_prefix(".") {
-    return node_has_class(
-      raw_node_id,
-      dom_id,
-      id_to_classes,
-      base[1:].to_owned(),
-    )
+    let classes = base[1:].to_owned().split(".").to_array()
+    for c_view in classes {
+      let c = c_view.to_owned()
+      if c != "" && !node_has_class(raw_node_id, dom_id, id_to_classes, c) {
+        return false
+      }
+    }
+    return classes.length() > 0
   }
-  // `tag.class` or `tag#id`
+  if base.has_prefix("#") {
+    match base.find(".") {
+      Some(dot) => {
+        let id = base[1:dot].to_owned()
+        if dom_id != id {
+          return false
+        }
+        let classes = base[dot + 1:].to_owned().split(".").to_array()
+        for c_view in classes {
+          let c = c_view.to_owned()
+          if c != "" && !node_has_class(raw_node_id, dom_id, id_to_classes, c) {
+            return false
+          }
+        }
+        return true
+      }
+      None => return dom_id != "" && dom_id == base[1:].to_owned()
+    }
+  }
+  // `tag.class1.class2` or `tag#id`
   match base.find(".") {
     Some(dot) => {
       let t = base[:dot].to_owned()
-      let c = base[dot + 1:].to_owned()
-      return t.to_lower() == tag.to_lower() &&
-        node_has_class(raw_node_id, dom_id, id_to_classes, c)
+      if t.to_lower() != tag.to_lower() {
+        return false
+      }
+      let classes = base[dot + 1:].to_owned().split(".").to_array()
+      for c_view in classes {
+        let c = c_view.to_owned()
+        if c != "" && !node_has_class(raw_node_id, dom_id, id_to_classes, c) {
+          return false
+        }
+      }
+      return true
     }
     None => ()
   }
@@ -299,6 +440,69 @@ pub fn TextLayoutContext::resolve_align(
       self.id_to_classes,
     ) {
       result = rule.align
+    }
+  }
+  result
+}
+
+///|
+/// Resolve the effective numeric CSS `font-weight` (100..900) for a node,
+/// inheriting from its parent unless an explicit rule or heading tag applies.
+pub fn TextLayoutContext::resolve_font_weight(
+  self : TextLayoutContext,
+  tag : String,
+  raw_node_id : String,
+  dom_id : String,
+  child_index_1based : Int,
+  inherited : Int,
+) -> Int {
+  let lower_tag = tag.to_lower()
+  let mut result = if lower_tag == "h1" ||
+                      lower_tag == "h2" ||
+                      lower_tag == "h3" ||
+                      lower_tag == "h4" ||
+                      lower_tag == "strong" ||
+                      lower_tag == "b" {
+    700
+  } else {
+    inherited
+  }
+  for rule in self.weight_rules {
+    if rule_matches_node(
+      rule.selector,
+      tag,
+      raw_node_id,
+      dom_id,
+      child_index_1based,
+      self.id_to_classes,
+    ) {
+      result = rule.weight
+    }
+  }
+  result
+}
+
+///|
+/// Resolve the effective unitless `line-height` multiplier for a node.
+pub fn TextLayoutContext::resolve_line_height(
+  self : TextLayoutContext,
+  tag : String,
+  raw_node_id : String,
+  dom_id : String,
+  child_index_1based : Int,
+  inherited : Double,
+) -> Double {
+  let mut result = inherited
+  for rule in self.line_height_rules {
+    if rule_matches_node(
+      rule.selector,
+      tag,
+      raw_node_id,
+      dom_id,
+      child_index_1based,
+      self.id_to_classes,
+    ) {
+      result = rule.factor
     }
   }
   result

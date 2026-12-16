@@ -93,6 +93,7 @@ fn paint_tree_to_scene_with_context(
     0.0,
     viewport_width,
     TextAlignment::Left,
+    1.24,
     1,
     progress_ratio,
     icon_ctx,
@@ -280,6 +281,7 @@ fn emit_node(
   parent_box_x : Double,
   parent_box_w : Double,
   inherited_align : TextAlignment,
+  inherited_lh : Double,
   child_index_1based : Int,
   progress_ratio : Double,
   icon_ctx : SvgIconContext,
@@ -307,6 +309,13 @@ fn emit_node(
     dom_id,
     child_index_1based,
     inherited_align,
+  )
+  let effective_lh = text_ctx.resolve_line_height(
+    node.tag,
+    node.id,
+    dom_id,
+    child_index_1based,
+    inherited_lh,
   )
   let next_box_x = if node.tag != "#text" && node.width > 0.0 {
     abs_x
@@ -490,8 +499,14 @@ fn emit_node(
                 TextAlignment::Right => @scene.TextAlign::Right
                 TextAlignment::Left => @scene.TextAlign::Left
               }
-              let lines = wrap_text_lines(trimmed, avail_w, font_size)
-              let line_height = font_size * 1.32
+              let should_wrap = (parent_box_w > 0.0 && node.width > parent_box_w + 2.0) ||
+                (avail_w > 0.0 && estimate_text_width(trimmed, font_size) > avail_w * 1.15)
+              let lines = if should_wrap {
+                wrap_text_lines(trimmed, avail_w, font_size)
+              } else {
+                [trimmed]
+              }
+              let line_height = font_size * effective_lh
               let mut any_emitted = false
               for idx = 0; idx < lines.length(); idx = idx + 1 {
                 let line = lines[idx]
@@ -544,6 +559,7 @@ fn emit_node(
       next_box_x,
       next_box_w,
       effective_align,
+      effective_lh,
       if child.tag != "#text" { elem_idx } else { 0 },
       progress_ratio,
       icon_ctx,

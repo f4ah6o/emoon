@@ -219,10 +219,8 @@ pub fn ElectronRuntime::tick(
   self : ElectronRuntime,
   elapsed_ms : Int,
 ) -> Result[Int, String] {
-  if elapsed_ms > 0 {
-    self.timers.now_ms = self.timers.now_ms + elapsed_ms.to_int64()
-  }
-  let target_now = self.timers.now_ms
+  let target_now = self.timers.now_ms +
+    (if elapsed_ms > 0 { elapsed_ms.to_int64() } else { 0L })
   let mut fired = 0
   let max_firings = 256
   while fired < max_firings {
@@ -246,6 +244,9 @@ pub fn ElectronRuntime::tick(
       break
     }
     let entry = self.timers.entries[best_idx]
+    if entry.due_ms > self.timers.now_ms {
+      self.timers.now_ms = entry.due_ms
+    }
     if entry.interval_ms > 0L {
       entry.due_ms = entry.due_ms + entry.interval_ms
     } else {
@@ -263,6 +264,7 @@ pub fn ElectronRuntime::tick(
     fired = fired + 1
     self.drain_all()
   }
+  self.timers.now_ms = target_now
   self.timers.compact()
   Ok(fired)
 }

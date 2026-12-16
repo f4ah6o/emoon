@@ -3,6 +3,7 @@
 priv struct ScriptRef {
   path : String
   is_module : Bool
+  inline_code : String
 }
 
 ///|
@@ -136,6 +137,78 @@ fn resolve_relative_asset(base_dir : String, raw_href : String) -> String {
 }
 
 ///|
+/// Recursively expand CSS `@import "..."` / `@import '...'` directives from the
+/// bundle relative to `css_path`, returning the combined stylesheet list in order.
+fn load_css_with_imports(
+  bundle : @assets.Bundle,
+  css_path : String,
+  seen : Map[String, Bool],
+  depth : Int,
+  out : Array[String],
+) -> Unit {
+  if depth > 4 || seen.contains(css_path) {
+    return
+  }
+  seen.set(css_path, true)
+  match bundle.get(css_path) {
+    None => ()
+    Some(css) => {
+      let base_dir = dir_of_path(css_path)
+      let own_buf = StringBuilder()
+      let mut first = true
+      for line_view in css.split("\n") {
+        let line = line_view.to_owned()
+        let trimmed = line.trim().to_owned()
+        if trimmed.to_lower().has_prefix("@import ") {
+          let rest = trimmed[8:].to_owned().trim().to_owned()
+          let quoted = if rest.has_prefix("url(") {
+            let inner = rest[4:].to_owned()
+            match inner.find(")") {
+              Some(rp) => inner[:rp].to_owned().trim().to_owned()
+              None => rest
+            }
+          } else {
+            rest
+          }
+          let imported_opt : String? = if quoted.has_prefix("\"") {
+            let after = quoted[1:].to_owned()
+            match after.find("\"") {
+              Some(end_q) => Some(after[:end_q].to_owned())
+              None => None
+            }
+          } else if quoted.has_prefix("'") {
+            let after = quoted[1:].to_owned()
+            match after.find("'") {
+              Some(end_q) => Some(after[:end_q].to_owned())
+              None => None
+            }
+          } else {
+            None
+          }
+          match imported_opt {
+            Some(href) => {
+              let resolved = resolve_relative_asset(base_dir, href)
+              load_css_with_imports(bundle, resolved, seen, depth + 1, out)
+              continue
+            }
+            None => ()
+          }
+        }
+        if !first {
+          own_buf.write_char('\n')
+        }
+        first = false
+        own_buf.write_string(line)
+      }
+      let own_css = own_buf.to_string()
+      if own_css.trim().length() > 0 {
+        out.push(own_css)
+      }
+    }
+  }
+}
+
+///|
 fn extract_attr_value(tag_text : String, attr_name : String) -> String? {
   let lower = tag_text.to_lower()
   let needle = attr_name.to_lower() + "="
@@ -189,14 +262,43 @@ fn extract_attr_value(tag_text : String, attr_name : String) -> String? {
 }
 
 ///|
-/// Extract `<link rel="stylesheet" href="...">`, `<script [type="module"] src="...">`,
-/// and `<body>...</body>` inner HTML from an HTML document.
+/// Strip `<script ...>...</script>` elements from body HTML so inline JS source
+/// is never rendered as visible text nodes by Crater.
+fn strip_script_elements(html : String) -> String {
+  let lower = html.to_lower()
+  let buf = StringBuilder()
+  let mut pos = 0
+  while pos < html.length() {
+    let rem_lower = lower.exact_view(start=pos).to_owned()
+    match rem_lower.find("<script") {
+      None => {
+        buf.write_string(html.exact_view(start=pos).to_owned())
+        break
+      }
+      Some(rel_start) => {
+        buf.write_string(html.exact_view(start=pos, end=pos + rel_start).to_owned())
+        let tag_start = pos + rel_start
+        let after_start = lower.exact_view(start=tag_start).to_owned()
+        match after_start.find("</script>") {
+          Some(rel_end) => pos = tag_start + rel_end + 9
+          None => break
+        }
+      }
+    }
+  }
+  buf.to_string()
+}
+
+///|
+/// Extract `<link rel="stylesheet" href="...">`, `<script [type="module"] [src="..."]>`,
+/// and `<body>...</body>` inner HTML (with `<script>` blocks stripped) from an HTML document.
 fn parse_html_assets(html : String, html_path : String) -> ParsedHtmlAssets {
   let base_dir = dir_of_path(html_path)
   let stylesheets : Array[String] = []
   let scripts : Array[ScriptRef] = []
   let lower = html.to_lower()
   let mut pos = 0
+  let mut inline_idx = 0
   while pos < html.length() {
     let rem = html.exact_view(start=pos).to_owned()
     match rem.find("<") {
@@ -209,6 +311,7 @@ fn parse_html_assets(html : String, html_path : String) -> ParsedHtmlAssets {
           Some(rel_gt) => {
             let tag_text = after_lt.exact_view(start=1, end=rel_gt).to_owned()
             let tag_lower = tag_text.trim().to_lower()
+            let next_pos = lt + rel_gt + 1
             if tag_lower.has_prefix("link ") || tag_lower.has_prefix("link\t") ||
               tag_lower.has_prefix("link\n") {
               match extract_attr_value(tag_text, "rel") {
@@ -222,31 +325,57 @@ fn parse_html_assets(html : String, html_path : String) -> ParsedHtmlAssets {
                   }
                 None => ()
               }
-            } else if tag_lower.has_prefix("script ") ||
+              pos = next_pos
+            } else if tag_lower == "script" ||
+              tag_lower.has_prefix("script ") ||
               tag_lower.has_prefix("script\t") ||
               tag_lower.has_prefix("script\n") {
+              let is_module = match extract_attr_value(tag_text, "type") {
+                Some(t) => t.trim().to_lower() == "module"
+                None => false
+              }
               match extract_attr_value(tag_text, "src") {
                 Some(src) => {
-                  let is_module = match extract_attr_value(tag_text, "type") {
-                    Some(t) => t.trim().to_lower() == "module"
-                    None => false
-                  }
                   scripts.push({
                     path: resolve_relative_asset(base_dir, src),
                     is_module,
+                    inline_code: "",
                   })
+                  pos = next_pos
                 }
-                None => ()
+                None => {
+                  let rest_lower = lower.exact_view(start=next_pos).to_owned()
+                  match rest_lower.find("</script>") {
+                    Some(close_rel) => {
+                      let code = html
+                        .exact_view(start=next_pos, end=next_pos + close_rel)
+                        .to_owned()
+                        .trim()
+                        .to_owned()
+                      if code != "" {
+                        inline_idx = inline_idx + 1
+                        scripts.push({
+                          path: html_path + "#inline-" + inline_idx.to_string(),
+                          is_module,
+                          inline_code: code,
+                        })
+                      }
+                      pos = next_pos + close_rel + 9
+                    }
+                    None => pos = next_pos
+                  }
+                }
               }
+            } else {
+              pos = next_pos
             }
-            pos = lt + rel_gt + 1
           }
         }
       }
     }
   }
 
-  let body_html = match lower.find("<body") {
+  let raw_body_html = match lower.find("<body") {
     None => ""
     Some(body_open) => {
       let from_open = html.exact_view(start=body_open).to_owned()
@@ -266,5 +395,6 @@ fn parse_html_assets(html : String, html_path : String) -> ParsedHtmlAssets {
       }
     }
   }
+  let body_html = strip_script_elements(raw_body_html)
   { stylesheets, scripts, body_html }
 }
