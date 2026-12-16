@@ -182,4 +182,16 @@ if (result.eventSemantics !== 'capture-target|dedupe|once|capture-target|dedupe|
   throw new Error(`event semantics mismatch: ${result.eventSemantics}`)
 }
 
+if (!vm.runInContext(`(() => {
+  const el = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+  el.setAttribute('viewBox', '0 0 24 24')
+  el.setAttribute('aria-hidden', 'true')
+  const attrs = el.attributes, [box, aria] = [...attrs]
+  if (attrs.length !== 2 || box.name !== 'viewBox' || box.value !== '0 0 24 24' || aria.name !== 'aria-hidden') return false
+  const copy = el.cloneNode(true)
+  el.removeAttribute('viewBox')
+  return attrs.length === 1 && attrs.item(0).name === 'aria-hidden' && attrs.item(1) === null &&
+    attrs.getNamedItem('viewBox') === null && copy.attributes.getNamedItem('viewBox').value === '0 0 24 24'
+})()`, sandbox)) throw Error('DOM attribute iteration mismatch')
+
 console.log('React 19 DOM parity PASS:', JSON.stringify(result))

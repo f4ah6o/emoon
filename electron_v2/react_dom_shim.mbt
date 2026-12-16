@@ -315,13 +315,30 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|      },
     #|    });
     #|  }
+    #|  // Serialization and cloning use entries(); DOM consumers iterate attribute records.
+    #|  class AttributeMap extends Map {
+    #|    get length() { return this.size; }
+    #|    getNamedItem(name) {
+    #|      name = String(name);
+    #|      return this.has(name) ? {name, value: this.get(name)} : null;
+    #|    }
+    #|    item(index) {
+    #|      index = Number(index) >>> 0;
+    #|      if (index >= this.size) return null;
+    #|      for (const attr of this) if (index-- === 0) return attr;
+    #|      return null;
+    #|    }
+    #|    *[Symbol.iterator]() {
+    #|      for (const [name, value] of this.entries()) yield {name, value};
+    #|    }
+    #|  }
     #|  class Element extends Node {
     #|    constructor(tag, namespaceURI = 'http://www.w3.org/1999/xhtml') {
     #|      super(1, String(tag).toUpperCase());
     #|      this.tagName = this.nodeName;
     #|      this.localName = String(tag).toLowerCase();
     #|      this.namespaceURI = namespaceURI;
-    #|      this.attributes = new Map();
+    #|      this.attributes = new AttributeMap();
     #|      this.style = createStyleObject(this);
     #|      this._onclick = null;
     #|      this.scrollTop = 0;
