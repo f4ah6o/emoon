@@ -6,6 +6,21 @@
 - 試験ランタイムの ELF が要求する最大シンボル版は GLIBC_2.38、GLIBCXX_3.4.32、CXXABI_1.3.11。動的ローダー、libc、libm、libgcc_s、libstdc++、libX11 が必要。この環境では間接依存に libxcb、libXau、libXdmcp、libbsd、libmd がある。
 - これはランタイム本体の検査であり、アプリが動的にロードするアドオンや外部補助ツールの依存までは保証しない。再ビルド時は `ldd` と `readelf -V` で確認する。
 
+## DSH Desktop 0.3.0-rc.2 の配布ルートを作る
+
+ビルド用に依存関係を用意した DSH の作業コピーを `DSH` に指定する。検証したソースは `a686108f3112a8d6156d2bfc9f24d56c4c7793ac`。以下は emoon ルートで実行する。`DIST` は既存の親ディレクトリ内の未作成の絶対パス、`ASAR` は信頼できる `@electron/asar` の JS エントリーの絶対パスとする。検証時は 3.4.1 の `lib/asar.js` を使用した。これらのビルド用ツールを実行先に別途コピーする必要はない。
+
+```sh
+set -eu
+(cd "$DSH" && DSH_CLIENT_COMMIT_HASH=a686108f3112a8d6156d2bfc9f24d56c4c7793ac pnpm --dir apps/desktop run package:linux:x64:local -- --dir)
+LINUX="$DSH/apps/desktop/.desktop-build/targets/linux-x64/unsigned-artifacts/linux-unpacked"
+node tests/acceptance/stage_electron_dist.mjs "$ASAR"
+node scripts/stage_electron_dist.mjs --dir "$LINUX" --out "$DIST" --asar "$ASAR"
+sha256sum "$DIST/resources/app/lib/main.js"
+```
+
+復元処理は Electron 本体と元の `resources/app.asar` を除き、`resources/app` にアプリを展開する。`app.asar.unpacked`、同梱ランタイム、補助バイナリ、ライセンスは残す。外部の Node を使わないことと、ベンダーの同梱物に Node が含まれないことは別である。検証時の Main の SHA-256 は `e82fe64425f60a1450b6cb69c2f62b79e54fdc1815350e53c4378d515187ab80`。梱包入力は 32,770 ファイル、1,423,555,810 バイトで、展開先にはファイルシステムの管理領域も必要になる。
+
 ## 梱包
 
 信頼できるビルド元から用意した配布ルートに `resources/app/package.json` とアプリの依存、必要な runtime、ネイティブモジュール、ライセンスを含める。出力先は入力ツリー外にする。既存のテキスト用パッカーとは別のコマンドである。
