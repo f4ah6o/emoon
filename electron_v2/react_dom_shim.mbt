@@ -199,6 +199,22 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|      if (typeof g.__emoonMarkDirty === 'function') g.__emoonMarkDirty();
     #|      return child;
     #|    }
+    #|    _collectNodes(nodes) {
+    #|      const fragment = new DocumentFragment();
+    #|      for (const item of nodes) {
+    #|        const node = item instanceof Node ? item : new Text(String(item));
+    #|        if (node === this || node.contains(this)) throw new Error("HierarchyRequestError");
+    #|        fragment.appendChild(node);
+    #|      }
+    #|      return fragment;
+    #|    }
+    #|    append(...nodes) { this.appendChild(this._collectNodes(nodes)); }
+    #|    prepend(...nodes) { this.insertBefore(this._collectNodes(nodes), this.firstChild); }
+    #|    replaceChildren(...nodes) {
+    #|      const fragment = this._collectNodes(nodes);
+    #|      while (this.firstChild) this.removeChild(this.firstChild);
+    #|      this.appendChild(fragment);
+    #|    }
     #|    appendChild(child) {
     #|      if (child.nodeType === 11) {
     #|        for (const c of child.childNodes.slice()) this.appendChild(c);

@@ -32,6 +32,13 @@ vm.runInContext(bootstrapJs, sandbox, { filename: 'emoon-react19-bootstrap.js' }
 if (!vm.runInContext(`(() => {
   const el = document.createElement('div')
   const data = el.dataset
+  const span = document.createElement('span')
+  span.append('x')
+  el.append('a', span, 3)
+  el.prepend('b', span)
+  if (el.textContent !== 'bxa3') return false
+  el.replaceChildren(span, 'z')
+  if (el.textContent !== 'xz' || span.parentNode !== el) return false
   data.appMode = 'test'
   if (el.getAttribute('data-app-mode') !== 'test') return false
   el.setAttribute('data-app-mode', 'updated')
