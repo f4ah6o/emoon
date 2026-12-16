@@ -199,6 +199,7 @@ async function runOnce(run) {
       cwd: home,
       env: {
         PATH: '/usr/bin:/bin', HOME: home, TMPDIR: tmp, LANG: 'C.UTF-8', DISPLAY: process.env.DISPLAY,
+        XAUTHORITY: process.env.XAUTHORITY,
         XDG_CONFIG_HOME: join(work, 'config'), XDG_CACHE_HOME: join(work, 'cache'),
         XDG_DATA_HOME: join(work, 'data'), XDG_STATE_HOME: join(work, 'state'),
         EMOON_USER_DATA_DIR: userdata, EMOON_IPC_DIAGNOSTICS: '1',

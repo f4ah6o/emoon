@@ -119,6 +119,7 @@ async function runOnce(label, appDir, tempRoot) {
       TMPDIR: tmp,
       LANG: 'C.UTF-8',
       DISPLAY: process.env.DISPLAY,
+      XAUTHORITY: process.env.XAUTHORITY,
       XDG_CONFIG_HOME: join(work, 'config'),
       XDG_CACHE_HOME: join(work, 'cache'),
       XDG_DATA_HOME: join(work, 'data'),
@@ -180,7 +181,7 @@ async function runOnce(label, appDir, tempRoot) {
   }
 }
 
-const tempRoot = mkdtempSync(join(ROOT, '.app-dir-test-'))
+const tempRoot = mkdtempSync(join(process.env.TMPDIR || ROOT, '.app-dir-test-'))
 try {
   const originalHash = hashDir(fixture)
   const copyA = join(tempRoot, 'fixture-original')

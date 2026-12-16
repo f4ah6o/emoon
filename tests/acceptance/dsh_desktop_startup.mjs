@@ -388,6 +388,7 @@ async function runOnce(run) {
         TMPDIR: tmp,
         LANG: 'C.UTF-8',
         DISPLAY: process.env.DISPLAY,
+        XAUTHORITY: process.env.XAUTHORITY,
         XDG_CONFIG_HOME: join(work, 'config'),
         XDG_CACHE_HOME: join(work, 'cache'),
         XDG_DATA_HOME: join(work, 'data'),
