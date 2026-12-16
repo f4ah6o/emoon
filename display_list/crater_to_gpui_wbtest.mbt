@@ -49,7 +49,7 @@ test "DisplayList propagates border-radius, opacity, font_size, and overflow cli
   let html =
     #|<div id="card" style="width:160px;height:60px;background:#ffffff;border:1px solid #0000001a;border-radius:12px">
     #|  <button id="disabled-btn" style="width:120px;height:40px;background:#0f1115;color:#ffffff;font-size:24px;opacity:0.4;border-radius:10px">Sign in</button>
-    #|  <span id="sr" style="width:1px;height:1px;overflow:hidden">Hidden</span>
+    #|  <div id="sr" style="width:1px;height:1px;overflow:hidden">Hidden</div>
     #|</div>
   let dl = render_html_to_display_list(html, [], 200.0, 100.0)
   let mut saw_rounded_fill = false
