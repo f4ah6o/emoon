@@ -547,8 +547,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn headless_backend_implements_window_backend() {
+    fn default_backend_without_native_window() {
         let backend = default_backend(false);
+        #[cfg(feature = "real-gpui")]
+        assert_eq!(backend.backend_name(), "zed-gpui");
+        #[cfg(not(feature = "real-gpui"))]
         assert_eq!(backend.backend_name(), "headless-rgba8");
         backend.on_window_created(1, "emoon", 1280.0, 800.0);
         backend.on_title_changed(1, "emoon-updated");

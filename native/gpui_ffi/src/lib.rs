@@ -651,6 +651,9 @@ mod tests {
         let n = emoon_gpui_backend_name(buf.as_mut_ptr(), buf.len());
         assert!(n > 0);
         let name = std::str::from_utf8(&buf[..n as usize]).unwrap();
+        #[cfg(feature = "real-gpui")]
+        assert_eq!(name, "zed-gpui");
+        #[cfg(not(feature = "real-gpui"))]
         assert_eq!(name, "headless-rgba8");
     }
 
