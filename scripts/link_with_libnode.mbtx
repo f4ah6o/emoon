@@ -2,6 +2,7 @@
 import {
   "moonbitlang/core/encoding/utf8",
   "moonbitlang/core/env",
+  "moonbitlang/x/fs",
 }
 ----
 
@@ -22,24 +23,38 @@ fn run_or_die(cmd : String) -> Unit {
 }
 
 ///|
+fn env_or(name : String, fallback : String) -> String {
+  match @env.get_env_var(name) {
+    Some(v) => if v != "" { v } else { fallback }
+    None => fallback
+  }
+}
+
+///|
 /// Gate 2 Verification Script (MoonBit .mbtx):
-/// Statically links native/libnode_shim against staged libnode.a, verifies zero
-/// forbidden shared-library deps, runs emoon_node_smoke + embedded V8 React 19
-/// probe + Gate 2 Host IPC handshake, links cmd/emoon, and records sizes.
+/// Statically links native/libnode_shim against staged libnode.a (stock or nodecute selective build),
+/// verifies zero forbidden shared-library deps, runs emoon_node_smoke + embedded V8 React 19
+/// probe + Gate 2 Host IPC handshake, links cmd/emoon, verifies nodecute physical elimination
+/// & DeepSeek Harness builtins when `nodecute-manifest.json` is present, and records sizes.
 /// Usage: `moon run scripts/link_with_libnode.mbtx --target native -- [libnode-dir]`
 fn main {
   let args = @env.args()
   let libnode_dir = if args.length() > 1 {
     args[1]
   } else {
-    "third_party/libnode-v24.22.3-linux-x64"
+    env_or("EMOON_LIBNODE_DIR", "third_party/libnode-v24.22.3-linux-x64")
   }
   let build_dir = "native/libnode_shim/build"
   let smoke = build_dir + "/emoon_node_smoke"
+  let is_nodecute = @fs.path_exists(libnode_dir + "/nodecute-manifest.json")
 
   if c_system(@utf8.encode("test -f '" + libnode_dir + "/lib/libnode.a'\u0000")) != 0 {
     println("ERROR: " + libnode_dir + "/lib/libnode.a not found. Run: moon run scripts/build_libnode.mbtx --target native")
     c_exit(1)
+  }
+
+  if is_nodecute {
+    println("=== Detected nodecute selective libnode manifest: " + libnode_dir + "/nodecute-manifest.json ===")
   }
 
   println("=== 1. Reconfiguring & building native/libnode_shim with static libnode ===")
@@ -79,11 +94,19 @@ fn main {
   run_or_die("make -C native/packed all")
   run_or_die("moon build --target native --release cmd/emoon")
   run_or_die("_build/native/release/build/cmd/emoon/emoon.exe --verify-manifest tests/fixtures/minimal-electron-app-vfs.manifest.json --self-test")
+
   println("=== 7. Running Gate 2 Host Process IPC & A02 Crash Recovery on distribution binary emoon.exe (B03) ===")
   run_or_die("node targets/deepseek-harness/gate2_host_ipc.mjs _build/native/release/build/cmd/emoon/emoon.exe")
   run_or_die("node tests/acceptance/host_crash_recovery.mjs _build/native/release/build/cmd/emoon/emoon.exe")
   run_or_die("node tests/acceptance/run_suite.mjs")
-  run_or_die("moon run scripts/size_report.mbtx --target native")
 
+  if is_nodecute {
+    println("=== 8. Verifying nodecute selective build against DeepSeek Harness contract ===")
+    run_or_die(
+      "node targets/deepseek-harness/verify_nodecute_libnode.mjs --libnode-dir '" + libnode_dir + "' --smoke '" + smoke + "' --emoon _build/native/release/build/cmd/emoon/emoon.exe",
+    )
+  }
+
+  run_or_die("moon run scripts/size_report.mbtx --target native")
   println("=== Gate 2 Static libnode Verification: PASS ===")
 }

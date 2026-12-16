@@ -2,6 +2,8 @@
 import {
   "moonbitlang/core/encoding/utf8",
   "moonbitlang/core/env",
+  "moonbitlang/core/json",
+  "moonbitlang/x/fs",
 }
 ----
 
@@ -30,25 +32,74 @@ fn env_or(name : String, fallback : String) -> String {
 }
 
 ///|
-/// Reproducible static libnode builder pinned to Electron 44.11.5's exact Node.js version (24.22.3).
-/// Usage: `moon run scripts/build_libnode.mbtx --target native`
-fn main {
-  let node_ver = env_or("NODE_VERSION", "24.22.3")
-  let out_dir = env_or("OUT_DIR", "third_party/libnode-v" + node_ver + "-linux-x64")
-  let build_dir = env_or("BUILD_DIR", "/tmp/node-v" + node_ver + "-build")
-  let jobs = env_or("JOBS", "$(nproc)")
-  let tarball = build_dir + "/node-v" + node_ver + ".tar.xz"
-  let src_dir = build_dir + "/node-v" + node_ver
+fn push_unique(arr : Array[String], val : String) -> Unit {
+  if !arr.contains(val) {
+    arr.push(val)
+  }
+}
 
-  println("Building static libnode v" + node_ver + " -> " + out_dir)
-  run_or_die("mkdir -p '" + build_dir + "' '" + out_dir + "/lib' '" + out_dir + "/include/node'")
-  run_or_die(
-    "test -f '" + tarball + "' || curl -fsSL 'https://nodejs.org/dist/v" + node_ver + "/node-v" + node_ver + ".tar.xz' -o '" + tarball + "'",
-  )
-  run_or_die("test -d '" + src_dir + "' || tar -xJf '" + tarball + "' -C '" + build_dir + "'")
-  run_or_die(
-    "cd '" + src_dir + "' && ./configure --enable-static --without-npm --without-corepack --without-node-snapshot --with-intl=small-icu && make -j" + jobs,
-  )
+///|
+fn json_str(obj : Map[String, Json], key : String) -> String {
+  match obj.get(key) {
+    Some(String(s)) => s
+    _ => {
+      println("ERROR: missing or non-string field '" + key + "' in nodecute plan JSON")
+      c_exit(1)
+      ""
+    }
+  }
+}
+
+///|
+fn json_bool(obj : Map[String, Json], key : String, fallback : Bool) -> Bool {
+  match obj.get(key) {
+    Some(True) => true
+    Some(False) => false
+    _ => fallback
+  }
+}
+
+///|
+fn json_str_list(obj : Map[String, Json], key : String) -> Array[String] {
+  match obj.get(key) {
+    Some(Array(items)) => {
+      let out : Array[String] = []
+      for item in items {
+        match item {
+          String(s) => out.push(s)
+          _ => ()
+        }
+      }
+      out
+    }
+    _ => {
+      println("ERROR: missing or non-array field '" + key + "' in nodecute plan JSON")
+      c_exit(1)
+      []
+    }
+  }
+}
+
+///|
+fn to_json_str_array(items : Array[String]) -> Json {
+  let arr : Array[Json] = []
+  for item in items {
+    arr.push(Json::string(item))
+  }
+  Json::array(arr)
+}
+
+///|
+fn strip_v_prefix(tag : String) -> String {
+  if tag.has_prefix("v") && tag.length() > 1 {
+    tag.unsafe_substring(start=1, end=tag.length())
+  } else {
+    tag
+  }
+}
+
+///|
+fn stage_libnode_artifacts(src_dir : String, out_dir : String) -> Unit {
   run_or_die(
     "find '" + src_dir + "/out/Release/obj.target' -name '*.a' -exec cp -f {} '" + out_dir + "/lib/' \\;",
   )
@@ -58,6 +109,337 @@ fn main {
   )
   run_or_die("cp -rf '" + src_dir + "/deps/v8/include/'* '" + out_dir + "/include/node/'")
   run_or_die("cp -rf '" + src_dir + "/deps/uv/include/'* '" + out_dir + "/include/node/'")
+}
+
+///|
+fn build_stock_libnode(jobs : String) -> Unit {
+  let node_ver = env_or("NODE_VERSION", "24.22.3")
+  let out_dir = env_or("OUT_DIR", "third_party/libnode-v" + node_ver + "-linux-x64")
+  let build_dir = env_or("BUILD_DIR", "/tmp/node-v" + node_ver + "-build")
+  let tarball = build_dir + "/node-v" + node_ver + ".tar.xz"
+  let src_dir = build_dir + "/node-v" + node_ver
+
+  println("Building stock static libnode v" + node_ver + " -> " + out_dir)
+  run_or_die("mkdir -p '" + build_dir + "' '" + out_dir + "/lib' '" + out_dir + "/include/node'")
+  run_or_die(
+    "test -f '" + tarball + "' || curl -fsSL 'https://nodejs.org/dist/v" + node_ver + "/node-v" + node_ver + ".tar.xz' -o '" + tarball + "'",
+  )
+  run_or_die("test -d '" + src_dir + "' || tar -xJf '" + tarball + "' -C '" + build_dir + "'")
+  run_or_die(
+    "cd '" + src_dir + "' && ./configure --enable-static --without-npm --without-corepack --without-node-snapshot --with-intl=small-icu && make -j" + jobs,
+  )
+  stage_libnode_artifacts(src_dir, out_dir)
   println("Static libnode v" + node_ver + " staged in " + out_dir)
   run_or_die("ls -lh '" + out_dir + "/lib/' | head -n 20")
+}
+
+///|
+fn build_nodecute_libnode(
+  nodecute_dir : String,
+  profile_arg : String,
+  plan_path_arg : String,
+  patches_dir_arg : String,
+  out_dir_arg : String,
+  build_dir_arg : String,
+  jobs : String,
+  enable_lto : Bool,
+  skip_dsh_check : Bool,
+  plan_only : Bool,
+) -> Unit {
+  let plan_file = if plan_path_arg != "" {
+    plan_path_arg
+  } else {
+    if nodecute_dir == "" {
+      println("ERROR: specify --nodecute-dir <path> (or NODECUTE_DIR) or --plan <json-path>")
+      c_exit(1)
+    }
+    let tmp_plan = "/tmp/emoon-nodecute-plan-" + profile_arg + ".json"
+    println("Resolving nodecute build plan: profile=" + profile_arg + " from " + nodecute_dir)
+    run_or_die(
+      "cd '" + nodecute_dir + "' && moon run --target native cmd/cute -- plan '" + profile_arg + "' > '" + tmp_plan + "'",
+    )
+    tmp_plan
+  }
+
+  let plan_raw = try {
+    @fs.read_file_to_string(plan_file)
+  } catch {
+    _ => {
+      println("ERROR: failed to read nodecute plan '" + plan_file + "'")
+      c_exit(1)
+      ""
+    }
+  }
+  let parsed = try {
+    @json.parse(plan_raw)
+  } catch {
+    _ => {
+      println("ERROR: invalid nodecute plan JSON")
+      c_exit(1)
+      Json::null()
+    }
+  }
+  let obj = match parsed {
+    Object(m) => m
+    _ => {
+      println("ERROR: nodecute plan must be a JSON object")
+      c_exit(1)
+      {}
+    }
+  }
+
+  let profile = json_str(obj, "profile")
+  let upstream_tag = json_str(obj, "upstream_tag")
+  let upstream_commit = json_str(obj, "upstream_commit")
+  let raw_flags = json_str_list(obj, "configure_flags")
+  let patches = json_str_list(obj, "patches")
+  let included_caps = json_str_list(obj, "included_capabilities")
+  let excluded_caps = json_str_list(obj, "excluded_capabilities")
+  let strip_binary = json_bool(obj, "strip_binary", true)
+
+  // Validate DeepSeek Harness Desktop capability requirements
+  if !skip_dsh_check {
+    let required_dsh = [
+      "core", "filesystem", "networking", "dns", "http",
+      "crypto", "tls", "compression", "subprocess", "workers",
+    ]
+    let missing : Array[String] = []
+    for req in required_dsh {
+      if excluded_caps.contains(req) || !included_caps.contains(req) {
+        missing.push(req)
+      }
+    }
+    if !missing.is_empty() {
+      println(
+        "ERROR: nodecute profile '" + profile + "' is missing capabilities required by DeepSeek Harness Desktop: " + missing.join(", "),
+      )
+      println("Pass --skip-dsh-check to override for non-DSH experiments.")
+      c_exit(1)
+    }
+    println("DeepSeek Harness capability contract: PASS (" + profile + ")")
+  }
+
+  // Adapt configure flags for static libnode.a embedding in emoon
+  let flags : Array[String] = []
+  let mut has_without_intl = false
+  let mut has_with_intl = false
+  for flag in raw_flags {
+    if flag == "--shared" {
+      continue
+    }
+    if flag == "--enable-lto" && !enable_lto {
+      continue
+    }
+    if flag == "--without-intl" {
+      has_without_intl = true
+    }
+    if flag.has_prefix("--with-intl=") {
+      has_with_intl = true
+    }
+    push_unique(flags, flag)
+  }
+  push_unique(flags, "--enable-static")
+  push_unique(flags, "--without-npm")
+  push_unique(flags, "--without-corepack")
+  push_unique(flags, "--without-node-snapshot")
+  if enable_lto {
+    push_unique(flags, "--enable-lto")
+  }
+  if !has_without_intl && !has_with_intl {
+    push_unique(flags, "--with-intl=small-icu")
+  }
+  flags.sort_by(fn(a, b) { a.lexical_compare(b) })
+
+  let absent_syms : Array[String] = []
+  let absent_mods : Array[String] = []
+  if excluded_caps.contains("wasi") {
+    push_unique(absent_syms, "uvwasi_")
+    push_unique(absent_syms, "node::wasi::")
+    push_unique(absent_mods, "node:wasi")
+  }
+  if excluded_caps.contains("sqlite") {
+    push_unique(absent_syms, "node::sqlite::")
+    push_unique(absent_mods, "node:sqlite")
+  }
+  if excluded_caps.contains("inspector") {
+    push_unique(absent_mods, "node:inspector")
+  }
+  if excluded_caps.contains("ffi") {
+    push_unique(absent_mods, "node:ffi")
+  }
+
+  let manifest_obj : Map[String, Json] = {
+    "schema_version": Json::number(1.0),
+    "builder": Json::string("nodecute"),
+    "profile": Json::string(profile),
+    "upstream_tag": Json::string(upstream_tag),
+    "upstream_commit": Json::string(upstream_commit),
+    "effective_configure_flags": to_json_str_array(flags),
+    "applied_patches": to_json_str_array(patches),
+    "included_capabilities": to_json_str_array(included_caps),
+    "excluded_capabilities": to_json_str_array(excluded_caps),
+    "expected_absent_symbols": to_json_str_array(absent_syms),
+    "expected_absent_modules": to_json_str_array(absent_mods),
+    "strip_binary": Json::boolean(strip_binary),
+  }
+  let manifest_json = Json::object(manifest_obj).stringify(indent=2)
+
+  let bare_ver = strip_v_prefix(upstream_tag)
+  let out_dir = if out_dir_arg != "" {
+    out_dir_arg
+  } else {
+    "third_party/libnode-" + upstream_tag + "-nodecute-" + profile + "-linux-x64"
+  }
+  let build_dir = if build_dir_arg != "" {
+    build_dir_arg
+  } else {
+    "/tmp/nodecute-" + upstream_tag + "-" + profile + "-build"
+  }
+  let patches_dir = if patches_dir_arg != "" {
+    patches_dir_arg
+  } else {
+    nodecute_dir
+  }
+  let flags_joined = flags.join(" ")
+
+  println("=== nodecute Selective Static libnode Build ===")
+  println("  profile:         " + profile)
+  println("  upstream:        " + upstream_tag + " (" + upstream_commit + ")")
+  println("  out_dir:         " + out_dir)
+  println("  configure_flags: " + flags_joined)
+  println("  patches:         " + patches.join(", "))
+  println("  excluded_caps:   " + excluded_caps.join(", "))
+
+  if plan_only {
+    println("=== Effective nodecute-manifest.json (plan-only) ===")
+    println(manifest_json)
+    return
+  }
+
+  let src_dir = build_dir + "/node-" + upstream_tag
+  run_or_die("mkdir -p '" + build_dir + "' '" + out_dir + "/lib' '" + out_dir + "/include/node'")
+
+  if !@fs.path_exists(src_dir + "/configure.py") {
+    let clone_rc = c_system(
+      @utf8.encode(
+        "git clone --depth 1 --branch '" + upstream_tag + "' https://github.com/nodejs/node.git '" + src_dir + "'\u0000",
+      ),
+    )
+    if clone_rc == 0 {
+      if upstream_commit != "" {
+        run_or_die(
+          "cd '" + src_dir + "' && test \"$(git rev-parse HEAD)\" = '" + upstream_commit + "'",
+        )
+      }
+    } else {
+      let tarball = build_dir + "/node-v" + bare_ver + ".tar.xz"
+      run_or_die(
+        "test -f '" + tarball + "' || curl -fsSL 'https://nodejs.org/dist/v" + bare_ver + "/node-v" + bare_ver + ".tar.xz' -o '" + tarball + "'",
+      )
+      run_or_die("tar -xJf '" + tarball + "' -C '" + build_dir + "'")
+    }
+  }
+
+  for rel_patch in patches {
+    if patches_dir == "" {
+      println("ERROR: patch '" + rel_patch + "' required, but neither --nodecute-dir nor --patches-dir was provided")
+      c_exit(1)
+    }
+    let abs_patch_cmd = "$(realpath '" + patches_dir + "/" + rel_patch + "')"
+    println("Applying nodecute patch: " + rel_patch)
+    run_or_die(
+      "cd '" + src_dir + "' && (git apply --reverse --check \"" + abs_patch_cmd + "\" >/dev/null 2>&1 || git apply \"" + abs_patch_cmd + "\")",
+    )
+  }
+
+  println("Configuring & building selective static libnode...")
+  run_or_die("cd '" + src_dir + "' && python3 ./configure.py " + flags_joined + " && make -j" + jobs)
+  stage_libnode_artifacts(src_dir, out_dir)
+
+  let manifest_path = out_dir + "/nodecute-manifest.json"
+  try {
+    @fs.write_string_to_file(manifest_path, manifest_json + "\n")
+  } catch {
+    _ => {
+      println("ERROR: failed to write " + manifest_path)
+      c_exit(1)
+    }
+  }
+  println("nodecute selective static libnode staged in " + out_dir)
+  println("Manifest written to " + manifest_path)
+  run_or_die("ls -lh '" + out_dir + "/lib/' | head -n 25")
+}
+
+///|
+/// Reproducible static libnode builder supporting both:
+/// 1) Stock upstream build (default, pinned to Electron 44.11.5 Node.js 24.22.3)
+/// 2) `f4ah6o/nodecute` selective static build:
+///    `moon run scripts/build_libnode.mbtx --target native -- --nodecute-dir /path/to/nodecute --profile cute-desktop`
+///    `moon run scripts/build_libnode.mbtx --target native -- --plan plan.json --patches-dir /path/to/nodecute`
+fn main {
+  let args = @env.args()
+  let mut nodecute_dir = env_or("NODECUTE_DIR", "")
+  let mut profile = env_or("NODECUTE_PROFILE", "")
+  let mut plan_path = env_or("NODECUTE_PLAN", "")
+  let mut patches_dir = env_or("NODECUTE_PATCHES_DIR", "")
+  let mut out_dir = env_or("OUT_DIR", "")
+  let mut build_dir = env_or("BUILD_DIR", "")
+  let jobs = env_or("JOBS", "$(nproc)")
+  let mut enable_lto = env_or("NODECUTE_ENABLE_LTO", "") == "1"
+  let mut skip_dsh_check = false
+  let mut plan_only = false
+
+  let mut i = 1
+  while i < args.length() {
+    match args[i] {
+      "--nodecute-dir" if i + 1 < args.length() => {
+        nodecute_dir = args[i + 1]
+        i = i + 1
+      }
+      "--profile" if i + 1 < args.length() => {
+        profile = args[i + 1]
+        i = i + 1
+      }
+      "--plan" if i + 1 < args.length() => {
+        plan_path = args[i + 1]
+        i = i + 1
+      }
+      "--patches-dir" if i + 1 < args.length() => {
+        patches_dir = args[i + 1]
+        i = i + 1
+      }
+      "--out" if i + 1 < args.length() => {
+        out_dir = args[i + 1]
+        i = i + 1
+      }
+      "--build-dir" if i + 1 < args.length() => {
+        build_dir = args[i + 1]
+        i = i + 1
+      }
+      "--enable-lto" => enable_lto = true
+      "--skip-dsh-check" => skip_dsh_check = true
+      "--plan-only" => plan_only = true
+      _ => ()
+    }
+    i = i + 1
+  }
+
+  let use_nodecute = nodecute_dir != "" || profile != "" || plan_path != ""
+  if use_nodecute {
+    let eff_profile = if profile != "" { profile } else { "cute-desktop" }
+    build_nodecute_libnode(
+      nodecute_dir,
+      eff_profile,
+      plan_path,
+      patches_dir,
+      out_dir,
+      build_dir,
+      jobs,
+      enable_lto,
+      skip_dsh_check,
+      plan_only,
+    )
+  } else {
+    build_stock_libnode(jobs)
+  }
 }
