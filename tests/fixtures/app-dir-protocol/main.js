@@ -1,4 +1,8 @@
-import { app, BrowserWindow, ipcMain, protocol } from 'electron'
+import { app, BrowserWindow, session, ipcMain, protocol } from 'electron'
+import assert from 'node:assert/strict'
+import { createServer } from 'node:http'
+import { createHash } from 'node:crypto'
+import { once } from 'node:events'
 import { join } from 'node:path'
 
 protocol.registerSchemesAsPrivileged([
@@ -83,15 +87,26 @@ file('/assets/main.js', [
   "  if (errors !== 1 || listeners !== 1 || loads !== 0) throw Error(\"resource error delivery mismatch\")",
   "  const outcomes = await Promise.allSettled([",
   "    fetch(\"fixture://other/forbidden\"),",
-  "    fetch(\"./forbidden\", {method: \"POST\"}),",
+  "    fetch('./forbidden', {method:'POST', headers:{cookie:'invalid'}}),",
   "    fetch(\"./thrown\"),",
   "    fetch(\"./assets/dep.js\"),",
   "  ])",
   "  if (outcomes.slice(0,3).some(r => r.status !== \"rejected\")) throw Error(\"unexpected resource success\")",
   "  const good = outcomes[3].value",
   "  if (!good.ok || good.headers.get(\"X-Fixture-Protocol\") !== \"async-binary\" || !(await good.text()).includes(\"staticValue\")) throw Error(\"mixed resource replies\")",
+  "  const posted = await fetch('./echo', {method:'POST', headers:[['x-safe','yes']], body:new Uint8Array([0,255,65])})",
+  "  if (posted.status !== 201 || await posted.text() !== 'accepted') throw Error('POST mismatch')",
   "  const missing = await fetch(\"./absent\")",
   "  if (missing.status !== 404 || await missing.text() !== \"missing\") throw Error(\"missing response\")",
+  "  const url = await (await fetch('./endpoint')).text()",
+  "  await new Promise((resolve, reject) => {",
+  "    const socket = new WebSocket(url)",
+  "    let received = false",
+  "    socket.onopen = () => socket.send('実測')",
+  "    socket.onerror = () => reject(Error('socket error'))",
+  "    socket.onmessage = event => { received = event.data === '実測'; socket.close(1000, 'done') }",
+  "    socket.onclose = event => received && event.code === 1000 && event.wasClean ? resolve() : reject(Error('socket closed'))",
+  "  })",
   "  const result = await window.protocolProbe.probe({",
   "    staticValue,",
   "    dynamicValue: dynamic.dynamicValue,",
@@ -115,11 +130,48 @@ file('/assets/dep.js', 'export const staticValue = 42;\n', 200, 'text/javascript
 file('/assets/dynamic.js', 'export const dynamicValue = "雪";\n', 200, 'text/javascript')
 
 app.whenReady().then(async () => {
+  const server = createServer()
+  server.on('upgrade', (req, socket) => {
+    assert.equal(req.headers.cookie, 'synthetic-only')
+    const accept = createHash('sha1').update(req.headers['sec-websocket-key'] + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64')
+    socket.write(`HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`)
+    let buf = Buffer.alloc(0)
+    socket.on('data', chunk => {
+      buf = Buffer.concat([buf, chunk])
+      while (buf.length >= 6) {
+        const n = buf[1] & 127
+        assert.ok(n < 126 && (buf[1] & 128))
+        if (buf.length < n + 6) return
+        const frame = Buffer.from(buf.subarray(6, n + 6))
+        for (let i = 0; i < n; i++) frame[i] ^= buf[2 + i % 4]
+        const reply = Buffer.concat([Buffer.from([buf[0], n]), frame])
+        if (buf[0] === 0x88) return socket.end(reply)
+        assert.equal(buf[0], 0x81)
+        socket.write(reply)
+        buf = buf.subarray(n + 6)
+      }
+    })
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const endpoint = `ws://127.0.0.1:${server.address().port}/echo`
+  session.defaultSession.webRequest.onBeforeSendHeaders({ urls: ['ws://127.0.0.1/*'] }, (details, callback) => {
+    assert.equal(details.url, endpoint)
+    assert.equal(details.webContentsId, win.webContents.id)
+    assert.equal(details.requestHeaders.origin, 'fixture://fixture')
+    callback({ requestHeaders: { cookie: 'synthetic-only' } })
+  })
   let forbiddenCalls = 0
   protocol.handle('fixture', async (request) => {
     await new Promise((resolve) => setTimeout(resolve, 2))
     const url = new URL(request.url)
+    if (url.pathname === '/endpoint') return new Response(endpoint)
     if (url.pathname === '/forbidden') forbiddenCalls++
+    if (url.pathname === '/echo') {
+      if (request.method !== 'POST' || request.headers.get('x-safe') !== 'yes' ||
+          String(new Uint8Array(await request.arrayBuffer())) !== '0,255,65') throw Error('invalid POST')
+      return new Response('accepted', { status: 201 })
+    }
     if (url.pathname === '/thrown') throw Error('fixture rejected request')
     const item = files.get(url.pathname)
     if (!item) {

@@ -198,6 +198,91 @@ pub fn electron_virtual_module_js() -> String {
     #|  const NAVIGATION_BODY_LIMIT = 8 * 1024 * 1024;
     #|  const NAVIGATION_RESOURCE_LIMIT = 64;
     #|  const NAVIGATION_TOTAL_LIMIT = 24 * 1024 * 1024;
+    #|  const RENDERER_FETCH_BODY_LIMIT = 16 * 1024;
+    #|  const RENDERER_FETCH_BODY_BASE64_LIMIT = Math.ceil(RENDERER_FETCH_BODY_LIMIT / 3) * 4;
+    #|  const RENDERER_FETCH_HEADER_COUNT_LIMIT = 32;
+    #|  const RENDERER_FETCH_HEADER_TOTAL_LIMIT = 8 * 1024;
+    #|  const HTTP_TOKEN_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+    #|  function validRendererHeaderValue(value) {
+    #|    if (typeof value !== 'string' || value.length > 4096) return false;
+    #|    for (let i = 0; i < value.length; i++) {
+    #|      const code = value.charCodeAt(i);
+    #|      if ((code < 32 && code !== 9) || code === 127) return false;
+    #|    }
+    #|    return true;
+    #|  }
+    #|  function forbiddenRendererRequestHeader(name) {
+    #|    const key = String(name).toLowerCase();
+    #|    return key === 'accept-charset' || key === 'accept-encoding' ||
+    #|      key === 'access-control-request-headers' || key === 'access-control-request-method' ||
+    #|      key === 'connection' || key === 'content-length' || key === 'cookie' ||
+    #|      key === 'cookie2' || key === 'date' || key === 'dnt' || key === 'expect' ||
+    #|      key === 'host' || key === 'keep-alive' || key === 'origin' || key === 'referer' ||
+    #|      key === 'te' || key === 'trailer' || key === 'transfer-encoding' ||
+    #|      key === 'upgrade' || key === 'via' || key.startsWith('proxy-') || key.startsWith('sec-');
+    #|  }
+    #|  function validateRendererRequestMethod(method) {
+    #|    return typeof method === 'string' && method.length <= 32 && HTTP_TOKEN_RE.test(method) &&
+    #|      method !== 'CONNECT' && method !== 'TRACE' && method !== 'TRACK';
+    #|  }
+    #|  function validateRendererRequestHeaders(input) {
+    #|    if (input === undefined) return [];
+    #|    if (!Array.isArray(input) || input.length > RENDERER_FETCH_HEADER_COUNT_LIMIT) {
+    #|      throw TypeError('Invalid renderer fetch headers');
+    #|    }
+    #|    const headers = [];
+    #|    let total = 0;
+    #|    for (const pair of input) {
+    #|      if (!Array.isArray(pair) || pair.length !== 2 ||
+    #|          typeof pair[0] !== 'string' || typeof pair[1] !== 'string') {
+    #|        throw TypeError('Invalid renderer fetch headers');
+    #|      }
+    #|      const name = pair[0].toLowerCase();
+    #|      const value = pair[1];
+    #|      if (!HTTP_TOKEN_RE.test(name) || name.length > 128 || forbiddenRendererRequestHeader(name)) {
+    #|        throw TypeError('Forbidden renderer fetch header');
+    #|      }
+    #|      if (!validRendererHeaderValue(value)) throw TypeError('Invalid renderer fetch header value');
+    #|      total += name.length + value.length;
+    #|      if (total > RENDERER_FETCH_HEADER_TOTAL_LIMIT) throw TypeError('Renderer fetch headers are too large');
+    #|      headers.push([name, value]);
+    #|    }
+    #|    return headers;
+    #|  }
+    #|  function validateRendererRequestBody(input, method) {
+    #|    if (input.hasBody !== undefined && typeof input.hasBody !== 'boolean') {
+    #|      throw TypeError('Invalid renderer fetch body');
+    #|    }
+    #|    const hasBody = input.hasBody === true;
+    #|    const bodyBase64 = input.bodyBase64 === undefined ? '' : input.bodyBase64;
+    #|    const byteLength = input.byteLength === undefined ? 0 : Number(input.byteLength);
+    #|    if (typeof bodyBase64 !== 'string' || bodyBase64.length > RENDERER_FETCH_BODY_BASE64_LIMIT ||
+    #|        !Number.isSafeInteger(byteLength) || byteLength < 0 || byteLength > RENDERER_FETCH_BODY_LIMIT) {
+    #|      throw TypeError('Renderer fetch body is too large or invalid');
+    #|    }
+    #|    if (!hasBody) {
+    #|      if (bodyBase64 !== '' || byteLength !== 0) throw TypeError('Invalid renderer fetch body');
+    #|      return { hasBody: false, bytes: new Uint8Array(0) };
+    #|    }
+    #|    if (method === 'GET' || method === 'HEAD') throw TypeError('Invalid renderer fetch body');
+    #|    const bytes = decodeBase64(bodyBase64);
+    #|    if (bytes.length !== byteLength) throw TypeError('Invalid renderer fetch body');
+    #|    return { hasBody: true, bytes };
+    #|  }
+    #|  function forbiddenRendererResponseHeader(name) {
+    #|    const key = String(name).toLowerCase();
+    #|    return key === 'set-cookie' || key === 'set-cookie2' || key === 'connection' ||
+    #|      key === 'keep-alive' || key === 'proxy-authenticate' || key === 'proxy-authorization' ||
+    #|      key === 'te' || key === 'trailer' || key === 'transfer-encoding' ||
+    #|      key === 'upgrade' || key === 'content-length' || key === 'content-encoding';
+    #|  }
+    #|  function filterRendererResponseHeaders(input) {
+    #|    const out = Object.create(null);
+    #|    for (const key of Object.keys(input || {})) {
+    #|      if (!forbiddenRendererResponseHeader(key)) out[key] = input[key];
+    #|    }
+    #|    return out;
+    #|  }
     #|  function navigationError(code, message) {
     #|    const error = Error(message);
     #|    error.code = code;
@@ -305,6 +390,7 @@ pub fn electron_virtual_module_js() -> String {
     #|    let status;
     #|    let headers;
     #|    let bytes;
+    #|    const statusText = typeof value.statusText === 'string' ? value.statusText : '';
     #|    if (typeof value.arrayBuffer === 'function' && value.headers) {
     #|      status = Number(value.status);
     #|      headers = normalizeHeaderMap(value.headers);
@@ -327,6 +413,7 @@ pub fn electron_virtual_module_js() -> String {
     #|    return {
     #|      status,
     #|      headers,
+    #|      statusText,
     #|      bodyBase64: encodeBase64(bytes),
     #|      byteLength: bytes.length,
     #|    };
@@ -405,26 +492,25 @@ pub fn electron_virtual_module_js() -> String {
     #|    while ((match = dynamicRe.exec(text))) add(match[1]);
     #|    return out;
     #|  }
-    #|  async function fetchProtocolResponse(url) {
+    #|  async function fetchProtocolResponse(url, requestData) {
     #|    const parts = navigationParts(url);
     #|    const scheme = parts.protocol.endsWith(':') ? parts.protocol.slice(0, -1) : parts.protocol;
     #|    const handler = protocolHandlers.get(scheme);
     #|    if (typeof handler !== 'function') {
     #|      throw navigationError('ERR_UNKNOWN_URL_SCHEME', `No protocol handler registered for scheme '${scheme}'`);
     #|    }
-    #|    let request;
-    #|    try {
-    #|      if (typeof Request !== 'function') throw Error('Request unavailable');
-    #|      request = new Request(parts.url, {
-    #|        method: 'GET',
-    #|        headers: typeof Headers === 'function' ? new Headers() : undefined,
-    #|      });
-    #|    } catch {
-    #|      request = { url: parts.url, method: 'GET', headers: normalizeHeaderMap() };
+    #|    const method = requestData && typeof requestData.method === 'string' ? requestData.method : 'GET';
+    #|    const headers = requestData && Array.isArray(requestData.headers) ? requestData.headers : [];
+    #|    if (typeof Request !== 'function' || typeof Headers !== 'function') {
+    #|      throw navigationError('ERR_INVALID_RESPONSE', 'Fetch Request API is unavailable');
     #|    }
+    #|    const init = { method, headers: new Headers(headers) };
+    #|    if (requestData && requestData.hasBody === true) init.body = requestData.bytes;
+    #|    const request = new Request(parts.url, init);
     #|    return normalizeProtocolResponse(await handler(request));
     #|  }
-    #|  async function handleRendererResourceRequest(input, job, windowId) {
+    #|  /* socket-owner */
+    #|  async function handleRendererResourceRequest(input, job, windowId, wcId) {
     #|    if (!input || typeof input !== 'object' || Array.isArray(input)) {
     #|      throw TypeError('Invalid renderer resource request');
     #|    }
@@ -437,11 +523,33 @@ pub fn electron_virtual_module_js() -> String {
     #|    const kind = String(input.kind || '');
     #|    const reference = String(input.reference || '');
     #|    const baseUrl = String(input.baseUrl || '');
+    #|    if (kind === 'ws') {
+    #|      if (!Number.isSafeInteger(id) || id < 1 || reference.length > 24000) throw Error('Invalid socket request');
+    #|      const origin = navigationParts(baseUrl).origin;
+    #|      const command = JSON.parse(reference);
+    #|      const op = ['open','poll','send','close'].includes(command?.op) ? command.op : 'invalid';
+    #|      if (ipcDiagnostics) console.error(`emoon: transport ws-start ${op}`);
+    #|      const result = await emoonSocketCommand(command, windowId, nativeDocument, wcId, origin);
+    #|      if (ipcDiagnostics) {
+    #|        for (const event of result.events || []) {
+    #|          if (['open','message','error','close'].includes(event.type)) {
+    #|            console.error(`emoon: transport ws-event ${event.type} code=${Number(event.code)||0} length=${event.data?.length||0}`);
+    #|          }
+    #|        }
+    #|      }
+    #|      return result;
+    #|    }
     #|    const method = String(input.method || 'GET').toUpperCase();
     #|    if (!Number.isSafeInteger(id) || id < 1 ||
-    #|        (kind !== 'script' && kind !== 'fetch') || method !== 'GET' ||
+    #|        (kind !== 'script' && kind !== 'fetch') ||
     #|        !reference || reference.length > 4096 || !baseUrl || baseUrl.length > 4096) {
     #|      throw TypeError('Invalid renderer resource request');
+    #|    }
+    #|    if (!validateRendererRequestMethod(method)) throw TypeError('Invalid renderer fetch method');
+    #|    const headers = validateRendererRequestHeaders(input.headers);
+    #|    const requestBody = validateRendererRequestBody(input, method);
+    #|    if (kind === 'script' && (method !== 'GET' || headers.length !== 0 || requestBody.hasBody)) {
+    #|      throw TypeError('Invalid renderer script request');
     #|    }
     #|    let base;
     #|    let resolved;
@@ -459,13 +567,20 @@ pub fn electron_virtual_module_js() -> String {
     #|        scheme === 'data' || scheme === 'blob' || scheme === 'javascript' || scheme === 'mailto') {
     #|      throw navigationError('ERR_ACCESS_DENIED', 'Renderer resource scheme is not a custom protocol');
     #|    }
-    #|    const response = await fetchProtocolResponse(resolved.url);
+    #|    const response = await fetchProtocolResponse(resolved.url, {
+    #|      method,
+    #|      headers,
+    #|      hasBody: requestBody.hasBody,
+    #|      bytes: requestBody.bytes,
+    #|    });
+    #|    if (ipcDiagnostics) console.error(`emoon: transport resource status=${response.status} bytes=${response.byteLength}`);
     #|    return {
     #|      id,
     #|      kind,
     #|      url: resolved.url,
     #|      status: response.status,
-    #|      headers: response.headers,
+    #|      statusText: response.statusText,
+    #|      headers: filterRendererResponseHeaders(response.headers),
     #|      bodyBase64: response.bodyBase64,
     #|      byteLength: response.byteLength,
     #|    };
@@ -963,6 +1078,7 @@ pub fn electron_virtual_module_js() -> String {
     #|      }
     #|    }
     #|    function invalidate() {
+    #|      if (typeof emoonDropSockets === 'function') emoonDropSockets(owner.id);
     #|      ++generation;
     #|      const cancel = revoke;
     #|      revoke = undefined;
@@ -1013,7 +1129,7 @@ pub fn electron_virtual_module_js() -> String {
     #|          try {
     #|            if (channel === RENDERER_RESOURCE_CHANNEL) {
     #|              if (args.length !== 1) throw TypeError('Invalid renderer resource request');
-    #|              value = await handleRendererResourceRequest(args[0], job, windowId);
+    #|              value = await handleRendererResourceRequest(args[0], job, windowId, wcId);
     #|            } else if (channel === RENDERER_SEND_CHANNEL) {
     #|              if (args.length !== 1) throw TypeError('Invalid renderer send request');
     #|              const request = parseRendererSendRequest(args[0]);
@@ -1491,5 +1607,5 @@ pub fn electron_virtual_module_js() -> String {
     #|  };
     #|}
     #|
-  s
+  ws_wire_js() + "\n" + s.replace_all(old="/* socket-owner */", new=ws_owner_js())
 }

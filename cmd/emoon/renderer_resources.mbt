@@ -6,6 +6,93 @@ fn renderer_resource_channel() -> String {
 }
 
 ///|
+fn renderer_fetch_body_limit() -> Int {
+  16 * 1024
+}
+
+///|
+fn renderer_fetch_body_base64_limit() -> Int {
+  21848
+}
+
+///|
+fn json_bool(value : Json) -> Bool? {
+  match value {
+    True => Some(true)
+    False => Some(false)
+    _ => None
+  }
+}
+
+///|
+fn renderer_body_size(value : Double) -> Int? {
+  if value < 0.0 ||
+    value > renderer_fetch_body_limit().to_double() ||
+    value != value.to_int().to_double() {
+    None
+  } else {
+    Some(value.to_int())
+  }
+}
+
+///|
+fn parse_renderer_header_entries(value : Json) -> Array[(String, String)]? {
+  guard value is Array(items)
+  if items.length() > 32 {
+    return None
+  }
+  let headers : Array[(String, String)] = []
+  let mut total = 0
+  for item in items {
+    match item {
+      [String(name), String(text)] => {
+        if name == "" || name.length() > 128 || text.length() > 4096 {
+          return None
+        }
+        total = total + name.length() + text.length()
+        if total > 8192 {
+          return None
+        }
+        headers.push((name, text))
+      }
+      _ => return None
+    }
+  }
+  Some(headers)
+}
+
+///|
+fn renderer_resource_transport_valid(
+  kind : String,
+  reference : String,
+  method : String,
+  body_base64 : String,
+  body_byte_length : Int,
+  has_body : Bool,
+) -> Bool {
+  let reference_limit = if kind == "ws" { 24000 } else { 4096 }
+  if reference == "" || reference.length() > reference_limit || method == "" ||
+    method.length() > 32 ||
+    body_base64.length() > renderer_fetch_body_base64_limit() {
+    return false
+  }
+  if !has_body && (body_byte_length != 0 || body_base64 != "") {
+    return false
+  }
+  if body_byte_length == 0 && body_base64 != "" {
+    return false
+  }
+  if (method == "GET" || method == "HEAD") && has_body {
+    return false
+  }
+  if kind == "script" || kind == "ws" {
+    method == "GET" && !has_body && body_byte_length == 0 && body_base64 == ""
+  } else {
+    kind == "fetch"
+  }
+}
+
+///|
 fn renderer_resource_checkpoint(win : @electron_v2.ManagedWindow) -> Unit {
   let mut checkpoints = 0
   while checkpoints < 8 {
@@ -35,7 +122,23 @@ fn renderer_resource_args(
   reference : String,
   method : String,
   base_url : String,
+  headers : Array[(String, String)],
+  body_base64 : String,
+  body_byte_length : Int,
+  has_body : Bool,
 ) -> String {
+  let header_parts : Array[String] = []
+  for pair in headers {
+    let (name, value) = pair
+    header_parts.push(
+      "[" +
+      Json::string(name).stringify() +
+      "," +
+      Json::string(value).stringify() +
+      "]",
+    )
+  }
+  let has_body_literal = if has_body { "true" } else { "false" }
   "[{\"id\":" +
   resource_id.to_string() +
   ",\"kind\":" +
@@ -46,6 +149,14 @@ fn renderer_resource_args(
   Json::string(method).stringify() +
   ",\"baseUrl\":" +
   Json::string(base_url).stringify() +
+  ",\"headers\":[" +
+  header_parts.join(",") +
+  "],\"bodyBase64\":" +
+  Json::string(body_base64).stringify() +
+  ",\"byteLength\":" +
+  body_byte_length.to_string() +
+  ",\"hasBody\":" +
+  has_body_literal +
   ",\"window\":" +
   window_id.to_string() +
   ",\"document\":" +
@@ -62,6 +173,10 @@ fn stage_renderer_resource_request(
   kind : String,
   reference : String,
   method : String,
+  headers : Array[(String, String)],
+  body_base64 : String,
+  body_byte_length : Int,
+  has_body : Bool,
 ) -> Unit {
   let base_url = win.current_url
   if base_url == "" || base_url.length() > 4096 {
@@ -69,7 +184,8 @@ fn stage_renderer_resource_request(
     return
   }
   let args = renderer_resource_args(
-    window_id, document, resource_id, kind, reference, method, base_url,
+    window_id, document, resource_id, kind, reference, method, base_url, headers,
+    body_base64, body_byte_length, has_body,
   )
   let request = @libnode_ffi.stage_live_invoke(
     window_id.to_int(),
@@ -118,15 +234,53 @@ fn stage_renderer_resource_outbox(
               ] =>
                 match json_u64(resource_num) {
                   Some(resource_id) =>
-                    if (kind == "script" || kind == "fetch") &&
-                      method == "GET" &&
-                      reference != "" &&
-                      reference.length() <= 4096 {
+                    if renderer_resource_transport_valid(
+                      kind, reference, method, "", 0, false,
+                    ) {
                       stage_renderer_resource_request(
-                        win, id, document, resource_id, kind, reference, method,
+                        win, id, document, resource_id, kind, reference, method, [],
+                        "", 0, false,
                       )
                     } else {
                       renderer_resource_reject(win, resource_id)
+                    }
+                  None => ()
+                }
+              [
+                Number(resource_num, ..),
+                String(kind),
+                String(reference),
+                String(method),
+                headers_json,
+                String(body_base64),
+                Number(body_num, ..),
+                has_body_json,
+              ] =>
+                match json_u64(resource_num) {
+                  Some(resource_id) =>
+                    match parse_renderer_header_entries(headers_json) {
+                      Some(headers) =>
+                        match renderer_body_size(body_num) {
+                          Some(body_byte_length) =>
+                            match json_bool(has_body_json) {
+                              Some(has_body) =>
+                                if renderer_resource_transport_valid(
+                                  kind, reference, method, body_base64,
+                                  body_byte_length, has_body,
+                                ) {
+                                  stage_renderer_resource_request(
+                                    win, id, document, resource_id, kind, reference,
+                                    method, headers, body_base64, body_byte_length,
+                                    has_body,
+                                  )
+                                } else {
+                                  renderer_resource_reject(win, resource_id)
+                                }
+                              None => renderer_resource_reject(win, resource_id)
+                            }
+                          None => renderer_resource_reject(win, resource_id)
+                        }
+                      None => renderer_resource_reject(win, resource_id)
                     }
                   None => ()
                 }
@@ -176,13 +330,24 @@ fn renderer_resources_js() -> String {
     #|  const outbox = [];
     #|  const pending = new Map();
     #|  const started = new WeakSet();
+    #|  const bodyLimit = 16 * 1024;
+    #|  const headerCountLimit = 32;
+    #|  const headerTotalLimit = 8 * 1024;
+    #|  const tokenRe = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
     #|  let nextId = 1;
     #|
-    #|  function enqueue(kind, reference, method, extra) {
+    #|  function enqueue(kind, reference, method, extra, transport) {
     #|    if (outbox.length >= 128) return 0;
     #|    const id = nextId++;
     #|    pending.set(id, Object.assign({ kind }, extra || {}));
-    #|    outbox.push([id, kind, String(reference), String(method)]);
+    #|    if (transport) {
+    #|      outbox.push([
+    #|        id, kind, String(reference), String(method), transport.headers,
+    #|        transport.bodyBase64, transport.byteLength, transport.hasBody,
+    #|      ]);
+    #|    } else {
+    #|      outbox.push([id, kind, String(reference), String(method)]);
+    #|    }
     #|    return id;
     #|  }
     #|
@@ -258,6 +423,147 @@ fn renderer_resources_js() -> String {
     #|    return out;
     #|  }
     #|
+    #|  function encodeUtf8(text) {
+    #|    const source = String(text);
+    #|    const bytes = [];
+    #|    for (let i = 0; i < source.length; i++) {
+    #|      let code = source.charCodeAt(i);
+    #|      if (code >= 0xd800 && code <= 0xdbff && i + 1 < source.length) {
+    #|        const next = source.charCodeAt(i + 1);
+    #|        if (next >= 0xdc00 && next <= 0xdfff) {
+    #|          code = 0x10000 + ((code - 0xd800) << 10) + (next - 0xdc00);
+    #|          i += 1;
+    #|        } else {
+    #|          code = 0xfffd;
+    #|        }
+    #|      } else if (code >= 0xd800 && code <= 0xdfff) {
+    #|        code = 0xfffd;
+    #|      }
+    #|      if (code < 0x80) bytes.push(code);
+    #|      else if (code < 0x800) {
+    #|        bytes.push(0xc0 | (code >> 6), 0x80 | (code & 0x3f));
+    #|      } else if (code < 0x10000) {
+    #|        bytes.push(0xe0 | (code >> 12), 0x80 | ((code >> 6) & 0x3f), 0x80 | (code & 0x3f));
+    #|      } else {
+    #|        bytes.push(
+    #|          0xf0 | (code >> 18), 0x80 | ((code >> 12) & 0x3f),
+    #|          0x80 | ((code >> 6) & 0x3f), 0x80 | (code & 0x3f),
+    #|        );
+    #|      }
+    #|    }
+    #|    return new Uint8Array(bytes);
+    #|  }
+    #|
+    #|  function encodeBase64(bytes) {
+    #|    const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+    #|    let out = '';
+    #|    for (let i = 0; i < bytes.length; i += 3) {
+    #|      const a = bytes[i];
+    #|      const hasB = i + 1 < bytes.length;
+    #|      const hasC = i + 2 < bytes.length;
+    #|      const b = hasB ? bytes[i + 1] : 0;
+    #|      const c = hasC ? bytes[i + 2] : 0;
+    #|      out += alphabet[a >> 2];
+    #|      out += alphabet[((a & 3) << 4) | (b >> 4)];
+    #|      out += hasB ? alphabet[((b & 15) << 2) | (c >> 6)] : '=';
+    #|      out += hasC ? alphabet[c & 63] : '=';
+    #|    }
+    #|    return out;
+    #|  }
+    #|
+    #|  function forbiddenRequestHeader(name) {
+    #|    const key = String(name).toLowerCase();
+    #|    return key === 'accept-charset' || key === 'accept-encoding' ||
+    #|      key === 'access-control-request-headers' || key === 'access-control-request-method' ||
+    #|      key === 'connection' || key === 'content-length' || key === 'cookie' ||
+    #|      key === 'cookie2' || key === 'date' || key === 'dnt' || key === 'expect' ||
+    #|      key === 'host' || key === 'keep-alive' || key === 'origin' || key === 'referer' ||
+    #|      key === 'te' || key === 'trailer' || key === 'transfer-encoding' ||
+    #|      key === 'upgrade' || key === 'via' || key.indexOf('proxy-') === 0 ||
+    #|      key.indexOf('sec-') === 0;
+    #|  }
+    #|
+    #|  function appendHeader(pairs, name, value) {
+    #|    const key = String(name).toLowerCase();
+    #|    if (!tokenRe.test(key) || key.length > 128 || forbiddenRequestHeader(key)) {
+    #|      throw TypeError('Forbidden or invalid fetch header');
+    #|    }
+    #|    const text = String(value).replace(/^[\t ]+|[\t ]+$/g, '');
+    #|    if (text.length > 4096) throw TypeError('Fetch header value is too large');
+    #|    for (let i = 0; i < text.length; i++) {
+    #|      const code = text.charCodeAt(i);
+    #|      if ((code < 32 && code !== 9) || code === 127) {
+    #|        throw TypeError('Invalid fetch header value');
+    #|      }
+    #|    }
+    #|    pairs.push([key, text]);
+    #|  }
+    #|
+    #|  function appendHeaderInput(pairs, input) {
+    #|    if (input === undefined || input === null) return;
+    #|    if (!Array.isArray(input) && typeof input.forEach === 'function') {
+    #|      input.forEach((value, name) => appendHeader(pairs, name, value));
+    #|      return;
+    #|    }
+    #|    if (Array.isArray(input)) {
+    #|      for (const pair of input) {
+    #|        if (!pair || pair.length !== 2) throw TypeError('Invalid fetch headers');
+    #|        appendHeader(pairs, pair[0], pair[1]);
+    #|      }
+    #|      return;
+    #|    }
+    #|    if (typeof input === 'object') {
+    #|      for (const key of Object.keys(input)) appendHeader(pairs, key, input[key]);
+    #|      return;
+    #|    }
+    #|    throw TypeError('Invalid fetch headers');
+    #|  }
+    #|
+    #|  function collectHeaders(input, init) {
+    #|    const pairs = [];
+    #|    if (input && typeof input === 'object' && input.headers !== undefined) {
+    #|      appendHeaderInput(pairs, input.headers);
+    #|    }
+    #|    if (init && typeof init === 'object' && init.headers !== undefined) {
+    #|      appendHeaderInput(pairs, init.headers);
+    #|    }
+    #|    if (pairs.length > headerCountLimit) throw TypeError('Too many fetch headers');
+    #|    let total = 0;
+    #|    for (const pair of pairs) total += pair[0].length + pair[1].length;
+    #|    if (total > headerTotalLimit) throw TypeError('Fetch headers are too large');
+    #|    return pairs;
+    #|  }
+    #|
+    #|  function normalizeMethod(value) {
+    #|    const method = String(value).toUpperCase();
+    #|    if (!method || method.length > 32 || !tokenRe.test(method) ||
+    #|        method === 'CONNECT' || method === 'TRACE' || method === 'TRACK') {
+    #|      throw TypeError('Invalid fetch method');
+    #|    }
+    #|    return method;
+    #|  }
+    #|
+    #|  function requestBody(input, init) {
+    #|    let body;
+    #|    if (input && typeof input === 'object' && 'body' in input) body = input.body;
+    #|    if (init && typeof init === 'object' && 'body' in init) body = init.body;
+    #|    if (body === undefined || body === null) {
+    #|      return { bodyBase64: '', byteLength: 0, hasBody: false };
+    #|    }
+    #|    let bytes = null;
+    #|    if (typeof body === 'string') {
+    #|      bytes = encodeUtf8(body);
+    #|    } else if (typeof ArrayBuffer === 'function' && body instanceof ArrayBuffer) {
+    #|      bytes = new Uint8Array(body);
+    #|    } else if (typeof ArrayBuffer === 'function' && ArrayBuffer.isView && ArrayBuffer.isView(body)) {
+    #|      bytes = new Uint8Array(body.buffer, body.byteOffset, body.byteLength);
+    #|    } else {
+    #|      throw TypeError('Unsupported fetch body');
+    #|    }
+    #|    if (bytes.length > bodyLimit) throw TypeError('Renderer fetch body is too large');
+    #|    return { bodyBase64: encodeBase64(bytes), byteLength: bytes.length, hasBody: true };
+    #|  }
+    #|
     #|  function makeHeaders(input) {
     #|    const values = new Map();
     #|    if (input && typeof input === 'object') {
@@ -274,6 +580,24 @@ fn renderer_resources_js() -> String {
     #|      values: function* valuesIterator() { yield* values.values(); },
     #|    };
     #|    return api;
+    #|  }
+    #|
+    #|  function forbiddenResponseHeader(name) {
+    #|    const key = String(name).toLowerCase();
+    #|    return key === 'set-cookie' || key === 'set-cookie2' || key === 'connection' ||
+    #|      key === 'keep-alive' || key === 'proxy-authenticate' || key === 'proxy-authorization' ||
+    #|      key === 'te' || key === 'trailer' || key === 'transfer-encoding' ||
+    #|      key === 'upgrade' || key === 'content-length' || key === 'content-encoding';
+    #|  }
+    #|
+    #|  function exposedResponseHeaders(input) {
+    #|    const out = Object.create(null);
+    #|    if (input && typeof input === 'object') {
+    #|      for (const key of Object.keys(input)) {
+    #|        if (!forbiddenResponseHeader(key)) out[String(key).toLowerCase()] = String(input[key]);
+    #|      }
+    #|    }
+    #|    return out;
     #|  }
     #|
     #|  function responseBytes(payload) {
@@ -299,11 +623,11 @@ fn renderer_resources_js() -> String {
     #|      if (kind === 'json') return Promise.resolve(JSON.parse(text));
     #|      return Promise.resolve(text);
     #|    }
-    #|    const headers = makeHeaders(payload.headers);
+    #|    const headers = makeHeaders(exposedResponseHeaders(payload.headers));
     #|    return {
     #|      url: String(payload.url || ''),
     #|      status,
-    #|      statusText: '',
+    #|      statusText: String(payload.statusText || ''),
     #|      ok: status >= 200 && status < 300,
     #|      redirected: false,
     #|      type: 'basic',
@@ -334,7 +658,7 @@ fn renderer_resources_js() -> String {
     #|  }
     #|
     #|  function failEntry(entry) {
-    #|    if (entry.kind === 'fetch') {
+    #|    if (entry.kind !== 'script') {
     #|      entry.reject(Error('Renderer resource request failed'));
     #|    } else {
     #|      fireScriptEvent(entry.node, 'error');
@@ -379,11 +703,12 @@ fn renderer_resources_js() -> String {
     #|    try {
     #|      payload = JSON.parse(String(payloadJson));
     #|    } catch (error) {
-    #|      if (entry.kind === 'fetch') entry.reject(error);
+    #|      if (entry.kind !== 'script') entry.reject(error);
     #|      else fireScriptEvent(entry.node, 'error');
     #|      return true;
     #|    }
-    #|    if (entry.kind === 'fetch') finishFetch(entry, payload);
+    #|    if (entry.kind === 'ws') entry.resolve(payload);
+    #|    else if (entry.kind === 'fetch') finishFetch(entry, payload);
     #|    else finishScript(entry, payload);
     #|    return true;
     #|  };
@@ -396,30 +721,36 @@ fn renderer_resources_js() -> String {
     #|
     #|  function rendererFetch(input, init) {
     #|    let reference;
-    #|    let method = 'GET';
+    #|    let method;
+    #|    let headers;
+    #|    let body;
     #|    try {
     #|      reference = inputReference(input);
-    #|      if (input && typeof input === 'object' && typeof input.method === 'string') {
-    #|        method = input.method;
+    #|      if (!reference || reference.length > 4096) throw TypeError('Invalid fetch URL');
+    #|      let methodValue = 'GET';
+    #|      if (input && typeof input === 'object' && input.method !== undefined) methodValue = input.method;
+    #|      if (init && typeof init === 'object' && init.method !== undefined) methodValue = init.method;
+    #|      method = normalizeMethod(methodValue);
+    #|      headers = collectHeaders(input, init);
+    #|      body = requestBody(input, init);
+    #|      if ((method === 'GET' || method === 'HEAD') && body.hasBody) {
+    #|        throw TypeError('Fetch body is not allowed for GET or HEAD');
     #|      }
-    #|      if (init && typeof init.method === 'string') method = init.method;
-    #|      method = method.toUpperCase();
-    #|      if (method !== 'GET') throw TypeError('Only GET fetch is supported for custom protocol resources');
     #|    } catch (error) {
     #|      return Promise.reject(error);
     #|    }
     #|    return new Promise((resolve, reject) => {
-    #|      const id = enqueue('fetch', reference, method, { resolve, reject });
+    #|      const id = enqueue('fetch', reference, method, { resolve, reject }, {
+    #|        headers,
+    #|        bodyBase64: body.bodyBase64,
+    #|        byteLength: body.byteLength,
+    #|        hasBody: body.hasBody,
+    #|      });
     #|      if (id === 0) reject(Error('Renderer resource queue is full'));
     #|    });
     #|  }
     #|
-    #|  const hostFetch = typeof g.fetch === 'function' ? g.fetch.bind(g) : null;
     #|  g.fetch = function fetch(input, init) {
-    #|    try {
-    #|      const reference = inputReference(input);
-    #|      if (hostFetch && /^https?:\/\//i.test(reference)) return hostFetch(input, init);
-    #|    } catch {}
     #|    return rendererFetch(input, init);
     #|  };
     #|
@@ -505,10 +836,14 @@ fn renderer_resources_js() -> String {
     #|      return result;
     #|    };
     #|  }
+    #|  /* socket-client */
+    #|  if (typeof installSocketClient === 'function') installSocketClient(g, command => new Promise((resolve, reject) => {
+    #|    if (!enqueue('ws', JSON.stringify(command), 'GET', {resolve, reject})) reject(Error('Socket queue full'));
+    #|  }));
     #|  return true;
     #|})();
     #|
-  s
+  s.replace_all(old="/* socket-client */", new=ws_client_js())
 }
 
 ///|
