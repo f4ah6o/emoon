@@ -208,6 +208,7 @@ pub fn attach_stretchly_host_bridge(
     #|  openExternal: () => {},
     #|  resolveLocalImage: () => Promise.resolve(null),
     #|});
+  let _ = attach_stretchly_default_svg_icons(bundle)
   bundle
     .add("emoon-stretchly-main.js", main_js)
     .add("emoon-stretchly-preload.js", preload_js)
