@@ -194,3 +194,23 @@ test "wrap_text_lines and text-align center render multi-line tspan and centered
   assert_true(snap.svg.contains("<tspan"))
   assert_true(snap.svg.contains("x=\"320\""))
 }
+
+///|
+test "font-weight inheritance, grid repeat expansion, and circular border-radius 50%" {
+  assert_eq(
+    expand_grid_repeat_and_radii("grid-template-columns: repeat(3, 1fr); border-radius: 50%;"),
+    "grid-template-columns: 1fr 1fr 1fr; border-radius: 999px;",
+  )
+  let html =
+    #|<!doctype html><html><body>
+    #|  <div class="idea">Light Weight Title</div>
+    #|  <button class="play" style="width:60px;height:60px;background:#000000;"></button>
+    #|</body></html>
+  let css =
+    #|body { margin: 0; }
+    #|.idea { font-size: 30px; font-weight: 300; color: #ffffff; }
+    #|.play { border-radius: 50%; }
+  let snap = render_html_to_visual_snapshot(html, [css], 400.0, 200.0)
+  assert_true(snap.svg.contains("font-weight=\"300\""))
+  assert_true(snap.svg.contains("rx=\"30\""))
+}

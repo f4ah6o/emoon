@@ -147,6 +147,8 @@ fn emit_svg_node(
   parent_box_x : Double,
   parent_box_w : Double,
   inherited_align : TextAlignment,
+  inherited_weight : Int,
+  inherited_lh : Double,
   child_index_1based : Int,
   progress_ratio : Double,
   icon_ctx : SvgIconContext,
@@ -176,6 +178,20 @@ fn emit_svg_node(
     child_index_1based,
     inherited_align,
   )
+  let effective_weight = text_ctx.resolve_font_weight(
+    node.tag,
+    node.id,
+    dom_id,
+    child_index_1based,
+    inherited_weight,
+  )
+  let effective_lh = text_ctx.resolve_line_height(
+    node.tag,
+    node.id,
+    dom_id,
+    child_index_1based,
+    inherited_lh,
+  )
   let next_box_x = if node.tag != "#text" && node.width > 0.0 {
     abs_x
   } else {
@@ -190,7 +206,9 @@ fn emit_svg_node(
   if node.width > 0.0 && node.height > 0.0 {
     hit_count.val = hit_count.val + 1
     let mut text_field = ""
-    let rx = props.border_top_left_radius
+    let raw_rx = props.border_top_left_radius
+    let max_rx = (if node.width < node.height { node.width } else { node.height }) / 2.0
+    let rx = if raw_rx > max_rx { max_rx } else { raw_rx }
     let rx_attr = if rx > 0.0 {
       " rx=\"" + fmt_num(rx) + "\""
     } else {
@@ -403,8 +421,19 @@ fn emit_svg_node(
           } else {
             abs_x
           }
-          let lines = wrap_text_lines(trimmed, avail_w, font_size)
-          let line_height = font_size * 1.32
+          let should_wrap = (parent_box_w > 0.0 && node.width > parent_box_w + 2.0) ||
+            (avail_w > 0.0 && estimate_text_width(trimmed, font_size) > avail_w * 1.15)
+          let lines = if should_wrap {
+            wrap_text_lines(trimmed, avail_w, font_size)
+          } else {
+            [trimmed]
+          }
+          let line_height = font_size * effective_lh
+          let weight_attr = if effective_weight != 400 {
+            " font-weight=\"" + effective_weight.to_string() + "\""
+          } else {
+            ""
+          }
           let (text_x, anchor_attr) = match effective_align {
             TextAlignment::Center => (box_x + avail_w / 2.0, " text-anchor=\"middle\"")
             TextAlignment::Right => (box_x + avail_w, " text-anchor=\"end\"")
@@ -420,6 +449,7 @@ fn emit_svg_node(
             svg_buf.write_string("\" font-family=\"sans-serif\" font-size=\"")
             svg_buf.write_string(fmt_num(font_size))
             svg_buf.write_string("\"")
+            svg_buf.write_string(weight_attr)
             svg_buf.write_string(anchor_attr)
             svg_buf.write_string(">")
             svg_buf.write_string(xml_escape(trimmed))
@@ -434,6 +464,7 @@ fn emit_svg_node(
             svg_buf.write_string("\" font-family=\"sans-serif\" font-size=\"")
             svg_buf.write_string(fmt_num(font_size))
             svg_buf.write_string("\"")
+            svg_buf.write_string(weight_attr)
             svg_buf.write_string(anchor_attr)
             svg_buf.write_string(">")
             for idx = 0; idx < lines.length(); idx = idx + 1 {
@@ -491,6 +522,8 @@ fn emit_svg_node(
       next_box_x,
       next_box_w,
       effective_align,
+      effective_weight,
+      effective_lh,
       if child.tag != "#text" { elem_idx } else { 0 },
       progress_ratio,
       icon_ctx,
@@ -550,6 +583,8 @@ pub fn render_html_to_visual_snapshot(
     0.0,
     viewport_width,
     TextAlignment::Left,
+    400,
+    1.24,
     1,
     progress_ratio,
     icon_ctx,
