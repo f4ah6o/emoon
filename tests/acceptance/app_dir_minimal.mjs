@@ -175,6 +175,13 @@ async function runOnce(label, appDir, tempRoot) {
     assert.match(log, /emoon: executed renderer id=1 path=renderer\.js/)
     assert.match(log, /emoon: dispatched click id=1 target=toggle/)
     assert.deepEqual(hashDir(appDir), beforeHashes, `${label}: application directory changed during run`)
+    if (process.argv.includes('--wm-close')) {
+      const close = spawnSync('xdotool', ['windowactivate', '--sync', String(win), 'key', 'alt+F4'])
+      assert.equal(close.status, 0, close.stderr?.toString())
+      assert.ok(await waitFor(() => exited, 5000), `${label}: WM close did not exit`)
+      assert.equal(child.signalCode, null)
+      assert.equal(child.exitCode, 0, readFileSync(stderrPath, "utf8"))
+    }
     return { win, work, before, after }
   } finally {
     try { closeSync(fdOut) } catch {}
