@@ -21,76 +21,114 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|      this.target = null;
     #|      this.currentTarget = null;
     #|      this.eventPhase = 0;
+    #|      this.timeStamp = Date.now();
     #|      this._stopped = false;
+    #|      this._stoppedImmediate = false;
     #|      this._path = [];
     #|      Object.assign(this, init);
     #|    }
     #|    preventDefault() { if (this.cancelable) this.defaultPrevented = true; }
     #|    stopPropagation() { this._stopped = true; }
-    #|    stopImmediatePropagation() { this._stopped = true; }
+    #|    stopImmediatePropagation() { this._stopped = true; this._stoppedImmediate = true; }
     #|    composedPath() { return this._path.slice(); }
     #|  }
     #|  class CustomEvent extends Event {
     #|    constructor(type, init = {}) { super(type, init); this.detail = init.detail ?? null; }
     #|  }
     #|  class UIEvent extends Event {}
-    #|  class MouseEvent extends UIEvent {}
+    #|  class MouseEvent extends UIEvent {
+    #|    constructor(type, init = {}) {
+    #|      super(type, init);
+    #|      this.button = typeof init.button === 'number' ? init.button : 0;
+    #|      this.clientX = typeof init.clientX === 'number' ? init.clientX : 0;
+    #|      this.clientY = typeof init.clientY === 'number' ? init.clientY : 0;
+    #|    }
+    #|  }
     #|  class KeyboardEvent extends UIEvent {
     #|    constructor(type, init = {}) {
     #|      super(type, init);
     #|      this.key = init.key ?? '';
+    #|      this.code = init.code ?? '';
     #|      this.shiftKey = Boolean(init.shiftKey);
     #|      this.isComposing = Boolean(init.isComposing);
     #|    }
     #|  }
-    #|  class InputEvent extends UIEvent {}
+    #|  class InputEvent extends UIEvent {
+    #|    constructor(type, init = {}) { super(type, init); this.data = init.data != null ? String(init.data) : null; }
+    #|  }
     #|  class CompositionEvent extends UIEvent {
     #|    constructor(type, init = {}) { super(type, init); this.data = init.data ?? ''; }
     #|  }
     #|  class FocusEvent extends UIEvent {}
     #|
+    #|  function parseCapture(opts) {
+    #|    return typeof opts === 'boolean' ? opts : Boolean(opts && opts.capture);
+    #|  }
+    #|  function parseOnce(opts) {
+    #|    return Boolean(opts && typeof opts === 'object' && opts.once);
+    #|  }
+    #|  function invokeEventListeners(node, ev, capturePhase) {
+    #|    const list = node._listeners && node._listeners.get(ev.type);
+    #|    if (list && list.length > 0) {
+    #|      for (const l of list.slice()) {
+    #|        if (l.capture !== capturePhase || l.removed) continue;
+    #|        if (l.once) EventTarget.prototype.removeEventListener.call(node, ev.type, l.fn, { capture: l.capture });
+    #|        l.fn.call(node, ev);
+    #|        if (ev._stoppedImmediate) return;
+    #|      }
+    #|    }
+    #|    if (!capturePhase && ev.type === 'click' && typeof node._onclick === 'function' && !ev._stoppedImmediate) {
+    #|      node._onclick.call(node, ev);
+    #|    }
+    #|  }
     #|  class EventTarget {
     #|    constructor() { this._listeners = new Map(); }
     #|    addEventListener(type, fn, opts) {
     #|      if (typeof fn !== 'function') return;
-    #|      const capture = typeof opts === 'boolean' ? opts : Boolean(opts && opts.capture);
+    #|      const capture = parseCapture(opts);
+    #|      const once = parseOnce(opts);
     #|      if (!this._listeners.has(type)) this._listeners.set(type, []);
-    #|      this._listeners.get(type).push({ fn, capture });
+    #|      const list = this._listeners.get(type);
+    #|      if (list.some(l => l.fn === fn && l.capture === capture)) return;
+    #|      list.push({ fn, capture, once });
     #|    }
     #|    removeEventListener(type, fn, opts) {
     #|      const list = this._listeners.get(type);
     #|      if (!list) return;
-    #|      const capture = typeof opts === 'boolean' ? opts : Boolean(opts && opts.capture);
-    #|      this._listeners.set(type, list.filter(l => !(l.fn === fn && l.capture === capture)));
+    #|      const capture = parseCapture(opts);
+    #|      const idx = list.findIndex(l => l.fn === fn && l.capture === capture);
+    #|      if (idx >= 0) { list[idx].removed = true; list.splice(idx, 1); }
     #|    }
     #|    dispatchEvent(ev) {
+    #|      if (!ev || !ev.type) return true;
     #|      ev.target = this;
     #|      const path = [];
     #|      let cur = this;
-    #|      while (cur) { path.push(cur); cur = cur.parentNode || (cur === document ? g : null); }
+    #|      while (cur) { path.push(cur); cur = cur.parentNode; }
+    #|      if (path[path.length - 1] !== document && this !== g) path.push(document);
+    #|      if (path[path.length - 1] !== g) path.push(g);
     #|      ev._path = path;
-    #|      for (let i = path.length - 1; i >= 1 && !ev._stopped; i--) {
+    #|      for (let i = path.length - 1; i >= 1; i--) {
+    #|        if (ev._stopped) break;
     #|        const node = path[i];
     #|        ev.currentTarget = node; ev.eventPhase = 1;
-    #|        for (const l of (node._listeners.get(ev.type) || []).slice()) {
-    #|          if (l.capture && !ev._stopped) l.fn.call(node, ev);
-    #|        }
+    #|        invokeEventListeners(node, ev, true);
     #|      }
     #|      if (!ev._stopped) {
     #|        ev.currentTarget = this; ev.eventPhase = 2;
-    #|        for (const l of (this._listeners.get(ev.type) || []).slice()) {
-    #|          if (!ev._stopped) l.fn.call(this, ev);
-    #|        }
+    #|        invokeEventListeners(this, ev, true);
+    #|        if (!ev._stoppedImmediate) invokeEventListeners(this, ev, false);
     #|      }
-    #|      if (ev.bubbles) {
-    #|        for (let i = 1; i < path.length && !ev._stopped; i++) {
+    #|      if (ev.bubbles && !ev._stopped) {
+    #|        for (let i = 1; i < path.length; i++) {
+    #|          if (ev._stopped) break;
     #|          const node = path[i];
     #|          ev.currentTarget = node; ev.eventPhase = 3;
-    #|          for (const l of (node._listeners.get(ev.type) || []).slice()) {
-    #|            if (!l.capture && !ev._stopped) l.fn.call(node, ev);
-    #|          }
+    #|          invokeEventListeners(node, ev, false);
     #|        }
     #|      }
+    #|      ev.currentTarget = null;
+    #|      ev.eventPhase = 0;
     #|      return !ev.defaultPrevented;
     #|    }
     #|  }
@@ -118,10 +156,24 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|      return idx > 0 ? this.parentNode.childNodes[idx - 1] : null;
     #|    }
     #|    get ownerDocument() { return this.nodeType === 9 ? null : document; }
+    #|    get parentElement() { return this.parentNode && this.parentNode.nodeType === 1 ? this.parentNode : null; }
     #|    contains(other) {
     #|      let cur = other;
     #|      while (cur) { if (cur === this) return true; cur = cur.parentNode; }
     #|      return false;
+    #|    }
+    #|    getRootNode() {
+    #|      let cur = this;
+    #|      while (cur.parentNode) cur = cur.parentNode;
+    #|      return cur;
+    #|    }
+    #|    replaceChild(newChild, oldChild) {
+    #|      this.insertBefore(newChild, oldChild);
+    #|      this.removeChild(oldChild);
+    #|      return oldChild;
+    #|    }
+    #|    remove() {
+    #|      if (this.parentNode) this.parentNode.removeChild(this);
     #|    }
     #|    insertBefore(child, refNode) {
     #|      if (!refNode) return this.appendChild(child);
@@ -159,18 +211,36 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|      return this.childNodes.map(c => c.textContent).join('');
     #|    }
     #|    set textContent(v) {
+    #|      for (const c of this.childNodes) c.parentNode = null;
     #|      this.childNodes = [];
     #|      if (v !== '' && v != null) this.appendChild(new Text(String(v)));
     #|      if (typeof g.__emoonMarkDirty === 'function') g.__emoonMarkDirty();
     #|    }
     #|  }
+    #|  Node.ELEMENT_NODE = 1;
+    #|  Node.TEXT_NODE = 3;
+    #|  Node.COMMENT_NODE = 8;
+    #|  Node.DOCUMENT_NODE = 9;
+    #|  Node.DOCUMENT_FRAGMENT_NODE = 11;
     #|  class Text extends Node {
     #|    constructor(data) { super(3, '#text'); this.data = String(data); }
     #|    get nodeValue() { return this.data; }
     #|    set nodeValue(v) { this.data = String(v); if (typeof g.__emoonMarkDirty === 'function') g.__emoonMarkDirty(); }
+    #|    cloneNode() { return new Text(this.data); }
     #|  }
-    #|  class Comment extends Node { constructor(data) { super(8, '#comment'); this.data = String(data); } }
-    #|  class DocumentFragment extends Node { constructor() { super(11, '#document-fragment'); } }
+    #|  class Comment extends Node {
+    #|    constructor(data) { super(8, '#comment'); this.data = String(data); }
+    #|    cloneNode() { return new Comment(this.data); }
+    #|  }
+    #|  class DocumentFragment extends Node {
+    #|    constructor() { super(11, '#document-fragment'); }
+    #|    get children() { return this.childNodes.filter(c => c.nodeType === 1); }
+    #|    cloneNode(deep) {
+    #|      const f = new DocumentFragment();
+    #|      if (deep) for (const c of this.childNodes) f.appendChild(c.cloneNode(true));
+    #|      return f;
+    #|    }
+    #|  }
     #|  function createStyleObject(el) {
     #|    const map = new Map();
     #|    const toKebab = (k) => String(k).replace(/[A-Z]/g, (m) => '-' + m.toLowerCase());
@@ -207,6 +277,7 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|      this.namespaceURI = namespaceURI;
     #|      this.attributes = new Map();
     #|      this.style = createStyleObject(this);
+    #|      this._onclick = null;
     #|      this.scrollTop = 0;
     #|      this.scrollLeft = 0;
     #|      const selfEl = this;
@@ -228,6 +299,31 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    get className() { return this.attributes.get('class') || ''; }
     #|    set className(v) { this.setAttribute('class', String(v)); }
     #|    get children() { return this.childNodes.filter(c => c.nodeType === 1); }
+    #|    get onclick() { return this._onclick; }
+    #|    set onclick(fn) { this._onclick = typeof fn === 'function' ? fn : null; }
+    #|    click() { return this.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true })); }
+    #|    get options() { return this.querySelectorAll('option'); }
+    #|    get selected() { return this.attributes.has('selected'); }
+    #|    set selected(v) {
+    #|      if (v) this.attributes.set('selected', '');
+    #|      else this.attributes.delete('selected');
+    #|      if (typeof g.__emoonMarkDirty === 'function') g.__emoonMarkDirty();
+    #|    }
+    #|    getAnimations() { return []; }
+    #|    cloneNode(deep) {
+    #|      const el = this.namespaceURI === 'http://www.w3.org/1999/xhtml'
+    #|        ? document.createElement(this.localName)
+    #|        : document.createElementNS(this.namespaceURI, this.localName);
+    #|      for (const [k, v] of this.attributes.entries()) el.setAttribute(k, v);
+    #|      if ('_value' in this) el._value = this._value;
+    #|      if ('_checked' in this) el._checked = this._checked;
+    #|      if (deep) {
+    #|        for (const c of this.childNodes) {
+    #|          if (typeof c.cloneNode === 'function') el.appendChild(c.cloneNode(true));
+    #|        }
+    #|      }
+    #|      return el;
+    #|    }
     #|    hasAttribute(k) { return this.attributes.has(String(k)); }
     #|    setAttribute(k, v) {
     #|      const key = String(k);
@@ -359,12 +455,31 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|      const t = String(tag).toLowerCase();
     #|      if (t === 'input') return new HTMLInputElement();
     #|      if (t === 'textarea') return new HTMLTextAreaElement();
+    #|      if (t === 'iframe') return new HTMLIFrameElement(t);
+    #|      if (t === 'select') return new HTMLSelectElement(t);
+    #|      if (t === 'button') return new HTMLButtonElement(t);
+    #|      if (t === 'a') return new HTMLAnchorElement(t);
+    #|      if (t === 'form') return new HTMLFormElement(t);
+    #|      if (t === 'img') return new HTMLImageElement(t);
+    #|      if (t === 'option') return new HTMLOptionElement(t);
+    #|      if (t === 'script') return new HTMLScriptElement(t);
+    #|      if (t === 'style') return new HTMLStyleElement(t);
+    #|      if (t === 'link') return new HTMLLinkElement(t);
+    #|      if (t === 'div') return new HTMLDivElement(t);
+    #|      if (t === 'span') return new HTMLSpanElement(t);
+    #|      if (/^h[1-6]$/.test(t)) return new HTMLHeadingElement(t);
+    #|      if (t === 'p') return new HTMLParagraphElement(t);
+    #|      if (t === 'canvas') return new HTMLCanvasElement(t);
     #|      return new HTMLElement(t);
     #|    }
-    #|    createElementNS(ns, tag) { return new Element(tag, ns); }
+    #|    createElementNS(ns, tag) {
+    #|      if (String(ns) === 'http://www.w3.org/2000/svg') return new SVGElement(tag, ns);
+    #|      return new Element(tag, ns);
+    #|    }
     #|    createTextNode(t) { return new Text(t); }
     #|    createComment(t) { return new Comment(t); }
     #|    createDocumentFragment() { return new DocumentFragment(); }
+    #|    createEvent(type) { return new Event(type || 'Event', { bubbles: true, cancelable: true }); }
     #|    getElementById(id) {
     #|      const walk = (n) => {
     #|        if (n.nodeType === 1 && n.id === id) return n;
@@ -554,6 +669,8 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|  g.FocusEvent = FocusEvent;
     #|  g.EventTarget = EventTarget;
     #|  g.Node = Node;
+    #|  g.Document = Document;
+    #|  g.HTMLDocument = Document;
     #|  g.Element = Element;
     #|  g.HTMLElement = HTMLElement;
     #|  g.HTMLIFrameElement = HTMLIFrameElement;
