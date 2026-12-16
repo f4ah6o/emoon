@@ -821,8 +821,11 @@ pub extern "C" fn emoon_gpui_backend_name(out_buf: *mut u8, out_len: usize) -> i
 mod tests {
     use super::*;
 
+    static TEST_LOCK: Mutex<()> = Mutex::new(());
+
     #[test]
     fn reports_active_backend_name() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         assert_eq!(emoon_gpui_init(), 0);
         let mut buf = [0u8; 64];
         let n = emoon_gpui_backend_name(buf.as_mut_ptr(), buf.len());
@@ -836,6 +839,7 @@ mod tests {
 
     #[test]
     fn renders_border_clip_bitmap_text_and_image_blit() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         assert_eq!(emoon_gpui_init(), 0);
         let title = b"test";
         let win = emoon_gpui_window_create(title.as_ptr(), title.len(), 64.0, 32.0);
@@ -898,6 +902,7 @@ mod tests {
 
     #[test]
     fn blends_alpha_clips_rounded_corners_and_renders_punctuation() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         assert_eq!(emoon_gpui_init(), 0);
         let title = b"alpha-round";
         let win = emoon_gpui_window_create(title.as_ptr(), title.len(), 32.0, 32.0);
