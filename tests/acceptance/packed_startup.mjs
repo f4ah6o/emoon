@@ -1,7 +1,8 @@
 // Linux: node tests/acceptance/packed_startup.mjs <emoon-pack> <emoon>
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { closeSync, mkdirSync, mkdtempSync, openSync, readSync, renameSync, rmSync,
+  statSync, truncateSync, writeFileSync, writeSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 
@@ -57,6 +58,32 @@ try {
   const moved = join(cwd, 'renamed app')
   renameSync(out, moved)
   assert.match(run(moved, []), /portable ready: true/)
+  // A previously verified cache must never hide damage to the executable.
+  const rejectDamage = () => {
+    const r = spawnSync(moved, [], { env, cwd, timeout: 10000, encoding: 'utf8' })
+    assert.ifError(r.error)
+    assert.equal(r.status, 1, r.stderr)
+    assert.match(r.stdout, /invalid distribution or extraction failure/)
+    assert.doesNotMatch(r.stdout, /portable ready/)
+  }
+  const size = statSync(moved).size
+  for (const offset of [statSync(runtime).size, size - 161, size - 160]) {
+    const byte = Buffer.alloc(1)
+    function flip() {
+      const fd = openSync(moved, 'r+')
+      try {
+        assert.equal(readSync(fd, byte, 0, 1, offset), 1)
+        byte[0] ^= 1
+        assert.equal(writeSync(fd, byte, 0, 1, offset), 1)
+      } finally { closeSync(fd) }
+    }
+    flip()
+    rejectDamage()
+    flip()
+  }
+  assert.match(run(moved, []), /portable ready: true/)
+  truncateSync(moved, size - 1)
+  rejectDamage()
   console.log('Packed startup PASS')
 } finally {
   rmSync(cwd, { recursive: true, force: true })
