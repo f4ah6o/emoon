@@ -8,6 +8,7 @@ export XDG_CACHE_HOME="$D/cache"
 cc -shared -fPIC -x c - -o "$D/t.so" <<'EOF'
 #define _GNU_SOURCE
 #include <errno.h>
+#include <signal.h>
 #include <stdlib.h>
 #include <stdio.h>
 #include <unistd.h>
@@ -19,6 +20,7 @@ int fsync(int fd) {
   static unsigned count;
   if (kind && !result && !fstat(fd, &st) &&
       (*kind == 'f' ? S_ISREG(st.st_mode) : S_ISDIR(st.st_mode)) && ++count == 75) {
+    if (*kind == 'k') kill(getpid(), SIGKILL);
     dprintf(2, "injected ENOSPC\n");
     errno = ENOSPC;
     return -1;
@@ -63,3 +65,26 @@ PY
   diff -qr "$D/tree" "$root"
   echo "Delayed ENOSPC ($kind) cleanup and retry PASS"
 done
+# Bypass destructors at directory sync, then race two fresh openers.
+export XDG_CACHE_HOME="$D/interrupted"
+python3 - "$D/exe" "$D/t.so" "$D/tree" <<'PY'
+import os, pathlib, signal, subprocess, sys
+exe, preload, tree = sys.argv[1:]
+base = pathlib.Path(os.environ["XDG_CACHE_HOME"]) / "emoon/packed-v1"
+proc = subprocess.run([exe], env=dict(os.environ, LD_PRELOAD=preload, EMOON_FAIL_SYNC="kill"),
+                      capture_output=True, timeout=20)
+if proc.returncode != -signal.SIGKILL or proc.stdout:
+    sys.exit("expected interrupted extraction without published path")
+dirs = [p for p in base.iterdir() if p.is_dir()]
+if len(dirs) != 1 or not dirs[0].name.startswith(".tmp-") or not any(dirs[0].rglob("item")):
+    sys.exit("expected populated staging directory only")
+with subprocess.Popen(["timeout", "20", exe], stdout=subprocess.PIPE) as a, \
+     subprocess.Popen(["timeout", "20", exe], stdout=subprocess.PIPE) as b:
+    roots = [p.communicate()[0].decode().strip() for p in (a, b)]
+    if a.returncode or b.returncode or not roots[0] or roots[0] != roots[1]:
+        sys.exit("concurrent recovery failed")
+if dirs[0].exists() or [p for p in base.iterdir() if p.is_dir()] != [pathlib.Path(roots[0])]:
+    sys.exit("orphan staging directory after recovery")
+subprocess.run(["diff", "-qr", tree, roots[0]], check=True)
+print("Interrupted extraction and concurrent recovery PASS")
+PY
