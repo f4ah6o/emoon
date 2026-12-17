@@ -1,5 +1,5 @@
 //! Optional Linux shaping for both Latin and mixed-script text.
-//! Use an A8 mask so the existing RGBA compositor owns clipping and alpha.
+//! Use an RGB coverage mask for LCD text over opaque backgrounds.
 use super::{put_pixel, EmoonDrawCmd};
 use std::ffi::{c_char, c_void};
 use std::sync::OnceLock;
@@ -15,19 +15,35 @@ extern "C" {
 // Pango registers GObject types that cannot safely be unloaded.
 macro_rules! bindings {
     ($($name:ident : $ty:ty),+ $(,)?) => {
-        struct Api { $($name: $ty),+ }
+        struct Api {
+            $($name: $ty),+,
+            round_positions: Option<unsafe extern "C" fn(Ptr, i32)>,
+        }
         unsafe fn load() -> Option<Api> {
             let lib = dlopen(c"libpangocairo-1.0.so.0".as_ptr(), 2);
             if lib.is_null() { return None; }
             $(let sym = dlsym(lib, concat!(stringify!($name), "\0").as_ptr().cast());
             if sym.is_null() { return None; }
             let $name = std::mem::transmute::<Ptr, $ty>(sym);)+
-            Some(Api { $($name),+ })
+            // Pango before 1.44 still supports basic shaping.
+            let sym = dlsym(lib, c"pango_context_set_round_glyph_positions".as_ptr());
+            let round_positions = std::mem::transmute::<Ptr, Option<unsafe extern "C" fn(Ptr, i32)>>(sym);
+            Some(Api { $($name),+, round_positions })
         }
     };
 }
 
 bindings! {
+    cairo_font_options_create: unsafe extern "C" fn()->Ptr,
+    cairo_font_options_destroy: unsafe extern "C" fn(Ptr),
+    cairo_font_options_set_antialias: unsafe extern "C" fn(Ptr,i32),
+    cairo_font_options_set_hint_metrics: unsafe extern "C" fn(Ptr,i32),
+    pango_layout_get_baseline: unsafe extern "C" fn(Ptr)->i32,
+    pango_layout_get_size: unsafe extern "C" fn(Ptr,*mut i32,*mut i32),
+    cairo_font_options_set_subpixel_order: unsafe extern "C" fn(Ptr,i32),
+    cairo_set_font_options: unsafe extern "C" fn(Ptr,Ptr),
+    cairo_set_source_rgb: unsafe extern "C" fn(Ptr,f64,f64,f64),
+    pango_layout_get_context: unsafe extern "C" fn(Ptr)->Ptr,
     cairo_image_surface_create: unsafe extern "C" fn(i32,i32,i32)->Ptr,
     cairo_surface_destroy: unsafe extern "C" fn(Ptr),
     cairo_create: unsafe extern "C" fn(Ptr)->Ptr,
@@ -96,8 +112,15 @@ pub(super) fn draw(
     }
     // Cairo owns the mask until surface_destroy; no drawing after flush.
     unsafe {
-        let surface = (a.cairo_image_surface_create)(2, width, height); // CAIRO_FORMAT_A8
+        let surface = (a.cairo_image_surface_create)(1, width, height); // CAIRO_FORMAT_RGB24
         let cr = (a.cairo_create)(surface);
+        (a.cairo_set_source_rgb)(cr, 1.0, 1.0, 1.0);
+        let options = (a.cairo_font_options_create)();
+        (a.cairo_font_options_set_antialias)(options, 3); // SUBPIXEL
+        (a.cairo_font_options_set_subpixel_order)(options, 1); // RGB
+        (a.cairo_font_options_set_hint_metrics)(options, 1); // OFF: retain fractional font metrics
+        (a.cairo_set_font_options)(cr, options);
+        (a.cairo_font_options_destroy)(options);
         let layout = shape(a, cr, text, family, size, cmd.border_width);
         draw_layout(a, layout, line, cmd, cr);
         (a.g_object_unref)(layout);
@@ -111,6 +134,9 @@ pub(super) fn draw(
 
 unsafe fn shape(a: &Api, cr: Ptr, text: &str, family: &str, size: f64, weight: f32) -> Ptr {
     let layout = (a.pango_cairo_create_layout)(cr);
+    if let Some(set_round) = a.round_positions {
+        set_round((a.pango_layout_get_context)(layout), 0);
+    }
     let font = (a.pango_font_description_from_string)(c"sans-serif".as_ptr());
     let families = family
         .split(',')
@@ -147,8 +173,12 @@ pub(super) fn measure(text: &str, family: &str, size: f64, weight: f64, width: f
     unsafe {
         let surface = (a.cairo_image_surface_create)(2, 1, 1);
         let cr = (a.cairo_create)(surface);
+        let options = (a.cairo_font_options_create)();
+        (a.cairo_font_options_set_hint_metrics)(options, 1);
+        (a.cairo_set_font_options)(cr, options);
+        (a.cairo_font_options_destroy)(options);
         let layout = shape(a, cr, text, family, size, weight as f32);
-        // Negative: unwrapped advance. Zero: longest unbreakable span.
+        // -2: font box height. -1: unwrapped advance. Zero: min-content.
         // Positive: line count at the supplied inline size.
         if width >= 0.0 {
             (a.pango_layout_set_width)(layout, (width.min(1_000_000.0) * 1024.0).round() as i32);
@@ -158,6 +188,9 @@ pub(super) fn measure(text: &str, family: &str, size: f64, weight: f64, width: f
         (a.pango_layout_get_pixel_size)(layout, &mut advance, std::ptr::null_mut());
         let result = if width > 0.0 {
             (a.pango_layout_get_line_count)(layout)
+        } else if width == -2.0 {
+            let (ascent, descent) = font_metrics(a, layout);
+            (ascent.round() + descent.round()) as i32
         } else {
             advance
         };
@@ -168,19 +201,31 @@ pub(super) fn measure(text: &str, family: &str, size: f64, weight: f64, width: f
     }
 }
 
+unsafe fn font_metrics(a: &Api, layout: Ptr) -> (f64, f64) {
+    let lines = (a.pango_layout_get_line_count)(layout).max(1);
+    let mut height = 0;
+    (a.pango_layout_get_size)(layout, std::ptr::null_mut(), &mut height);
+    let line_box = height as f64 / (1024.0 * lines as f64);
+    let ascent = (a.pango_layout_get_baseline)(layout) as f64 / 1024.0;
+    (ascent, line_box - ascent)
+}
+
 unsafe fn draw_layout(a: &Api, layout: Ptr, line: f64, cmd: &EmoonDrawCmd, cr: Ptr) {
     // Only wrap when Crater has reserved multiple lines. Never turn a
     // small advance discrepancy into an extra line in a toolbar label.
-    let (mut advance, mut natural) = (0, 0);
-    (a.pango_layout_get_pixel_size)(layout, &mut advance, &mut natural);
-    let lines = (a.pango_layout_get_line_count)(layout).max(1);
-    let leading = line - natural as f64 / lines as f64;
+    let mut advance = 0;
+    (a.pango_layout_get_pixel_size)(layout, &mut advance, std::ptr::null_mut());
+    let (ascent, descent) = font_metrics(a, layout);
+    let line_box = ascent + descent;
+    // Integer font metrics, with an odd leading pixel below the baseline.
+    let leading = line - ascent.round() - descent.round();
+    let baseline = ascent.round() + (leading * 0.5).floor();
     if (1.0..=16384.0).contains(&cmd.w) && cmd.h as f64 >= line * 1.8 && advance as f32 > cmd.w {
         (a.pango_layout_set_width)(layout, (cmd.w * 1024.0).round() as i32);
         (a.pango_layout_set_wrap)(layout, 2); // PANGO_WRAP_WORD_CHAR
     }
-    (a.pango_layout_set_spacing)(layout, (leading * 1024.0).round() as i32);
-    (a.cairo_move_to)(cr, 0.0, (leading * 0.5).round());
+    (a.pango_layout_set_spacing)(layout, ((line - line_box) * 1024.0).round() as i32);
+    (a.cairo_move_to)(cr, 0.0, baseline - ascent);
     (a.pango_cairo_show_layout)(cr, layout);
 }
 
@@ -198,11 +243,29 @@ unsafe fn composite(
 ) -> bool {
     let data = (a.cairo_image_surface_get_data)(surface);
     let stride = (a.cairo_image_surface_get_stride)(surface);
-    let ok = !data.is_null() && stride >= width;
+    let ok = !data.is_null() && stride >= width * 4;
     if ok {
         let mask = std::slice::from_raw_parts(data, stride as usize * height as usize);
         for (dy, row) in mask.chunks_exact(stride as usize).enumerate() {
-            for (dx, &coverage) in row[..width as usize].iter().enumerate() {
+            for (dx, sample) in row[..width as usize * 4].chunks_exact(4).enumerate() {
+                let rgb = u32::from_ne_bytes(sample.try_into().unwrap());
+                let coverage = ((rgb >> 8) & 255) as u8;
+                let (px, py) = (x + dx as i32, y + dy as i32);
+                if px < 0 || py < 0 || px < clip.0 || py < clip.1 || px >= clip.2 || py >= clip.3 {
+                    continue;
+                }
+                let i = (py as usize * w + px as usize) * 4;
+                if buf.get(i + 3) == Some(&255) {
+                    for c in 0..3 {
+                        let mask = (rgb >> (16 - c * 8)) & 255;
+                        let alpha = (mask * color[3] as u32 + 127) / 255;
+                        buf[i + c] =
+                            ((color[c] as u32 * alpha + buf[i + c] as u32 * (255 - alpha) + 127)
+                                / 255) as u8;
+                    }
+                    continue;
+                }
+                // Transparent destinations require a single alpha value.
                 if coverage == 0 {
                     continue;
                 }

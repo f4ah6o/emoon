@@ -32,10 +32,24 @@ function drive(id,shortcut) {
     const rows=all('@treeitem')
     const editor=all('[contenteditable]').find(el=>el.contentEditable==='true')
     let el
-    if(!step && !editor && (!rows.length || id==='W07'||id==='W08')) return
+    // Seeded cases start without a writable editor. Fresh workspaces must
+    // finish selecting their new session before we open any other surface.
+    const seeded=['W02','W04','W05','W06'].includes(id)
+    if(!step){
+      if(!rows.length || !label('button',/^メッセージを送信$/)) return
+      if(!seeded && (!editor || rows[1]?.getAttribute('aria-selected')!=='true')) return
+    }
     if (id==='W01'||id==='W03') el=editor
-    else if (['W02','W04','W05','W06'].includes(id)) {
-      if (!step && rows[0]) {step++; rows[0].click(); return}
+    else if (seeded) {
+      if (!step) {
+        step++
+        if(rows[0].getAttribute('aria-expanded')!=='true') rows[0].click()
+        return
+      }
+      if(rows[0]?.getAttribute('aria-expanded')!=='true') return
+      if(step>=2 && (rows[1]?.getAttribute('aria-selected')!=='true' || label('@tab',/^チャット$/)?.getAttribute('aria-selected')!=='true')) return
+      // Session content may mount before the preset and plugin controls.
+      if(step>=2 && (!label('button',/標準モード$/) || !label('button',/^プッシュガード ON$/))) return
       if (id==='W02') el=rows[1]
       else if(step===1 && rows[1]) {step++; rows[1].click(); return}
       else if(step===2 && id==='W04') el=all('strong').find(e=>e.parentElement?.tagName==='P')
@@ -53,7 +67,7 @@ function drive(id,shortcut) {
           document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key:',',code:'Comma',ctrlKey:true,altKey:true,bubbles:true,cancelable:true}))
           return
         }
-        const button=id==='W07' ? all('button').find(b=>/^(Account menu|アカウントメニュー)$/i.test(b.getAttribute('aria-label')) || (b.getAttribute('aria-haspopup')==='menu' && b.hasAttribute('data-signed-out'))) : label('button',/^(Plugins|プラグイン)$/i)
+        const button=label('button',id==='W07'?/^アカウントメニュー$/:/^プラグイン$/)
         if(button){step++;signal('open');button.focus();if(document.activeElement===button)signal('focused');button.click()}
         return
       }
@@ -66,16 +80,18 @@ function drive(id,shortcut) {
         }
         const items=all('@menuitem')
         if(items.length)signal('items')
-        const item=items.find(el=>/Settings|設定/i.test(el.textContent))
-        if(item){step++;signal('settings');item.click()}
+        const item=items.find(el=>menu?.contains(el) && el.textContent.trim().startsWith('設定'))
+        if(item && menu.contains(document.activeElement)){step++;signal('settings');item.click()}
         else if(++attempts===32){clearInterval(timer);signal('menu-timeout')}
         return
       }
-      el=id==='W07'?label('span',/^(General|一般)$/i):label('h3',/^(Built-in plugin settings|組み込みプラグイン設定)$/i)
+      el=id==='W07'?label('span',/^一般$/):label('h3',/^組み込みプラグイン設定$/)
+      if(id==='W07' && !label('h2',/^一般$/)) return
       if(el && id==='W08'){
         const bar=document.querySelector('[data-plugin-bar]')
         const height=bar?.style?.getPropertyValue?.('--plugin-header-rest-height')
         signal('header-'+(!bar?'absent':!bar.hasAttribute('data-natural')?'pending':!height?'unset':parseFloat(height)>0?'measured':'zero'))
+        if(!bar?.hasAttribute('data-natural') || !(parseFloat(height)>0)) return
       }
     } else if(id==='W09' && window.matchMedia('(prefers-color-scheme: dark)').matches) el=editor
     if(el){

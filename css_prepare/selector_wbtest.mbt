@@ -1,4 +1,14 @@
 ///|
+test "scrollbar pseudo normalization leaves thumb rules and values alone" {
+  let sheet =
+    #|.a::-webkit-scrollbar,::-webkit-scrollbar{width:5px}::-webkit-scrollbar-thumb{content:"::-webkit-scrollbar"}
+  let expected =
+    #|.a[data-emoon-scrollbar],[data-emoon-scrollbar]{width:5px}::-webkit-scrollbar-thumb{content:"::-webkit-scrollbar"}
+  assert_eq(normalize_selectors(sheet, true), expected)
+  assert_eq(normalize_selectors(sheet, false), sheet)
+}
+
+///|
 test "normalize pseudo classes in selectors only" {
   let sheet =
     #|/* :empty */.a:where(:scope,*) > :where(:scope,*)[data-label=":empty"]:empty{content:":empty { :where(:scope,*)";--token::empty}

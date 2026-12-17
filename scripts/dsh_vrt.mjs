@@ -8,7 +8,7 @@ import { summary } from './vrt/summary.mjs';
 const {values:v} = parseArgs({options:Object.fromEntries(['mode','case','dsh-root','emoon-bin','out'].map(k=>[k,{type:'string'}]))});
 const {mode} = v;
 const desktop = mode === 'desktop';
-if (!['static','web','desktop'].includes(mode) || !v['dsh-root'] || !v['emoon-bin'] || !v.out || !(v.case === 'all' || (desktop ? /^D0[1-3]$/ : /^W0[1-9]$/).test(v.case))) {
+if (!['static','web','desktop'].includes(mode) || !v['dsh-root'] || !v['emoon-bin'] || !v.out || !(v.case === 'all' || (desktop ? /^D0[1-4]$/ : /^W0[1-9]$/).test(v.case))) {
   throw Error('Usage: node scripts/dsh_vrt.mjs --mode static|web|desktop --case W01|D01|all --dsh-root DIR --emoon-bin FILE --out NEW_DIR');
 }
 process.umask(0o077);
@@ -23,7 +23,7 @@ if (existsSync(browsers)) process.env.PLAYWRIGHT_BROWSERS_PATH ??= browsers;
 const versions = {node:process.version,platform:process.platform,arch:process.arch,emoon:run('git',['rev-parse','HEAD']).trim(),
   emoonModified:!!run('git',['status','--porcelain']).trim(),dsh:dsh.DSH_CLIENT_COMMIT_HASH,dshModified:dsh.DSH_CLIENT_GIT_DIRTY,
   tools:json(join(root,'scripts/vrt/package.json')).dependencies};
-const ids = v.case==='all' ? Array.from({length:desktop?3:9},(_,i)=>`${desktop?'D':'W'}0${i+1}`) : [v.case];
+const ids = v.case==='all' ? Array.from({length:desktop?4:9},(_,i)=>`${desktop?'D':'W'}0${i+1}`) : [v.case];
 mkdirSync(dest);
 const reports = [];
 for (const caseId of ids) {
@@ -79,7 +79,7 @@ for (const caseId of ids) {
     const {width,height} = image(file(base+'.png'));
     r.viewport = {width,height};
     Object.assign(r,compare(out,base,'candidate'));
-    if (['W01','W09','D03'].includes(caseId)) {
+    if (['W01','W09','D03','D04'].includes(caseId)) {
       const {checkTheme} = await import('./vrt/theme.mjs');
       r.theme = checkTheme(image(file(base+'.png')),image(file('candidate.png')),caseId==='W09'?'dark':'light');
       if (!r.theme.ok) r.failures.push('Background theme mismatch');

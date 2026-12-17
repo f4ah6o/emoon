@@ -487,6 +487,7 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    getAttribute(k) { return this.attributes.get(this._attributeKey(k)) ?? null; }
     #|    removeAttribute(k) {
     #|      const key = this._attributeKey(k);
+    #|      if (this._layoutRect && this.attributes.has(key)) this._needsMeasure = true;
     #|      this.attributes.delete(key);
     #|      if (key === 'style') this.style.cssText = '';
     #|      if (this.localName === 'input' && key === 'type') this.type = 'text';
@@ -544,7 +545,7 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    }
     #|    get offsetWidth() { return Math.round(this.getBoundingClientRect().width); }
     #|    get offsetHeight() { return Math.round(this.getBoundingClientRect().height); }
-    #|    get clientWidth() { return this.offsetWidth; }
+    #|    get clientWidth() { return this.isConnected && this._clientWidth != null ? Math.round(this._clientWidth) : this.offsetWidth; }
     #|    get clientHeight() { return this.offsetHeight; }
     #|    getBoundingClientRect() {
     #|      // Legacy hosts return a rectangle object for an element ID.
@@ -557,7 +558,12 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|      }
     #|      // Only clones and their originals need the temporary tree. Avoid
     #|      // serializing a full document on each caret or pointer query.
-    #|      if (this.isConnected && (cloned.has(this) || cloneSources.has(this)) && typeof syncRect === 'function') {
+    #|      // An observed ancestor can temporarily drop an attribute to measure expanded content.
+    #|      let refresh = false;
+    #|      if (this._layoutRect) for (let p = this; p; p = p.parentElement) {
+    #|        if (p._needsMeasure) { refresh = true; break; }
+    #|      }
+    #|      if (this.isConnected && (refresh || cloned.has(this) || cloneSources.has(this)) && typeof syncRect === 'function') {
     #|        const result = syncRect(JSON.stringify(layoutSnapshot(this)));
     #|        if (result) {
     #|          const [x,y,width,height] = JSON.parse(result);
@@ -1251,6 +1257,9 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|      this.appendChild(this.documentElement);
     #|      this.activeElement = this.body;
     #|      this.readyState = 'complete';
+    #|      // BrowserWindow documents start visible (no background tabs).
+    #|      this.visibilityState = 'visible';
+    #|      this.hidden = false;
     #|      // No downloadable faces yet: the initial set is already settled.
     #|      const fonts = new EventTarget();
     #|      fonts.status = 'loaded';
@@ -1258,6 +1267,7 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|      Object.defineProperty(this, 'fonts', { value: fonts, enumerable: true });
     #|      this.oninput = null;
     #|    }
+    #|    hasFocus() { return !this.hidden && this.activeElement != null; }
     #|    createElement(tag) {
     #|      const t = String(tag).toLowerCase();
     #|      if (t === 'input') return new HTMLInputElement();
@@ -1343,8 +1353,9 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    disconnect() { this._targets.clear(); observers.delete(this); }
     #|  }
     #|  g.__emoonDeliverSizes = rows => {
-    #|    for (const [id,x,y,width,height] of rows) {
+    #|    for (const [id,x,y,width,height,clientWidth = width] of rows) {
     #|      const el = g.__emoonHitTarget(id);
+    #|      if (el) { el._clientWidth = clientWidth; el._needsMeasure = false; }
     #|      if (el) el._layoutRect = {x,y,width,height,top:y,left:x,right:x+width,bottom:y+height};
     #|    }
     #|    let changed = false;
@@ -1353,8 +1364,9 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|      for (const [target, prev] of observer._targets) {
     #|        if (!target._layoutRect || target.getRootNode() !== document) continue;
     #|        const {width,height} = target._layoutRect;
-    #|        if (prev && prev.width === width && prev.height === height) continue;
-    #|        observer._targets.set(target,{width,height});
+    #|        const clientWidth = target._clientWidth;
+    #|        if (prev && prev.width === width && prev.height === height && prev.clientWidth === clientWidth) continue;
+    #|        observer._targets.set(target,{width,height,clientWidth});
     #|        const size = [{inlineSize:width,blockSize:height}];
     #|        entries.push({target,borderBoxSize:size,contentBoxSize:size,contentRect:{x:0,y:0,width,height,top:0,left:0,right:width,bottom:height}});
     #|      }
@@ -1427,7 +1439,11 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    }
     #|    let attrs = '';
     #|    const observed = targets?.watched?.has(n) || (targets?.query && cloned.has(n));
+    #|    // Delegated clicks (e.g. React) still need a live DOM hit target when
+    #|    // the author supplied no id. Only the serialized tree gets this key.
     #|    const anonymous = targets && !n.id && (observed || n.localName === 'input' || n.localName === 'textarea' ||
+    #|      n.onclick || n.localName === 'button' || n.hasAttribute('tabindex') ||
+    #|      (n.localName === 'a' && n.hasAttribute('href')) || n.getAttribute('role') === 'button' ||
     #|      (n.hasAttribute('contenteditable') && n.isContentEditable));
     #|    if (anonymous) {
     #|      let key;
@@ -1639,7 +1655,13 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    const media = String(query);
     #|    return {get matches() { return matchesMedia(media); },media,addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}};
     #|  };
-    #|  g.getComputedStyle = (el) => el.style;
+    #|  g.getComputedStyle = (el) => {
+    #|    const result = Object.create(el.style);
+    #|    for (const key of ["paddingLeft", "paddingRight", "paddingTop", "paddingBottom", "columnGap", "rowGap"]) {
+    #|      Object.defineProperty(result, key, {value: el.style[key] || "0px", enumerable:true});
+    #|    }
+    #|    return result;
+    #|  };
     #|  g.performance = g.performance || { now: () => Date.now(), timeOrigin: Date.now() };
     #|  g.console = g.console || {
     #|    log() {}, info() {}, warn() {}, error() {}, debug() {}, trace() {},

@@ -62,6 +62,21 @@ async function display(env, run, start) {
   run('xdotool', 'mousemove', '1', '1')
 }
 
+const pluginLabels = {
+  _panelTitle: 'プラグイン', _pageTitle: 'プラグイン', _addPrimary: 'プラグインを追加',
+  _groupTitle: '組み込みプラグイン設定', _cardOpen: 'サブエージェント',
+}
+
+async function stableFrame(label, sample) {
+  let previous, matches = 0
+  return until(label, async () => {
+    const next = await sample()
+    matches = next && previous && next.equals(previous) ? matches + 1 : 0
+    previous = next
+    return matches >= 2 && next
+  }, 15000)
+}
+
 async function reference(app, env, caseId, width, height) {
   const electron = await _electron.launch({ executablePath: process.env.VRT_ELECTRON_BIN || join(app, 'node_modules/electron/dist/electron'),
     args: ['--disable-gpu', '--force-device-scale-factor=1', '--ozone-platform=x11', app], env, cwd: env.HOME, timeout: 45000 })
@@ -72,7 +87,7 @@ async function reference(app, env, caseId, width, height) {
     if (caseId !== 'D01') {
       await welcome.locator('#api-key').click()
       await welcome.locator('#key-input').waitFor()
-      if (caseId === 'D03') {
+      if (caseId === 'D03' || caseId === 'D04') {
         await welcome.locator('#skip-key').click()
         page = await until('Electron Workspace', () => electron.windows().find(w => w.url().startsWith('dsh-app://app/')))
         await page.locator('[contenteditable=true]').first().waitFor({ timeout: 45000 })
@@ -92,7 +107,34 @@ async function reference(app, env, caseId, width, height) {
       await page.keyboard.type('emoon')
       if (await field.textContent() !== 'emoon') throw Error('Electron draft mismatch')
     }
-    const png = await page.screenshot({ animations: 'disabled', caret: 'hide' })
+    const screenshot = () => page.screenshot({ animations: 'disabled', caret: 'hide' })
+    if (caseId === 'D04') {
+      const button = name => page.getByRole('button', {name, exact:true})
+      const group = page.getByRole('heading', {name:pluginLabels._groupTitle, exact:true})
+      const open = async () => {
+        await button(pluginLabels._panelTitle).click()
+        await group.waitFor()
+      }
+      await open()
+      await page.getByRole('treeitem',{name:'新しいセッション',exact:true}).first().click()
+      await group.waitFor({state:'hidden'})
+      await page.locator('[contenteditable=true]').first().waitFor()
+      await open()
+      await page.mouse.move(0, 0)
+      await page.evaluate(() => document.fonts.ready.then(() => true))
+      const png = await stableFrame('Electron plugins paint', screenshot)
+      const boxes = await page.evaluate(labels => Object.entries(labels).map(([suffix,text]) => {
+        const el = [...document.querySelectorAll(`[class$="${suffix}"],[class*="${suffix} "]`)]
+          .find(node => node.textContent.trim() === text && node.checkVisibility({opacityProperty:true,visibilityProperty:true}))
+        if (!el) throw Error(`Missing Electron plugins label ${suffix}`)
+        const {x,y,width,height} = el.getBoundingClientRect()
+        if (!(width>0 && height>0 && x<innerWidth && y<innerHeight && x+width>0 && y+height>0))
+          throw Error(`Offscreen Electron plugins label ${suffix}`)
+        return {id:'@class:'+suffix,region:suffix==='_panelTitle'?'sidebar':'main',x,y,width,height,text,required:true}
+      }), pluginLabels)
+      return {png, boxes}
+    }
+    const png = await screenshot()
     const image = PNG.sync.read(png)
     if (image.width !== width || image.height !== height) throw Error(`Electron viewport ${image.width}x${image.height}, expected ${width}x${height}`)
     const selectors = caseId==='D01' ? ['#api-key'] : caseId==='D02' ? ['#key-input','#skip-key'] : ['[contenteditable=true]']
@@ -139,19 +181,21 @@ async function candidate(app, bin, caseId, run, start, editor, operations, boxes
   // surface; a Workspace pre-load frame must not replace Welcome geometry.
   const surfaces = new Map()
   let pending = ''
+  let committedClicks = 0
   const prefix = 'emoon: layout '
   proc.stdout.setEncoding('utf8')
   proc.stdout.on('data', chunk => {
     const lines = (pending + chunk).split('\n')
     pending = lines.pop()
     for (const line of lines) {
+      if (line.startsWith('emoon: dispatched click ')) committedClicks++
       if (!line.startsWith(prefix)) continue
       const rows = JSON.parse(line.slice(prefix.length))
       if (rows.some(r => r.id === 'api-key' || r.id === 'skip-key')) surfaces.set('welcome', rows)
-      if (rows.some(r => r.id === 'root' || r.id === '@editor')) surfaces.set('workspace', rows)
+      if (rows.some(r => r.id === 'root' || r.id === '@editor' || r.id === '@class:_panelTitle')) surfaces.set('workspace', rows)
     }
   })
-  const latest = () => surfaces.get(caseId === 'D03' ? 'workspace' : 'welcome') ?? []
+  const latest = () => surfaces.get(caseId === 'D03' || caseId === 'D04' ? 'workspace' : 'welcome') ?? []
   const capture = image => {
     boxes.push(...latest())
     return PNG.sync.write(image)
@@ -181,6 +225,39 @@ async function candidate(app, bin, caseId, run, start, editor, operations, boxes
   await click('skip-key', 595)
   const main = await window(1280, 820)
   await until('Workspace paint', () => frame(run, main, 1280, 820))
+  if (caseId === 'D04') {
+    // Repeated suffixes (sidebar rows, groups and cards) need label identity.
+    const visible = b => b.width>0 && b.height>0 && b.x<1280 && b.y<820 && b.x+b.width>0 && b.y+b.height>0
+    const label = suffix => latest().find(b => b.id==='@class:'+suffix && visible(b) && b.text.trim()===pluginLabels[suffix])
+    const editorReady = () => latest().some(b => b.id==='@editor' && visible(b)) && !label('_groupTitle')
+    const navigate = async (name, target, ready) => {
+      const b = await until(`emoon ${name} control`, target)
+      const before = await until(`emoon before ${name}`, () => frame(run,main,1280,820))
+      const previousClicks = committedClicks
+      run('xdotool','windowfocus',main,'mousemove','--window',main,String(Math.round(b.x+b.width/2)),
+        String(Math.round(b.y+b.height/2)),'click','1','mousemove','1','1')
+      // Geometry is logged before ResizeObserver delivery and GPUI submission.
+      // Wait for the click to commit and for X11 to leave the previous frame.
+      await until(`emoon ${name}`, () => {
+        if (!ready() || committedClicks === previousClicks) return false
+        const after = frame(run,main,1280,820)
+        return after && !after.data.equals(before.data)
+      })
+      operations.push({name,ok:true})
+    }
+    const plugins = () => label('_panelTitle')
+    const opened = () => label('_pageTitle') && label('_groupTitle')
+    await until('emoon initial editor', editorReady)
+    await navigate('open plugins', plugins, opened)
+    await navigate('leave plugins', () => latest().find(b => b.id==='@class:_sessionRow' && visible(b)), editorReady)
+    await navigate('reopen plugins', plugins, opened)
+    const png = await stableFrame('emoon plugins paint', () => {
+      const image = opened() && frame(run,main,1280,820)
+      return image && PNG.sync.write(image)
+    })
+    boxes.push(...Object.keys(pluginLabels).map(label).filter(Boolean))
+    return png
+  }
   const deadline = Date.now()+30000
   let field
   while (Date.now()<deadline && !(field=latest().find(b=>b.id==='@editor' && b.width>0 && b.height>0))) await delay(200)
@@ -195,12 +272,13 @@ async function candidate(app, bin, caseId, run, start, editor, operations, boxes
 }
 
 export async function desktop({ dshRoot, emoonBin, caseId, out }) {
-  if (!['D01','D02','D03'].includes(caseId)) throw Error(`Unknown desktop case ${caseId}`)
-  const [width, height] = caseId === 'D03' ? [1280,820] : [600,700]
+  if (!['D01','D02','D03','D04'].includes(caseId)) throw Error(`Unknown desktop case ${caseId}`)
+  const [width, height] = caseId === 'D03' || caseId === 'D04' ? [1280,820] : [600,700]
   const root = resolve(dshRoot), app = join(root, 'apps/desktop')
   return withDisplay(async ({ env, run, start }) => {
     const project = prepare(root, app, env)
-    const profile = name => ({ ...environment(join(env.HOME, name)), DISPLAY: env.DISPLAY, XAUTHORITY: env.XAUTHORITY, DSH_DESKTOP_DSH_DIR: project })
+    const profile = name => ({ ...environment(join(env.HOME, name)),
+      LANG: caseId==='D04'?'ja_JP.UTF-8':env.LANG, DISPLAY: env.DISPLAY, XAUTHORITY: env.XAUTHORITY, DSH_DESKTOP_DSH_DIR: project })
     const ref = await reference(app, profile('reference'), caseId, width, height)
     mkdirSync(out, { recursive: true })
     writeFileSync(join(out, 'reference.png'), ref.png)
@@ -209,6 +287,10 @@ export async function desktop({ dshRoot, emoonBin, caseId, out }) {
     const operations = ['welcome', 'api-key', 'skip-key'].slice(0, Number(caseId.slice(1))).map(name => ({ name, ok: true }))
     env.EMOON_TEST_LAYOUT = '1'
     if (caseId==='D03') env.EMOON_TEST_CLASS_SUFFIXES = '_mainPanel,_sidebarCol'
+    if (caseId==='D04') {
+      env.EMOON_TEST_CLASS_SUFFIXES = [...Object.keys(pluginLabels),'_sessionRow'].join(',')
+      env.EMOON_TEST_CLASS_TEXT = '1'
+    }
     env.EMOON_COLOR_SCHEME = 'light'
     const boxes = []
     const actual = await candidate(app, resolve(emoonBin), caseId, run, start, ref.editor, operations, boxes)

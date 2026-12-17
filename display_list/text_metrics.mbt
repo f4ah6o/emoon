@@ -3,9 +3,100 @@
 extern "C" fn measure_run(text : Bytes, len : Int, family : Bytes, family_len : Int, size : Double, weight : Double, width : Double) -> Int = "emoon_measure_run"
 
 ///|
+// A line of mixed text gets its strut from surrounding text. A single-line
+// non-replaced inline paints its font box, excluding half-leading. Wait for
+// the first layout so wrapped runs keep their authored baseline spacing.
+fn fit_text_inline(parent : @node.Node, child : @node.Node, box : @core_layout.Layout) -> Bool {
+  let s = child.style
+  guard parent.style.display == Block && (s.display == Inline || s.display == InlineFlex) &&
+    (s.position == Static || s.position == Relative) && s.width is Auto && s.height is Auto &&
+    s.writing_mode == HorizontalTb && parent.children.any(fn(n) { n.id == "#text" &&
+      (s.display == InlineFlex || n.style.line_height == s.line_height) }) else { return false }
+  // A single auto-sized text item supplies its first line baseline, not
+  // the bottom border edge Crater uses for atomic inline flex boxes.
+  if s.display == InlineFlex {
+    guard s.flex_direction == Row && child.children is [item] &&
+      item.style.position != Absolute && item.style.position != Fixed &&
+      (item.id == "#text" || (item.style.height is Auto && item.children.any(fn(n){ n.id == "#text" }))) else { return false }
+    if item.style.display == InlineBlock && item.style.width is Auto {
+      item.style.display = Inline
+      // Inline layout clamps the outer box to its own leading, even when
+      // the single flex item has a taller border box on the cross axis.
+      if box.children is [content] {
+        let inner = content.height - box.border.top - box.border.bottom - box.padding.top - box.padding.bottom
+        if inner > s.line_height { s.line_height = inner }
+      }
+    }
+    s.display = Inline
+    return true
+  }
+  guard child.children is [leaf] && leaf.id == "#text" && leaf.text is Some(text) &&
+    !text.contains("\n") && box.children is [run] && run.height == s.line_height else { return false }
+  let bytes = @utf8.encode(text)
+  let family = @utf8.encode(s.font_family)
+  let natural = measure_run(bytes, bytes.length(), family, family.length(), s.font_size, s.font_weight, -2.0).to_double()
+  guard natural > 0 && natural < s.line_height else { return false }
+  s.line_height = natural
+  // Crater applies a fixed character-width wrap estimate even after native
+  // shaping. The first layout already established a single physical line.
+  leaf.style.white_space = Nowrap
+  leaf.style.line_height = natural
+  child.children[0] = measure_system_text(leaf, single_height=natural)
+  true
+}
+
+///|
+// Crater wraps an entire trailing text node after an atomic inline. Where
+// an ideographic run allows a break within the text, use the remaining
+// width on the current line before continuing at the next line origin.
+fn wrap_ideographic_tail(node : @node.Node, box : @core_layout.Layout) -> Bool {
+  let i = node.children.length() - 1
+  guard node.style.display == Block && i > 0 && box.children.length() == i + 1 else { return false }
+  let leaf = node.children[i]
+  let s = leaf.style
+  let prev = box.children[i-1]
+  let line = box.children[i]
+  guard leaf.id == "#text" && leaf.text is Some(text) && leaf.measure is Some(measure) &&
+    text.length() > 1 && !text.contains("\n") && s.line_height > 0 &&
+    s.direction == Ltr && node.style.text_align is (Start | Left) &&
+    s.writing_mode == HorizontalTb && s.white_space == Normal &&
+    s.letter_spacing == 0 && s.word_spacing == 0 && ((line.y > prev.y && line.x < prev.x) ||
+      line.x + line.width > box.width - box.padding.right - box.border.right) &&
+    node.children[i-1].style.display == Inline else { return false }
+  let room = box.width - box.padding.right - box.border.right - prev.x - prev.width - prev.margin.right
+  guard room >= s.font_size && room < line.width else { return false }
+  fn ideograph(c : UInt16) -> Bool {
+    (c >= 0x4E00 && c <= 0x9FFF) || (c >= 0x3400 && c <= 0x4DBF)
+  }
+  let breaks = []
+  for k in 1..<text.length() {
+    if ideograph(text[k-1]) && ideograph(text[k]) { breaks.push(k) }
+  }
+  let family = @utf8.encode(s.font_family)
+  let mut lo = 0
+  let mut hi = breaks.length()
+  while lo < hi {
+    let mid = (lo + hi) / 2
+    let bytes = @utf8.encode(text[:breaks[mid]].to_owned())
+    let width = measure_run(bytes, bytes.length(), family, family.length(), s.font_size, s.font_weight, -1.0)
+    if width < 0 { return false }
+    if width.to_double() <= room { lo = mid + 1 } else { hi = mid }
+  }
+  guard lo > 0 else { return false }
+  let split = breaks[lo-1]
+  fn fragment(content : String) -> @node.Node {
+    measure_system_text(@node.Node::text("#text", s, measure, content), single_height=s.line_height)
+  }
+  node.children[i] = fragment(text[:split].to_owned())
+  node.children.push(@node.Node::new("br", s, []))
+  node.children.push(fragment(text[split:].to_owned()))
+  true
+}
+
+///|
 // Override only horizontal text leaves. Avoid global renderer hooks so that
 // vertical text and unsupported platforms keep the original measure closure.
-fn measure_system_text(node : @node.Node) -> @node.Node {
+fn measure_system_text(node : @node.Node, single_height? : Double) -> @node.Node {
   let s = node.style
   guard node.text is Some(text) && node.measure is Some(original) else { return node }
   if s.writing_mode != HorizontalTb || text.trim().is_empty() || s.line_height <= 0 ||
@@ -19,7 +110,7 @@ fn measure_system_text(node : @node.Node) -> @node.Node {
   if advance < 0 { return node }
   let nowrap = s.white_space == Nowrap || s.white_space == Pre
   let longest = if nowrap { advance } else { metric(0.0) }
-  let minimum = (original.func)(0.0, 0.0).min_height
+  let minimum = single_height.unwrap_or((original.func)(0.0, 0.0).min_height)
   let cache : Map[Double, Double] = {}
   let measured = @node.Node::with_uid_and_measure(node.id, node.uid, s, node.children, Some({
     func: fn(width, _) {

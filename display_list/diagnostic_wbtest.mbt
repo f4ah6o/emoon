@@ -298,6 +298,32 @@ test "a clipped 0fr track shrinks within a flex row" {
 }
 
 ///|
+test "following sibling has ignores empty wrappers and text nodes" {
+  let layout = LiveDomLayout::new(400.0, 300.0)
+  layout.set_document(
+    #|<section><div data-item><div id="a"></div></div> <div data-item><div id="b"></div></div><div data-item>text</div></section>
+    , css=["[data-item]>div{height:20px;border-bottom:.5px solid red}[data-item]:where(:not(:has(~[data-error],~[data-item]>*)))>div{border-bottom:none}"],
+  )
+  guard layout.get_bounding_client_rect("a") is Some(a) else { fail("missing a") }
+  guard layout.get_bounding_client_rect("b") is Some(b) else { fail("missing b") }
+  assert_eq(a.height, 21.0)
+  assert_eq(b.height, 20.0)
+}
+
+///|
+test "where negating a single descendant observes nested content" {
+  let layout = LiveDomLayout::new(400.0, 300.0)
+  layout.set_document(
+    #|<section id="full"><div><i class="child"></i></div></section><section id="empty"></section>
+    , css=["section{height:36px}section:where(:not(:has(.child))){height:12px}"],
+  )
+  guard layout.get_bounding_client_rect("full") is Some(a) else { fail("missing full") }
+  guard layout.get_bounding_client_rect("empty") is Some(b) else { fail("missing empty") }
+  assert_eq(a.height, 36.0)
+  assert_eq(b.height, 12.0)
+}
+
+///|
 test "negated has list checks descendants, not the subject itself" {
   let layout = LiveDomLayout::new(400.0, 300.0)
   layout.set_document(
@@ -351,6 +377,29 @@ test "live diagnostic suffixes preserve selectors and exclude ancestor text" {
   assert_true(rows.contains("\"width\":180"))
   assert_true(rows.contains("\"width\":70"))
   assert_eq(rows.split("label").count(),2)
+}
+
+///|
+test "class probes optionally report text without swallowing ancestor clicks" {
+  let layout = LiveDomLayout::new(300.0, 200.0)
+  layout.set_document(
+    #|<div id="control"><div class="hash_label">click</div></div>
+    , css=["body{margin:0}div{height:30px}"],
+  )
+  let rows = layout.prepare_diagnostic_layout(live=true, suffixes=["_label"], class_text=true)
+  assert_true(rows.contains("@class:_label"))
+  assert_eq(rows.split("click").count(), 3)
+  assert_eq(layout.ensure_layout().hit_test_id(10.0, 10.0), Some("control"))
+}
+
+///|
+test "an overlay with pointer-events none passes clicks through its descendants" {
+  let layout = LiveDomLayout::new(300.0, 200.0)
+  layout.set_document(
+    #|<div id="editor"><div id="overlay"><div id="label">hint</div></div></div>
+    , css=["body{margin:0}div{height:30px}#overlay{pointer-events:none}"],
+  )
+  assert_eq(layout.ensure_layout().hit_test_id(10.0, 10.0), Some("editor"))
 }
 
 ///|

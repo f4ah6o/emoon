@@ -18,6 +18,9 @@ export async function dynamic({url, out, emoonBin, caseId, width, height}) {
     const shortcut=caseId==='W07' && process.env.VRT_SETTINGS_SHORTCUT==='1'
     env.VRT_NAVIGATION = JSON.stringify({url, width, height,caseId,shortcut})
     env.EMOON_TEST_LAYOUT = '1'
+    // Match Playwright headless Chromium (--hide-scrollbars) on all Web pages.
+    env.EMOON_HIDE_SCROLLBARS = '1'
+    env.LANG = 'ja_JP.UTF-8'
     env.EMOON_TEST_CLASS_SUFFIXES = '_mainPanel,_sidebarCol'
     env.EMOON_COLOR_SCHEME = caseId==='W09'?'dark':'light'
     if (caseId==='W03') Object.assign(env,{EMOON_IPC_DIAGNOSTICS:'1',EMOON_TEST_EXPECT_EDITABLE:'Hello, emoon!'})
@@ -56,8 +59,21 @@ export async function dynamic({url, out, emoonBin, caseId, width, height}) {
         // Preserve the actual window as evidence only. A visible frame does
         // not prove that the app mounted, let alone that a case succeeded.
         const boxes = () => lastLayout
+        const reference=json(join(out,'layout-reference.json'))
+        const probe={W02:'tree',W04:'strong',W05:'pre',W06:'tool'}[caseId]
+        const target=probe?reference.filter(b=>b.probe===probe)[caseId==='W02'?1:0]:reference.find(b=>caseId==='W07'?b.text==='一般':caseId==='W08'?b.text==='組み込みプラグイン設定':b.editor)
+        if(!target) throw Error('Missing Chromium case target')
+        const key=target.editor?'@editor':'vrt-target'
+        const expected=[{...target,required:true,id:key}]
+        const regionKeys={editor:'@editor',main:'@class:_mainPanel',sidebar:'@class:_sidebarCol'}
+        for(const box of reference) {
+          if(box!==target && box.region) expected.push({...box,id:regionKeys[box.region],required:true})
+        }
+        save(join(out,'layout-required.json'),expected)
+        const visible=b=>b.width>0 && b.height>0 && b.x<width && b.y<height && b.x+b.width>0 && b.y+b.height>0
+        const complete=()=>expected.every(e=>boxes().some(b=>b.id===e.id && visible(b)))
         const editorBox=()=>boxes().find(b=>b.id==='@editor' && b.width>0 && b.height>0)
-        const ready=()=>stage==='case-ready' && (caseId!=='W03'||!!editorBox())
+        const ready=()=>stage==='case-ready' && complete()
         const deadline=end
         while (Date.now()<deadline && !ready() && !counts['menu-timeout']) await delay(150)
         const done=ready(),editor=editorBox()
@@ -81,20 +97,27 @@ export async function dynamic({url, out, emoonBin, caseId, width, height}) {
               while (!matched() && Date.now()<stop) await delay(200)
               operations.push({name:'emoon draft',ok:matched()})
             }
-            await delay(500)
-            const image = frame(run,id,width,height)
-            if (!image) throw Error('Empty dynamic frame')
-            writeFileSync(join(out,'candidate.png'),PNG.sync.write(image))
-            const reference=json(join(out,'layout-reference.json'))
-            const probe={W02:'tree',W04:'strong',W05:'pre',W06:'tool'}[caseId]
-            const target=probe?reference.filter(b=>b.probe===probe)[caseId==='W02'?1:0]:reference.find(b=>caseId==='W07'?b.text==='一般':caseId==='W08'?b.text==='組み込みプラグイン設定':b.editor)
-            if(!target) throw Error('Missing Chromium case target')
-            const key=target.editor?'@editor':'vrt-target'
-            const expected=[{...target,required:true,id:key,text:['W02','W06','W07','W08'].includes(caseId)?'':target.text}]
-            const regionKeys={editor:'@editor',main:'@class:_mainPanel',sidebar:'@class:_sidebarCol'}
-            for(const box of reference) {
-              if(box!==target && box.region) expected.push({...box,id:regionKeys[box.region],required:true})
+            run('xdotool','mousemove','--window',id,'1','1')
+            // Reject a transient paint even if its layout has already settled.
+            let image, previous, geometry, stable=0
+            const stop=Date.now()+10000
+            while(Date.now()<stop && stable<3){
+              await delay(150)
+              image=frame(run,id,width,height)
+              const current=JSON.stringify(boxes().filter(b=>expected.some(e=>e.id===b.id)))
+              if(!image || !complete()) stable=0
+              else stable=current===geometry && previous?.data.equals(image.data) ? stable+1 : 1
+              previous=image
+              geometry=current
             }
+            save(join(out,'transport.json'),counts)
+            save(join(out,'layout-probe.json'),boxes().map(({text,...box})=>box))
+            if(stable<3){
+              if(image) writeFileSync(join(out,'incomplete.png'),PNG.sync.write(image))
+              throw Error('Dynamic Web frame did not settle')
+            }
+            if(caseId==='W03') operations.push({name:'settled draft',ok:editorBox()?.text==='Hello, emoon!'})
+            writeFileSync(join(out,'candidate.png'),PNG.sync.write(image))
             const actual = boxes().filter(b=>expected.some(e=>e.id===b.id))
             save(join(out,'layout-candidate.json'),actual)
             return {operations,layout:layout(expected,actual)}

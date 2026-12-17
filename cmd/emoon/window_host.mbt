@@ -973,7 +973,7 @@ fn run_renderer(
     guard scratch.get_bounding_client_rect(key) is Some(b) else { return "" }
     Json::array([Json::number(b.x), Json::number(b.y), Json::number(b.width), Json::number(b.height)]).stringify()
   }) else { return -7 }
-  let setup = @electron_v2.react19_dom_bootstrap_js() +
+  let setup = renderer_dom_bootstrap() +
     ";" + @electron_v2.web_primitives_js() +
     ";\n" + @electron_v2.svg_parser_js() + ";\n" +
     "document.readyState = 'loading';"
@@ -1052,13 +1052,13 @@ fn sync_renderer_dom(rt : @electron_v2.ElectronV2Runtime, id : UInt64, notify? :
   if win.layout.dirty && @env.get_env_var("EMOON_TEST_LAYOUT") == Some("1") {
     println("emoon: sheets initial=\{win.css.length()} live=\{styles.length()}")
     let suffixes = @env.get_env_var("EMOON_TEST_CLASS_SUFFIXES").unwrap_or("").split(",").filter(fn(s) { !s.is_empty() }).map(fn(s) { s.to_owned() }).to_array()
-    println("emoon: layout \{win.layout.prepare_diagnostic_layout(live=true, suffixes~)}")
+    println("emoon: layout \{win.layout.prepare_diagnostic_layout(live=true, suffixes~, class_text=@env.get_env_var("EMOON_TEST_CLASS_TEXT") == Some("1"))}")
   }
   if notify && snapshot is { "measures": Array(keys), .. } && !keys.is_empty() {
     let rows : Array[Json] = []
     for key in keys {
       if key is String(name) && win.layout.get_bounding_client_rect(name) is Some(b) {
-        rows.push([key, Json::number(b.x), Json::number(b.y), Json::number(b.width), Json::number(b.height)])
+        rows.push([key, Json::number(b.x), Json::number(b.y), Json::number(b.width), Json::number(b.height), Json::number(win.layout.client_width(b))])
       }
     }
     let script = "__emoonDeliverSizes(" + Json::array(rows).stringify() + ")"
@@ -1128,16 +1128,36 @@ fn pump_renderer_timers(rt : @electron_v2.ElectronV2Runtime) -> Unit {
 /// Handles real pointer/keyboard events from the native window backend.
 fn pump_ui(rt : @electron_v2.ElectronV2Runtime) -> Unit {
   pump_renderer_timers(rt)
+  // Dispatch every key and its microtasks in order, but paint a queued burst
+  // together. Flush before hit testing, switching windows, or returning to Main.
+  let mut pending : UInt64? = None
+  let mut batch_size = 0
   let mut running = true
   while running {
-    match @gpui_rs.poll_event() {
+    let next = @gpui_rs.poll_event()
+    if pending is Some(id) {
+      let continues = match next {
+        Some(e) => e.kind == 3 && e.window_id == id && batch_size < 32
+        None => false
+      }
+      if !continues {
+        flush_native_keys(rt, id)
+        pending = None
+        batch_size = 0
+      }
+    }
+    match next {
       Some(event) =>
         match event.kind {
           1 =>
             if event.button == 0 || event.button == 1 {
               dispatch_pointer_click(rt, event.window_id, event.x, event.y)
             }
-          3 => dispatch_native_key(rt, event.window_id, event.button)
+          3 =>
+            if dispatch_native_key(rt, event.window_id, event.button) {
+              pending = Some(event.window_id)
+              batch_size = batch_size + 1
+            }
           4 => {
             ignore(@libnode_ffi.post_window_close(event.window_id))
           }

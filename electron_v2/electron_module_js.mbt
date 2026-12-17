@@ -24,6 +24,9 @@ pub fn electron_virtual_module_js() -> String {
     #|}
     #|
     #|export function createElectronModule(hostBridge = {}) {
+    #|  const env = process.env;
+    #|  const tag = (env.LC_ALL || env.LC_MESSAGES || env.LANG || "").split(/[.@]/)[0].replaceAll("_", "-");
+    #|  const locale = String(hostBridge.locale || (/^[a-z]{2,3}(-[a-z0-9]{2,8})*$/i.test(tag) ? tag : "en-US"));
     #|  const userDataDir = hostBridge.userDataDir || join(tmpdir(), 'emoon-userdata');
     #|  const logsDir = hostBridge.logsDir || join(userDataDir, 'logs');
     #|  const ipcDiagnostics = typeof process !== 'undefined' && process.env &&
@@ -69,11 +72,11 @@ pub fn electron_virtual_module_js() -> String {
     #|    setName(n) { appName = String(n); },
     #|    get name() { return appName; },
     #|    getAppPath: () => appPath,
-    #|    getLocale: () => String(hostBridge.locale || 'en-US'),
+    #|    getLocale: () => locale,
     #|    getPreferredSystemLanguages: () => Array.isArray(hostBridge.systemLanguages)
     #|      ? [...hostBridge.systemLanguages]
-    #|      : [String(hostBridge.locale || 'en-US')],
-    #|    getSystemLocale: () => String(hostBridge.locale || 'en-US'),
+    #|      : [locale],
+    #|    getSystemLocale: () => locale,
     #|    isInApplicationsFolder: () => true,
     #|    setAppUserModelId() {},
     #|    getApplicationNameForProtocol: () => '',

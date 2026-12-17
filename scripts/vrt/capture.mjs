@@ -14,21 +14,26 @@ async function prepare(page, caseId) {
   await step('session ready', () => button('メッセージを送信').waitFor())
   if (['W02','W04','W05','W06'].includes(caseId)) {
     await step('expand workspace', async () => {
-      await rows.first().click()
+      await rows.first().waitFor()
+      if(await rows.first().getAttribute('aria-expanded')!=='true') await rows.first().click()
+      await page.getByRole('treeitem',{expanded:true}).first().waitFor()
       await rows.nth(1).waitFor()
     })
     if (caseId !== 'W02') await step('open session', async () => {
       await rows.nth(1).click()
-      await page.getByRole('tab', { name: 'チャット', exact: true }).waitFor()
+      await page.getByRole('treeitem',{selected:true}).waitFor()
+      await page.getByRole('tab', { name: 'チャット', exact: true, selected:true }).waitFor()
+      await page.getByRole('button', { name: /標準モード$/ }).first().waitFor()
+      await button('プッシュガード ON').waitFor()
     })
   } else {
     await editor.waitFor()
-    await rows.first().waitFor()
+    await page.getByRole('treeitem',{selected:true}).waitFor()
   }
   switch (caseId) {
     case 'W03': await step('edit draft', async () => {
       await editor.fill('Hello, emoon!')
-      await editor.getByText('Hello, emoon!', { exact: true }).or(page.getByText('Hello, emoon!', { exact: true })).first().waitFor()
+      await page.waitForFunction(el=>el.textContent==='Hello, emoon!',await editor.elementHandle())
     }); break
     case 'W04': await step('markdown', () => page.locator('p strong').first().waitFor()); break
     case 'W05': await step('code block', () => page.locator('pre').filter({hasText:'console.log'}).first().waitFor()); break
@@ -39,11 +44,15 @@ async function prepare(page, caseId) {
     case 'W07': await step('open settings', async () => {
       await button('アカウントメニュー').click()
       await page.getByRole('menuitem', { name: '設定', exact: true }).click()
-      await page.getByText('一般', {exact:true}).first().waitFor()
+      await page.getByRole('dialog').getByRole('heading',{name:'一般',exact:true}).waitFor()
     }); break
     case 'W08': await step('open plugins', async () => {
       await button('プラグイン').click()
-      await page.getByText('組み込みプラグイン設定', {exact:true}).first().waitFor()
+      await page.getByRole('heading',{name:'組み込みプラグイン設定',exact:true}).waitFor()
+      await page.waitForFunction(()=>{
+        const bar=document.querySelector('[data-plugin-bar][data-natural]')
+        return bar && parseFloat(bar.style.getPropertyValue('--plugin-header-rest-height'))>0
+      })
     }); break
     case 'W09': await step('dark mode', () => page.waitForFunction(() => matchMedia('(prefers-color-scheme: dark)').matches)); break
   }
@@ -163,7 +172,7 @@ export async function capture({ dshRoot, out, caseId, width=1280, height=820 }) 
   await mkdir(out,{recursive:true})
   const server = await launch(dshRoot,caseId)
   try {
-    const browser = await chromium.launch({env:{HOME:server.home,PATH:process.env.PATH,LANG:'en_US.UTF-8'}})
+    const browser = await chromium.launch({args:['--num-raster-threads=1','--disable-gpu'],env:{HOME:server.home,PATH:process.env.PATH,LANG:'ja_JP.UTF-8',TZ:'UTC'}})
     try {
       const options = {viewport:{width,height},locale:'ja-JP',timezoneId:'UTC',deviceScaleFactor:1,reducedMotion:'reduce',colorScheme:caseId==='W09'?'dark':'light'}
       const page = await browser.newPage(options)
@@ -178,15 +187,25 @@ export async function capture({ dshRoot, out, caseId, width=1280, height=820 }) 
         await page.screenshot({path:join(out,'incomplete.png'),timeout:2500}).catch(()=>{})
         throw error
       })
-      await page.mouse.move(0,0)
+      await page.mouse.move(1,1)
       await page.addStyleTag({content:'*,*::before,*::after{transition:none!important;animation:none!important;caret-color:transparent!important}'})
       await settle(page)
       const data = await page.evaluate(snapshot)
       async function record(target, name) {
-        const layout = await target.evaluate(measure)
+        let layout, previous, png, stable=0
+        const stop=Date.now()+10000
+        while(Date.now()<stop && stable<3){
+          const current = await target.evaluate(measure)
+          png = await target.screenshot({animations:'disabled'})
+          stable=previous?.equals(png) && JSON.stringify(current)===JSON.stringify(layout) ? stable+1 : 1
+          previous=png
+          layout=current
+          if(stable<3) await new Promise(resolve=>setTimeout(resolve,120))
+        }
+        if(stable<3) throw Error(`Chromium ${name} frame did not settle`)
         await writeFile(join(out,`a11y-${name}.txt`),await target.locator('body').ariaSnapshot())
         await writeFile(join(out,`layout-${name}.json`), JSON.stringify(layout,null,2)+'\n')
-        await target.screenshot({path:join(out,name+'.png'),animations:'disabled'})
+        await writeFile(join(out,name+'.png'),png)
       }
       await record(page,'reference')
       await store(page,out,data)

@@ -8,7 +8,7 @@ import {
 // Values
 pub fn render_html_to_display_list(String, Array[String], Double, Double) -> DisplayList
 
-pub fn render_html_to_display_list_scrolled(String, Array[String], Double, Double, Double, Double) -> DisplayList
+pub fn render_html_to_display_list_scrolled(String, Array[String], Double, Double, Double, Double, icon_reader? : (String) -> String?) -> DisplayList
 
 // Errors
 
@@ -17,6 +17,7 @@ pub struct DisplayList {
   cmds : Array[DrawCmd]
   boxes : Array[LayoutBox]
   text_pool : Bytes
+  // private fields
 }
 pub fn DisplayList::bounding_rect_by_id(Self, String) -> LayoutBox?
 pub fn DisplayList::hit_test_id(Self, Double, Double) -> String?
@@ -58,12 +59,16 @@ pub struct LiveDomLayout {
   mut dirty : Bool
   mut layout_count : Int32
   mut cached : DisplayList?
+  mut icon_reader : (String) -> String?
 }
+pub fn LiveDomLayout::client_width(Self, LayoutBox) -> Double
 pub fn LiveDomLayout::ensure_layout(Self) -> DisplayList
 pub fn LiveDomLayout::get_bounding_client_rect(Self, String) -> LayoutBox?
 pub fn LiveDomLayout::layout_pass_count(Self) -> Int32
 pub fn LiveDomLayout::new(Double, Double) -> Self
+pub fn LiveDomLayout::prepare_diagnostic_layout(Self, live? : Bool, suffixes? : Array[String], class_text? : Bool) -> String
 pub fn LiveDomLayout::set_document(Self, String, css? : Array[String]) -> Unit
+pub fn LiveDomLayout::set_icon_reader(Self, (String) -> String?) -> Unit
 pub fn LiveDomLayout::set_scroll(Self, Double, Double) -> Unit
 pub fn LiveDomLayout::set_viewport(Self, Double, Double) -> Unit
 

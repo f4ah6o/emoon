@@ -59,7 +59,7 @@ fn font_px(input : String, depth : Int) -> Double? {
 fn absolute_font_pair(value : String) -> (Double, Double)? {
   guard value.find("/") is Some(slash) else { return None }
   let size = value[:slash].trim().to_owned()
-  guard size.has_suffix("px") && @computed.parse_dimension(size) is Length(px) && px > 0.0 else { return None }
+  guard font_px(size, 0) is Some(px) && px > 0.0 else { return None }
   let leading = StringBuilder()
   let mut depth = 0
   for c in value[slash+1:].trim().to_owned() {

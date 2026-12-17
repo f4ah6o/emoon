@@ -65,7 +65,7 @@ export async function launch(dshRoot, caseId) {
     })()
     child = spawn(process.execPath, [join(root, 'node_modules/vitest/vitest.mjs'), 'run', '--root', home, '--configLoader', 'runner'], {
       cwd: home, detached: true, stdio: ['ignore','pipe','pipe'],
-      env: { HOME: home, TMPDIR: home, PATH: process.env.PATH, DSH_SNAPSHOT: 'replay', TZ: 'UTC' }
+      env: { HOME: home, TMPDIR: home, PATH: process.env.PATH, DSH_SNAPSHOT: 'replay', LANG: 'ja_JP.UTF-8', TZ: 'UTC' }
     })
     for (const stream of [child.stdout, child.stderr]) stream.on('data', chunk => { log = (log + chunk).slice(-3000).replace(/token=[^\s]+/g, 'token=[redacted]') })
     exited = once(child, 'close')

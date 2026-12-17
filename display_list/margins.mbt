@@ -2,10 +2,24 @@
 // Crater's button UA fallback treats four Length(0) sides as an absent
 // declaration. Preserve an explicit author reset as the equivalent 0% so
 // it survives that check, without changing specificity or rule order.
-fn preserve_padding_resets(prepared : @renderer.PreparedRenderDocument) -> Unit {
+fn normalize_box_edges(prepared : @renderer.PreparedRenderDocument) -> Unit {
   for sheet in prepared.stylesheets {
     for rule in sheet.rules {
       for i, d in rule.declarations {
+        // Snap CSS border widths at DPR 1 before Crater folds them into
+        // content-box dimensions. Preserve color variables and style tokens.
+        if d.property is ("border" | "border-width" | "border-top" | "border-bottom" |
+          "border-left" | "border-right" | "border-top-width" | "border-bottom-width" |
+          "border-left-width" | "border-right-width") && d.value is Value(raw) && raw.contains(".") {
+          let parts = raw.split(" ").map(fn(p) {
+            if p.has_suffix("px") && p.contains(".") {
+              let px = @string.parse_double(p[:p.length()-2]) catch { _ => return p.to_owned() }
+              if px > 0 { return (if px < 1 { 1 } else { px.to_int() }).to_string() + "px" }
+            }
+            p.to_owned()
+          }).collect()
+          rule.declarations[i] = { ..d, value: Value(parts.join(" ")) }
+        }
         if d.property is ("padding" | "padding-left" | "padding-right" | "padding-top" | "padding-bottom") &&
            d.value is Value(raw) && raw.trim() is ("0" | "0px" | "0 0" | "0 0 0" | "0 0 0 0") {
           rule.declarations[i] = { ..d, value: Value("0%") }

@@ -928,11 +928,13 @@ pub fn resolve_has_lists(css : String, resolve : (String) -> String?) -> String 
 
 ///|
 fn normalize_selectors(css : String, scoped : Bool, has_list? : ((String) -> String?)? = None) -> String {
-  if has_list is None && !css.contains(":empty") && !css.contains(":where(:scope,*)") { return css }
+  if has_list is None && !css.contains(":empty") && !css.contains(":where(:scope,*)") &&
+     !(scoped && css.contains("::-webkit-scrollbar")) { return css }
   let chars = css.to_array()
   let n = chars.length()
   let output = StringBuilder()
   let pending : Array[(Int, Int, String)] = []
+  let mut inactive_depth = 0
   let mut start = 0
   let mut i = 0
   while i < n {
@@ -947,6 +949,27 @@ fn normalize_selectors(css : String, scoped : Bool, has_list? : ((String) -> Str
     if ch == '"' || ch == '\'' {
       i += 1
       while i < n && chars[i] != ch { i += if chars[i] == '\\' { 2 } else { 1 } }
+    } else if inactive_depth > 0 {
+      if ch == '{' { inactive_depth += 1 }
+      if ch == '}' {
+        inactive_depth -= 1
+        if inactive_depth == 0 { start = i + 1 }
+      }
+    } else if scoped && ch == '@' && i+9 <= n && chars[i:i+9] is ['@','s','u','p','p','o','r','t','s'] {
+      // Crater flattens @supports. Exclude the fallback for the scrollbar
+      // selector we support, including nested rules but not quoted braces.
+      let query = StringBuilder()
+      let mut j = i + 9
+      while j < n && !(chars[j] is ('{' | '}' | ';')) {
+        if !(chars[j] is (' ' | '\t' | '\r' | '\n')) { query.write_char(chars[j]) }
+        j += 1
+      }
+      if j < n && chars[j] == '{' && query.to_string() == "notselector(::-webkit-scrollbar)" {
+        for k in start..<i { output.write_char(chars[k]) }
+        pending.clear()
+        inactive_depth = 1
+        i = j
+      }
     } else if ch == '{' {
       for entry in pending {
         let (at, count, replacement) = entry
@@ -969,12 +992,18 @@ fn normalize_selectors(css : String, scoped : Bool, has_list? : ((String) -> Str
           args.write_char(chars[j])
           j += 1
         }
-        if depth == 0 && args.to_string().contains(",") && resolve(args.to_string()) is Some(replacement) {
+        if depth == 0 && resolve(args.to_string()) is Some(replacement) {
           pending.push((i,j-i+1,replacement))
           i = j
         }
       } else if scoped && i+6 <= n && chars[i:i+6] is [':','e','m','p','t','y'] && (i+6 == n || !is_ident_char(chars[i+6])) {
         pending.push((i, 6, "[data-emoon-css-empty]"))
+      } else if scoped && i+19 <= n && chars[i:i+19] is [':',':','-','w','e','b','k','i','t','-','s','c','r','o','l','l','b','a','r'] &&
+                (i+19 == n || chars[i+19] is (' ' | '\t' | '\n' | '\r' | ',' | '{')) {
+        // Preserve the unsupported pseudo-element for the separate gutter
+        // cascade without applying its dimensions to the host itself.
+        pending.push((i, 19, "[data-emoon-scrollbar]"))
+        i += 18
       } else if i+16 <= n && chars[i:i+16] is [':','w','h','e','r','e','(',':','s','c','o','p','e',',','*',')'] {
         let standalone = i == 0 || chars[i-1] is (' ' | '\n' | '\t' | '\r' | ',' | '>' | '+' | '~' | '(' | '}' | '{')
         pending.push((i, 16, if standalone { "*" } else { "" }))

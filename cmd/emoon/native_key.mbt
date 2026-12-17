@@ -4,9 +4,9 @@ fn dispatch_native_key(
   rt : @electron_v2.ElectronV2Runtime,
   id : UInt64,
   sym : Int,
-) -> Unit {
-  guard rt.windows.get(id) is Some(win) else { return }
-  guard win.document_started else { return }
+) -> Bool {
+  guard rt.windows.get(id) is Some(win) else { return false }
+  guard win.document_started else { return false }
   let key = match sym {
     0xff08 => "Backspace"
     0xff09 => "Tab"
@@ -20,16 +20,22 @@ fn dispatch_native_key(
     0xff57 => "End"
     0xffff => "Delete"
     _ if sym >= 32 && sym <= 126 => sym.to_char().unwrap().to_string()
-    _ => return
+    _ => return false
   }
   let script = "typeof __emoonDispatchKey === 'function' && (__emoonDispatchKey(" +
     Json::string(key).stringify() +
     "), true)"
   guard win.renderer_ctx.eval_json(script, "<key>") == Some("true") else {
-    return
+    return false
   }
   ignore(win.isolate.perform_microtask_checkpoint())
-  ignore(sync_renderer_dom(rt, id))
+  true
+}
+
+///|
+fn flush_native_keys(rt : @electron_v2.ElectronV2Runtime, id : UInt64) -> Unit {
+  guard sync_renderer_dom(rt, id) else { return }
+  guard rt.windows.get(id) is Some(win) else { return }
   // Opt-in test assertion. Never log the expected string, keystrokes or DOM text.
   guard @env.get_env_var("EMOON_IPC_DIAGNOSTICS") == Some("1") else { return }
   guard @env.get_env_var("EMOON_TEST_EXPECT_EDITABLE") is Some(expected) else {

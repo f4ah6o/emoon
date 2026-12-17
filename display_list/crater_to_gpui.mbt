@@ -33,6 +33,7 @@ pub struct DisplayList {
   cmds : Array[DrawCmd]
   boxes : Array[LayoutBox]
   priv hit_boxes : Array[LayoutBox]
+  priv client_insets : Map[String,Double]
   text_pool : Bytes
 }
 
@@ -151,6 +152,12 @@ pub fn LiveDomLayout::get_bounding_client_rect(
 }
 
 ///|
+pub fn LiveDomLayout::client_width(self : LiveDomLayout, box : LayoutBox) -> Double {
+  let inset = self.ensure_layout().client_insets.get(box.id).unwrap_or(0.0)
+  if box.width > inset { box.width - inset } else { 0.0 }
+}
+
+///|
 pub fn LiveDomLayout::layout_pass_count(self : LiveDomLayout) -> Int {
   self.layout_count
 }
@@ -185,8 +192,10 @@ pub fn render_html_to_display_list_scrolled(
   )
   let ctx = { ..@renderer.RenderContext::default(), viewport_width, viewport_height, color_scheme: if dark { Dark } else { Light } }
   let masks = {}
-  let root = paint_document(parse_layout_document(html), ctx, prepared, scroll_x, scroll_y, masks)
-  display_list_from_paint(root, viewport_width, viewport_height, scroll_x, scroll_y, icon_reader, masks)
+  let insets = Map::new()
+  let inert = Map::new()
+  let root = paint_document(parse_layout_document(html), ctx, prepared, scroll_x, scroll_y, masks, insets, inert)
+  display_list_from_paint(root, viewport_width, viewport_height, scroll_x, scroll_y, icon_reader, masks, insets, inert)
 }
 
 ///|
@@ -269,8 +278,11 @@ fn expand_flex_contents(node : @node.Node, intrinsic_parent? : Bool = false) -> 
       // stretch size. Avoid losing the additive term of calc in the flex pass.
       if column && c.box_sizing == BorderBox && c.width is Calc(extra, 1.0) && extra > 0 &&
          c.margin.left is Length(l) && c.margin.right is Length(r) && l < 0 && r < 0 &&
-         extra + l + r == 0 && c.min_width is Auto && c.max_width is Auto &&
+         (extra + l + r == 0 || c.align_self == Start) && c.min_width is Auto && c.max_width is Auto &&
          (c.position == Static || c.position == Relative) {
+        // Start alignment fixes the leading edge; put any residual calc
+        // length on the trailing side so stretch yields 100% + extra.
+        if extra + l + r != 0 { c.margin = { ..c.margin, right: Length(-extra - l) } }
         c.width = Auto
         c.align_self = Stretch
       }
@@ -444,39 +456,43 @@ fn fix_capped_widths(node : @node.Node, box : @core_layout.Layout) -> Bool {
       if s.display == Flex && (c.display == Flex || c.display == InlineFlex) &&
          c.position != Absolute && c.position != Fixed && c.max_width is MathFn(Min, terms) {
         match terms {
-          [(px, 0.0), (0.0, 1.0)] | [(0.0, 1.0), (px, 0.0)] if px > 0 => {
+          [(px, 0.0), (0.0, frac)] | [(0.0, frac), (px, 0.0)] if px > 0 && frac > 0 => {
             let available = box.width - box.padding.left - box.padding.right - box.border.left - box.border.right
             if available > 0 {
-              c.max_width = if available >= px { Length(px) } else { Percent(1.0) }
+              c.max_width = if available * frac >= px { Length(px) } else { Percent(frac) }
               changed = true
             }
           }
           _ => ()
         }
       }
+      if fit_text_inline(node, node.children[i], box.children[i]) { changed = true }
       if fix_capped_widths(node.children[i], box.children[i]) {
         changed = true
       }
     }
   }
-  changed
+  wrap_ideographic_tail(node, box) || changed
 }
 
 ///|
-fn paint_document(doc : @html.Document, ctx : @renderer.RenderContext, css : Array[String], scroll_x : Double, scroll_y : Double, masks : Map[String,(String,Bool)]) -> @model.PaintNode {
+fn paint_document(doc : @html.Document, ctx : @renderer.RenderContext, css : Array[String], scroll_x : Double, scroll_y : Double, masks : Map[String,(String,Bool)], insets : Map[String,Double], inert : Map[String,Bool]) -> @model.PaintNode {
   if css.any(fn(sheet) { sheet.contains("[data-emoon-css-empty]") }) { mark_css_empty(doc.root) }
   let sheets = mark_descendant_lists(doc.root, css)
   let prepared = @renderer.prepare_render_document(doc, ctx, sheets)
   let doc = { ..doc, root: resolve_cyclic_vars(doc.root, prepared, ctx) }
-  preserve_padding_resets(prepared)
+  normalize_box_edges(prepared)
   expand_box_rules(prepared)
-  resolve_display_vars(doc.root, prepared, ctx, masks)
+  let gutters = Map::new()
+  resolve_display_vars(doc.root, prepared, ctx, masks, gutters, inert)
   resolve_pre_fonts(doc.root, prepared, ctx)
   resolve_sprite_icons(doc.root)
   let node = @renderer.build_render_root_node(doc, ctx, prepared)
+  if !gutters.is_empty() { apply_scrollbar_gutters(node, gutters) }
   expand_flex_contents(node)
   let first = @renderer.compute_layout_from_render_root(node, prepared, ctx)
-  let layout = if fix_capped_widths(node, first) {
+  let (node, auto) = apply_auto_gutters(node, first, gutters, insets)
+  let layout = if fix_capped_widths(node, first) || auto {
     @renderer.compute_layout_from_render_root(node, prepared, ctx)
   } else { first }
   match @paint_render.from_node_and_layout_with_viewport_rect(node, layout, scroll_x, scroll_y, scroll_x + ctx.viewport_width, scroll_y + ctx.viewport_height, 0.0, 0.0) {
@@ -494,6 +510,8 @@ fn display_list_from_paint(
   scroll_y : Double,
   icon_reader : (String) -> String?,
   masks : Map[String,(String,Bool)],
+  client_insets : Map[String,Double],
+  inert : Map[String,Bool],
 ) -> DisplayList {
   let cmds : Array[DrawCmd] = []
   let boxes : Array[LayoutBox] = []
@@ -541,7 +559,7 @@ fn display_list_from_paint(
     font_size: 0.0,
     image_id: 0U,
   })
-  { cmds, boxes, hit_boxes, text_pool: Bytes::from_array(text_bytes) }
+  { cmds, boxes, hit_boxes: hit_boxes.filter(fn(b) { !inert.contains(b.id) }), client_insets, text_pool: Bytes::from_array(text_bytes) }
 }
 
 ///|
@@ -788,12 +806,21 @@ fn collect_node(
     }
   }
   if clips {
+    // Overflow clips descendants to the padding box, not the border box.
+    let left = node.paint.border_left_width
+    let top = node.paint.border_top_width
+    let iw = w - left - node.paint.border_right_width
+    let ih = h - top - node.paint.border_bottom_width
+    let inner : LayoutBox = { ..child_clip, x: x + left, y: y + top,
+      width: if iw > 0 { iw } else { 0.0 },
+      height: if ih > 0 { ih } else { 0.0 } }
+    child_clip = intersect_clip(inner, clip)
     cmds.push({
       op: 3, // EMOON_DRAW_PUSH_CLIP
-      x,
-      y,
-      w,
-      h,
+      x: inner.x,
+      y: inner.y,
+      w: inner.width,
+      h: inner.height,
       rgba: 0U,
       radius: 0.0,
       border_width: 0.0,
