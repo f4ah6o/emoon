@@ -32,6 +32,7 @@ pub(all) struct DrawCmd {
 pub struct DisplayList {
   cmds : Array[DrawCmd]
   boxes : Array[LayoutBox]
+  priv hit_boxes : Array[LayoutBox]
   text_pool : Bytes
 }
 
@@ -49,6 +50,7 @@ pub struct LiveDomLayout {
   mut dirty : Bool
   mut layout_count : Int
   mut cached : DisplayList?
+  mut icon_reader : (String) -> String?
 }
 
 ///|
@@ -66,7 +68,14 @@ pub fn LiveDomLayout::new(
     dirty: true,
     layout_count: 0,
     cached: None,
+    icon_reader: _ => None,
   }
+}
+
+///|
+pub fn LiveDomLayout::set_icon_reader(self : LiveDomLayout, reader : (String) -> String?) -> Unit {
+  self.icon_reader = reader
+  self.dirty = true
 }
 
 ///|
@@ -75,6 +84,7 @@ pub fn LiveDomLayout::set_document(
   html : String,
   css? : Array[String] = [],
 ) -> Unit {
+  if self.html == html && self.css == css { return }
   self.html = html
   self.css = css
   self.dirty = true
@@ -123,6 +133,7 @@ pub fn LiveDomLayout::ensure_layout(self : LiveDomLayout) -> DisplayList {
     self.viewport_h,
     self.scroll_x,
     self.scroll_y,
+    icon_reader=self.icon_reader,
   )
   self.layout_count = self.layout_count + 1
   self.dirty = false
@@ -166,14 +177,324 @@ pub fn render_html_to_display_list_scrolled(
   viewport_height : Double,
   scroll_x : Double,
   scroll_y : Double,
+  icon_reader? : (String) -> String? = fn(_) { None },
 ) -> DisplayList {
-  let size = @values.Size::new(viewport_width, viewport_height)
+  let dark = @gpui_rs.native_theme_is_dark()
   let prepared = @css_prepare.prepare_external_css(
-    external_css, viewport_width, viewport_height,
+    external_css, viewport_width, viewport_height, scoped=true, dark~, document_html=html,
   )
-  let root = @crater_renderer.render_html_to_paint_tree_with_external_css(
-    html, size, prepared,
-  )
+  let ctx = { ..@renderer.RenderContext::default(), viewport_width, viewport_height, color_scheme: if dark { Dark } else { Light } }
+  let masks = {}
+  let root = paint_document(parse_layout_document(html), ctx, prepared, scroll_x, scroll_y, masks)
+  display_list_from_paint(root, viewport_width, viewport_height, scroll_x, scroll_y, icon_reader, masks)
+}
+
+///|
+// Preserve the DOM through selector matching and inheritance. Flex layout and
+// painting must then see the same child order, including out-of-flow siblings.
+fn expand_flex_contents(node : @node.Node, intrinsic_parent? : Bool = false) -> Unit {
+  let s = node.style
+  // A fixed flex container stretched between zero block insets has a
+  // definite cross size before alignment, not just at paint time.
+  if s.position == Fixed && s.display == Flex && s.height is Auto &&
+     s.inset.top is Length(0.0) && s.inset.bottom is Length(0.0) &&
+     s.margin.top is Length(0.0) && s.margin.bottom is Length(0.0) &&
+     (s.box_sizing == BorderBox || (s.padding.top is Length(0.0) && s.padding.bottom is Length(0.0) &&
+       s.border.top is Length(0.0) && s.border.bottom is Length(0.0))) {
+    s.height = Percent(1.0)
+  }
+  // Crater substitutes an opaque placeholder for exactly transparent img
+  // backgrounds. Keep SVG transparency below one 8-bit alpha step instead,
+  // without suppressing explicit author backgrounds (even placeholder gray).
+  if node.src is Some(src) && (src.has_prefix("data:image/svg+xml") || is_svg_path(src)) && s.background_color.is_transparent() {
+    s.background_color = @values.Color::rgba(0, 0, 0, 0.0001)
+  }
+  // A 0% basis (unlike 0px) needs a definite main size. A scrollable
+  // descendant must still contribute to its ancestor's intrinsic height.
+  // Propagate through content-sized blocks, not fixed-height flex slots.
+  let intrinsic = s.height is Auto && s.position != Absolute && s.position != Fixed &&
+    (intrinsic_parent || (s.flex_grow == 0 && s.flex_basis is Auto))
+  // In the flex cross axis MathFn is measured against zero during the
+  // intrinsic pass. Keep the percentage live and apply the cap afterwards.
+  if s.max_width is Auto && s.width is MathFn(Min, terms) {
+    match terms {
+      [(px, 0.0), (0.0, frac)] | [(0.0, frac), (px, 0.0)] if px > 0 && frac > 0 => {
+        s.width = Percent(frac)
+        s.max_width = Length(px)
+      }
+      _ => ()
+    }
+  }
+  for i in 0..<node.children.length() {
+    let child = node.children[i]
+    if child.id == "#text" {
+      node.children[i] = measure_system_text(child)
+    } else {
+      let c = child.style
+      // A growing row gets its width after intrinsic measurement. A lone
+      // zero-basis item must take all that space, not keep the first pass's
+      // zero width. Leave fractional growth, siblings and margins alone.
+      if s.display == Flex && s.flex_direction == Row && s.flex_grow > 0 &&
+         s.width is Auto && node.children.length() == 1 && c.flex_grow >= 1 &&
+         c.flex_basis is Percent(0.0) && c.min_width is Length(0.0) &&
+         c.width is Auto && c.max_width is Auto && c.position != Absolute && c.position != Fixed &&
+         c.margin.left is Length(0.0) && c.margin.right is Length(0.0) &&
+         (c.box_sizing == BorderBox || (c.padding.left is Length(0.0) && c.padding.right is Length(0.0) &&
+           c.border.left is Length(0.0) && c.border.right is Length(0.0))) {
+        c.flex_basis = Percent(1.0)
+      }
+      // In a block formatting context an auto-width button shrink-wraps
+      // its contents even when the author chooses an inner flex layout.
+      if s.display == Block && c.display == Flex && c.width is Auto &&
+         c.max_width is Percent(1.0) && (child.id == "button" || child.id.has_prefix("button#")) {
+        c.width = MaxContent
+      }
+      // A single implicit track sized to max-content takes its in-flow
+      // child's intrinsic width. Avoid the grid's zero-width first pass.
+      if c.display == InlineGrid && c.width is MaxContent &&
+         c.grid_template_columns.is_empty() && c.grid_template_rows.is_empty() &&
+         child.children is [only] && only.style.display == Flex &&
+         only.style.position != Absolute && only.style.position != Fixed {
+        c.display = InlineFlex
+      }
+      // A lone zero-fraction track with a zero minimum contributes no
+      // intrinsic width to a flex row. Do not collapse fixed-size grids.
+      if (s.display == Flex || s.display == InlineFlex) && c.display == Grid &&
+         c.grid_template_columns is [Fr(0.0)] && c.width is Auto && c.flex_grow == 0 &&
+         child.children.all(fn(ch) { ch.style.position == Absolute || ch.style.position == Fixed || ch.style.min_width is Length(0.0) }) {
+        c.width = Length(0.0)
+      }
+      let column = (s.display == Flex || s.display == InlineFlex) && s.flex_direction == Column
+      // A full-width border box bleeding into both margins has exactly the
+      // stretch size. Avoid losing the additive term of calc in the flex pass.
+      if column && c.box_sizing == BorderBox && c.width is Calc(extra, 1.0) && extra > 0 &&
+         c.margin.left is Length(l) && c.margin.right is Length(r) && l < 0 && r < 0 &&
+         extra + l + r == 0 && c.min_width is Auto && c.max_width is Auto &&
+         (c.position == Static || c.position == Relative) {
+        c.width = Auto
+        c.align_self = Stretch
+      }
+      // Stretch must be definite before the row distributes free space,
+      // not only when the column sizes its final child border boxes.
+      if column && c.display == Flex && c.flex_direction == Row && c.width is Auto &&
+         c.position != Absolute && c.position != Fixed && c.box_sizing == BorderBox &&
+         (c.align_self == Stretch || (c.align_self == Auto && s.align_items == Stretch)) &&
+         c.margin.left is Length(0.0) && c.margin.right is Length(0.0) &&
+         c.justify_content == SpaceBetween && child.children.any(fn(n) { n.style.margin.left is Auto }) {
+        c.width = Percent(1.0)
+      }
+      if intrinsic && column && c.height is Auto && c.flex_basis is Percent(0.0) &&
+         c.position != Absolute && c.position != Fixed {
+        c.flex_basis = Auto
+      }
+      // flex-basis does not participate in block formatting contexts.
+      expand_flex_contents(child, intrinsic_parent=intrinsic && (s.display == Block || (column && c.flex_basis is Auto)))
+    }
+  }
+  match node.style.display {
+    Flex | InlineFlex | Contents | Block | Grid => {
+      if node.children.any(fn(c) { c.style.display == Contents }) {
+        let children = node.children.copy()
+        node.children.clear()
+        for child in children {
+          if child.style.display == Contents {
+            node.children.append(child.children)
+          } else {
+            node.children.push(child)
+          }
+        }
+      }
+      // The block pass collapses the painted gap but the intrinsic height
+      // still counts both positive adjoining margins. Keep the larger one.
+      if s.display == Block {
+        for i in 1..<node.children.length() {
+          let a = node.children[i-1].style
+          let b = node.children[i].style
+          if a.display == Block && b.display == Block &&
+             (a.position == Static || a.position == Relative) && (b.position == Static || b.position == Relative) &&
+             a.margin.bottom is Length(x) && x > 0 && b.margin.top is Length(y) && y > 0 {
+            if x <= y { a.margin = { ..a.margin, bottom: Length(0.0) } } else { b.margin = { ..b.margin, top: Length(0.0) } }
+          }
+        }
+      }
+      if s.display == Grid {
+        // Grid otherwise stretches auto-height flex columns to the entire
+        // row even when alignment calls for their intrinsic block size.
+        for child in node.children {
+          let c = child.style
+          if c.display == Flex && c.flex_direction == Column && c.height is Auto &&
+             c.width is Length(w) && w > 0 && c.position != Absolute && c.position != Fixed &&
+             (c.align_self == Center || (c.align_self == Auto && s.align_items == Center)) &&
+             (c.box_sizing == BorderBox || (c.padding.top is Length(0.0) && c.padding.bottom is Length(0.0) &&
+               c.border.top is Length(0.0) && c.border.bottom is Length(0.0))) {
+            bound_centered_columns(child, w)
+            let size = @layout.compute_layout_in_context(child, {
+              available_width: w, available_height: None, sizing_mode: Definite,
+              viewport_width: w, viewport_height: 0.0, stretch_width: false, stretch_height: false,
+            })
+            if size.height > 0 { c.height = Length(size.height) }
+          }
+        }
+        // The intrinsic auto column otherwise consumes the fractional
+        // track's entire share when minmax has an explicit zero floor.
+        if s.grid_template_columns is [Auto, MinMax(Length(0.0), Fr(fr))] && fr > 0.0 {
+          s.grid_template_columns = [Auto, Fr(fr)]
+        }
+        if !(s.height is Auto) && s.grid_template_rows is [Auto, MinMax(Length(0.0), Fr(fr))] && fr > 0.0 {
+          s.grid_template_rows = [Auto, Fr(fr)]
+        }
+      }
+      if s.display != Flex && s.display != InlineFlex { return }
+      // A percentage cannot resolve against a content-sized column. Doing so
+      // after the intrinsic pass makes the child consume its siblings' space.
+      if s.display != Contents && s.flex_direction == Column &&
+         s.height is Auto && s.max_height is Auto && s.flex_grow == 0 &&
+         s.flex_basis is Auto && s.position != Absolute && s.position != Fixed {
+        for child in node.children {
+          let c = child.style
+          if c.height is Percent(_) && c.flex_basis is Auto && c.position != Absolute && c.position != Fixed {
+            c.height = Auto
+          }
+        }
+      }
+      // A capped scroller in an intrinsically sized column can otherwise
+      // shrink to zero even with room for its contents. Preserve its intrinsic
+      // size only when an in-flow block has an explicit minimum.
+      if s.display != Contents && s.flex_direction == Column && s.height is Auto && s.max_height is Auto {
+        for child in node.children {
+          let c = child.style
+          if c.overflow_y == Auto && c.height is Auto && c.flex_basis is Auto && c.max_height is Length(cap) && cap > 0 {
+            let floor = block_minimum(child)
+            if floor > 0 {
+              c.flex_shrink = 0.0
+            }
+          }
+        }
+      }
+    }
+    _ => ()
+  }
+}
+
+///|
+// Centered auto-width items use fit-content, not unbounded max-content.
+// Propagate the available width only through undecorated flex columns.
+fn bound_centered_columns(node : @node.Node, width : Double) -> Unit {
+  let s = node.style
+  guard s.display == Flex && s.flex_direction == Column && s.align_items == Center &&
+    s.padding.left is Length(0.0) && s.padding.right is Length(0.0) &&
+    s.border.left is Length(0.0) && s.border.right is Length(0.0) else { return }
+  for child in node.children {
+    let c = child.style
+    if child.id != "#text" && c.width is Auto && c.max_width is Auto &&
+       (c.align_self == Auto || c.align_self == Center) &&
+       (c.position == Static || c.position == Relative) {
+      c.max_width = Length(width)
+      bound_centered_columns(child, width)
+    }
+  }
+}
+
+///|
+fn block_minimum(node : @node.Node) -> Double {
+  let s = node.style
+  if s.display != Block || s.position == Absolute || s.position == Fixed { return 0.0 }
+  if s.min_height is Length(px) && px > 0 { return px }
+  for child in node.children {
+    let floor = block_minimum(child)
+    if floor > 0 { return floor }
+  }
+  0.0
+}
+
+///|
+// Crater's selector element lacks text children. Preserve :empty semantics
+// before layout strips whitespace and expands display:contents wrappers.
+fn mark_css_empty(el : @html.Element) -> Unit {
+  if el.children.is_empty() {
+    el.attributes["data-emoon-css-empty"] = ""
+  } else {
+    el.attributes.remove("data-emoon-css-empty")
+    for child in el.children {
+      if child is Element(item) { mark_css_empty(item) }
+    }
+  }
+}
+
+///|
+// For a capped calc(100% - gap) block, Crater applies the subtraction
+// again to the already capped width when laying out descendants. Only
+// freeze the width if the cap actually won at this viewport size.
+fn fix_capped_widths(node : @node.Node, box : @core_layout.Layout) -> Bool {
+  let s = node.style
+  let mut changed = false
+  if s.display == Block && s.box_sizing == BorderBox &&
+     s.width is Calc(offset, 1.0) && offset < 0 && s.max_width is Length(cap) &&
+     box.width == cap && s.margin.left is Auto && s.margin.right is Auto {
+    s.width = Length(cap)
+    changed = true
+  }
+  if node.children.length() == box.children.length() {
+    for i in 0..<node.children.length() {
+      if node.children[i].id != box.children[i].id { continue }
+      let c = node.children[i].style
+      // A min() cap can size the outer flex item correctly but leave the
+      // space distributed to its children at zero. Once the containing
+      // block is known, keep only the active branch of the cap.
+      if s.display == Flex && (c.display == Flex || c.display == InlineFlex) &&
+         c.position != Absolute && c.position != Fixed && c.max_width is MathFn(Min, terms) {
+        match terms {
+          [(px, 0.0), (0.0, 1.0)] | [(0.0, 1.0), (px, 0.0)] if px > 0 => {
+            let available = box.width - box.padding.left - box.padding.right - box.border.left - box.border.right
+            if available > 0 {
+              c.max_width = if available >= px { Length(px) } else { Percent(1.0) }
+              changed = true
+            }
+          }
+          _ => ()
+        }
+      }
+      if fix_capped_widths(node.children[i], box.children[i]) {
+        changed = true
+      }
+    }
+  }
+  changed
+}
+
+///|
+fn paint_document(doc : @html.Document, ctx : @renderer.RenderContext, css : Array[String], scroll_x : Double, scroll_y : Double, masks : Map[String,(String,Bool)]) -> @model.PaintNode {
+  if css.any(fn(sheet) { sheet.contains("[data-emoon-css-empty]") }) { mark_css_empty(doc.root) }
+  let sheets = mark_descendant_lists(doc.root, css)
+  let prepared = @renderer.prepare_render_document(doc, ctx, sheets)
+  let doc = { ..doc, root: resolve_cyclic_vars(doc.root, prepared, ctx) }
+  preserve_padding_resets(prepared)
+  expand_box_rules(prepared)
+  resolve_display_vars(doc.root, prepared, ctx, masks)
+  resolve_pre_fonts(doc.root, prepared, ctx)
+  resolve_sprite_icons(doc.root)
+  let node = @renderer.build_render_root_node(doc, ctx, prepared)
+  expand_flex_contents(node)
+  let first = @renderer.compute_layout_from_render_root(node, prepared, ctx)
+  let layout = if fix_capped_widths(node, first) {
+    @renderer.compute_layout_from_render_root(node, prepared, ctx)
+  } else { first }
+  match @paint_render.from_node_and_layout_with_viewport_rect(node, layout, scroll_x, scroll_y, scroll_x + ctx.viewport_width, scroll_y + ctx.viewport_height, 0.0, 0.0) {
+    Some(tree) => tree
+    None => @paint_render.from_node_and_layout(node, layout)
+  }
+}
+
+///|
+fn display_list_from_paint(
+  root : @model.PaintNode,
+  viewport_width : Double,
+  viewport_height : Double,
+  scroll_x : Double,
+  scroll_y : Double,
+  icon_reader : (String) -> String?,
+  masks : Map[String,(String,Bool)],
+) -> DisplayList {
   let cmds : Array[DrawCmd] = []
   let boxes : Array[LayoutBox] = []
   let text_bytes : Array[Byte] = []
@@ -192,7 +513,20 @@ pub fn render_html_to_display_list_scrolled(
     font_size: 0.0,
     image_id: 0U,
   })
-  collect_node(root, -scroll_x, -scroll_y, 1.0, cmds, boxes, text_bytes)
+  let hit_boxes = []
+  let viewport : LayoutBox = { id: "", tag: "", x: 0, y: 0, width: viewport_width, height: viewport_height }
+  let cache : Map[String, String] = {}
+  fn local_icon(src : String) -> String {
+    if cache.get(src) is Some(hit) { return hit }
+    if cache.length() >= 64 { return "" }
+    let data = match icon_reader(src) {
+      Some(xml) if xml.length() <= 32768 => "data:image/svg+xml," + xml
+      _ => ""
+    }
+    cache[src] = data
+    data
+  }
+  collect_node(root, -scroll_x, -scroll_y, 1.0, cmds, boxes, text_bytes, hit_boxes, viewport, local_icon, masks)
   cmds.push({
     op: 4, // EMOON_DRAW_POP_CLIP
     x: 0.0,
@@ -207,7 +541,7 @@ pub fn render_html_to_display_list_scrolled(
     font_size: 0.0,
     image_id: 0U,
   })
-  { cmds, boxes, text_pool: Bytes::from_array(text_bytes) }
+  { cmds, boxes, hit_boxes, text_pool: Bytes::from_array(text_bytes) }
 }
 
 ///|
@@ -267,6 +601,17 @@ fn extract_dom_id(raw : String) -> String {
 }
 
 ///|
+// Keep DOM geometry intact. Only hit testing uses the intersection with
+// the same viewport and ancestor clips pushed onto the draw stack.
+fn intersect_clip(box : LayoutBox, clip : LayoutBox) -> LayoutBox {
+  let x = if box.x > clip.x { box.x } else { clip.x }
+  let y = if box.y > clip.y { box.y } else { clip.y }
+  let r = if box.x + box.width < clip.x + clip.width { box.x + box.width } else { clip.x + clip.width }
+  let b = if box.y + box.height < clip.y + clip.height { box.y + box.height } else { clip.y + clip.height }
+  { ..box, x, y, width: r - x, height: b - y }
+}
+
+///|
 fn collect_node(
   node : @model.PaintNode,
   ox : Double,
@@ -275,6 +620,10 @@ fn collect_node(
   cmds : Array[DrawCmd],
   boxes : Array[LayoutBox],
   text_bytes : Array[Byte],
+  hit_boxes : Array[LayoutBox],
+  clip : LayoutBox,
+  local_icon : (String) -> String,
+  masks : Map[String,(String,Bool)],
 ) -> Unit {
   if !node.paint.should_render() {
     return
@@ -292,18 +641,29 @@ fn collect_node(
   } else {
     0.0
   }
+  let clips = w > 0.0 && h > 0.0 && node.clips_content()
+  let mut child_clip = clip
   if w > 0.0 && h > 0.0 {
-    boxes.push({
-      id: extract_dom_id(node.id),
+    let mask = masks.get(node.id)
+    let box : LayoutBox = {
+      id: if mask is Some((_,true)) { "" } else { extract_dom_id(node.id) },
       tag: node.tag,
       x,
       y,
       width: w,
       height: h,
-    })
+    }
+    boxes.push(box)
+    if clips || box.id != "" {
+      let visible = intersect_clip(box, clip)
+      if clips { child_clip = visible }
+      if box.id != "" && visible.width > 0 && visible.height > 0 { hit_boxes.push(visible) }
+    }
     if !node.paint.background_color.is_transparent() {
       let bg = pack_rgba_with_opacity(node.paint.background_color, opacity)
-      if (bg & 0xFFU) > 0U {
+      if mask is Some((src,_)) {
+        emit_svg(if is_svg_path(src) { local_icon(src) } else { src }, x, y, w, h, (bg & 255U).to_double() / 255.0, cmds, text_bytes, tint=Some(bg))
+      } else if (bg & 0xFFU) > 0U {
         cmds.push({
           op: 1, // EMOON_DRAW_FILL_RECT
           x,
@@ -324,7 +684,10 @@ fn collect_node(
     let br = node.paint.border_right_width
     let bb = node.paint.border_bottom_width
     let bl = node.paint.border_left_width
-    if bt > 0.0 && bt == br && bt == bb && bt == bl && !node.paint.border_top_color.is_transparent() {
+    if bt > 0.0 && bt == br && bt == bb && bt == bl && !node.paint.border_top_color.is_transparent() &&
+       node.paint.border_top_color == node.paint.border_bottom_color &&
+       node.paint.border_top_color == node.paint.border_left_color &&
+       node.paint.border_top_color == node.paint.border_right_color {
       let bc = pack_rgba_with_opacity(node.paint.border_top_color, opacity)
       if (bc & 0xFFU) > 0U {
         cmds.push({
@@ -380,12 +743,21 @@ fn collect_node(
         }
       }
     }
+    if node.src is Some(src) {
+      emit_svg(if is_svg_path(src) { local_icon(src) } else { src }, x, y, w, h, opacity, cmds, text_bytes)
+    }
     match node.text {
       Some(t) =>
         if t.length() > 0 {
           let fg = pack_rgba_with_opacity(node.paint.color, opacity)
           if (fg & 0xFFU) > 0U {
             let encoded = @utf8.encode(t)
+            // TEXT reuses three otherwise unused command fields: radius is
+            // line height, border_width is weight, image_id counts UTF-8
+            // family bytes immediately before the run. Zero preserves defaults.
+            let family = @utf8.encode(node.paint.font_family)
+            let family_len = if family.length() <= 1024 { family.length() } else { 0 }
+            for i in 0..<family_len { text_bytes.push(family[i]) }
             let offset = text_bytes.length().reinterpret_as_uint()
             let len = encoded.length().reinterpret_as_uint()
             for i = 0; i < encoded.length(); i = i + 1 {
@@ -403,19 +775,18 @@ fn collect_node(
               w,
               h,
               rgba: fg,
-              radius: 0.0,
-              border_width: 0.0,
+              radius: node.paint.line_height,
+              border_width: if node.paint.is_bold && node.paint.font_weight < 600 { 700.0 } else { node.paint.font_weight },
               text_offset: offset,
               text_len: len,
               font_size,
-              image_id: 0U,
+              image_id: family_len.reinterpret_as_uint(),
             })
           }
         }
       None => ()
     }
   }
-  let clips = w > 0.0 && h > 0.0 && node.clips_content()
   if clips {
     cmds.push({
       op: 3, // EMOON_DRAW_PUSH_CLIP
@@ -433,7 +804,7 @@ fn collect_node(
     })
   }
   for child in node.children {
-    collect_node(child, x, y, opacity, cmds, boxes, text_bytes)
+    collect_node(child, x, y, opacity, cmds, boxes, text_bytes, hit_boxes, child_clip, local_icon, masks)
   }
   if clips {
     cmds.push({
@@ -460,14 +831,14 @@ pub fn DisplayList::hit_test_id(
   x : Double,
   y : Double,
 ) -> String? {
-  let mut i = self.boxes.length() - 1
+  let mut i = self.hit_boxes.length() - 1
   while i >= 0 {
-    let b = self.boxes[i]
+    let b = self.hit_boxes[i]
     if b.id != "" &&
       x >= b.x &&
-      x <= b.x + b.width &&
+      x < b.x + b.width &&
       y >= b.y &&
-      y <= b.y + b.height {
+      y < b.y + b.height {
       return Some(b.id)
     }
     i = i - 1

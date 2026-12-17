@@ -356,6 +356,39 @@ int32_t emoon_ffi_post_menu_quit(uint64_t id) {
   return emoon_node_post_menu_quit(id);
 }
 
+typedef struct {
+  void* handler;
+  moonbit_bytes_t (*invoke)(void*, moonbit_bytes_t);
+} LayoutHandler;
+
+static void release_layout(void* data) {
+  LayoutHandler* h = data;
+  moonbit_decref(h->handler);
+  free(h);
+}
+
+static size_t measure_layout(void* data, EmoonSlice input, char* out, size_t cap) {
+  LayoutHandler* h = data;
+  if (input.len > INT32_MAX) return 0;
+  moonbit_bytes_t bytes = moonbit_make_bytes((int32_t)input.len, 0);
+  memcpy(bytes, input.ptr, input.len);
+  moonbit_incref(h->handler);
+  moonbit_bytes_t result = h->invoke(h->handler, bytes);
+  size_t len = Moonbit_array_length(result);
+  if (len <= cap) memcpy(out, result, len);
+  moonbit_decref(result);
+  return len <= cap ? len : 0;
+}
+
+int32_t emoon_ffi_install_measure(uint64_t ctx, void* handler,
+    moonbit_bytes_t (*invoke)(void*, moonbit_bytes_t)) {
+  LayoutHandler* h = malloc(sizeof(*h));
+  if (!h) return -1;
+  moonbit_incref(handler);
+  *h = (LayoutHandler){handler, invoke};
+  return emoon_v8_install_measure(ctx, h, measure_layout, release_layout);
+}
+
 // Empty bytes signal failure or an absent JSON result.
 moonbit_bytes_t emoon_ffi_eval_json(uint64_t ctx, moonbit_bytes_t source,
                                    int32_t len, moonbit_bytes_t name, int32_t n) {

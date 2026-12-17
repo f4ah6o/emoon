@@ -707,6 +707,8 @@ struct V8ContextState {
       std::make_shared<std::atomic<bool>>(false);
   EmoonHostCallFn host_dispatch = nullptr;
   void* user_data = nullptr;
+  std::shared_ptr<void> layout_owner;
+  EmoonMeasureFn measure = nullptr;
 
   // One recipient context per document. Only the owner may register or
   // settle. Request IDs come from stage_invoke in increasing order.
@@ -2027,6 +2029,58 @@ EmoonResult emoon_v8_context_create(
   } catch (...) {
     return make_err(EMOON_ERR_INTERNAL, "unknown C++ exception in emoon_v8_context_create");
   }
+}
+
+int32_t emoon_v8_install_measure(EmoonV8ContextHandle id, void* user,
+    EmoonMeasureFn measure, void (*release)(void*)) {
+#ifdef EMOON_HAS_LIBNODE
+  try {
+    std::shared_ptr<void> owner(user, release);
+    std::lock_guard<std::mutex> lock(g_state_mu);
+    auto it = g_contexts.find(id);
+    if (it == g_contexts.end()) return -1;
+    auto& state = *it->second;
+    if (state.kind != EMOON_CTX_RENDERER || state.revoked->load() ||
+        state.owner != std::this_thread::get_id() || state.measure) return -1;
+    auto* iso = state.isolate;
+    v8::Locker locker(iso);
+    v8::Isolate::Scope scope(iso);
+    v8::HandleScope handles(iso);
+    auto ctx = state.context.Get(iso);
+    v8::Context::Scope context_scope(ctx);
+    v8::Local<v8::Function> fn;
+    auto callback = [](const v8::FunctionCallbackInfo<v8::Value>& args) {
+      // Script execution already holds the registry lock. Resolve by handle
+      // rather than keeping a pointer alive in a cross-context proxy.
+      auto entry = g_contexts.find(args.Data().As<v8::BigInt>()->Uint64Value());
+      if (entry == g_contexts.end() || args.Length() != 1 || !args[0]->IsString()) return;
+      auto& s = *entry->second;
+      if (s.revoked->load() || !s.measure || s.owner != std::this_thread::get_id() ||
+          args[0].As<v8::String>()->Length() > 8 * 1024 * 1024) return;
+      v8::String::Utf8Value input(args.GetIsolate(), args[0]);
+      if (!*input) return;
+      char result[512];
+      const size_t len = s.measure(s.layout_owner.get(),
+          {reinterpret_cast<const uint8_t*>(*input), static_cast<size_t>(input.length())},
+          result, sizeof(result));
+      v8::Local<v8::String> value;
+      if (len && len <= sizeof(result) && v8::String::NewFromUtf8(args.GetIsolate(),
+          result, v8::NewStringType::kNormal, static_cast<int>(len)).ToLocal(&value))
+        args.GetReturnValue().Set(value);
+    };
+    if (!v8::Function::New(ctx, callback, v8::BigInt::NewFromUnsigned(iso, id)).ToLocal(&fn) ||
+        !ctx->Global()->CreateDataProperty(ctx, v8::String::NewFromUtf8Literal(iso,
+            "__emoonSyncRect"), fn).FromMaybe(false)) return -1;
+    state.layout_owner = std::move(owner);
+    state.measure = measure;
+    return 0;
+  } catch (...) { return -1; }
+#else
+  (void)id;
+  (void)measure;
+  release(user);
+  return -1;
+#endif
 }
 
 EmoonResult emoon_v8_context_revoke_handles(EmoonV8ContextHandle ctx) {

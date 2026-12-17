@@ -282,7 +282,7 @@ fn parse_rgb_triplet(expr : String) -> (Int, Int, Int)? {
 /// Strip `@media (prefers-color-scheme: dark) { ... }` blocks when rendering in
 /// the default light color scheme so dark-mode overrides do not clobber light
 /// custom properties or element styles.
-pub fn strip_inactive_dark_media(css : String) -> String {
+pub fn strip_inactive_dark_media(css : String, dark? : Bool = false) -> String {
   let chars = css.to_array()
   let n = chars.length()
   let buf = StringBuilder()
@@ -318,10 +318,21 @@ pub fn strip_inactive_dark_media(css : String) -> String {
         j = j + 1
       }
       let prelude_str = prelude.to_string().to_lower()
-      if j < n &&
-        chars[j] == '{' &&
-        prelude_str.contains("prefers-color-scheme") &&
-        prelude_str.contains("dark") {
+      if j < n && chars[j] == '{' && prelude_str.contains("prefers-color-scheme") {
+        let compact = prelude_str.replace_all(old=" ", new="").replace_all(old="\n",new="").replace_all(old="\t",new="")
+        let inactive = if dark { "light" } else { "dark" }
+        let query = "(prefers-color-scheme:\{inactive})"
+        if compact != "@media" + query && compact != "@mediascreenand" + query && compact != "@mediaalland" + query {
+          let active = if dark { "dark" } else { "light" }
+          let match_query = "(prefers-color-scheme:\{active})"
+          if compact == "@media" + match_query || compact == "@mediascreenand" + match_query || compact == "@mediaalland" + match_query {
+            buf.write_string("@media screen")
+          } else {
+            buf.write_string(prelude.to_string())
+          }
+          i = j
+          continue
+        }
         // Skip balanced `{ ... }` block
         let mut depth = 1
         j = j + 1
@@ -344,8 +355,8 @@ pub fn strip_inactive_dark_media(css : String) -> String {
 }
 
 ///|
-/// Resolve CSS `light-dark(<light>, <dark>)` to its light branch.
-pub fn resolve_light_dark(css : String) -> String {
+/// Select the preferred branch of CSS light-dark().
+pub fn resolve_light_dark(css : String, dark? : Bool = false) -> String {
   if !css.contains("light-dark(") {
     return css
   }
@@ -369,6 +380,7 @@ pub fn resolve_light_dark(css : String) -> String {
       let mut j = i + 11
       let mut depth = 1
       let first_arg = StringBuilder()
+      let mut second_start = j
       let mut in_first = true
       while j < n && depth > 0 {
         let c = chars[j]
@@ -384,13 +396,18 @@ pub fn resolve_light_dark(css : String) -> String {
           }
         } else if c == ',' && depth == 1 && in_first {
           in_first = false
+          second_start = j + 1
         } else if in_first {
           first_arg.write_char(c)
         }
         j = j + 1
       }
       if depth == 0 && !in_first {
-        buf.write_string(first_arg.to_string().trim().to_owned())
+        if dark {
+          for k in second_start..<(j - 1) { buf.write_char(chars[k]) }
+        } else {
+          buf.write_string(first_arg.to_string().trim().to_owned())
+        }
         i = j
         continue
       }
@@ -902,8 +919,174 @@ fn finalize_css_variables(vars : Map[String, String]) -> Unit {
 }
 
 ///|
-/// Prepare external stylesheets for Crater: strip inactive dark-mode media
-/// blocks, resolve chained CSS `var(--...)` custom properties, resolve modern
+// Only commit pseudo-class substitutions upon seeing a rule's opening
+// brace. Strings, comments, escaped characters and values stay intact.
+pub fn resolve_has_lists(css : String, resolve : (String) -> String?) -> String {
+  if !css.contains(":has(") { return css }
+  normalize_selectors(css, false, has_list=Some(resolve))
+}
+
+///|
+fn normalize_selectors(css : String, scoped : Bool, has_list? : ((String) -> String?)? = None) -> String {
+  if has_list is None && !css.contains(":empty") && !css.contains(":where(:scope,*)") { return css }
+  let chars = css.to_array()
+  let n = chars.length()
+  let output = StringBuilder()
+  let pending : Array[(Int, Int, String)] = []
+  let mut start = 0
+  let mut i = 0
+  while i < n {
+    let ch = chars[i]
+    if ch == '\\' { i += 2; continue }
+    if ch == '/' && i+1 < n && chars[i+1] == '*' {
+      i += 2
+      while i+1 < n && !(chars[i] == '*' && chars[i+1] == '/') { i += 1 }
+      i += 2
+      continue
+    }
+    if ch == '"' || ch == '\'' {
+      i += 1
+      while i < n && chars[i] != ch { i += if chars[i] == '\\' { 2 } else { 1 } }
+    } else if ch == '{' {
+      for entry in pending {
+        let (at, count, replacement) = entry
+        for j in start..<at { output.write_char(chars[j]) }
+        output.write_string(replacement)
+        start = at + count
+      }
+      pending.clear()
+    } else if ch == '}' || ch == ';' {
+      pending.clear()
+    } else if ch == ':' {
+      if has_list is Some(resolve) && i+5 <= n && chars[i:i+5] is [':','h','a','s','('] {
+        let mut j = i+5
+        let mut depth = 1
+        let args = StringBuilder()
+        while j < n && j-i < 512 && !(chars[j] is ('{' | '}' | ';' | '\'' | '"' | '\\')) {
+          if chars[j] == '(' { depth += 1 }
+          if chars[j] == ')' { depth -= 1 }
+          if depth == 0 { break }
+          args.write_char(chars[j])
+          j += 1
+        }
+        if depth == 0 && args.to_string().contains(",") && resolve(args.to_string()) is Some(replacement) {
+          pending.push((i,j-i+1,replacement))
+          i = j
+        }
+      } else if scoped && i+6 <= n && chars[i:i+6] is [':','e','m','p','t','y'] && (i+6 == n || !is_ident_char(chars[i+6])) {
+        pending.push((i, 6, "[data-emoon-css-empty]"))
+      } else if i+16 <= n && chars[i:i+16] is [':','w','h','e','r','e','(',':','s','c','o','p','e',',','*',')'] {
+        let standalone = i == 0 || chars[i-1] is (' ' | '\n' | '\t' | '\r' | ',' | '>' | '+' | '~' | '(' | '}' | '{')
+        pending.push((i, 16, if standalone { "*" } else { "" }))
+      }
+    }
+    i += 1
+  }
+  for j in start..<n { output.write_char(chars[j]) }
+  output.to_string()
+}
+
+///|
+// Include inline declarations and every theme. Only retain a literal when
+// all declarations agree; conflicting definitions require the cascade.
+fn index_custom_names(source : String, names : Map[String, String]) -> Unit {
+  if !source.contains("--") { return }
+  let chars = source.to_array()
+  let mut i = 0
+  while i+2 < chars.length() {
+    if chars[i] == '-' && chars[i+1] == '-' {
+      let start = i
+      i += 2
+      while i < chars.length() && is_ident_char(chars[i]) { i += 1 }
+      let end = i
+      while i < chars.length() && chars[i] is (' ' | '\t' | '\n' | '\r') { i += 1 }
+      if i < chars.length() && chars[i] == ':' {
+        let key = StringBuilder()
+        for j in start..<end { key.write_char(chars[j]) }
+        let name = key.to_string()
+        let value = StringBuilder()
+        let mut j = i+1
+        while j < chars.length() && j-i < 48 && !(chars[j] is (';' | '}' | '"' | '\'')) {
+          value.write_char(chars[j])
+          j += 1
+        }
+        let literal = value.to_string().trim().to_owned()
+        names[name] = match names.get(name) {
+          Some(previous) if previous != literal => ""
+          _ => literal
+        }
+      }
+    } else { i += 1 }
+  }
+}
+
+///|
+// The shorthand parser splits on spaces inside calc(), and the font parser
+// consumes var() before applying a missing length's fallback. Leave every
+// possibly scoped property to the cascade; substitute only absent px values.
+fn normalize_lengths(css : String, defined : Map[String, String]) -> String {
+  let chars = css.to_array()
+  let n = chars.length()
+  let buf = StringBuilder()
+  let mut start = 0
+  let mut i = 0
+  let mut calc_depth = 0
+  while i < n {
+    let ch = chars[i]
+    if ch == '\\' { i += 2; continue }
+    if ch == '/' && i+1 < n && chars[i+1] == '*' {
+      i += 2
+      while i+1 < n && !(chars[i] == '*' && chars[i+1] == '/') { i += 1 }
+      i += 2
+      continue
+    }
+    if ch == '"' || ch == '\'' {
+      i += 1
+      while i < n && chars[i] != ch { i += if chars[i] == '\\' { 2 } else { 1 } }
+    } else if ch == '(' && (calc_depth > 0 || (i >= 4 && chars[i-4:i] is ['c','a','l','c'])) {
+      calc_depth += 1
+    } else if ch == ')' && calc_depth > 0 {
+      calc_depth -= 1
+    } else if ch == '*' && calc_depth > 0 && i > start && i+1 < n && chars[i-1] == ' ' && chars[i+1] == ' ' {
+      for k in start..<(i-1) { buf.write_char(chars[k]) }
+      buf.write_char('*')
+      start = i+2
+      i += 1
+    } else if ch == 'v' && i+6 <= n && chars[i:i+6] is ['v','a','r','(','-','-'] {
+      let mut j = i+6
+      while j < n && is_ident_char(chars[j]) { j += 1 }
+      if j < n && chars[j] == ',' {
+        let name = StringBuilder()
+        for k in (i+4)..<j { name.write_char(chars[k]) }
+        j += 1
+        while j < n && chars[j] == ' ' { j += 1 }
+        let value = j
+        while j < n && ((chars[j] >= '0' && chars[j] <= '9') || chars[j] == '.') { j += 1 }
+        if j > value && j+3 <= n && chars[j:j+3] is ['p','x',')'] {
+          let fallback = StringBuilder()
+          for k in value..<(j+2) { fallback.write_char(chars[k]) }
+          if defined.get(name.to_string()) is Some(literal) && literal != fallback.to_string() {
+            i += 1
+            continue
+          }
+          for k in start..<i { buf.write_char(chars[k]) }
+          for k in value..<(j+2) { buf.write_char(chars[k]) }
+          start = j+3
+          i = j+2
+        }
+      }
+    }
+    i += 1
+  }
+  if start == 0 { return css }
+  for k in start..<n { buf.write_char(chars[k]) }
+  buf.to_string()
+}
+
+///|
+/// Keep media conditions and custom properties for Crater's scoped cascade.
+/// Only legacy unscoped callers need media filtering and variable flattening.
+/// Both paths resolve modern
 /// CSS colors (`light-dark()`, `color-mix()`, `#RRGGBBAA`, `rgb(r g b)`),
 /// resolve `vh`/`vw` units against the active viewport dimensions, constrain
 /// `grid-template` `auto` columns to `1fr`, and prepend minimal UA rules for
@@ -912,26 +1095,41 @@ pub fn prepare_external_css(
   external_css : Array[String],
   viewport_width : Double,
   viewport_height : Double,
+  scoped? : Bool = false,
+  dark? : Bool = false,
+  document_html? : String = "",
 ) -> Array[String] {
   let active_sheets : Array[String] = []
   for sheet in external_css {
-    active_sheets.push(strip_inactive_dark_media(sheet))
+    let normalized = normalize_selectors(sheet, scoped)
+    active_sheets.push(if scoped { normalized } else { strip_inactive_dark_media(normalized, dark~) })
   }
   let vars : Map[String, String] = Map([])
-  for sheet in active_sheets {
-    collect_css_variables(sheet, vars)
+  let defined : Map[String, String] = Map([])
+  if scoped {
+    for sheet in active_sheets { index_custom_names(sheet, defined) }
+    index_custom_names(document_html, defined)
+  }
+  // Crater's cascade handles scoped overrides and inline custom properties.
+  // Flattening unrelated selectors into one map changes containing sizes.
+  if !scoped {
+    for sheet in active_sheets {
+      collect_css_variables(sheet, vars)
+    }
   }
   finalize_css_variables(vars)
   let out : Array[String] = [
     "a { color: inherit; text-decoration: none; } img { background-color: transparent; } progress { display: inline-block; width: 200px; height: 6px; background-color: rgba(255,255,255,0.28); border-radius: 3px; }",
   ]
   for sheet in active_sheets {
-    let with_vars = if vars.length() > 0 {
+    let with_vars = if scoped {
+      normalize_lengths(sheet, defined)
+    } else if vars.length() > 0 {
       resolve_css_variables(sheet, vars)
     } else {
       sheet
     }
-    let with_ld = resolve_light_dark(with_vars)
+    let with_ld = resolve_light_dark(with_vars, dark~)
     let with_mix = resolve_color_mix(with_ld)
     let with_colors = normalize_css_colors(with_mix)
     let resolved = resolve_viewport_units(

@@ -78,3 +78,11 @@ jobs:
           node scripts/vlmkit_verify_dsh.mjs --self-test
           moon run scripts/size_report.mbtx --target native
           moon run scripts/bench_compare.mbtx --target native -- --runs 3
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '26.15.0'
+      - name: Compare known PNGs and verify native layout diagnostics
+        run: |
+          npm ci --prefix scripts/vrt --ignore-scripts
+          node --test scripts/vrt/compare.test.mjs scripts/vrt/static.test.mjs

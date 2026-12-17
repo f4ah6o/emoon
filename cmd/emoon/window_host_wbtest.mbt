@@ -1,6 +1,20 @@
 ///|
+test "embedded SVG resolution uses the document directory and rejects escapes" {
+  let vfs = @assets.Vfs::new().add_utf8("assets/test.svg", "<svg></svg>")
+  let reader = icon_reader("pages/test.html", AppResources, None, vfs)
+  assert_eq(reader("../assets/test.svg?1"), Some("<svg></svg>"))
+  assert_eq(reader("../../assets/test.svg"), None)
+  assert_eq(reader("https://example.invalid/assets/test.svg"), None)
+  assert_eq(reader("/assets/test.svg"), None)
+}
+
+///|
 test "dispatch returns runtime IDs, propagates create failure and never invents a window" {
-  let vfs = @assets.Vfs::new().add_utf8("page.html", "<p>hello</p>")
+  let page =
+    #|<html lang="ja"><head><style>#probe{height:10px}</style><link rel="stylesheet" href="local.css">
+    #|<style media="(min-width:400px)">#probe{height:25px}</style><style type="text/plain">#probe{height:99px}</style>
+    #|</head><body><div id="probe">hello</div></body></html>
+  let vfs = @assets.Vfs::new().add_utf8("page.html", page).add_utf8("local.css", "#probe{height:20px}")
   let rt = match @electron_v2.ElectronV2Runtime::start(vfs, worker_threads=2) {
     Ok(r) => r
     Err(e) => fail(e)
@@ -11,6 +25,11 @@ test "dispatch returns runtime IDs, propagates create failure and never invents 
   assert_eq(dispatch_window(rt, request), 2)
   guard rt.windows.get(2UL) is Some(win) else { fail("missing window") }
   let first = win.renderer_ctx
+  assert_false(win.preload_ctx.install_measure(s => s))
+  assert_true(first.install_measure(s => "計測:" + s))
+  assert_false(first.install_measure(s => s))
+  assert_eq(first.eval_json("__emoonSyncRect('幅')", "measure"), Some("\"計測:幅\""))
+  assert_eq(first.eval_json("__emoonSyncRect('高さ')", "measure"), Some("\"計測:高さ\""))
   assert_eq(dispatch_window(rt, "[\"loadFile\",2,\"missing.html\",null]"), -2)
   assert_eq(dispatch_window(rt, "[\"loadFile\",3,\"page.html\",null]"), -1)
   let missing_preload =
@@ -24,6 +43,47 @@ test "dispatch returns runtime IDs, propagates create failure and never invents 
   ) is Err(_))
   assert_eq(dispatch_window(rt, "[\"loadFile\",2,\"page.html\",null]"), 2)
   assert_true(win.renderer_ctx.eval_script("1", "live") is Ok(_))
+  let measure =
+    #|(() => {
+    #|  const el = document.createElement('div');
+    #|  el.style.height = '31px';
+    #|  el.style.visibility = 'hidden';
+    #|  const clone = el.cloneNode(true);
+    #|  document.body.append(clone);
+    #|  const h = clone.getBoundingClientRect().height;
+    #|  clone.style.height = '53px';
+    #|  const h2 = clone.offsetHeight;
+    #|  clone.remove();
+    #|  return [h,h2,clone.offsetHeight];
+    #|})()
+  let passes = win.layout.layout_pass_count()
+  assert_eq(win.renderer_ctx.eval_json(measure, "temporary"), Some("[31,53,0]"))
+  assert_eq(win.layout.layout_pass_count(), passes)
+  assert_eq(win.css.length(), 4) // Three author sheets plus the UA hidden rule.
+  assert_eq(win.renderer_ctx.eval_json("[innerWidth,innerHeight]", "size"), Some("[320,240]"))
+  fn probe() -> Double {
+    match win.layout.get_bounding_client_rect("probe") {
+      Some(box) => box.height
+      None => -1.0
+    }
+  }
+  assert_eq(probe(), 20.0)
+  let add =
+    #|const liveSheet=document.createElement('style');liveSheet.media='(min-width:400px)';
+    #|liveSheet.innerHTML='#probe{height:41px}';document.head.appendChild(liveSheet);
+  assert_true(win.renderer_ctx.eval_script(add, "add") is Ok(_))
+  assert_true(sync_renderer_dom(rt, 2UL))
+  assert_eq(probe(), 20.0)
+  win.layout.set_viewport(420, 240)
+  assert_true(sync_renderer_dom(rt, 2UL))
+  assert_eq(probe(), 41.0)
+  assert_true(win.renderer_ctx.eval_script("liveSheet.textContent='#probe{height:55px}'", "edit") is Ok(_))
+  assert_true(sync_renderer_dom(rt, 2UL))
+  assert_eq(probe(), 55.0)
+  assert_true(win.renderer_ctx.eval_script("liveSheet.remove()", "remove") is Ok(_))
+  assert_true(sync_renderer_dom(rt, 2UL))
+  assert_eq(probe(), 25.0)
+  assert_eq(win.css.length(), 4) // Three author sheets plus the UA hidden rule.
   assert_eq(rt.window_count(), 2)
   assert_true(rt.shutdown() is Ok(_))
   assert_eq(dispatch_window(rt, request), -1)

@@ -1447,7 +1447,7 @@ pub fn electron_virtual_module_js() -> String {
     #|
     #|  const themeEmitter = new EventEmitter();
     #|  const nativeTheme = makeUnimplementedProxy('nativeTheme', {
-    #|    shouldUseDarkColors: true,
+    #|    get shouldUseDarkColors() { return this.themeSource === 'system' ? process.env.EMOON_COLOR_SCHEME !== 'light' : this.themeSource === 'dark'; },
     #|    themeSource: 'system',
     #|    on: (...a) => themeEmitter.on(...a),
     #|    once: (...a) => themeEmitter.once(...a),

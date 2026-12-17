@@ -1,0 +1,4 @@
+node_modules/
+.browsers/
+desktop-test.*/
+capture-test-out/

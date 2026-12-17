@@ -1,0 +1,312 @@
+///|
+fn is_svg_path(src : String) -> Bool {
+  if src.length() > 1023 || src.contains(":") || src.has_prefix("/") { return false }
+  let mut end = src.length()
+  for delim in ["?", "#"] {
+    if src.find(delim) is Some(i) && i < end { end = i }
+  }
+  src[:end].to_owned().to_lower().has_suffix(".svg")
+}
+
+///| Resolve only a single local use referencing a flat shape symbol. Never
+/// follow another use (including cycles), external documents or stylesheets.
+fn resolve_sprite_icons(root : @html.Element) -> Unit {
+  let symbols : Map[String, @html.Element] = {}
+  let icons : Array[@html.Element] = []
+  fn walk(el : @html.Element) -> Unit {
+    if el.tag == "symbol" {
+      if el.id is Some(id) && el.children.length() <= 64 && el.children.all(fn(n) {
+        match n {
+          Element(e) => e.children.is_empty() && ["path", "circle", "rect", "line", "ellipse", "polygon", "polyline"].contains(e.tag)
+          _ => false
+        }
+      }) { symbols["#" + id] = el }
+      return
+    }
+    if el.tag == "svg" && el.children.length() == 1 { icons.push(el) }
+    for child in el.children { if child is Element(e) { walk(e) } }
+  }
+  walk(root)
+  for el in icons {
+    guard el.children[0] is Element(use_el) && use_el.tag == "use" else { continue }
+    guard use_el.attributes.get("href") is Some(ref_id) && symbols.get(ref_id) is Some(sym) else { continue }
+    for key, value in sym.attributes {
+      if !el.attributes.contains(key) && ["viewbox", "viewBox", "fill", "stroke", "stroke-width", "stroke-linecap", "stroke-linejoin", "fill-rule"].contains(key) { el.attributes[key] = value }
+    }
+    el.children.clear()
+    for child in sym.children {
+      if child is Element(shape) {
+        let attributes = shape.attributes.copy()
+        for key in ["fill", "stroke", "stroke-width", "stroke-linecap", "stroke-linejoin", "fill-rule"] {
+          if !attributes.contains(key) && el.attributes.get(key) is Some(value) { attributes[key] = value }
+        }
+        el.children.push(Element({ ..shape, attributes }))
+      }
+    }
+  }
+}
+
+///| The path parser repeats the last command on implicit arguments. In
+/// particular, never pass a number following a zero-argument close command.
+fn icon_geometry(value : StringView, path : Bool) -> Bool {
+  let mut rest = value
+  let mut count = 0
+  let mut arity = if path { 0 } else { 1 }
+  let mut args = 0
+  while rest is [_, ..] {
+    rest = lexmatch rest with longest {
+      (re"^[ ,\t\n\r]+", after=tail) => tail
+      (re"^[MmLlHhVvCcSsQqTtAaZz]" as cmd, after=tail) => {
+        if !path || (count == 0 && cmd != 'M' && cmd != 'm') || (arity > 0 && (args == 0 || args % arity != 0)) { return false }
+        arity = match cmd {
+          'H' | 'h' | 'V' | 'v' => 1
+          'C' | 'c' => 6
+          'S' | 's' | 'Q' | 'q' => 4
+          'A' | 'a' => 7
+          'Z' | 'z' => 0
+          _ => 2
+        }
+        args = 0
+        tail
+      }
+      (re"^[+\-]?([0-9]+(\.[0-9]*)?|\.[0-9]+)" as n, after=tail) => {
+        if arity == 0 || n.length() > 24 || count >= 4096 { return false }
+        let num = @string.parse_double(n) catch { _ => return false }
+        if num.abs() > 1024 { return false }
+        count += 1
+        args += 1
+        tail
+      }
+      _ => return false
+    }
+  }
+  count > 0 && (arity == 0 || (args > 0 && args % arity == 0))
+}
+
+///| Only a top-level group can transform an icon. Limit the entire chain,
+/// not just individual numbers, and never pass malformed calls to the parser.
+fn icon_transform(value : StringView) -> Bool {
+  let mut rest = value.trim()
+  let mut count = 0
+  let mut scale = 1.0
+  while rest is [_, ..] {
+    if count >= 4 { return false }
+    rest = lexmatch rest {
+      (re"^(translate|scale|rotate)\([+\-0-9., ]+\)" as item, after=tail) => {
+        guard item.find("(") is Some(i) else { return false }
+        let name = item[:i]
+        let args = item[i+1:item.length()-1].to_owned().replace_all(old=",", new=" ").split(" ").filter(fn(a) { a != "" }).to_array()
+        if args.length() < 1 || args.length() > (if name == "translate" { 2 } else { 1 }) { return false }
+        for arg in args {
+          if arg.length() > 16 { return false }
+          let n = @string.parse_double(arg) catch { _ => return false }
+          if name == "scale" {
+            scale *= n
+            if n <= 0 || scale < 0.125 || scale > 4 { return false }
+          } else if n.abs() > 360 { return false }
+        }
+        tail.trim()
+      }
+      _ => return false
+    }
+    count += 1
+  }
+  count > 0
+}
+
+///| Small static SVG subset. Bound nesting and check the attribute vocabulary
+/// before invoking the rasterizer. Only paint-server fragment URLs are local.
+fn icon_source(src : String) -> String? {
+  guard src.length() <= 45000 else { return None }
+  let xml = if src.has_prefix("data:image/svg+xml;base64,") {
+    let bytes = @base64.decode(src[26:]) catch { _ => return None }
+    @utf8.decode(bytes[:]) catch { _ => return None }
+  } else if src.has_prefix("data:image/svg+xml,") {
+    src[19:].to_owned()
+  } else { return None }
+  guard xml.length() <= 32768 && xml.has_prefix("<svg") else { return None }
+  let mut rest = xml[:]
+  let stack : Array[String] = []
+  let mut tags = 0
+  while rest is [_, ..] {
+    rest = lexmatch rest with longest {
+      (re"^[ \n\t\r]+", after=tail) => tail
+      (re"^</[A-Za-z]+>" as close, after=tail) => {
+        if stack.pop() != Some(close[2:close.length()-1].to_owned()) { return None }
+        tail
+      }
+      (re"^<[A-Za-z]+" as open, after=tail) => {
+        let tag = open[1:].to_owned()
+        if (tag == "svg") != (tags == 0) || (tags > 0 && stack.is_empty()) || tags >= 128 || stack.length() >= 12 { return None }
+        if !["svg", "g", "path", "line", "circle", "ellipse", "rect", "polygon", "polyline", "defs", "mask", "linearGradient", "lineargradient", "stop"].contains(tag) { return None }
+        if tag == "mask" && !(stack is ["svg", "defs"]) { return None }
+        tags += 1
+        stack.push(tag)
+        let mut attrs = tail
+        while true {
+          attrs = lexmatch attrs with longest {
+            (re"^[ \n\t\r]+", after=more) => more
+            (re"^/>", after=more) => { ignore(stack.pop()); attrs = more; break }
+            (re"^>", after=more) => { attrs = more; break }
+            (re"^[a-zA-Z_:][a-zA-Z0-9_:\-]*=" as key, after=more) => {
+              let name = key[:key.length()-1].to_owned().to_lower()
+              let (value, next) = lexmatch more {
+                (re"^\u{22}[^\u{22}<>]*\u{22}" as tok, after=next) => (tok[1:tok.length()-1], next)
+                (re"^'[^'<>]*'" as tok, after=next) => (tok[1:tok.length()-1], next)
+                _ => return None
+              }
+              if name.has_prefix("on") || name.contains("href") || name == "filter" { return None }
+              if name.contains("transform") && !(name == "transform" && stack is ["svg", "g"] && icon_transform(value)) { return None }
+              if name == "mask" && (!(stack is ["svg", "g", "path"]) || !value.has_prefix("url(#") || !value.has_suffix(")")) { return None }
+              if ["d", "points", "viewbox", "stroke-width", "x", "y", "cx", "cy", "r", "rx", "ry", "x1", "x2", "y1", "y2", "width", "height"].contains(name) && !icon_geometry(value, name == "d") { return None }
+              let lower = value.to_owned().to_lower()
+              if lower.contains("url(") && !lower.has_prefix("url(#") { return None }
+              if name == "style" && (lower.contains("transform") || lower.contains("stroke-width") || lower.contains("url(")) { return None }
+              next
+            }
+            _ => return None
+          }
+        }
+        attrs
+      }
+      _ => return None
+    }
+  }
+  if stack.is_empty() { Some(xml) } else { None }
+}
+
+///|
+fn emit_svg(src : String, x : Double, y : Double, w : Double, h : Double, opacity : Double, cmds : Array[DrawCmd], pool : Array[Byte], tint? : UInt? = None) -> Unit {
+  guard w >= 1 && h >= 1 && w <= 256 && h <= 256 && pool.length() < 8388608 && icon_source(src) is Some(xml) else { return }
+  let iw = (w + 0.5).to_int()
+  let ih = (h + 0.5).to_int()
+  guard @svg.parse_svg_document(xml) is Some(doc) else { return }
+  if doc.root.view_box is Some(v) {
+    if v.width < 1 || v.height < 1 { return }
+  } else {
+    doc.root.view_box = Some({ min_x: 0, min_y: 0, width: iw.to_double(), height: ih.to_double() })
+  }
+  let scale = if iw <= 64 && ih <= 64 { 4 } else { 2 }
+  let samples = scale * scale
+  let img = render_icon(doc, iw * scale, ih * scale)
+  let start = pool.length()
+  for row in 0..<ih {
+    for col in 0..<iw {
+      let mut r = 0
+      let mut g = 0
+      let mut b = 0
+      let mut alpha = 0
+      for dy in 0..<scale {
+        for dx in 0..<scale {
+          let c = img.get_pixel(col * scale + dx, row * scale + dy)
+          alpha += c.a
+          r += c.r * c.a
+          g += c.g * c.a
+          b += c.b * c.a
+        }
+      }
+      let total = if alpha == 0 { 1 } else { alpha }
+      if tint is Some(color) {
+        pool.push((color >> 24).to_byte())
+        pool.push((color >> 16).to_byte())
+        pool.push((color >> 8).to_byte())
+      } else {
+        pool.push((r / total).to_byte())
+        pool.push((g / total).to_byte())
+        pool.push((b / total).to_byte())
+      }
+      pool.push(clamp_byte((alpha.to_double() * opacity / samples.to_double() + 0.5).to_int()).to_byte())
+    }
+  }
+  cmds.push({ op: 6, x, y, w: iw.to_double(), h: ih.to_double(), rgba: 0U, radius: 0, border_width: 0, text_offset: start.reinterpret_as_uint(), text_len: (pool.length() - start).reinterpret_as_uint(), font_size: 0, image_id: 0U })
+}
+
+///| The SVG backend supports linear gradients on rectangles but not paths.
+/// When all paths share one paint server, rasterize their coverage once
+/// and apply the gradient in viewBox coordinates. Never recolor mixed art.
+fn render_icon(doc : @svg.SVGDocument, width : Int, height : Int) -> @svg.Image {
+  let shapes = doc.root.children.filter(fn(child) { !(child.shape is Group && child.children.is_empty()) })
+  // The generic mask backend allocates using untrusted path bounds. Here
+  // all intermediate layers, including masks, use the bounded output size.
+  let safe = { ..doc, masks: @svg.MaskRegistry::new() }
+  if shapes is [group] && group.shape is Group && group.children.length() <= 8 &&
+     group.children.all(fn(n) { n.shape is Path(..) && n.children.is_empty() }) &&
+     group.transform.is_invertible() && doc.root.view_box is Some(v) &&
+     v.width * height.to_double() == v.height * width.to_double() {
+    let mut result = @svg.Image::new(width, height)
+    let inv = group.transform.inverse()
+    fn layer(children : Array[@svg.SVGNode]) -> @svg.SVGDocument {
+      { ..safe, root: { ..safe.root, children: [{ ..group, children }] } }
+    }
+    for path in group.children {
+      let mut img = render_paths(layer([path]), [path], width, height, inv)
+      if path.mask_id is Some(id) {
+        guard doc.masks.get(id) is Some(mask) && mask.mask_units == UserSpaceOnUse &&
+          mask.mask_content_units == UserSpaceOnUse && mask.content.length() <= 8 &&
+          mask.x == v.min_x && mask.y == v.min_y && mask.width == v.width && mask.height == v.height else { continue }
+        let pixels = @svg.render_svg_document_to_image(layer(mask.content), width, height)
+        img = @svg.apply_mask_to_image(img, pixels, mask.mask_type)
+      }
+      result = @svg.blend_images(result, img, Normal)
+    }
+    return result
+  }
+  if !doc.masks.masks.is_empty() { return @svg.Image::new(width, height) }
+  // A gradient backdrop and solid foreground must not share a coverage map.
+  if shapes.length() > 1 && shapes.length() <= 8 && width <= 256 && height <= 256 &&
+     shapes.any(fn(n) { n.fill is PaintServerRef(_, _) || n.stroke.paint is PaintServerRef(_, _) }) &&
+     shapes.all(fn(n) { n.children.is_empty() && !(n.shape is Group) }) {
+    let mut result = @svg.Image::new(width, height)
+    for shape in shapes {
+      let layer = { ..safe, root: { ..safe.root, children: [shape] } }
+      let img = render_paths(layer, [shape], width, height, @svg.Transform::identity())
+      result = @svg.blend_images(result, img, Normal)
+    }
+    return result
+  }
+  render_paths(safe, shapes, width, height, @svg.Transform::identity())
+}
+
+///|
+fn render_paths(doc : @svg.SVGDocument, shapes : Array[@svg.SVGNode], width : Int, height : Int, inverse : @svg.Transform) -> @svg.Image {
+  let mut server = None
+  for path in shapes {
+    if path.shape is Group { return @svg.render_svg_document_to_image(doc, width, height) }
+    for paint in [path.fill, path.stroke.paint] {
+      match paint {
+        None => ()
+        PaintServerRef(id, _) if server is None || server == Some(id) => server = Some(id)
+        _ => return @svg.render_svg_document_to_image(doc, width, height)
+      }
+    }
+  }
+  guard server is Some(id) &&
+    doc.gradients.get(id) is Some(Linear(grad)) && grad.units == UserSpaceOnUse &&
+    !grad.stops.is_empty() && doc.root.view_box is Some(v) &&
+    v.width * height.to_double() == v.height * width.to_double() else {
+    return @svg.render_svg_document_to_image(doc, width, height)
+  }
+  for path in shapes {
+    if path.fill is PaintServerRef(_, _) { path.fill = SolidColor(@svg.Color::black()) }
+    if path.stroke.paint is PaintServerRef(_, _) {
+      path.stroke = { ..path.stroke, paint: SolidColor(@svg.Color::black()) }
+    }
+  }
+  let img = @svg.render_svg_document_to_image(doc, width, height)
+  let dx = grad.x2 - grad.x1
+  let dy = grad.y2 - grad.y1
+  let len2 = dx * dx + dy * dy
+  let step = v.width / width.to_double()
+  for y in 0..<height {
+    for x in 0..<width {
+      let coverage = img.get_pixel(x, y).a
+      if coverage == 0 { continue }
+      let (gx, gy) = inverse.apply(v.min_x + (x.to_double() + 0.5) * step, v.min_y + (y.to_double() + 0.5) * step)
+      let u = gx - grad.x1
+      let z = gy - grad.y1
+      let color = grad.color_at(if len2 == 0 { 1.0 } else { (u * dx + z * dy) / len2 })
+      img.set_pixel(x, y, { ..color, a: color.a * coverage / 255 })
+    }
+  }
+  img
+}

@@ -188,6 +188,19 @@ pub fn V8Isolate::perform_microtask_checkpoint(
 }
 
 ///|
+#borrow(handler)
+extern "C" fn c_install_measure(
+  ctx : UInt64,
+  handler : (String) -> String,
+  invoke : FuncRef[((String) -> String, Bytes) -> Bytes],
+) -> Int = "emoon_ffi_install_measure"
+
+///|
+pub fn V8Context::install_measure(self : V8Context, handler : (String) -> String) -> Bool {
+  c_install_measure(self.raw, handler, (f, b) => @utf8.encode(f(@utf8.decode_lossy(b[:])))) == 0
+}
+
+///|
 pub fn V8Context::revoke_handles(self : V8Context) -> Result[Unit, String] {
   let code = c_context_revoke_handles(self.raw)
   if code == 0 {

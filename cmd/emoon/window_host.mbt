@@ -545,12 +545,14 @@ fn load_document(
     _ => return -1
   }
   let css = collect_stylesheets(rt, input.page, input.html, input.resources)
+  guard rt.windows.get(id) is Some(window) else { return -1 }
+  window.layout.set_icon_reader(icon_reader(input.page, input.resources, rt.app_dir, rt.vfs))
   // Browser UA default: the HTML hidden attribute removes an element from layout.
   css.push("[hidden]{display:none !important}")
   guard rt.window_set_html(id, input.html, css~) is Ok(_) else { return -1 }
   guard rt.window_render_to_gpui(id) is Ok(commands) else { return -3 }
   println("emoon: submitted document id=\{id} commands=\{commands}")
-  let rendered = run_renderer(rt, id, input, css, preload is String(_))
+  let rendered = run_renderer(rt, id, input, preload is String(_))
   if rendered == 0 {
     id.to_int()
   } else {
@@ -653,6 +655,16 @@ fn collect_stylesheets(
 ) -> Array[String] {
   let root = @html.parse_document_v2(source)
   let css : Array[String] = []
+  fn add_sheet(el : @html.Element, text : String) -> Unit {
+    let kind = el.attributes.get("type").unwrap_or("").trim().to_owned().to_lower()
+    if text.is_empty() || (kind != "" && kind != "text/css") { return }
+    let media = el.attributes.get("media").unwrap_or("").trim().to_owned()
+    if media.is_empty() || media.to_lower() == "all" {
+      css.push(text)
+    } else if !media.contains("{") && !media.contains("}") && !media.contains(";") {
+      css.push("@media " + media + " {\n" + text + "\n}")
+    }
+  }
   fn visit(el : @html.Element) -> Unit {
     match el.tag {
       "style" => {
@@ -662,20 +674,18 @@ fn collect_stylesheets(
             text += part
           }
         }
-        if text != "" {
-          css.push(text)
-        }
+        add_sheet(el, text)
       }
       "link" => {
         let rel = match el.attributes.get("rel") {
           Some(value) => value.to_lower()
           None => ""
         }
-        if rel.contains("stylesheet") {
+        if rel.split(" ").any(fn(token) { token == "stylesheet" }) && !el.attributes.contains("disabled") {
           match el.attributes.get("href") {
             Some(href) =>
               match load_css_with_imports(rt, resources, page, href, 0) {
-                Some(text) => css.push(text)
+                Some(text) => add_sheet(el, text)
                 None => ()
               }
             None => ()
@@ -935,7 +945,6 @@ fn run_renderer(
   rt : @electron_v2.ElectronV2Runtime,
   id : UInt64,
   input : DocumentInput,
-  css : Array[String],
   has_preload : Bool,
 ) -> Int {
   let page = input.page
@@ -944,6 +953,26 @@ fn run_renderer(
     Err(_) => return -4
   }
   guard rt.windows.get(id) is Some(win) else { return -1 }
+  // Temporary clones can be measured and removed within a single JS task.
+  // Never publish these snapshots to the live paint or hit-test tree.
+  let live = win.layout
+  let initial = win.css.copy()
+  let scratch = @display_list.LiveDomLayout::new(live.viewport_w, live.viewport_h)
+  scratch.set_icon_reader(live.icon_reader)
+  guard win.renderer_ctx.install_measure(fn(request) {
+    let snapshot = try { @json.parse(request) } catch { _ => return "" }
+    guard snapshot is { "html": String(html), "styles": Array(styles), "key": String(key), .. } else { return "" }
+    let css = initial.copy()
+    for sheet in styles {
+      guard sheet is String(text) else { return "" }
+      css.push(text)
+    }
+    scratch.set_viewport(live.viewport_w, live.viewport_h)
+    scratch.set_scroll(live.scroll_x, live.scroll_y)
+    scratch.set_document(html, css~)
+    guard scratch.get_bounding_client_rect(key) is Some(b) else { return "" }
+    Json::array([Json::number(b.x), Json::number(b.y), Json::number(b.width), Json::number(b.height)]).stringify()
+  }) else { return -7 }
   let setup = @electron_v2.react19_dom_bootstrap_js() +
     ";" + @electron_v2.web_primitives_js() +
     ";\n" + @electron_v2.svg_parser_js() + ";\n" +
@@ -952,7 +981,7 @@ fn run_renderer(
   guard win.renderer_ctx.eval_script(renderer_location_script(input), page)
     is Ok(_) else { return -7 }
   guard register_navigation_modules(win, input.resources) == 0 else { return -7 }
-  let body_call = "__emoonSetBodyHtml(" +
+  let body_call = "globalThis.innerWidth=\{live.viewport_w};globalThis.innerHeight=\{live.viewport_h};__emoonSetBodyHtml(" +
     Json::string(input.html).stringify() +
     ");"
   guard win.renderer_ctx.eval_script(body_call, page) is Ok(_) else { return -7 }
@@ -1000,18 +1029,7 @@ fn run_renderer(
     guard win.isolate.perform_microtask_checkpoint() is Ok(_) else { return -7 }
   }
   ipc_stage_outbox(rt, id, true)
-  let serialized = match
-    win.renderer_ctx.eval_json("__emoonSerializeLayout()", page) {
-    Some(json) =>
-      match (try { @json.parse(json) } catch { _ => return -7 }) {
-        String(text) => text
-        _ => return -7
-      }
-    None => return -7
-  }
-  guard rt.window_set_html(id, serialized, css~) is Ok(_) else { return -3 }
-  guard rt.window_render_to_gpui(id) is Ok(commands) else { return -3 }
-  println("emoon: rendered document id=\{id} commands=\{commands}")
+  guard sync_renderer_dom(rt, id) else { return -3 }
   println("emoon: executed renderer id=\{id} path=\{renderer_log_path}")
   0
 }
@@ -1019,26 +1037,37 @@ fn run_renderer(
 ///|
 /// Serialize the live renderer DOM and submit it to Crater/GPUI as the new
 /// layout input. Returns true when the update was submitted.
-fn sync_renderer_dom(rt : @electron_v2.ElectronV2Runtime, id : UInt64) -> Bool {
+fn sync_renderer_dom(rt : @electron_v2.ElectronV2Runtime, id : UInt64, notify? : Bool = true) -> Bool {
   guard rt.windows.get(id) is Some(win) else { return false }
-  let serialized = match
-    win.renderer_ctx.eval_json("__emoonSerializeLayout()", "<serialize>") {
-    Some(json) =>
-      match (try { @json.parse(json) } catch { _ => return false }) {
-        String(text) => Some(text)
-        _ => None
-      }
-    None => None
+  guard win.renderer_ctx.eval_json("__emoonLayoutSnapshot(\{win.layout.viewport_w},\{win.layout.viewport_h})", "<serialize>") is Some(json) else { return false }
+  let snapshot = try { @json.parse(json) } catch { _ => return false }
+  guard snapshot is { "html": String(html), "styles": Array(styles), .. } else { return false }
+  // Keep win.css as the navigation baseline, not the result of the last frame.
+  let css = win.css.copy()
+  for sheet in styles {
+    guard sheet is String(text) else { return false }
+    css.push(text)
   }
-  guard serialized is Some(html) else { return false }
-  let css = win.css
-  match rt.window_set_html(id, html, css~) {
-    Err(_) => false
-    Ok(_) => {
-      ignore(rt.window_render_to_gpui(id))
-      true
+  win.layout.set_document(html, css~)
+  if win.layout.dirty && @env.get_env_var("EMOON_TEST_LAYOUT") == Some("1") {
+    println("emoon: sheets initial=\{win.css.length()} live=\{styles.length()}")
+    let suffixes = @env.get_env_var("EMOON_TEST_CLASS_SUFFIXES").unwrap_or("").split(",").filter(fn(s) { !s.is_empty() }).map(fn(s) { s.to_owned() }).to_array()
+    println("emoon: layout \{win.layout.prepare_diagnostic_layout(live=true, suffixes~)}")
+  }
+  if notify && snapshot is { "measures": Array(keys), .. } && !keys.is_empty() {
+    let rows : Array[Json] = []
+    for key in keys {
+      if key is String(name) && win.layout.get_bounding_client_rect(name) is Some(b) {
+        rows.push([key, Json::number(b.x), Json::number(b.y), Json::number(b.width), Json::number(b.height)])
+      }
+    }
+    let script = "__emoonDeliverSizes(" + Json::array(rows).stringify() + ")"
+    if win.renderer_ctx.eval_json(script, "<resize>") == Some("true") {
+      ignore(win.isolate.perform_microtask_checkpoint())
+      return sync_renderer_dom(rt, id, notify=false)
     }
   }
+  rt.window_render_to_gpui(id) is Ok(_)
 }
 
 ///|

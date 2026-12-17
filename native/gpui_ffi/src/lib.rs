@@ -1,4 +1,20 @@
 mod window_backend;
+#[cfg(target_os = "linux")]
+mod system_text;
+
+/// # Safety
+/// Both UTF-8 buffers are borrowed for this call and must contain at least
+/// the declared number of readable bytes. A negative result selects Crater.
+#[no_mangle]
+pub unsafe extern "C" fn emoon_measure_run(text: *const u8, len:i32, family:*const u8, family_len:i32, size:f64, weight:f64, width:f64) -> i32 {
+    #[cfg(target_os="linux")]
+    if !text.is_null() && !family.is_null() && (1..=65536).contains(&len) && (0..=1024).contains(&family_len) {
+        let Ok(t) = std::str::from_utf8(std::slice::from_raw_parts(text,len as usize)) else {return -1};
+        let Ok(f) = std::str::from_utf8(std::slice::from_raw_parts(family,family_len as usize)) else {return -1};
+        return system_text::measure(t,f,size,weight,width);
+    }
+    -1
+}
 
 use std::collections::HashMap;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -597,13 +613,23 @@ fn rasterize_window(rec: &WindowRecord, images: &HashMap<u32, ImageRecord>, buf:
                 }
             }
             5 => {
-                // TEXT (5x7 bitmap glyph rendering from text_pool)
+                // TEXT: optional family prefix; fall back to the bitmap alphabet.
                 let start = cmd.text_offset as usize;
                 let end = start.saturating_add(cmd.text_len as usize);
                 if end > rec.text_pool.len() {
                     continue;
                 }
                 let text = String::from_utf8_lossy(&rec.text_pool[start..end]);
+                #[cfg(target_os = "linux")]
+                {
+                    let n = cmd.image_id as usize;
+                    let family = if n <= start && n <= 1024 {
+                        std::str::from_utf8(&rec.text_pool[start-n..start]).unwrap_or_default()
+                    } else { "" };
+                    if system_text::draw(buf, w, cur, cmd, rgba, &text, family) {
+                        continue;
+                    }
+                }
                 let scale = ((cmd.font_size / 8.0).round() as i32).max(1);
                 let mut pen_x = cmd.x as i32;
                 let base_y = cmd.y as i32;
@@ -632,7 +658,27 @@ fn rasterize_window(rec: &WindowRecord, images: &HashMap<u32, ImageRecord>, buf:
             }
             6 => {
                 // IMAGE blit (nearest-neighbor into destination rect)
-                if let Some(img) = images.get(&cmd.image_id) {
+                // ID zero borrows straight RGBA from the frame pool. Keep it
+                // frame-local so removed DOM images never leak registry slots.
+                if cmd.image_id == 0 && cmd.text_len > 0 {
+                    let (iw, ih) = (cmd.w as usize, cmd.h as usize);
+                    if !(1..=512).contains(&iw) || !(1..=512).contains(&ih)
+                        || iw * ih * 4 != cmd.text_len as usize {
+                        continue;
+                    }
+                    let start = cmd.text_offset as usize;
+                    let Some(data) = rec.text_pool.get(start..start.saturating_add(iw * ih * 4)) else {
+                        continue;
+                    };
+                    for (i, pixel) in data.chunks_exact(4).enumerate() {
+                        if pixel[3] != 0 {
+                            put_pixel(buf, w, cur,
+                                (cmd.x as i32).saturating_add((i % iw) as i32),
+                                (cmd.y as i32).saturating_add((i / iw) as i32),
+                                [pixel[0], pixel[1], pixel[2], pixel[3]]);
+                        }
+                    }
+                } else if let Some(img) = images.get(&cmd.image_id) {
                     let dst_w = (cmd.w as i32).max(1);
                     let dst_h = (cmd.h as i32).max(1);
                     for dy in 0..dst_h {
@@ -889,12 +935,12 @@ mod tests {
         for py in 4..11 {
             for px in 24..36 {
                 let idx = (py * 64 + px) * 4;
-                if out[idx] == 255 && out[idx + 1] == 255 && out[idx + 2] == 255 && out[idx + 3] == 255 {
+                if out[idx] == 255 && out[idx + 1] == 255 && out[idx + 2] == 255 && out[idx + 3] > 0 {
                     white_pixels += 1;
                 }
             }
         }
-        assert!(white_pixels > 10, "expected bitmap text pixels, got {}", white_pixels);
+        assert!(white_pixels > 10, "expected glyph coverage, got {}", white_pixels);
 
         assert_eq!(emoon_gpui_window_destroy(win), 0);
         assert_eq!(emoon_gpui_shutdown(), 0);

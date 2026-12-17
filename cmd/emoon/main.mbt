@@ -20,21 +20,6 @@ fn parse_positive_int(s : String, fallback : Int) -> Int {
 }
 
 ///|
-fn inject_css_into_html(html : String, css : String) -> String {
-  if css.length() == 0 {
-    return html
-  }
-  let style_tag = "<style>" + css + "</style>"
-  match html.find("</head>") {
-    Some(idx) =>
-      html.substring(start=0, end=idx) +
-      style_tag +
-      html.substring(start=idx, end=html.length())
-    None => style_tag + html
-  }
-}
-
-///|
 fn parent_directory(path : String) -> String {
   let end = if path.has_suffix("/") && path.length() > 1 {
     path.length() - 1
@@ -75,6 +60,7 @@ fn main {
 
   let mut self_test = false
   let mut dump_rgba_path = ""
+  let mut dump_layout_path = ""
   let mut html_file_path = ""
   let mut verify_manifest_path = ""
   let mut app_dir = ""
@@ -87,6 +73,13 @@ fn main {
       self_test = true
     } else if args[i] == "--dump-rgba" && i + 1 < args.length() {
       dump_rgba_path = args[i + 1]
+      i = i + 1
+    } else if args[i] == "--dump-layout" {
+      if i + 1 >= args.length() || args[i + 1].has_prefix("--") || args[i + 1] == "" {
+        println("emoon: --dump-layout requires an output path")
+        c_exit(1)
+      }
+      dump_layout_path = args[i + 1]
       i = i + 1
     } else if args[i] == "--html-file" && i + 1 < args.length() {
       html_file_path = args[i + 1]
@@ -108,6 +101,11 @@ fn main {
       i = i + 1
     }
     i = i + 1
+  }
+  if dump_layout_path != "" &&
+    (dump_rgba_path == "" || html_file_path == "" || dump_layout_path == dump_rgba_path) {
+    println("emoon: --dump-layout requires --html-file and a separate --dump-rgba path")
+    c_exit(1)
   }
   let mut packaged = false
   if args.length() == 1 {
@@ -235,6 +233,9 @@ fn main {
       }
     }
     let css_buf = StringBuilder::new()
+    if html_file_path != "" && raw_html.contains("<link") {
+      append_local_stylesheets(css_buf, raw_html, html_file_path)
+    }
     for css_path in css_file_paths {
       let css_text = try {
         @fs.read_file_to_string(css_path)
@@ -249,8 +250,24 @@ fn main {
       css_buf.write_string(css_text)
       css_buf.write_string("\n")
     }
-    let html = inject_css_into_html(raw_html, css_buf.to_string())
-    let _ = rt.window_set_html(win_id, html)
+    let sheet = css_buf.to_string()
+    let css = if sheet.is_empty() { [] } else { [sheet] }
+    if rt.windows.get(win_id) is Some(win) {
+      let dir = if html_file_path == "" { None } else { Some(parent_directory(html_file_path)) }
+      win.layout.set_icon_reader(icon_reader("index.html", AppResources, dir, vfs))
+    }
+    let _ = rt.window_set_html(win_id, raw_html, css~)
+    let layout_json = if dump_layout_path != "" {
+      guard rt.windows.get(win_id) is Some(win) else {
+        println("emoon: missing layout window")
+        let _ = rt.shutdown()
+        c_exit(1)
+        abort("unreachable")
+      }
+      win.layout.prepare_diagnostic_layout()
+    } else {
+      ""
+    }
     let is_custom_html = html_file_path != "" && !self_test
     let rect_ok = if is_custom_html {
       true
@@ -272,6 +289,17 @@ fn main {
           } catch {
             _ => {
               println("emoon: failed to write rgba: " + dump_rgba_path)
+              let _ = rt.shutdown()
+              c_exit(1)
+            }
+          }
+        }
+        if dump_layout_path != "" {
+          try {
+            @fs.write_bytes_to_file(dump_layout_path, @utf8.encode(layout_json))
+          } catch {
+            _ => {
+              println("emoon: failed to write layout: " + dump_layout_path)
               let _ = rt.shutdown()
               c_exit(1)
             }

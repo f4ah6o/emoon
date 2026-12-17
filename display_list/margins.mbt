@@ -1,0 +1,91 @@
+///|
+// Crater's button UA fallback treats four Length(0) sides as an absent
+// declaration. Preserve an explicit author reset as the equivalent 0% so
+// it survives that check, without changing specificity or rule order.
+fn preserve_padding_resets(prepared : @renderer.PreparedRenderDocument) -> Unit {
+  for sheet in prepared.stylesheets {
+    for rule in sheet.rules {
+      for i, d in rule.declarations {
+        if d.property is ("padding" | "padding-left" | "padding-right" | "padding-top" | "padding-bottom") &&
+           d.value is Value(raw) && raw.trim() is ("0" | "0px" | "0 0" | "0 0 0" | "0 0 0 0") {
+          rule.declarations[i] = { ..d, value: Value("0%") }
+        }
+      }
+    }
+  }
+}
+
+///|
+// Whitespace inside calc() is part of a single side. Do not split a
+// top-level var(): it can expand to multiple components at computed time.
+fn margin_components(raw : String) -> Array[String] {
+  let parts = []
+  let mut depth = 0
+  let mut start = 0
+  for i in 0..<raw.length() {
+    match raw.get_char(i) {
+      Some('(') => {
+        if depth == 0 && raw[start:i] != "calc" { return [] }
+        depth += 1
+      }
+      Some(')') => {
+        if depth == 0 { return [] }
+        depth -= 1
+      }
+      Some(' ' | '\t' | '\n' | '\r') if depth == 0 => {
+        if i > start { parts.push(raw[start:i].to_owned()) }
+        start = i + 1
+      }
+      _ => ()
+    }
+  }
+  if depth != 0 { return [] }
+  if start < raw.length() { parts.push(raw[start:].to_owned()) }
+  parts
+}
+
+///|
+// Cascade each side before computing styles. Crater otherwise applies the
+// winning shorthand after the longhands regardless of selector specificity.
+fn expand_box_rules(prepared : @renderer.PreparedRenderDocument) -> Unit {
+  for sheet in prepared.stylesheets {
+    for rule in sheet.rules {
+      if rule.declarations.any(fn(d) { d.property is ("writing-mode" | "direction") }) { return }
+    }
+  }
+  for sheet in prepared.stylesheets {
+    for rule in sheet.rules {
+      let declarations = rule.declarations
+      if !declarations.any(fn(d) { d.property is ("margin" | "margin-block" | "padding" | "border-inline") }) { continue }
+      let orig = declarations.copy()
+      declarations.clear()
+      for d in orig {
+        // Logical borders otherwise preserve the thickness but lose the
+        // color (including transparent) when building the paint tree.
+        if d.property == "border-inline" {
+          declarations.push({ ..d, property: "border-left" })
+          declarations.push({ ..d, property: "border-right" })
+          continue
+        }
+        if d.property is ("margin" | "margin-block" | "padding") && d.value is Value(raw) {
+          let parts = margin_components(raw)
+          let block = d.property == "margin-block"
+          let base = if block { "margin" } else { d.property }
+          if parts.length() > 0 && parts.length() <= (if block { 2 } else { 4 }) {
+            let top = parts[0]
+            let right = parts.get(1).unwrap_or(top)
+            let bottom = if block { right } else { parts.get(2).unwrap_or(top) }
+            declarations.push({ ..d, property: base + "-top", value: Value(top) })
+            declarations.push({ ..d, property: base + "-bottom", value: Value(bottom) })
+            if !block {
+              declarations.push({ ..d, property: base + "-left", value: Value(parts.get(3).unwrap_or(right)) })
+              declarations.push({ ..d, property: base + "-right", value: Value(right) })
+            }
+            continue
+          }
+        }
+        declarations.push(d)
+      }
+    }
+  }
+}

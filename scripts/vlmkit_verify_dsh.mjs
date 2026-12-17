@@ -197,8 +197,8 @@ function main() {
       'moon',
       [
         'run', 'scripts/vlmkit_diff.mbtx', '--target', 'native', '--',
-        '--reference', opts.refRgba,
-        '--candidate', rgbaPath,
+        '--a', opts.refRgba,
+        '--b', rgbaPath,
         '--width', String(opts.width),
         '--height', String(opts.height),
       ],

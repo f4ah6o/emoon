@@ -1,9 +1,19 @@
 import {
   "f4ah6o/emoon/css_prepare",
-  "mizchi/crater-renderer" @crater_renderer,
+  "mizchi/crater-dom/html",
+  "mizchi/crater-renderer/renderer",
+  "mizchi/crater-core/node",
+  "mizchi/crater-core" @core_layout,
+  "mizchi/crater-layout" @layout,
+  "mizchi/crater-painter/paint/render_bridge" @paint_render,
   "mizchi/crater-painter/paint/model",
   "mizchi/css/values",
+  "mizchi/css",
+  "mizchi/css/computed",
+  "mizchi/svg",
   "moonbitlang/core/encoding/utf8",
+  "moonbitlang/core/encoding/base64",
+  "moonbitlang/core/string",
   "f4ah6o/emoon/gpui_rs",
 }
 

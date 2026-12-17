@@ -208,6 +208,7 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|      while (cur) { if (cur === this) return true; cur = cur.parentNode; }
     #|      return false;
     #|    }
+    #|    get isConnected() { return this.getRootNode().nodeType === 9; }
     #|    getRootNode() {
     #|      let cur = this;
     #|      while (cur.parentNode) cur = cur.parentNode;
@@ -376,6 +377,13 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|      this.namespaceURI = namespaceURI;
     #|      this.attributes = new AttributeMap();
     #|      this.style = createStyleObject(this);
+    #|      if (this.localName === 'style') {
+    #|        Object.defineProperties(this, {
+    #|          innerHTML: {get: () => this.textContent, set: v => { this.textContent = v ?? ''; }},
+    #|          media: {get: () => this.getAttribute('media') || '', set: v => this.setAttribute('media', v)},
+    #|          type: {get: () => this.getAttribute('type') || '', set: v => this.setAttribute('type', v)},
+    #|        });
+    #|      }
     #|      this._onclick = null;
     #|      this.scrollTop = 0;
     #|      this.scrollLeft = 0;
@@ -448,6 +456,9 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|        ? document.createElement(this.localName)
     #|        : document.createElementNS(this.namespaceURI, this.localName);
     #|      for (const [k, v] of this.attributes.entries()) el.setAttribute(k, v);
+    #|      cloneSources.add(this);
+    #|      cloned.add(el);
+    #|      el.style.cssText = this.style.cssText;
     #|      if ('_value' in this) el._value = this._value;
     #|      if ('_valueDirty' in this) el._valueDirty = this._valueDirty;
     #|      if ('_checked' in this) el._checked = this._checked;
@@ -477,6 +488,7 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    removeAttribute(k) {
     #|      const key = this._attributeKey(k);
     #|      this.attributes.delete(key);
+    #|      if (key === 'style') this.style.cssText = '';
     #|      if (this.localName === 'input' && key === 'type') this.type = 'text';
     #|      if (this.localName === 'input' && key === 'value' && !this._valueDirty) this._value = '';
     #|      if (typeof g.__emoonMarkDirty === 'function') g.__emoonMarkDirty();
@@ -501,8 +513,14 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|      return null;
     #|    }
     #|    _matchesAny(selectors) {
+    #|      const matchAttribute = s => {
+    #|        const m = /^([\w-]*)\[([\w:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([\w-]+))\]$/.exec(s);
+    #|        return !!m && (!m[1] || this._matchesAny([m[1]])) && this.getAttribute(m[2]) === (m[3] ?? m[4] ?? m[5]);
+    #|      };
     #|      return selectors.some(s =>
     #|        s === '*' ||
+    #|        (/^(?:button|input|select|textarea):not\(:disabled\)$/.test(s) && this.localName === s.split(':')[0] && !this.disabled && !this.hasAttribute('disabled')) ||
+    #|        (s.includes('=') && matchAttribute(s)) ||
     #|        (/^\[[\w:-]+\]$/.test(s) && this.hasAttribute(s.slice(1, -1))) ||
     #|        (s.startsWith('#') && this.id === s.slice(1)) ||
     #|        (s.startsWith('.') && this.classList.contains(s.slice(1))) ||
@@ -524,11 +542,21 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|      walk(this);
     #|      return out;
     #|    }
+    #|    get offsetWidth() { return Math.round(this.getBoundingClientRect().width); }
+    #|    get offsetHeight() { return Math.round(this.getBoundingClientRect().height); }
+    #|    get clientWidth() { return this.offsetWidth; }
+    #|    get clientHeight() { return this.offsetHeight; }
     #|    getBoundingClientRect() {
-    #|      if (typeof g.__emoonSyncRect === 'function') {
-    #|        const r = g.__emoonSyncRect(this.id || String(this._uid));
-    #|        if (r) return { x: r.x, y: r.y, width: r.width, height: r.height, top: r.y, left: r.x, right: r.x + r.width, bottom: r.y + r.height };
+    #|      // Only clones and their originals need the temporary tree. Avoid
+    #|      // serializing a full document on each caret or pointer query.
+    #|      if (this.isConnected && (cloned.has(this) || cloneSources.has(this)) && typeof syncRect === 'function') {
+    #|        const result = syncRect(JSON.stringify(layoutSnapshot(this)));
+    #|        if (result) {
+    #|          const [x,y,width,height] = JSON.parse(result);
+    #|          return {x,y,width,height,top:y,left:x,right:x+width,bottom:y+height};
+    #|        }
     #|      }
+    #|      if (this.isConnected && this._layoutRect) return {...this._layoutRect};
     #|      return { x: 0, y: 0, width: 0, height: 0, top: 0, left: 0, right: 0, bottom: 0 };
     #|    }
     #|    focus() {
@@ -1299,7 +1327,33 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    }
     #|  }
     #|  class MutationObserver { constructor(cb) { this._cb = cb; } observe() {} disconnect() {} takeRecords() { return []; } }
-    #|  class ResizeObserver { constructor(cb) { this._cb = cb; } observe() {} unobserve() {} disconnect() {} }
+    #|  const observers = new Set();
+    #|  class ResizeObserver {
+    #|    constructor(cb) { this._cb = cb; this._targets = new Map(); }
+    #|    observe(el) { observers.add(this); if (!this._targets.has(el)) this._targets.set(el, null); }
+    #|    unobserve(el) { this._targets.delete(el); if (!this._targets.size) observers.delete(this); }
+    #|    disconnect() { this._targets.clear(); observers.delete(this); }
+    #|  }
+    #|  g.__emoonDeliverSizes = rows => {
+    #|    for (const [id,x,y,width,height] of rows) {
+    #|      const el = g.__emoonHitTarget(id);
+    #|      if (el) el._layoutRect = {x,y,width,height,top:y,left:x,right:x+width,bottom:y+height};
+    #|    }
+    #|    let changed = false;
+    #|    for (const observer of [...observers]) {
+    #|      const entries = [];
+    #|      for (const [target, prev] of observer._targets) {
+    #|        if (!target._layoutRect || target.getRootNode() !== document) continue;
+    #|        const {width,height} = target._layoutRect;
+    #|        if (prev && prev.width === width && prev.height === height) continue;
+    #|        observer._targets.set(target,{width,height});
+    #|        const size = [{inlineSize:width,blockSize:height}];
+    #|        entries.push({target,borderBoxSize:size,contentBoxSize:size,contentRect:{x:0,y:0,width,height,top:0,left:0,right:width,bottom:height}});
+    #|      }
+    #|      if (entries.length) { changed = true; observer._cb(entries, observer); }
+    #|    }
+    #|    return changed;
+    #|  };
     #|  class IntersectionObserver { constructor(cb) { this._cb = cb; } observe() {} unobserve() {} disconnect() {} takeRecords() { return []; } }
     #|  function createStorage() {
     #|    const m = new Map();
@@ -1350,26 +1404,45 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|  function escapeHtml(s) { return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
     #|  // Layout-only identities: never mutate attributes or expose them in DOM serialization.
     #|  let layoutTargets = new Map();
+    #|  const cloned = new WeakSet();
+    #|  const cloneSources = new WeakSet();
+    #|  const syncRect = g.__emoonSyncRect;
+    #|  delete g.__emoonSyncRect;
     #|  function serializeNode(n, targets) {
     #|    if (n.nodeType === 3) return escapeHtml(n.data);
     #|    if (n.nodeType !== 1) return '';
+    #|    if (targets && targets.styles) {
+    #|      if (n === document.head) return '<head></head>';
+    #|      if (n.localName === 'style' || n.localName === 'script') return '';
+    #|    }
     #|    let attrs = '';
-    #|    const anonymous = targets && !n.id && (n.localName === 'input' || n.localName === 'textarea' ||
+    #|    const observed = targets?.watched?.has(n) || (targets?.query && cloned.has(n));
+    #|    const anonymous = targets && !n.id && (observed || n.localName === 'input' || n.localName === 'textarea' ||
     #|      (n.hasAttribute('contenteditable') && n.isContentEditable));
     #|    if (anonymous) {
     #|      let key;
-    #|      do { key = 'emoonHit' + (++targets.serial); } while (document.getElementById(key));
+    #|      if (observed) {
+    #|        key = 'emoonMeasure' + n._uid;
+    #|        while (document.getElementById(key)) key += '_';
+    #|        targets.measures.push(key);
+    #|      } else do { key = 'emoonHit' + (++targets.serial); } while (document.getElementById(key));
     #|      targets.set(key, n);
     #|      attrs += ` id="${key}"`;
     #|    }
+    #|    if (observed && n.id) targets.measures.push(n.id);
     #|    for (const [k, v] of n.attributes.entries()) {
     #|      if (anonymous && k === 'id') continue;
     #|      if (k !== 'style') attrs += ` ${k}="${escapeAttr(v)}"`;
     #|    }
     #|    let css = n.style.cssText;
+    #|    // Crater omits invisible boxes from paint. Keep them in the private
+    #|    // measurement tree; display:none still suppresses layout.
+    #|    if (targets?.query && (cloned.has(n) || targets.chain.has(n))) css += ';visibility:visible!important';
     #|    // Empty editing hosts need one line for the caret even before text exists.
     #|    if (targets && !n.childNodes.length && n.hasAttribute('contenteditable') && n.isContentEditable) {
-    #|      css = 'min-height:1.2em;' + css;
+    #|      // Reserve a line without overriding the author's min-height.
+    #|      if (css) attrs += ` style="${escapeAttr(css)}"`;
+    #|      return `<${n.localName}${attrs}>\u200b</${n.localName}>`;
     #|    }
     #|    if (css) attrs += ` style="${escapeAttr(css)}"`;
     #|    if (n.localName === 'input' || n.localName === 'textarea') {
@@ -1439,7 +1512,14 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|        }
     #|        continue;
     #|      }
-    #|      if (tag === 'head' || tag === 'html' || tag === 'body' || tag === 'meta' || tag === 'link') continue;
+    #|      if (tag === 'html' || tag === 'body') {
+    #|        if (parent === document.body && initializingDocument) {
+    #|          const root = tag === 'html' ? document.documentElement : document.body;
+    #|          for (const [ak, av] of Object.entries(attrs)) root.setAttribute(ak.toLowerCase(), av);
+    #|        }
+    #|        continue;
+    #|      }
+    #|      if (tag === 'head' || tag === 'meta' || tag === 'link') continue;
     #|      const el = document.createElement(tag);
     #|      for (const [ak, av] of Object.entries(attrs)) el.setAttribute(ak, av);
     #|      top().appendChild(el);
@@ -1462,13 +1542,17 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    if (!document.contains(document.activeElement)) document.activeElement = document.body;
     #|    if (selectionSingleton) selectionSingleton.removeAllRanges();
     #|    const src = String(html || '');
-    #|    const bodyMatch = /<body\b[^>]*>([\s\S]*?)<\/body>/i.exec(src);
-    #|    parseInto(document.body, bodyMatch ? bodyMatch[1] : src);
+    #|    const bodyMatch = /<body\b[^>]*>[\s\S]*?<\/body>/i.exec(src);
+    #|    const root = /^\s*(?:<!doctype[^>]*>\s*)?(<html\b[^>]*>)/i.exec(src);
+    #|    initializingDocument = true;
+    #|    try { parseInto(document.body, bodyMatch ? (root?.[1] || '') + bodyMatch[0] : src); }
+    #|    finally { initializingDocument = false; }
     #|    initializeParsedControlValues(document.body);
     #|    const titleMatch = /<title\b[^>]*>([\s\S]*?)<\/title>/i.exec(src);
     #|    if (titleMatch) document.title = decodeEntities(titleMatch[1]);
     #|  };
     #|
+    #|  let initializingDocument = false;
     #|  const document = new Document();
     #|  selectionSingleton = new Selection();
     #|  g._listeners = new Map();
@@ -1525,7 +1609,26 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|  g.sessionStorage = createStorage();
     #|  g.navigator = { userAgent: 'emoon/0.2', language: 'en-US', languages: ['en-US'], platform: 'Linux' };
     #|  g.location = { href: 'about:blank', origin: 'null', protocol: 'about:', pathname: 'blank', search: '', hash: '' };
-    #|  g.matchMedia = (query) => ({ matches: String(query).includes('dark'), media: String(query), addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} });
+    #|  const preferredScheme = 'dark';
+    #|  function matchesMedia(media) {
+    #|    return media.toLowerCase().split(',').some(q => {
+    #|      const terms = q.trim().replace(/^only\s+/, '').split(/\s+and\s+/);
+    #|      return terms.every(term => {
+    #|        if (term === 'screen' || term === 'all') return true;
+    #|        const scheme = term.match(/^\(\s*prefers-color-scheme\s*:\s*(light|dark)\s*\)$/);
+    #|        if (scheme) return scheme[1] === preferredScheme;
+    #|        const size = term.match(/^\(\s*(min-|max-)?(width|height)\s*:\s*(\d+(?:\.\d+)?)px\s*\)$/);
+    #|        if (!size) return false;
+    #|        const actual = size[2] === 'width' ? g.innerWidth : g.innerHeight;
+    #|        const limit = Number(size[3]);
+    #|        return size[1] === 'min-' ? actual >= limit : size[1] === 'max-' ? actual <= limit : actual === limit;
+    #|      });
+    #|    });
+    #|  }
+    #|  g.matchMedia = query => {
+    #|    const media = String(query);
+    #|    return {get matches() { return matchesMedia(media); },media,addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}};
+    #|  };
     #|  g.getComputedStyle = (el) => el.style;
     #|  g.performance = g.performance || { now: () => Date.now(), timeOrigin: Date.now() };
     #|  g.console = g.console || {
@@ -1538,6 +1641,41 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    return document.body.childNodes.map(n => serializeNode(n, targets)).join('');
     #|  }
     #|  g.__emoonSerializeDocument = () => serializeBody(null);
+    #|  // Initial sheets are already collected by the host. Only live style
+    #|  // nodes are present here. Rebuild in tree order, including removals.
+    #|  g.__emoonLayoutSnapshot = (width, height) => {
+    #|    if (Number.isFinite(width) && Number.isFinite(height)) {
+    #|      g.innerWidth = width; g.innerHeight = height;
+    #|    }
+    #|    return layoutSnapshot(null);
+    #|  };
+    #|  function layoutSnapshot(query) {
+    #|    const targets = new Map();
+    #|    targets.serial = 0;
+    #|    const styles = targets.styles = [];
+    #|    const measures = targets.measures = [];
+    #|    targets.watched = new Set();
+    #|    targets.query = query;
+    #|    if (query) {
+    #|      targets.watched.add(query);
+    #|      targets.chain = new Set();
+    #|      for (let p = query; p; p = p.parentElement) targets.chain.add(p);
+    #|    }
+    #|    for (const observer of observers) for (const el of observer._targets.keys()) targets.watched.add(el);
+    #|    for (const el of document.querySelectorAll('style')) {
+    #|      if (el.disabled || (el.type && el.type.trim().toLowerCase() !== 'text/css')) continue;
+    #|      if (el.media.trim() && !matchesMedia(el.media)) continue;
+    #|      const text = el.textContent;
+    #|      if (text) styles.push(text);
+    #|    }
+    #|    const html = serializeNode(document.documentElement, targets);
+    #|    if (query) {
+    #|      const key = query.id || measures.find(k => targets.get(k) === query);
+    #|      return {html, styles, key};
+    #|    }
+    #|    layoutTargets = targets;
+    #|    return {html, styles, measures};
+    #|  };
     #|  g.__emoonSerializeLayout = () => {
     #|    const targets = new Map();
     #|    targets.serial = 0;
@@ -1552,5 +1690,7 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|  };
     #|})();
     #|
-  s
+  if @gpui_rs.native_theme_is_dark() { s } else {
+    s.replace_all(old="const preferredScheme = 'dark'", new="const preferredScheme = 'light'")
+  }
 }

@@ -212,6 +212,11 @@ EmoonResult emoon_v8_context_create(
 EmoonResult emoon_v8_context_revoke_handles(EmoonV8ContextHandle ctx);
 EmoonResult emoon_v8_context_destroy(EmoonV8ContextHandle ctx);
 
+/** Owner-thread layout callback. Consumes user even on failure. Must not enter V8. */
+typedef size_t (*EmoonMeasureFn)(void*, EmoonSlice, char*, size_t);
+int32_t emoon_v8_install_measure(EmoonV8ContextHandle ctx, void* user,
+    EmoonMeasureFn measure, void (*release)(void*));
+
 /** Evaluate a classic script (e.g. CJS sandboxed preload or IIFE bundle) in a Context. */
 EmoonResult emoon_v8_eval_script(
     EmoonV8ContextHandle ctx,

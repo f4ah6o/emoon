@@ -1,6 +1,53 @@
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
 #include <moonbit.h>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #include <string.h>
 #include "../../native/packed/emoon_unpack.h"
+
+// The directory is supplied by the host. Resolve each relative component
+// against an open directory, never following an untrusted symbolic link.
+moonbit_bytes_t emoon_read_icon(moonbit_bytes_t root, moonbit_bytes_t path) {
+  char name[1024];
+  size_t n = Moonbit_array_length(path);
+  if (!n || n >= sizeof name || memchr(path, 0, n)) return moonbit_make_bytes(0, 0);
+  memcpy(name, path, n);
+  name[n] = 0;
+  int fd = open((const char *)root, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+  for (char *part = name; fd >= 0;) {
+    char *slash = strchr(part, '/');
+    if (slash) *slash = 0;
+    int next = -1;
+    if (*part && strcmp(part, "..") && strcmp(part, ".")) {
+      next = openat(fd, part, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK |
+                    (slash ? O_DIRECTORY : 0));
+    }
+    close(fd);
+    fd = next;
+    if (!slash) break;
+    part = slash + 1;
+  }
+  if (fd < 0) return moonbit_make_bytes(0, 0);
+  struct stat st;
+  char bytes[32769];
+  size_t used = 0;
+  if (!fstat(fd, &st) && S_ISREG(st.st_mode) && st.st_size > 0 && st.st_size < sizeof bytes) {
+    while (used < sizeof bytes) {
+      ssize_t got = read(fd, bytes + used, sizeof bytes - used);
+      if (got < 0) { used = 0; break; }
+      if (!got) break;
+      used += got;
+    }
+  }
+  close(fd);
+  if (used == sizeof bytes) used = 0;
+  moonbit_bytes_t result = moonbit_make_bytes(used, 0);
+  memcpy(result, bytes, used);
+  return result;
+}
 
 moonbit_bytes_t emoon_distribution_root(void) {
   char path[EMOON_UNPACK_ROOT_CAPACITY] = {0};

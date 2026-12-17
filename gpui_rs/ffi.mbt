@@ -193,7 +193,11 @@ pub fn clipboard_write(text : String) -> Result[Unit, String] {
 
 ///|
 pub fn native_theme_is_dark() -> Bool {
-  c_gpui_native_theme_is_dark() != 0
+  match @env.get_env_var("EMOON_COLOR_SCHEME") {
+    Some("light") => false
+    Some("dark") => true
+    _ => c_gpui_native_theme_is_dark() != 0
+  }
 }
 
 ///|
