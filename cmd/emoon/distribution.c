@@ -50,6 +50,10 @@ moonbit_bytes_t emoon_read_icon(moonbit_bytes_t root, moonbit_bytes_t path) {
 }
 
 moonbit_bytes_t emoon_distribution_root(void) {
+#if defined(__APPLE__)
+  // Darwin starts with --app-dir. The Linux ELF self-extractor is not linked.
+  return moonbit_make_bytes(0, 0);
+#else
   char path[EMOON_UNPACK_ROOT_CAPACITY] = {0};
   int result = emoon_unpack_self(path, sizeof path);
   if (!result) return moonbit_make_bytes(0, 0);
@@ -58,4 +62,5 @@ moonbit_bytes_t emoon_distribution_root(void) {
   moonbit_bytes_t root = moonbit_make_bytes(length, 0);
   memcpy(root, path, length);
   return root;
+#endif
 }
