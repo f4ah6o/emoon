@@ -148,10 +148,12 @@ async function runOnce(label, appDir, tempRoot) {
     const win = await waitFor(() => findVisibleWindow('emoon AppDir Fixture'))
     assert.ok(win, `${label}: native window did not appear; stderr=${readFileSync(stderrPath, 'utf8')}`)
     const beforePath = join(work, 'before.xwd')
+    // Sample the title background away from the label's antialiased pixels.
+    const titleBackground = [300, 25]
     const before = await waitFor(() => {
       capture(win, beforePath)
       const shot = parseXwd(beforePath)
-      return shot.pixel(10, 10).slice(0, 3).join(',') === '22,27,34' ? shot : null
+      return shot.pixel(...titleBackground).slice(0, 3).join(',') === '22,27,34' ? shot : null
     })
     assert.ok(before, `${label}: initial frame did not render`)
     // CSS flow: #title 36px, #toggle 36px, #status 40px at y=72..112.
@@ -180,8 +182,8 @@ async function runOnce(label, appDir, tempRoot) {
     }
     assert.ok(after, `${label}: click did not update the rendered frame; stdout=${readFileSync(stdoutPath, 'utf8')}`)
     // Background/header/button geometry unchanged outside the status region.
-    assert.deepEqual(before.pixel(10, 10).slice(0, 3), [0x16, 0x1b, 0x22])
-    assert.deepEqual(after.pixel(10, 10).slice(0, 3), [0x16, 0x1b, 0x22])
+    assert.deepEqual(before.pixel(...titleBackground).slice(0, 3), [0x16, 0x1b, 0x22])
+    assert.deepEqual(after.pixel(...titleBackground).slice(0, 3), [0x16, 0x1b, 0x22])
     const log = readFileSync(stdoutPath, 'utf8')
     assert.match(log, /emoon: managed window id=1 size=320x200 count=1/)
     assert.match(log, /emoon: executed preload id=1 exposed=1/)

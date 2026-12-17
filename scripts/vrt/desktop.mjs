@@ -24,7 +24,7 @@ function environment(home) {
 }
 
 // Use the upstream launcher helper, but never write .desktop-build in the source checkout.
-function prepare(root, app, env) {
+export function prepare(root, app, env) {
   const projectDir = join(env.HOME, 'project')
   const options = {
     projectDir, target: 'linux-x64', cliDir: join(root, 'apps/cli'), hostDir: join(root, 'apps/desktop-host'),
@@ -38,7 +38,7 @@ function prepare(root, app, env) {
   return projectDir
 }
 
-async function until(label, check, timeout = 60000) {
+export async function until(label, check, timeout = 60000) {
   const end = Date.now() + timeout
   do {
     const result = await check()
