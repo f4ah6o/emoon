@@ -1,79 +1,149 @@
 # emoon
 
-Lightweight, single-binary Electron-compatible runtime written in Pure MoonBit.
+Lightweight, single-binary Electron-compatible runtime written in MoonBit.
 
-Instead of bundling Chromium (~120–150+ MB uncompressed / ~80–100 MB zipped) or relying on OS WebViews (which cannot implement synchronous `contextBridge` with isolated JS realms), `emoon` composes three Pure MoonBit building blocks into one native binary:
+Instead of bundling Chromium (~120–150+ MB uncompressed / ~80–100 MB zipped) or relying on OS WebViews (which cannot implement synchronous `contextBridge` with isolated JS realms), `emoon` provides two complementary stacks in one repository:
 
-- **`dowdiness/js_engine`**: Three isolated JS Agents/Realms (`main`, `preload`, `page`) running in-process, enabling genuine synchronous `contextBridge.exposeInMainWorld` with frozen clones, primordial isolation, caller-realm `Error` propagation, multi-realm timers (`setTimeout`/`setInterval`/`Date.now`), ES module loading from embedded bundles, and `ipcMain`/`ipcRenderer` messaging.
-- **`mizchi/crater-renderer` (`crater`)**: HTML/CSS parsing, layout, and `PaintNode` generation.
-- **`f4ah6o/gpui` (`gpui.mbt`)**: Cross-OS GPU `WindowView` and `SceneSnapshot` rendering + pointer hit-testing across macOS (AppKit + Metal), Linux (Wayland / X11 + EGL/GLESv2), and Windows (Win32 + D3D11).
+1. **Generic Electron Runtime (`cmd/emoon`, v0.2 stack)** — An app-agnostic single-binary runtime combining statically linked **`libnode`** (Node.js `v24.22.3` or selective **`f4ah6o/nodecute`** `cute-emoon` Node.js `v26.15.0`), **`mizchi/crater-renderer`** (`css_prepare` + `display_list`), panic-safe Rust **`gpui_ffi`** (`native/gpui_ffi`), and optional Linux self-extracting packed distributions (`native/packed`), verified against unmodified Electron applications including DeepSeek Harness Desktop (`@deepseek-ai/dsh-desktop@0.3.0-rc.2`).
+2. **Pure MoonBit Stack (`assets/`, `electron/`, `paint_bridge/`, `host/`, `cmd/demo*`, `cmd/bench`, `cmd/snapshot`)** — A zero-C++/Rust single-binary PoC composing `dowdiness/js_engine` (three isolated JS realms: `main`, `preload`, `page`), `mizchi/crater-renderer`, and `f4ah6o/gpui` (`gpui.mbt`) across macOS, Linux (Wayland/X11), and Windows.
 
-## Package Layout
+## Architecture & Package Layout
 
-- `assets/` — In-memory embedded asset bundle, filesystem directory loader (`fs_loader.mbt`), `stretchly_demo_bundle()`, unmodified Stretchly v1.22.1 `miniBreak` bundle (`stretchly_real_bundle.mbt`), and Gitify v8.3.0 `window.gitify` compatibility bundle (`gitify_compat_bundle.mbt`).
-- `electron/` — 3-realm Electron runtime (`app`, `BrowserWindow`, `ipcMain`, `ipcRenderer`, `contextBridge.exposeInMainWorld`, multi-realm `TimerScheduler`, HTML/ESM loader `html_loader.mbt`, and live DOM bridge).
-- `paint_bridge/` — Converts Crater `PaintNode` trees into `gpui.mbt` `SceneSnapshot` primitives (quads, borders, text), logical-coordinate `HitEntry` tables (`hit_test_id`), and standalone SVG + layout JSON visual snapshots (`snapshot_svg.mbt`).
-- `host/` — Portable `gpui.mbt` `@app.WindowView` (`ElectronWindowView`), `run_on_backend`, and shared CLI bundle selector (`cli.mbt`: default `--stretchly-real`, `--stretchly-dir <path>`, `--gitify`, `--demo`).
-  - `host/macos/` — Native macOS AppKit + Metal runner (`@macos_app.run_main_window`).
-  - `host/linux_wayland/` — Native Linux Wayland + EGL/GLESv2 runner (`@ubuntu.Host`).
-  - `host/linux_x11/` — Native Linux X11 + EGL/GLESv2 runner (`@x11.Host`).
-  - `host/windows/` — Native Windows Win32 + D3D11 runner (`@windows_app.run_main_window`).
-- `cmd/` — Single-binary executables:
-  - `cmd/demo/` — Headless cross-platform scripted smoke binary (supports `--stretchly-real`, `--stretchly-dir <path>`, `--gitify`, `--demo`).
-  - `cmd/pack/` — Pure MoonBit single-binary asset packer (packs an app directory into an embedded `.mbt` bundle).
-  - `cmd/bench/` — Single-binary benchmark embedding unmodified Stretchly v1.22.1 `miniBreak` HTML/CSS/ESM assets.
-  - `cmd/snapshot/` — Pure MoonBit visual snapshot CLI exporting `.svg`, `.json` (layout/a11y tree), and `.html` for VRT / `mizchi/vlmkit`.
-  - `cmd/demo_macos/` — Real macOS GPU window binary (defaults to unmodified Stretchly v1.22.1; supports `--gitify`, `--stretchly-dir`, `--demo`).
-  - `cmd/demo_linux/` — Real Linux Wayland GPU window binary.
-  - `cmd/demo_x11/` — Real Linux X11 GPU window binary.
-  - `cmd/demo_windows/` — Real Windows GPU window binary.
-- `docs/target-app-audit.md` — Verified source-code API audit of `cassidoo/todometer` v3.0.3, `hovancik/stretchly` v1.22.1, and `gitify-app/gitify` v8.3.0.
-- `docs/benchmark-vs-electron.md` — Bundle size and performance comparison of emoon (unmodified Stretchly v1.22.1 `miniBreak`) vs. Electron baselines.
-- `docs/visual-comparison.md` — Visual screen comparison (`emoon` vs. headless Chromium 156) and `mizchi/vlmkit` integration guide.
+### Generic Electron Runtime (v0.2)
+
+- `native/libnode_shim/` & `libnode_ffi/` — C ABI shim for statically linked `libnode` (`v24.22.3` or `nodecute` `cute-emoon` `v26.15.0` with automatic V8 15+ compatibility), supporting pre-GUI `ELECTRON_RUN_AS_NODE=1` CLI dispatch, a dedicated Main Node thread, and per-window V8 Isolates (`Preload` / `Renderer` contexts + `contextBridge`).
+- `nodecute_libnode/` — Pure MoonBit Lockfile v1 plan parser, DeepSeek Harness capability contract validator, static `libnode.a` flag adapter, and `nodecute-manifest.json` generator for [`f4ah6o/nodecute`](https://github.com/f4ah6o/nodecute).
+- `css_prepare/` — CSS Color 4/5 preparation (`light-dark()`, `color-mix()`, `#RRGGBBAA`, space-separated `rgb()`), custom property resolution, and inactive dark-theme/media filtering for Crater.
+- `display_list/` — Backend-agnostic Crater → Rust GPUI 48-byte `DisplayList` encoder, SVG/icon rendering, text metrics, and dirty-flag synchronous `LiveDomLayout::get_bounding_client_rect` (zero `gpui.mbt` dependency).
+- `native/gpui_ffi/` & `gpui_rs/` — Panic-safe Rust C ABI staticlib for native windowing (X11 backend), Porter-Duff alpha compositing, rounded corners, PangoCairo/system text rendering, IME state, clipboard, `nativeTheme`, and headless RGBA8 capture.
+- `electron_v2/` — Generic Electron runtime (`resolve_app_manifest`, `verify_manifest_json`, `ScopedSessionAuth`, `IpcRouter`, `protocol_router`, `network_guard`, `ws_owner`/`ws_wire`, virtual `electron` ESM/CJS module, sandboxed Preload CJS runtime, and React 19 DOM shim).
+- `native/packed/` — Self-contained Linux C++20 packed-distribution builder (`emoon-pack`) and runtime self-extractor (`libemoon_unpack.a`) with zstd compression, SHA-256 verification, and atomic cache publication.
+- `cmd/emoon/` — Generic single-binary entrypoint supporting `--app-dir <dir>`, `--self-test`, `--dump-rgba <path>`, `--dump-layout <path>`, `--html-file <path>`, `--css-file <path>`, `--width <w>`, `--height <h>`, `--verify-manifest <manifest.json>`, zero-arg packed execution, and `ELECTRON_RUN_AS_NODE=1`.
+
+### Pure MoonBit PoC Stack
+
+- `assets/` — Embedded asset bundles (`stretchly_real_bundle.mbt`, `gitify_compat_bundle.mbt`, `gitify_real_bundle.mbt`, `demo_bundle.mbt`), read-only `vfs.mbt`, and filesystem directory loader (`fs_loader.mbt`).
+- `electron/` — 3-realm Pure MoonBit Electron runtime (`app`, `BrowserWindow`, `ipcMain`, `ipcRenderer`, `contextBridge.exposeInMainWorld`, multi-realm `TimerScheduler`, HTML/ESM loader, and live DOM bridge).
+- `paint_bridge/` — Converts Crater `PaintNode` trees into `gpui.mbt` `SceneSnapshot` primitives, logical-coordinate `HitEntry` tables, `css_viewport.mbt` unit resolution, and standalone SVG + layout JSON snapshots (`snapshot_svg.mbt`).
+- `host/` — Portable `gpui.mbt` `@app.WindowView` (`ElectronWindowView`) and native OS runners:
+  - `host/macos/` — macOS AppKit + Metal (`@macos_app.run_main_window`).
+  - `host/linux_wayland/` — Linux Wayland + EGL/GLESv2 (`@ubuntu.Host`).
+  - `host/linux_x11/` — Linux X11 + EGL/GLESv2 (`@x11.Host`).
+  - `host/windows/` — Windows Win32 + D3D11 (`@windows_app.run_main_window`).
+- `cmd/` — Single-binary PoC executables: `cmd/demo`, `cmd/pack`, `cmd/bench`, `cmd/snapshot`, `cmd/demo_macos`, `cmd/demo_linux`, `cmd/demo_x11`, and `cmd/demo_windows`.
+
+### Tooling, Verification & Packaging
+
+- `scripts/` — Build, linking, packaging, and benchmark utilities (`build_libnode.mbtx`, `link_with_libnode.mbtx`, `build_linux_runtime.sh`, `stage_electron_dist.mjs`, `pack_vfs.mjs`, `vlmkit_diff.mbtx`, `vlmkit_verify_dsh.mjs`, `size_report.mbtx`, `bench_compare.mbtx`).
+- `scripts/vrt/` — Linux x64 visual regression and 3-run repeatability suite (`dsh_vrt.mjs`, `repeat.mjs`, `before-after.mjs`).
+- `targets/deepseek-harness/` — Isolated DeepSeek Harness Desktop PoC baseline (`pin_baseline.mjs`), API coverage audit (`audit_api_coverage.mjs`), Host IPC gate (`gate2_host_ipc.mjs`), and selective `nodecute` `libnode` verifier (`verify_nodecute_libnode.mjs`).
+- `tests/acceptance/` — End-to-end acceptance suites covering IPC, preload sandbox isolation, virtual `electron` module, React 19 V8 vertical slice, V8→Crater→GPUI E2E, WebSocket, protocol/`webRequest`, Landlock packed startup, and host crash recovery.
+- `flake.nix` — Reproducible Nix `devShell` and cacheable `packages.libnode-static` derivation.
 
 ## Build, Test & Run
 
+### 1. Native Components, MoonBit Packages & Acceptance Suites (CI Flow)
+
+On Linux, install `cmake`, `ninja-build`, `pkg-config`, `libx11-dev`, `libzstd-dev`, `libssl-dev`, Rust (`cargo`), Node.js, and MoonBit (`moon`):
+
 ```sh
-# Type-check all packages including macOS / Linux Wayland / Linux X11 / Windows runners
+# Build native C++ libnode_shim (stub mode) & run smoke test
+cmake -S native/libnode_shim -B native/libnode_shim/build -G Ninja
+cmake --build native/libnode_shim/build
+./native/libnode_shim/build/emoon_node_smoke
+
+# Build & test native C++ packed-distribution extractor (libemoon_unpack.a)
+make -C native/packed all test
+
+# Test & build native Rust gpui_ffi staticlib
+cargo test --manifest-path native/gpui_ffi/Cargo.toml
+cargo build --release --manifest-path native/gpui_ffi/Cargo.toml
+
+# Type-check & test all 10 MoonBit packages
+moon update
 moon check --target native
+moon run scripts/patch_gpui_mbtx.mbtx --target native
+moon test --target native \
+  -p f4ah6o/emoon/assets \
+  -p f4ah6o/emoon/css_prepare \
+  -p f4ah6o/emoon/paint_bridge \
+  -p f4ah6o/emoon/electron \
+  -p f4ah6o/emoon/host \
+  -p f4ah6o/emoon/libnode_ffi \
+  -p f4ah6o/emoon/gpui_rs \
+  -p f4ah6o/emoon/display_list \
+  -p f4ah6o/emoon/electron_v2 \
+  -p f4ah6o/emoon/nodecute_libnode
 
-# Run portable unit & end-to-end tests (works on any OS without GUI headers)
-moon test --target native -p f4ah6o/emoon/assets -p f4ah6o/emoon/paint_bridge -p f4ah6o/emoon/electron -p f4ah6o/emoon/host
+# Build release cmd/emoon & run headless self-test / acceptance suite
+moon build --target native --release cmd/emoon
+_build/native/release/build/cmd/emoon/emoon.exe --self-test
+node tests/acceptance/run_suite.mjs
+```
 
-# Build & run headless single-binary benchmark or visual snapshot exporter
+### 2. Selective Static `libnode.a` via `nodecute` (`cute-emoon`)
+
+`emoon` integrates [`f4ah6o/nodecute`](https://github.com/f4ah6o/nodecute) (`cute-emoon` profile, Node.js `v26.15.0`, `mode = "libnode-static"`, `--with-intl=small-icu`) to physically eliminate unused Node.js subsystems (`wasi`/`uvwasi`, `sqlite`, `inspector`, `ffi`, `amaro`, `lief`, `sea`, `npm`, `snapshot`, `code_cache`, `brotli`, `zstd`, and excluded JS builtins) while keeping all capabilities required by `emoon` and DeepSeek Harness Desktop. See [`docs/nodecute-selective-libnode.md`](docs/nodecute-selective-libnode.md).
+
+```sh
+# Preview the static build plan without compiling Node.js
+moon run scripts/build_libnode.mbtx --target native -- \
+  --nodecute-dir /path/to/nodecute --profile cute-emoon --plan-only
+
+# Build & stage selective static libnode.a
+moon run scripts/build_libnode.mbtx --target native -- \
+  --nodecute-dir /path/to/nodecute --profile cute-emoon
+
+# Link emoon_node_shim + cmd/emoon and run symbol & capability verification
+moon run scripts/link_with_libnode.mbtx --target native -- \
+  third_party/libnode-v26.15.0-nodecute-cute-emoon-linux-x64
+```
+
+### 3. Linux Single-File Packed Runtime
+
+Package an unpacked Electron application directory together with a statically linked `cmd/emoon` runtime into a single self-extracting executable. See [`docs/linux-packed-runtime.md`](docs/linux-packed-runtime.md) and [`native/packed/README.md`](native/packed/README.md).
+
+```sh
+BUILD=$(mktemp -d)/runtime
+bash scripts/build_linux_runtime.sh "$BUILD"
+EMOON="$BUILD/moon/native/release/build/cmd/emoon/emoon.exe"
+
+make -C native/packed all
+native/packed/build/emoon-pack --runtime "$EMOON" --dir "$DIST" --out "$OUT"
+```
+
+### 4. Pure MoonBit PoC Benchmark, Snapshots & OS GPU Runners
+
+```sh
+# Single-binary benchmark & visual snapshot exporter
 moon build --target native --release cmd/bench
 moon run --target native --release cmd/bench
 moon run --target native cmd/snapshot -- --stretchly-real --tick-ms 2000 --out /tmp/emoon-stretchly
 moon run --target native cmd/snapshot -- --gitify --out /tmp/emoon-gitify
 
-# Run in a real OS GPU window on your host OS (default: unmodified Stretchly v1.22.1; pass --gitify for Gitify)
+# Native OS GPU windows (default: unmodified Stretchly v1.22.1; pass --gitify for Gitify)
 moon run --target native cmd/demo_macos    # macOS (AppKit + Metal)
 moon run --target native cmd/demo_linux    # Linux (Wayland + EGL/GLESv2)
 moon run --target native cmd/demo_x11      # Linux (X11 + EGL/GLESv2)
 moon run --target native cmd/demo_windows  # Windows (Win32 + D3D11)
 ```
 
-## Verified Results (`x86_64-linux`, `moon 0.1.20261207`)
+## Verified Baselines
 
-- **Check**: `moon check --target native` passes with **0 errors / 0 warnings** across all packages.
-- **Tests**: **15/15 passed** (`assets`, `paint_bridge`, `electron` including unmodified Stretchly v1.22.1 ESM & Gitify v8.3.0 `window.gitify` E2E tests, and `host`).
-- **Single native binary size** (`cmd/bench`, unmodified Stretchly v1.22.1 `miniBreak` embedded): **8.96 MiB** unstripped / **7.44 MiB** stripped / **2.88 MiB** `gzip -9` (`ldd`: `libc.so.6` and `libm.so.6` only).
+- **CI (`emoon CI` on `ubuntu-24.04`)**: Builds and verifies native C++ `libnode_shim` + smoke test, `libemoon_unpack.a`, Rust `gpui_ffi`, all 10 MoonBit packages, release `cmd/emoon` RGBA capture, acceptance & isolation suites, DeepSeek Harness Host IPC / API audits, `vlmkit_diff.mbtx`, and VRT unit tests.
+- **Pure MoonBit single-binary footprint (`cmd/bench`, unmodified Stretchly v1.22.1 `miniBreak`, `x86_64-linux`)**: **8.96 MiB** unstripped / **7.44 MiB** stripped / **2.88 MiB** `gzip -9` (`ldd`: `libc.so.6` and `libm.so.6` only).
 - **Performance & Memory (`--release --once`)**: **80.34 ms** cold startup to first frame (`73 ms` boot + `2 ms` render), **0.60 ms/frame** steady-state Crater+GPUI render, **15.42 MiB** single-instance peak RSS. See [`docs/benchmark-vs-electron.md`](docs/benchmark-vs-electron.md).
-- **Visual Comparison vs. Chromium 156**: Gitify v8.3.0 aligns within 1–4 px with single-side borders and rounded corners (MAE `3.07/255`, exact `#0d1117` BG); unmodified Stretchly v1.22.1 resolves `85vh`/`10vh` via `paint_bridge/css_viewport.mbt` so all 4 text blocks and `<progress>` render in-viewport (`17` hits, exact `#478484` BG). See [`docs/visual-comparison.md`](docs/visual-comparison.md).
+- **Visual Comparison vs. Chromium 156**: Stretchly v1.22.1 `5.98%` diff (`5.99/255` MAE, exact `#478484` BG, all controls + `<progress>` bar in-viewport); Gitify v8.3.0 compat `7.34%` diff (`3.07/255` MAE, exact `#0d1117` BG, 1–4 px alignment); Gitify real ESM `9.70%` diff (`4.76/255` MAE). See [`docs/visual-comparison.md`](docs/visual-comparison.md).
 
 > **Upstream `f4ah6o/gpui@0.10.6` notes**:
-> 1. On `moon 0.1.20261207`, `f4ah6o/gpui/script/macos_text_prebuild.mbtx` needs `----` frontmatter around its `import { ... }` block.
-> 2. Building the Linux Wayland/X11 native binaries links `f4ah6o/gpui/platform/linux_text`, which expects `pangoft2 >= 1.50`, `fontconfig`, `wayland`/`x11` + `EGL`/`GLESv2`/`xkbcommon` dev libraries and `gpui`'s `script/linux_text_cc.sh` wrapper.
+> 1. Run `moon run scripts/patch_gpui_mbtx.mbtx --target native` before native tests/builds to patch `f4ah6o/gpui`'s prebuild script frontmatter on recent `moon` toolchains.
+> 2. Building the legacy `cmd/demo_linux` / `cmd/demo_x11` binaries links `f4ah6o/gpui/platform/linux_text`, which expects `pangoft2 >= 1.50`, `fontconfig`, `wayland`/`x11`, `EGL`/`GLESv2`/`xkbcommon` dev libraries, and `gpui`'s `script/linux_text_cc.sh` wrapper.
 
-## v0.2 Architecture (Generic Electron Runtime: `libnode` + Crater + Rust GPUI)
+## Documentation
 
-For running full, unmodified Electron applications (using DeepSeek Harness Desktop as a reference PoC while keeping the runtime 100% app-agnostic), `emoon` v0.2 adds a clean, zero-double-link product stack alongside the legacy Pure MoonBit comparison packages:
-
-- `native/libnode_shim/` & `libnode_ffi/` — C ABI shim for statically linked `libnode` (`v24.22.3` via `scripts/build_libnode.mbtx` or `flake.nix`), supporting `ELECTRON_RUN_AS_NODE=1` CLI child mode, dedicated Main Node thread, and per-window V8-only Isolates (`Preload` / `Renderer` contexts + `contextBridge`).
-- `native/gpui_ffi/` & `gpui_rs/` — Panic-safe Rust C ABI staticlib for native windowing, 48-byte `DisplayList` + UTF-8 text pool submission, IME state, clipboard, nativeTheme, and headless RGBA8 capture.
-- `display_list/` — Backend-agnostic Crater → Rust GPUI `DisplayList` encoder and dirty-flag synchronous `LiveDomLayout::get_bounding_client_rect` (zero `gpui.mbt` dependency).
-- `electron_v2/` — Generic Electron runtime (`resolve_app_manifest`, `verify_manifest_json`, `ScopedSessionAuth`, `IpcRouter`, `protocol_router`, `network_guard`, `DomImeState`, virtual `electron` ESM/CJS module, sandboxed Preload CJS runtime, and React 19 Renderer DOM bootstrap).
-- `cmd/emoon/` — Generic single-binary entrypoint (`--self-test`, `--dump-rgba <path>`, `--verify-manifest <manifest.json>`, and pre-GUI `ELECTRON_RUN_AS_NODE=1` dispatch).
-- `targets/deepseek-harness/` — Isolated DeepSeek Harness Desktop PoC baseline & Host IPC contract suite (`pin_baseline.mjs`, `gate2_host_ipc.mjs`).
-- `flake.nix` — Reproducible Nix `devShell` and cacheable `packages.libnode-static` derivation.
-
+- [`docs/nodecute-selective-libnode.md`](docs/nodecute-selective-libnode.md) — Selective static `libnode.a` build pipeline with `f4ah6o/nodecute` (`cute-emoon`).
+- [`docs/linux-packed-runtime.md`](docs/linux-packed-runtime.md) — Linux x86-64 static runtime rebuild and single-file packed distribution guide.
+- [`docs/ipc-transport.md`](docs/ipc-transport.md) & [`docs/linux-renderer-port.md`](docs/linux-renderer-port.md) — IPC transport and Linux renderer architecture notes.
+- [`docs/dsh-desktop-baseline.md`](docs/dsh-desktop-baseline.md) & [`docs/dsh-desktop-vlmkit-verification.md`](docs/dsh-desktop-vlmkit-verification.md) — DeepSeek Harness Desktop API baseline and `mizchi/vlmkit` visual verification workflow.
+- [`scripts/vrt/README.md`](scripts/vrt/README.md) — Linux x64 visual regression and repeatability runner.
+- [`docs/target-app-audit.md`](docs/target-app-audit.md), [`docs/benchmark-vs-electron.md`](docs/benchmark-vs-electron.md), & [`docs/visual-comparison.md`](docs/visual-comparison.md) — Target app API audits, benchmarks vs. Electron, and Chromium visual comparisons.
