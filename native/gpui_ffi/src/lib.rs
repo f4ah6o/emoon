@@ -452,7 +452,9 @@ pub extern "C" fn emoon_gpui_window_submit_display_list(
                         let w = (rec.width.max(1.0)) as usize;
                         let h = (rec.height.max(1.0)) as usize;
                         let mut frame = vec![0u8; w.saturating_mul(h).saturating_mul(4)];
-                        rasterize_window(rec, &s.images, &mut frame);
+                        // The native RGB window discards alpha; composite over the default
+                        // white window canvas. Offscreen RGBA captures stay transparent.
+                        rasterize_on(rec, &s.images, &mut frame, 255);
                         (w, h, frame)
                     } else {
                         (0, 0, Vec::new())
@@ -501,6 +503,10 @@ pub extern "C" fn emoon_gpui_window_set_ime_state(
 
 #[no_mangle]
 fn rasterize_window(rec: &WindowRecord, images: &HashMap<u32, ImageRecord>, buf: &mut [u8]) -> usize {
+    rasterize_on(rec, images, buf, 0)
+}
+
+fn rasterize_on(rec: &WindowRecord, images: &HashMap<u32, ImageRecord>, buf: &mut [u8], clear: u8) -> usize {
     let w = (rec.width.max(1.0)) as usize;
     let h = (rec.height.max(1.0)) as usize;
     let needed = w.saturating_mul(h).saturating_mul(4);
@@ -508,7 +514,7 @@ fn rasterize_window(rec: &WindowRecord, images: &HashMap<u32, ImageRecord>, buf:
         return 0;
     }
     let buf = &mut buf[..needed];
-    buf.fill(0);
+    buf.fill(clear);
 
     let mut clips: Vec<(i32, i32, i32, i32)> = vec![(0, 0, w as i32, h as i32)];
 

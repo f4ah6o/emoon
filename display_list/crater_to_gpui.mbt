@@ -422,13 +422,18 @@ fn block_minimum(node : @node.Node) -> Double {
 ///|
 // Crater's selector element lacks text children. Preserve :empty semantics
 // before layout strips whitespace and expands display:contents wrappers.
-fn mark_css_empty(el : @html.Element) -> Unit {
+fn mark_css_states(el : @html.Element) -> Unit {
+  if el.tag is ("input" | "button" | "textarea" | "select" | "fieldset" | "optgroup" | "option") && el.attributes.contains("disabled") {
+    el.attributes["data-emoon-css-disabled"] = ""
+  } else {
+    el.attributes.remove("data-emoon-css-disabled")
+  }
   if el.children.is_empty() {
     el.attributes["data-emoon-css-empty"] = ""
   } else {
     el.attributes.remove("data-emoon-css-empty")
     for child in el.children {
-      if child is Element(item) { mark_css_empty(item) }
+      if child is Element(item) { mark_css_states(item) }
     }
   }
 }
@@ -477,7 +482,9 @@ fn fix_capped_widths(node : @node.Node, box : @core_layout.Layout) -> Bool {
 
 ///|
 fn paint_document(doc : @html.Document, ctx : @renderer.RenderContext, css : Array[String], scroll_x : Double, scroll_y : Double, masks : Map[String,(String,Bool)], insets : Map[String,Double], inert : Map[String,Bool]) -> @model.PaintNode {
-  if css.any(fn(sheet) { sheet.contains("[data-emoon-css-empty]") }) { mark_css_empty(doc.root) }
+  if css.any(fn(sheet) { sheet.contains("[data-emoon-css-empty]") || sheet.contains("[data-emoon-css-disabled]") }) {
+    mark_css_states(doc.root)
+  }
   let sheets = mark_descendant_lists(doc.root, css)
   let prepared = @renderer.prepare_render_document(doc, ctx, sheets)
   let doc = { ..doc, root: resolve_cyclic_vars(doc.root, prepared, ctx) }

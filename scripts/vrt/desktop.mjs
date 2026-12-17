@@ -278,7 +278,7 @@ export async function desktop({ dshRoot, emoonBin, caseId, out }) {
   return withDisplay(async ({ env, run, start }) => {
     const project = prepare(root, app, env)
     const profile = name => ({ ...environment(join(env.HOME, name)),
-      LANG: caseId==='D04'?'ja_JP.UTF-8':env.LANG, DISPLAY: env.DISPLAY, XAUTHORITY: env.XAUTHORITY, DSH_DESKTOP_DSH_DIR: project })
+      LANG: caseId === 'D03' ? env.LANG : 'ja_JP.UTF-8', DISPLAY: env.DISPLAY, XAUTHORITY: env.XAUTHORITY, DSH_DESKTOP_DSH_DIR: project })
     const ref = await reference(app, profile('reference'), caseId, width, height)
     mkdirSync(out, { recursive: true })
     writeFileSync(join(out, 'reference.png'), ref.png)

@@ -583,12 +583,14 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|        prev.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
     #|      }
     #|      document.activeElement = this;
+    #|      markDirty();
     #|      this.dispatchEvent(new FocusEvent('focus', { bubbles: false }));
     #|      this.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
     #|    }
     #|    blur() {
     #|      if (document.activeElement !== this) return;
     #|      document.activeElement = document.body;
+    #|      markDirty();
     #|      this.dispatchEvent(new FocusEvent('blur', { bubbles: false }));
     #|      this.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
     #|    }
@@ -1456,7 +1458,9 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|      attrs += ` id="${key}"`;
     #|    }
     #|    if (observed && n.id) targets.measures.push(n.id);
+    #|    if (targets && n === document.activeElement && n !== document.body) attrs += ' data-emoon-focus=""';
     #|    for (const [k, v] of n.attributes.entries()) {
+    #|      if (targets && k === 'data-emoon-focus') continue;
     #|      if (anonymous && k === 'id') continue;
     #|      if (k !== 'style') attrs += ` ${k}="${escapeAttr(v)}"`;
     #|    }

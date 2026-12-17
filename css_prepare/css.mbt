@@ -929,7 +929,7 @@ pub fn resolve_has_lists(css : String, resolve : (String) -> String?) -> String 
 ///|
 fn normalize_selectors(css : String, scoped : Bool, has_list? : ((String) -> String?)? = None) -> String {
   if has_list is None && !css.contains(":empty") && !css.contains(":where(:scope,*)") &&
-     !(scoped && css.contains("::-webkit-scrollbar")) { return css }
+     !(scoped && (css.contains("::-webkit-scrollbar") || css.contains(":disabled") || css.contains(":focus"))) { return css }
   let chars = css.to_array()
   let n = chars.length()
   let output = StringBuilder()
@@ -996,6 +996,10 @@ fn normalize_selectors(css : String, scoped : Bool, has_list? : ((String) -> Str
           pending.push((i,j-i+1,replacement))
           i = j
         }
+      } else if scoped && i+6 <= n && chars[i:i+6] is [':','f','o','c','u','s'] && (i+6 == n || !is_ident_char(chars[i+6])) {
+        pending.push((i, 6, "[data-emoon-focus]"))
+      } else if scoped && i+9 <= n && chars[i:i+9] is [':','d','i','s','a','b','l','e','d'] && (i+9 == n || !is_ident_char(chars[i+9])) {
+        pending.push((i, 9, "[data-emoon-css-disabled]"))
       } else if scoped && i+6 <= n && chars[i:i+6] is [':','e','m','p','t','y'] && (i+6 == n || !is_ident_char(chars[i+6])) {
         pending.push((i, 6, "[data-emoon-css-empty]"))
       } else if scoped && i+19 <= n && chars[i:i+19] is [':',':','-','w','e','b','k','i','t','-','s','c','r','o','l','l','b','a','r'] &&

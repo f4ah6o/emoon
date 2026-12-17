@@ -6,6 +6,7 @@ fn resolve_display_vars(root : @html.Element, prepared : @renderer.PreparedRende
   let names : Map[String,Bool] = {}
   let mut scrollbar = false
   let mut pointer = false
+  let mut typography = false
   let hide_scrollbars = @env.get_env_var("EMOON_HIDE_SCROLLBARS") == Some("1")
   fn gutter_prop(key : String) -> Bool {
     key is ("scrollbar-gutter" | "scrollbar-width" | "overflow" | "overflow-y")
@@ -58,10 +59,11 @@ fn resolve_display_vars(root : @html.Element, prepared : @renderer.PreparedRende
           { ..d, property: if d.property == "width" { "-emoon-scrollbar-size" } else { "-emoon-scrollbar-display" } }
         })
       } else { rule.declarations.filter(fn(d) {
+        if d.property is ("text-align" | "font-weight" | "line-height" | "font") { typography = true; return true }
         if d.property == "pointer-events" { pointer = true; return true }
         if scrollbar && gutter_prop(d.property) { return true }
         if mask_prop(d.property) { has_masks = true; return true }
-        d.property is ("display" | "font" | "font-size" | "line-height" | "-webkit-line-clamp" | "-webkit-box-orient") || names.contains(d.property)
+        d.property is ("display" | "font-size" | "-webkit-line-clamp" | "-webkit-box-orient") || names.contains(d.property)
       }) }
       if !decls.is_empty() {
         match rule.media_query {
@@ -85,11 +87,11 @@ fn resolve_display_vars(root : @html.Element, prepared : @renderer.PreparedRende
     for child in el.children { if child is Element(e) { reserve(e) } }
   }
   reserve(root)
-  if !has_masks && names.is_empty() && !clamps && !scrollbar && !pointer { return }
+  if !typography && !has_masks && names.is_empty() && !clamps && !scrollbar && !pointer { return }
   let mut serial = 0
   let sheets = [@css.IndexedStylesheet::new(index)]
   let media = Some(@css.MediaEnvironment::with_color_scheme(ctx.viewport_width, ctx.viewport_height, ctx.color_scheme))
-  fn visit(el : @html.Element, parent : @css.Element?, inherited : Map[String,String], parent_leading : Double?, blocked : Bool) -> @html.Element {
+  fn visit(el : @html.Element, parent : @css.Element?, inherited : Map[String,String], parent_leading : Double?, centered : Bool, weight : String?, blocked : Bool) -> @html.Element {
     let mut sel = @css.Element::with_classes(el.tag, el.classes)
     if el.id is Some(id) { sel = sel.set_id(id) }
     if parent is Some(p) { sel = sel.set_parent(p) }
@@ -158,6 +160,22 @@ fn resolve_display_vars(root : @html.Element, prepared : @renderer.PreparedRende
       }
     }
     let mut style = inline
+    // Preserve inherited centering unless the child specifies its own alignment.
+    let center = !inline.contains("text-align") && (match rules.get_value("text-align") {
+      Some("center") => true
+      None | Some("inherit" | "unset") => centered
+      _ => false
+    })
+    if center && centered && rules.get_value("text-align") != Some("center") && !(el.tag is ("input" | "textarea" | "select")) {
+      style += ";text-align:center"
+    }
+    let inherited_weight = match rules.get_value("font-weight") {
+      None | Some("inherit" | "unset") => weight
+      Some(w) => Some(w)
+    }
+    if rules.get_value("font") == Some("inherit") && !rules.has("font-weight") && !inline.contains("font") && weight is Some(w) {
+      style += ";font-weight:" + w
+    }
     // Single-line legacy boxes with plain text can use the existing ellipsis path.
     if !explicit && !inline.contains("-webkit-") && !inline.contains("white-space") &&
        rules.get_value("display") == Some("-webkit-box") &&
@@ -173,7 +191,7 @@ fn resolve_display_vars(root : @html.Element, prepared : @renderer.PreparedRende
       if rules.get_value("line-height") == Some("inherit") ||
          (!rules.has("line-height") && (!rules.has("font") || rules.get_value("font") == Some("inherit"))) {
         leading = parent_leading
-        if rules.has("line-height") && leading is Some(lh) { style += ";line-height:\{lh}px" }
+        if (rules.has("line-height") || rules.get_value("font") == Some("inherit")) && leading is Some(lh) { style += ";line-height:\{lh}px" }
       }
       if rules.get_value("font") is Some(font) && font.has_prefix("var(") && !rules.has("line-height") {
         if absolute_font_pair(@css_prepare.resolve_css_variables(font, vars)) is Some((px, lh)) {
@@ -182,6 +200,8 @@ fn resolve_display_vars(root : @html.Element, prepared : @renderer.PreparedRende
           if !rules.has("font-size") { style += ";font-size:\{px}px" }
           style += ";line-height:\{lh}px"
         }
+      } else if rules.get_value("line-height") is Some(px) && px.has_suffix("px") {
+        leading = font_px(px, 0)
       } else if rules.get_value("line-height") is Some(height) && height.has_prefix("calc(") {
         if font_px(@css_prepare.resolve_css_variables(height, vars),0) is Some(lh) && lh > 0 {
           leading = Some(lh)
@@ -200,11 +220,11 @@ fn resolve_display_vars(root : @html.Element, prepared : @renderer.PreparedRende
       }
     }
     for i, child in el.children {
-      if child is Element(e) { el.children[i] = Element(visit(e, Some(sel), vars, leading, disabled)) }
+      if child is Element(e) { el.children[i] = Element(visit(e, Some(sel), vars, leading, center, inherited_weight, disabled)) }
     }
     if style == inline { element } else { { ..element, style: Some(style) } }
   }
-  ignore(visit(root, None, {}, None, false))
+  ignore(visit(root, None, {}, None, false, None, false))
 }
 
 ///|

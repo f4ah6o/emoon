@@ -1,4 +1,14 @@
 ///|
+test "form pseudo classes preserve longer names and declaration text" {
+  let sheet =
+    #|input:focus,button:disabled,:focus-visible,:focus-within{content:":disabled"}
+  let expected =
+    #|input[data-emoon-focus],button[data-emoon-css-disabled],:focus-visible,:focus-within{content:":disabled"}
+  assert_eq(normalize_selectors(sheet, true), expected)
+  assert_eq(normalize_selectors(sheet, false), sheet)
+}
+
+///|
 test "scrollbar pseudo normalization leaves thumb rules and values alone" {
   let sheet =
     #|.a::-webkit-scrollbar,::-webkit-scrollbar{width:5px}::-webkit-scrollbar-thumb{content:"::-webkit-scrollbar"}

@@ -1,4 +1,16 @@
 ///|
+test "font inherit carries absolute leading and light weight under centered block" {
+  let dl = render_html_to_display_list("<div><h1>Hi</h1></div>", [
+    "body,h1{margin:0}div{width:200px;text-align:center;font-weight:300;line-height:38px}h1{font:inherit}",
+  ], 320, 200)
+  let runs = dl.cmds.filter(fn(cmd) { cmd.op == 5 })
+  assert_eq(runs.length(), 1)
+  assert_eq(runs[0].radius, 38.0)
+  assert_eq(runs[0].border_width, 300.0)
+  assert_true(runs[0].x > 70 && runs[0].x < 100)
+}
+
+///|
 test "standalone calculated leading is inherited through display contents" {
   let layout = LiveDomLayout::new(400, 200)
   let html =

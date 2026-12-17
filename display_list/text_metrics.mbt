@@ -100,14 +100,17 @@ fn measure_system_text(node : @node.Node, single_height? : Double) -> @node.Node
   let s = node.style
   guard node.text is Some(text) && node.measure is Some(original) else { return node }
   if s.writing_mode != HorizontalTb || text.trim().is_empty() || s.line_height <= 0 ||
-      s.letter_spacing != 0 || s.word_spacing != 0 { return node }
+      s.letter_spacing < 0 || s.word_spacing != 0 { return node }
   let bytes = @utf8.encode(text)
   let family = @utf8.encode(s.font_family)
   fn metric(width : Double) -> Double {
     measure_run(bytes, bytes.length(), family, family.length(), s.font_size, s.font_weight, width).to_double()
   }
-  let advance = metric(-1.0)
-  if advance < 0 { return node }
+  let natural = metric(-1.0)
+  if natural < 0 { return node }
+  let advance = if s.letter_spacing == 0 { natural } else {
+    natural + s.letter_spacing * text.to_array().length().to_double()
+  }
   let nowrap = s.white_space == Nowrap || s.white_space == Pre
   let longest = if nowrap { advance } else { metric(0.0) }
   let minimum = single_height.unwrap_or((original.func)(0.0, 0.0).min_height)
