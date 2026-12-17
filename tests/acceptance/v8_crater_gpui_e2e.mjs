@@ -13,7 +13,7 @@ import { join, resolve } from 'node:path'
 import vm from 'node:vm'
 
 const REPO_ROOT = resolve(import.meta.dirname, '../..')
-const EMOON_BIN = resolve(REPO_ROOT, '_build/native/release/build/cmd/emoon/emoon.exe')
+const EMOON_BIN = process.env.EMOON_BIN || resolve(REPO_ROOT, '_build/native/release/build/cmd/emoon/emoon.exe')
 const SHIM_MBT = resolve(REPO_ROOT, 'electron_v2/react_dom_shim.mbt')
 
 if (!existsSync(EMOON_BIN)) {
@@ -99,8 +99,8 @@ try {
   }
   // Header pixel (100, 12) -> #161b22 (22, 27, 34, 255)
   const hdrPx = pxAt(100, 12)
-  // Re-rendered clicked button pixel (40, 40) -> #1f6feb (31, 111, 235, 255)
-  const btnPx = pxAt(40, 40)
+  // Sample the padding, not the antialiased SENT glyphs at the center.
+  const btnPx = pxAt(70, 40)
   // Background pixel (150, 80) -> #0d1117 (13, 17, 23, 255)
   const bgPx = pxAt(150, 80)
 
