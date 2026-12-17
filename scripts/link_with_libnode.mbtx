@@ -2,6 +2,7 @@
 import {
   "moonbitlang/core/encoding/utf8",
   "moonbitlang/core/env",
+  "moonbitlang/x/fs",
 }
 ----
 
@@ -27,19 +28,32 @@ fn run_or_die(cmd : String) -> Unit {
 /// forbidden shared-library deps, runs emoon_node_smoke + embedded V8 React 19
 /// probe + Gate 2 Host IPC handshake, links cmd/emoon, and records sizes.
 /// Usage: `moon run scripts/link_with_libnode.mbtx --target native -- [libnode-dir]`
+fn env_or(name : String, fallback : String) -> String {
+  match @env.get_env_var(name) {
+    Some(v) => if v != "" { v } else { fallback }
+    None => fallback
+  }
+}
+
+///|
 fn main {
   let args = @env.args()
   let libnode_dir = if args.length() > 1 {
     args[1]
   } else {
-    "third_party/libnode-v24.22.3-linux-x64"
+    env_or("EMOON_LIBNODE_DIR", "third_party/libnode-v24.22.3-linux-x64")
   }
   let build_dir = "native/libnode_shim/build"
   let smoke = build_dir + "/emoon_node_smoke"
+  let is_nodecute = @fs.path_exists(libnode_dir + "/nodecute-manifest.json")
 
   if c_system(@utf8.encode("test -f '" + libnode_dir + "/lib/libnode.a'\u0000")) != 0 {
     println("ERROR: " + libnode_dir + "/lib/libnode.a not found. Run: moon run scripts/build_libnode.mbtx --target native")
     c_exit(1)
+  }
+
+  if is_nodecute {
+    println("=== Detected nodecute selective libnode manifest: " + libnode_dir + "/nodecute-manifest.json ===")
   }
 
   println("=== 1. Reconfiguring & building native/libnode_shim with static libnode ===")
@@ -72,7 +86,7 @@ fn main {
 
   println("=== 6. Hermetically bundling static libnode.a (isolating simdutf from MoonBit runtime) & linking cmd/emoon ===")
   run_or_die(
-    "ld -r --force-group-allocation -o '" + build_dir + "/emoon_node_bundled.o' '" + build_dir + "/CMakeFiles/emoon_node_shim.dir/src/emoon_node_shim.cpp.o' --start-group '" + libnode_dir + "'/lib/*.a --end-group && objcopy -w -L '*simdutf*' '" + build_dir + "/emoon_node_bundled.o' && rm -f '" + build_dir + "/libemoon_node_shim.a' && ar rcs '" + build_dir + "/libemoon_node_shim.a' '" + build_dir + "/emoon_node_bundled.o' && echo '' > '" + build_dir + "/libnode.rsp'",
+    "SHIM_OBJ=\"$(find '" + build_dir + "/CMakeFiles/emoon_node_shim.dir' -name 'emoon_node_shim*.o' | head -n 1)\" && test -n \"$SHIM_OBJ\" && ld -r --force-group-allocation -o '" + build_dir + "/emoon_node_bundled.o' \"$SHIM_OBJ\" --start-group '" + libnode_dir + "'/lib/*.a --end-group && objcopy -w -L '*simdutf*' '" + build_dir + "/emoon_node_bundled.o' && rm -f '" + build_dir + "/libemoon_node_shim.a' && ar rcs '" + build_dir + "/libemoon_node_shim.a' '" + build_dir + "/emoon_node_bundled.o' && echo '' > '" + build_dir + "/libnode.rsp'",
   )
   run_or_die("rm -f _build/native/release/build/cmd/emoon/emoon.exe")
   run_or_die("cargo build --locked --release --manifest-path native/gpui_ffi/Cargo.toml")
@@ -83,6 +97,14 @@ fn main {
   run_or_die("node targets/deepseek-harness/gate2_host_ipc.mjs _build/native/release/build/cmd/emoon/emoon.exe")
   run_or_die("node tests/acceptance/host_crash_recovery.mjs _build/native/release/build/cmd/emoon/emoon.exe")
   run_or_die("node tests/acceptance/run_suite.mjs")
+
+  if is_nodecute {
+    println("=== 8. Verifying nodecute selective build against DeepSeek Harness contract ===")
+    run_or_die(
+      "node targets/deepseek-harness/verify_nodecute_libnode.mjs --libnode-dir '" + libnode_dir + "' --smoke '" + smoke + "' --emoon _build/native/release/build/cmd/emoon/emoon.exe",
+    )
+  }
+
   run_or_die("moon run scripts/size_report.mbtx --target native")
 
   println("=== Gate 2 Static libnode Verification: PASS ===")

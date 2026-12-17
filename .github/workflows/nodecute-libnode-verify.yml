@@ -1,0 +1,107 @@
+name: nodecute Selective libnode x DeepSeek Harness
+
+on:
+  pull_request:
+    paths:
+      - "nodecute_libnode/**"
+      - "scripts/build_libnode.mbtx"
+      - "scripts/link_with_libnode.mbtx"
+      - "scripts/build_linux_runtime.sh"
+      - "native/libnode_shim/**"
+      - "targets/deepseek-harness/verify_nodecute_libnode.mjs"
+      - ".github/workflows/nodecute-libnode-verify.yml"
+  workflow_dispatch:
+    inputs:
+      profile:
+        description: "nodecute profile name"
+        required: false
+        default: "cute-emoon"
+
+jobs:
+  build-and-verify-dsh:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      NODECUTE_PROFILE: ${{ github.event.inputs.profile || 'cute-emoon' }}
+      LIBNODE_STAGE_DIR: third_party/libnode-v26.15.0-nodecute-${{ github.event.inputs.profile || 'cute-emoon' }}-linux-x64
+      CCACHE_DIR: /home/runner/.ccache
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install native build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build pkg-config ccache libx11-dev libssl-dev libzstd-dev
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install MoonBit CLI
+        run: |
+          curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
+          echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
+
+      - name: Checkout f4ah6o/nodecute & resolve build plan
+        run: |
+          git clone --depth 1 https://github.com/f4ah6o/nodecute.git /tmp/nodecute
+          cd /tmp/nodecute
+          git rev-parse HEAD
+          moon update
+          moon run --target native cmd/cute -- plan "$NODECUTE_PROFILE" > /tmp/nodecute-plan.json
+          cat /tmp/nodecute-plan.json
+
+      - name: Restore staged nodecute static libnode cache
+        id: cache-libnode
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.LIBNODE_STAGE_DIR }}
+          key: nodecute-libnode-p1-ubuntu2404-${{ env.NODECUTE_PROFILE }}-${{ hashFiles('/tmp/nodecute-plan.json') }}
+
+      - name: Build selective static libnode via nodecute
+        if: steps.cache-libnode.outputs.cache-hit != 'true'
+        run: |
+          export CC="ccache gcc"
+          export CXX="ccache g++"
+          moon run scripts/build_libnode.mbtx --target native -- \
+            --plan /tmp/nodecute-plan.json \
+            --patches-dir /tmp/nodecute \
+            --out "$LIBNODE_STAGE_DIR"
+
+      - name: Save staged nodecute static libnode cache
+        if: steps.cache-libnode.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.LIBNODE_STAGE_DIR }}
+          key: nodecute-libnode-p1-ubuntu2404-${{ env.NODECUTE_PROFILE }}-${{ hashFiles('/tmp/nodecute-plan.json') }}
+
+      - name: Prepare MoonBit workspace
+        run: |
+          moon update
+          moon check --target native || true
+          moon run scripts/patch_gpui_mbtx.mbtx --target native
+          moon test --target native -p f4ah6o/emoon/nodecute_libnode
+
+      - name: Link emoon with nodecute static libnode & run DeepSeek Harness verification
+        run: |
+          moon run scripts/link_with_libnode.mbtx --target native -- "$LIBNODE_STAGE_DIR"
+          node targets/deepseek-harness/verify_nodecute_libnode.mjs \
+            --libnode-dir "$LIBNODE_STAGE_DIR" \
+            --smoke native/libnode_shim/build/emoon_node_smoke \
+            --emoon _build/native/release/build/cmd/emoon/emoon.exe \
+            --report-out /tmp/nodecute-dsh-report.json
+          moon run scripts/size_report.mbtx --target native | tee /tmp/nodecute-size-report.json
+
+      - name: Upload DeepSeek Harness verification reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nodecute-dsh-verification-${{ env.NODECUTE_PROFILE }}
+          path: |
+            /tmp/nodecute-plan.json
+            /tmp/nodecute-dsh-report.json
+            /tmp/nodecute-size-report.json

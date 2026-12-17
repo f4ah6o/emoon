@@ -25,6 +25,9 @@ int main(int argc, char** argv) {
   EmoonSlice ver = emoon_node_shim_version();
   std::printf("emoon_node_smoke version=%.*s\n", static_cast<int>(ver.len),
               reinterpret_cast<const char*>(ver.ptr));
+#ifdef EMOON_NODECUTE_PROFILE
+  std::printf("emoon_node_smoke nodecute_profile=%s\n", EMOON_NODECUTE_PROFILE);
+#endif
 
   EmoonResult init_res = emoon_node_platform_init(2);
   if (init_res.status != EMOON_OK) {

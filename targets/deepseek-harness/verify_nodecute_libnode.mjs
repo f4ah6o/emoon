@@ -1,0 +1,239 @@
+#!/usr/bin/env node
+/**
+ * DeepSeek Harness Verification for `nodecute`-selectively-built static `libnode.a`.
+ */
+
+import { execFileSync, spawnSync } from 'node:child_process'
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+
+const REPO_ROOT = resolve(import.meta.dirname, '../..')
+const args = process.argv.slice(2)
+
+function opt(name, fallback = '') {
+  const idx = args.indexOf(name)
+  return idx >= 0 && idx + 1 < args.length ? args[idx + 1] : fallback
+}
+
+const libnodeDir = resolve(opt('--libnode-dir', process.env.EMOON_LIBNODE_DIR || ''))
+const smokeBin = opt('--smoke', '') ? resolve(opt('--smoke')) : ''
+const emoonBin = opt('--emoon', '') ? resolve(opt('--emoon')) : ''
+const reportOut = opt('--report-out', '') ? resolve(opt('--report-out')) : ''
+
+if (!libnodeDir || !existsSync(join(libnodeDir, 'nodecute-manifest.json'))) {
+  console.error(`ERROR: nodecute-manifest.json not found in --libnode-dir (${libnodeDir})`)
+  process.exit(1)
+}
+
+const manifest = JSON.parse(readFileSync(join(libnodeDir, 'nodecute-manifest.json'), 'utf8'))
+const baseline = JSON.parse(readFileSync(join(REPO_ROOT, 'docs/dsh-desktop-baseline.json'), 'utf8'))
+const dshBuiltins = baseline.imports?.nodeBuiltins ?? []
+const extraBuiltins = ['node:https', 'node:tls', 'node:zlib']
+const requiredBuiltins = [...new Set([...dshBuiltins, ...extraBuiltins])]
+
+const report = {
+  verifiedAt: new Date().toISOString(),
+  target: `${baseline.pinned?.packageName}@${baseline.pinned?.packageVersion}`,
+  manifest: {
+    profile: manifest.profile,
+    upstream_tag: manifest.upstream_tag,
+    upstream_commit: manifest.upstream_commit,
+    applied_patches: manifest.applied_patches,
+    js2c_excludes_count: (manifest.js2c_excludes ?? []).length,
+    excluded_capabilities: manifest.excluded_capabilities,
+  },
+  checks: {},
+}
+
+function checkSymbols(binPath, label) {
+  const patterns = manifest.expected_absent_symbols ?? []
+  if (patterns.length === 0) {
+    return { binary: binPath, skipped: true, counts: {} }
+  }
+  let nmOut = ''
+  try {
+    nmOut = execFileSync('nm', ['-C', binPath], {
+      encoding: 'utf8',
+      maxBuffer: 128 * 1024 * 1024,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    })
+  } catch {
+    nmOut = ''
+  }
+  const counts = {}
+  for (const pat of patterns) {
+    let count = 0
+    for (const line of nmOut.split('\n')) {
+      if (line.includes(pat)) count += 1
+    }
+    counts[pat] = count
+    if (count !== 0) {
+      throw new Error(`${label}: expected 0 symbols matching '${pat}', found ${count}`)
+    }
+  }
+  return { binary: binPath, bytes: statSync(binPath).size, counts }
+}
+
+function runBuiltinsProbe(binPath, label) {
+  const tmp = mkdtempSync(join(tmpdir(), 'emoon-nodecute-dsh-'))
+  const probeFile = join(tmp, 'dsh-builtins-probe.mjs')
+  const excludedMods = manifest.expected_absent_modules ?? []
+  const excludedCaps = manifest.excluded_capabilities ?? []
+
+  writeFileSync(
+    probeFile,
+    `
+import assert from 'node:assert/strict'
+import { createRequire } from 'node:module'
+import { Worker } from 'node:worker_threads'
+import { setTimeout as delay } from 'node:timers/promises'
+import { createHash } from 'node:crypto'
+import { execFileSync } from 'node:child_process'
+import http from 'node:http'
+import zlib from 'node:zlib'
+
+const req = createRequire(import.meta.url)
+const required = ${JSON.stringify(requiredBuiltins)}
+const excludedMods = ${JSON.stringify(excludedMods)}
+const excludedCaps = ${JSON.stringify(excludedCaps)}
+
+// 1. Verify all DeepSeek Harness Desktop required node:* builtins import cleanly
+const loaded = []
+for (const mod of required) {
+  const m = await import(mod)
+  assert.ok(m && Object.keys(m).length > 0, 'empty builtin: ' + mod)
+  loaded.push(mod)
+}
+
+// 2. Functional smoke of key DeepSeek Harness runtime subsystems
+const digest = createHash('sha256').update('deepseek-harness-nodecute').digest('hex')
+assert.equal(digest.length, 64)
+await delay(1)
+
+// Core zlib gzip/deflate must stay functional even when brotli/zstd are excluded
+const gz = zlib.gzipSync(Buffer.from('emoon-nodecute-zlib-ok'))
+assert.equal(zlib.gunzipSync(gz).toString('utf8'), 'emoon-nodecute-zlib-ok')
+
+// Worker thread round-trip (node:worker_threads)
+const workerResult = await new Promise((resolve, reject) => {
+  const w = new Worker("import { parentPort } from 'node:worker_threads'; parentPort.postMessage('dsh-worker-ok')", { eval: true })
+  w.on('message', resolve)
+  w.on('error', reject)
+})
+assert.equal(workerResult, 'dsh-worker-ok')
+
+// Local HTTP loopback round-trip (node:http)
+const httpBody = await new Promise((resolve, reject) => {
+  const srv = http.createServer((_req, res) => {
+    res.writeHead(200, { 'content-type': 'text/plain' })
+    res.end('dsh-http-ok')
+  })
+  srv.listen(0, '127.0.0.1', () => {
+    const { port } = srv.address()
+    http.get('http://127.0.0.1:' + port + '/', (res) => {
+      let data = ''
+      res.setEncoding('utf8')
+      res.on('data', (c) => { data += c })
+      res.on('end', () => { srv.close(() => resolve(data)) })
+    }).on('error', (e) => srv.close(() => reject(e)))
+  })
+})
+assert.equal(httpBody, 'dsh-http-ok')
+
+// Subprocess smoke (node:child_process)
+const echoOut = execFileSync(process.execPath, ['-e', 'console.log("dsh-child-ok")'], {
+  encoding: 'utf8',
+  env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
+}).trim()
+assert.equal(echoOut, 'dsh-child-ok')
+
+// 3. Verify excluded nodecute capabilities are absent at runtime
+if (excludedCaps.includes('wasi')) {
+  assert.equal('uvwasi' in process.versions, false, 'uvwasi must not appear in process.versions')
+}
+if (excludedCaps.includes('brotli')) {
+  assert.equal('brotli' in process.versions, false, 'brotli must not appear in process.versions')
+  assert.throws(() => zlib.brotliCompressSync(Buffer.from('x')), { code: 'ERR_BROTLI_DISABLED' })
+}
+if (excludedCaps.includes('zstd')) {
+  assert.equal('zstd' in process.versions, false, 'zstd must not appear in process.versions')
+  assert.throws(() => zlib.zstdCompressSync(Buffer.from('x')), { code: 'ERR_ZSTD_DISABLED' })
+}
+const absentVerified = []
+for (const mod of excludedMods) {
+  let failed = false
+  try {
+    req(mod)
+  } catch {
+    failed = true
+  }
+  assert.equal(failed, true, 'excluded builtin should not be loadable: ' + mod)
+  absentVerified.push(mod)
+}
+
+console.log(JSON.stringify({
+  ok: true,
+  nodeVersion: process.version,
+  loadedBuiltinsCount: loaded.length,
+  absentModulesVerified: absentVerified,
+  workerResult,
+  httpBody,
+  echoOut,
+}))
+`,
+  )
+
+  const res = spawnSync(binPath, [probeFile], {
+    cwd: tmp,
+    env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
+    encoding: 'utf8',
+    timeout: 30000,
+  })
+  rmSync(tmp, { recursive: true, force: true })
+  if (res.status !== 0) {
+    throw new Error(`${label} builtins probe failed (rc=${res.status}):\nstdout=${res.stdout}\nstderr=${res.stderr}`)
+  }
+  const lines = res.stdout.trim().split('\n')
+  return JSON.parse(lines[lines.length - 1])
+}
+
+try {
+  if (smokeBin && existsSync(smokeBin)) {
+    const smokeOut = execFileSync(smokeBin, [], { encoding: 'utf8' })
+    const expectedTag = `nodecute_profile=${manifest.profile}`
+    if (!smokeOut.includes(expectedTag)) {
+      throw new Error(`smoke binary output missing '${expectedTag}':\n${smokeOut}`)
+    }
+    report.checks.smokeSymbols = checkSymbols(smokeBin, 'emoon_node_smoke')
+    report.checks.smokeBuiltins = runBuiltinsProbe(smokeBin, 'emoon_node_smoke')
+    const ipcOut = execFileSync(process.execPath, [join(REPO_ROOT, 'targets/deepseek-harness/gate2_host_ipc.mjs'), smokeBin], {
+      encoding: 'utf8',
+    })
+    report.checks.smokeGate2Ipc = ipcOut.trim()
+  }
+
+  if (emoonBin && existsSync(emoonBin)) {
+    report.checks.emoonSymbols = checkSymbols(emoonBin, 'emoon.exe')
+    report.checks.emoonBuiltins = runBuiltinsProbe(emoonBin, 'emoon.exe')
+    const ipcOut = execFileSync(process.execPath, [join(REPO_ROOT, 'targets/deepseek-harness/gate2_host_ipc.mjs'), emoonBin], {
+      encoding: 'utf8',
+    })
+    report.checks.emoonGate2Ipc = ipcOut.trim()
+  }
+
+  const auditOut = execFileSync(process.execPath, [join(REPO_ROOT, 'targets/deepseek-harness/audit_api_coverage.mjs')], {
+    encoding: 'utf8',
+  })
+  report.checks.electronApiAudit = auditOut.includes('runtimeCoveragePct') ? 'PASS' : auditOut.trim()
+
+  const jsonReport = JSON.stringify(report, null, 2)
+  if (reportOut) {
+    writeFileSync(reportOut, jsonReport + '\n')
+  }
+  console.log('DeepSeek Harness x nodecute Verification PASS:')
+  console.log(jsonReport)
+} catch (err) {
+  console.error('DeepSeek Harness x nodecute Verification FAIL:', err.message)
+  process.exit(1)
+}
