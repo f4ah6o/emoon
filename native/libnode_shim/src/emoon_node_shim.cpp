@@ -2070,7 +2070,7 @@ int32_t emoon_v8_install_measure(EmoonV8ContextHandle id, void* user,
     };
     if (!v8::Function::New(ctx, callback, v8::BigInt::NewFromUnsigned(iso, id)).ToLocal(&fn) ||
         !ctx->Global()->CreateDataProperty(ctx, v8::String::NewFromUtf8Literal(iso,
-            "__emoonSyncRect"), fn).FromMaybe(false)) return -1;
+            "__emoonMeasureSnapshot"), fn).FromMaybe(false)) return -1;
     state.layout_owner = std::move(owner);
     state.measure = measure;
     return 0;

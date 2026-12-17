@@ -28,8 +28,8 @@ test "dispatch returns runtime IDs, propagates create failure and never invents 
   assert_false(win.preload_ctx.install_measure(s => s))
   assert_true(first.install_measure(s => "計測:" + s))
   assert_false(first.install_measure(s => s))
-  assert_eq(first.eval_json("__emoonSyncRect('幅')", "measure"), Some("\"計測:幅\""))
-  assert_eq(first.eval_json("__emoonSyncRect('高さ')", "measure"), Some("\"計測:高さ\""))
+  assert_eq(first.eval_json("__emoonMeasureSnapshot('幅')", "measure"), Some("\"計測:幅\""))
+  assert_eq(first.eval_json("__emoonMeasureSnapshot('高さ')", "measure"), Some("\"計測:高さ\""))
   assert_eq(dispatch_window(rt, "[\"loadFile\",2,\"missing.html\",null]"), -2)
   assert_eq(dispatch_window(rt, "[\"loadFile\",3,\"page.html\",null]"), -1)
   let missing_preload =

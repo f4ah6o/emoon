@@ -547,6 +547,14 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    get clientWidth() { return this.offsetWidth; }
     #|    get clientHeight() { return this.offsetHeight; }
     #|    getBoundingClientRect() {
+    #|      // Legacy hosts return a rectangle object for an element ID.
+    #|      if (this.isConnected && this.id && typeof rectById === 'function') {
+    #|        const rect = rectById(this.id);
+    #|        if (rect) {
+    #|          const {x,y,width,height} = rect;
+    #|          return {x,y,width,height,top:y,left:x,right:x+width,bottom:y+height};
+    #|        }
+    #|      }
     #|      // Only clones and their originals need the temporary tree. Avoid
     #|      // serializing a full document on each caret or pointer query.
     #|      if (this.isConnected && (cloned.has(this) || cloneSources.has(this)) && typeof syncRect === 'function') {
@@ -1406,7 +1414,9 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|  let layoutTargets = new Map();
     #|  const cloned = new WeakSet();
     #|  const cloneSources = new WeakSet();
-    #|  const syncRect = g.__emoonSyncRect;
+    #|  const rectById = g.__emoonSyncRect;
+    #|  const syncRect = g.__emoonMeasureSnapshot;
+    #|  delete g.__emoonMeasureSnapshot;
     #|  delete g.__emoonSyncRect;
     #|  function serializeNode(n, targets) {
     #|    if (n.nodeType === 3) return escapeHtml(n.data);
