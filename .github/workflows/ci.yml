@@ -80,6 +80,9 @@ jobs:
           moon run scripts/size_report.mbtx --target native
           moon run scripts/bench_compare.mbtx --target native -- --runs 3
 
+      - name: Measure Linux ELF link-flag optimizations (RELR / -rdynamic / -no-pie)
+        run: bash scripts/measure_elf_opts.sh
+
       - uses: actions/setup-node@v4
         with:
           node-version: '26.15.0'
