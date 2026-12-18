@@ -1,0 +1,26 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "f4ah6o/emoon/cmd/emoon_pack"
+
+import {
+  "moonbitlang/core/debug",
+}
+
+// Values
+
+// Errors
+#derive(Eq, @debug.Debug)
+type CliError
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+type Command
+
+#derive(Eq, @debug.Debug)
+type CompressionChoice
+
+#derive(Eq, @debug.Debug)
+type Options
+
+// Type aliases
+
+// Traits

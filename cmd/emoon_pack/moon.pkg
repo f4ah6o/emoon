@@ -1,0 +1,12 @@
+import {
+  "f4ah6o/emoon/packed/builder",
+  "f4ah6o/emoon/packed/compression",
+  "f4ah6o/emoon/packed/format",
+  "f4ah6o/emoon/packed/platform",
+  "moonbitlang/core/env",
+  "moonbitlang/core/encoding/utf8",
+}
+
+supported_targets = "native"
+
+pkgtype(kind: "executable")

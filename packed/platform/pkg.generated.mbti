@@ -1,0 +1,54 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "f4ah6o/emoon/packed/platform"
+
+import {
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub fn create_output(Root, Reader, String) -> Output raise PlatformError
+
+pub fn open_root(String) -> Root raise PlatformError
+
+pub fn open_runtime(String) -> Reader raise PlatformError
+
+// Errors
+#derive(Eq, @debug.Debug)
+pub(all) suberror PlatformError {
+  PlatformError(String)
+}
+
+// Types and methods
+pub struct Output {
+  mut handle : UInt64
+}
+pub fn Output::abort(Self) -> Unit
+pub fn Output::finish(Self, Int32) -> Unit raise PlatformError
+pub fn Output::open_staged_reader(Self) -> Reader raise PlatformError
+pub fn Output::write(Self, Bytes, Int32, Int32) -> Unit raise PlatformError
+pub fn Output::write_all(Self, Bytes) -> Unit raise PlatformError
+
+pub struct Reader {
+  mut handle : UInt64
+}
+pub fn Reader::close(Self) -> Unit
+pub fn Reader::mode(Self) -> Int32
+pub fn Reader::read_chunk(Self, Bytes, Int32) -> Int32 raise PlatformError
+pub fn Reader::size(Self) -> UInt64
+
+pub struct Root {
+  mut handle : UInt64
+}
+pub fn Root::close(Self) -> Unit
+pub fn Root::open_source(Self, String) -> Reader raise PlatformError
+pub fn Root::scan(Self) -> Array[ScanEntry] raise PlatformError
+
+#derive(Eq, @debug.Debug)
+pub(all) struct ScanEntry {
+  path_bytes : Bytes
+  executable : Bool
+}
+
+// Type aliases
+
+// Traits
