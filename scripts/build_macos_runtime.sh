@@ -1,23 +1,18 @@
 #!/usr/bin/env bash
-# Build a native macOS runtime for --app-dir, without Linux ELF packing.
+# Build the unbundled, native Apple Silicon runtime; Linux ELF packing is not used.
 set -euo pipefail
 umask 077
 cd "$(dirname "$0")/.."
-arch=$(uname -m)
-case "$(uname -s):$arch" in
-  Darwin:arm64) rust_arch=aarch64; node_arch=arm64 ;;
-  Darwin:x86_64) rust_arch=x86_64; node_arch=x64 ;;
-  *) echo "Expected macOS arm64 or x86_64." >&2; exit 2 ;;
-esac
-export EMOON_MAC_ARCH="$arch"
-export EMOON_RUST_TARGET="$rust_arch-apple-darwin"
-stage=${EMOON_LIBNODE_DIR:?set EMOON_LIBNODE_DIR to a matching Darwin static libnode stage}
+test "$(uname -s)" = Darwin && test "$(uname -m)" = arm64 || {
+  echo "This build needs a native Apple Silicon Mac." >&2; exit 2;
+}
+stage=${EMOON_LIBNODE_DIR:?set EMOON_LIBNODE_DIR to a staged Darwin arm64 static libnode}
 stage="$(cd "$stage" && pwd -P)"
 test -f "$stage/include/node/node_version.h" && test -f "$stage/lib/libnode.a" || {
   echo "Expected include/node/node_version.h and lib/libnode.a in $stage" >&2; exit 2;
 }
 for archive in "$stage"/lib/*.a; do
-  /usr/bin/lipo "$archive" -verify_arch "$arch"
+  /usr/bin/lipo "$archive" -verify_arch arm64
 done
 out=${1:?provide a new build directory}
 mkdir -- "$out"
@@ -35,13 +30,13 @@ if [ "$major" -ge 26 ]; then
       -e 's/context->GetIsolate()/v8::Isolate::GetCurrent()/g' \
       native/libnode_shim/src/emoon_node_shim.cpp > "$shim"
 fi
-/usr/bin/xcrun --sdk macosx clang++ -arch "$arch" -std=c++20 -O2 -fno-rtti \
+/usr/bin/xcrun --sdk macosx clang++ -arch arm64 -std=c++20 -O2 -fno-rtti \
   -DEMOON_HAS_LIBNODE=1 -Inative/libnode_shim/include -Inative/libnode_shim/src \
   -I"$stage/include/node" -I"$stage/include" -c "$shim" \
   -o "$EMOON_BUILD_ROOT/shim/emoon_node_shim.o"
 /usr/bin/ar rcs "$EMOON_BUILD_ROOT/shim/libemoon_node_shim.a" "$EMOON_BUILD_ROOT/shim/emoon_node_shim.o"
 cargo build --offline --locked --release --manifest-path native/gpui_ffi/Cargo.toml \
-  --target "$EMOON_RUST_TARGET" --target-dir "$EMOON_BUILD_ROOT/gpui"
+  --target-dir "$EMOON_BUILD_ROOT/gpui"
 cat >"$EMOON_BUILD_ROOT/bin/cc" <<'WRAPPER'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -64,7 +59,7 @@ for arg; do
       /usr/bin/ranlib "$runtime_archive"
       arg="$runtime_archive" ;;
     -L./native/libnode_shim/build) arg="-L$EMOON_BUILD_ROOT/shim" ;;
-    -L./native/gpui_ffi/target/release) arg="-L$EMOON_BUILD_ROOT/gpui/$EMOON_RUST_TARGET/release" ;;
+    -L./native/gpui_ffi/target/release) arg="-L$EMOON_BUILD_ROOT/gpui/release" ;;
     @./native/libnode_shim/build/libnode.rsp) node_link=1; continue ;;
     -lemoon_gpui_ffi) window_link=1 ;;
     -lX11|-rdynamic|-lpthread|-ldl|-lm|./native/packed/build/libemoon_unpack.a|-Wl,-Bstatic|-Wl,-Bdynamic|-lzstd|-lcrypto) continue ;;
@@ -78,7 +73,7 @@ fi
 if [ "$window_link" = 1 ]; then
   args+=(-framework AppKit -framework Security -liconv)
 fi
-exec "$EMOON_REAL_CC" -arch "$EMOON_MAC_ARCH" -isysroot "$EMOON_SDKROOT" "${args[@]}"
+exec "$EMOON_REAL_CC" -isysroot "$EMOON_SDKROOT" "${args[@]}"
 WRAPPER
 chmod +x "$EMOON_BUILD_ROOT/bin/cc"
 ln -s /usr/bin/ar "$EMOON_BUILD_ROOT/bin/ar"
@@ -86,6 +81,6 @@ PATH="$EMOON_BUILD_ROOT/bin:$PATH" moon build --frozen --jobs 2 --target native 
   --target-dir "$EMOON_BUILD_ROOT/moon" cmd/emoon
 exe="$EMOON_BUILD_ROOT/moon/native/release/build/cmd/emoon/emoon.exe"
 test -x "$exe"
-/usr/bin/lipo "$exe" -verify_arch "$arch"
-ELECTRON_RUN_AS_NODE=1 "$exe" -e 'require("node:assert/strict").equal(process.arch, process.argv[1])' "$node_arch"
+/usr/bin/lipo "$exe" -verify_arch arm64
+ELECTRON_RUN_AS_NODE=1 "$exe" -e 'require("node:assert/strict").equal(process.arch,"arm64")'
 printf '%s\n' "$exe"
