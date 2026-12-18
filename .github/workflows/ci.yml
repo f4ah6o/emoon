@@ -89,6 +89,9 @@ jobs:
           moon run scripts/size_report.mbtx --target native
           moon run scripts/bench_compare.mbtx --target native -- --runs 3
 
+      - name: Verify emoon-pack v2 with real Linux runtime
+        run: node tests/acceptance/emoon_pack_v2_linux.mjs _build/native/release/build/cmd/emoon_pack/emoon_pack.exe native/packed/build/emoon-pack _build/native/release/build/cmd/emoon/emoon.exe tests/fixtures/app-dir-minimal
+
       - uses: actions/setup-node@v4
         with:
           node-version: '26.15.0'
