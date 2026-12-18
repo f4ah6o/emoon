@@ -1,0 +1,110 @@
+# macOS arm64 runtime bring-up
+
+The AppKit backend presents the existing RGBA raster output in a native window.
+The initial input contract is click, ASCII/special keys, Cmd+Q and window close.
+IME, accessibility and resizing are not part of this initial backend.
+`BrowserWindow.setFullScreen` (including its events), `setVibrancy` and
+`setBackgroundColor` update JavaScript compatibility state only. They do not
+change the native AppKit window, backdrop or pixel background.
+
+On Apple Silicon the link wrapper gives each concurrent link a private temporary
+scalar MoonBit archive and leaves the generated input archive unchanged. The
+Node shim selects the V8 API at compile time from the staged Node headers.
+The native backend is enabled for macOS arm64; macOS x86_64 can compile the
+headless crate, not the AppKit runtime.
+
+Hosted macOS CI covers AppKit window/paint/lifecycle smoke, native open-dialog
+option parsing, virtual Electron APIs and the dialog-helper stdin protocol.
+For emoon, a dialog that specifies neither file nor folder mode defaults to
+file selection, including empty or multi-select-only option arrays.
+The dialog protocol tests do not click a live `NSOpenPanel` or sign in to DSH;
+these require a separate interactive, authorized local test.
+
+Run the offline native backend smoke from the repository root:
+
+```sh
+cargo test --offline --locked --manifest-path native/gpui_ffi/Cargo.toml --target-dir _build/macos-gpui
+cargo build --offline --locked --manifest-path native/gpui_ffi/Cargo.toml --target-dir _build/macos-gpui
+xcrun --sdk macosx clang -fobjc-arc -I native/gpui_ffi/include -framework AppKit \
+  native/gpui_ffi/tests/appkit_smoke.m _build/macos-gpui/debug/libemoon_gpui_ffi.a -o _build/appkit_smoke
+_build/appkit_smoke
+```
+
+With a staged **Darwin arm64 static libnode** and the MoonBit dependency
+cache already available, use `EMOON_LIBNODE_DIR=/path/to/stage
+scripts/build_macos_runtime.sh _build/macos-runtime`. The stage requires the
+corresponding public headers, `lib/libnode.a`, and its dependent static archives.
+The installed Node CLI is not a substitute. This path is for `--app-dir`, not
+a self-extracting app; ELF packing is Linux only. A stage-free green AppKit
+smoke is not approval of the final runtime link or of DeepSeek Harness.
+
+For real DeepSeek Harness verification, use a disposable profile and a
+loopback-only mock after network isolation has been verified.
+
+## Staging stock Node v24.22.3 (build required)
+
+Use v24.22.3 for the first Darwin comparison to the existing Linux stock runtime.
+The selective CI baseline is v26.15.0 on Ubuntu x64 and is not a Darwin archive.
+The Node module/V8 C++ ABI is private: don't mix headers or static dependencies
+between releases, profiles, or platforms.
+
+Only when a long build is authorized:
+
+1. Obtain `node-v24.22.3.tar.xz` from the Node.js official distribution, and verify
+   the exact SHA-256 against Node.js's signed release manifest with trusted
+   release keys. Extract into the checkout's private `_build/macos-node-source`
+   tree. Do not install Node on the Mac or change its regular profiles.
+2. On an ARM64 terminal, from that verified source tree, configure and build:
+
+   ```sh
+   export CC="$(xcrun --sdk macosx --find clang)"
+   export CXX="$(xcrun --sdk macosx --find clang++)"
+   ./configure --dest-os=mac --dest-cpu=arm64 --without-npm --without-corepack \
+     --without-node-snapshot --with-intl=small-icu
+   nice -n 10 make -j2
+   ```
+
+   Node v24.22.3's `configure.py` says `--enable-static` is deprecated because
+   `libnode.a` is already produced. Don't use `--fully-static` on macOS.
+   Preserve enough free disk for routine use; on the current 8-GB Mac start
+   with at most two jobs and monitor memory pressure and free disk.
+3. Stage ARM64 `libnode.a` and its static dependency archives from this exact
+   `out/Release` tree into a fresh `_build/libnode-v24.22.3-darwin-arm64/lib`.
+   Validate each archive with `lipo <archive> -verify_arch arm64` and reject differing
+   duplicates rather than overwriting. Copy Node's `src/{node.h,node_version.h,
+   node_api.h,node_api_types.h,js_native_api.h,js_native_api_types.h}` (as six
+   individual files), `deps/v8/include/`, and `deps/uv/include/` into the same
+   stage's `include/node/` directory. Preserve header subdirectories.
+4. With MoonBit dependencies already acquired, run the documented macOS runtime
+   build and confirm the actual Mach-O result/Node-mode smoke before testing
+   ordinary applications. The AppKit smoke above is independent of the final runtime link.
+
+References: [Node v24.22.3 build prerequisites](https://github.com/nodejs/node/blob/v24.22.3/BUILDING.md),
+[Node v24.22.3 configure.py](https://github.com/nodejs/node/blob/v24.22.3/configure.py),
+[emoon’s Linux nodecute CI recipe](https://github.com/f4ah6o/emoon/blob/main/.github/workflows/nodecute-libnode-verify.yml).
+
+## Verified macOS window smoke
+
+On an Apple M2 Mac mini with macOS 26.5 and Xcode 26.5, the complete
+Darwin arm64 executable linked against static Node v24.22.3 (V8
+13.6.233.17-node.63). The full native build produced a 104,441,240-byte
+Mach-O; Node mode passed a standard-module, Unicode, and Promise smoke.
+The Darwin linker keeps Node's simdutf and uses MoonBit's built-in scalar
+UTF conversion, avoiding two different versions of the same C++ symbols.
+
+Use the synthetic app to verify the AppKit window without DSH, credentials,
+or external services. On the checkout with the built Mach-O:
+
+```sh
+emoon_path=_build/macos-runtime/moon/native/release/build/cmd/emoon/emoon.exe
+/usr/bin/sandbox-exec -p '(version 1) (allow default) (deny network*)'   "$emoon_path" --app-dir tests/fixtures/macos-arm64-window
+```
+
+The smoke creates a 320×200 document, renders a green band on a dark
+background, and requests `app.quit()` 6.5 seconds after the document loads.
+In the verified run, WindowServer reported the matching process's on-screen
+window (320×232 points including its title bar). emoon submitted five
+display-list commands, executed the renderer, and the process exited with
+code 0 and the CLI's `exited cleanly` message. Window capture did not
+succeed; there is no screenshot or pixel-level result for this full app run.
+DeepSeek Harness Desktop, resizing, IME and accessibility are not covered.
