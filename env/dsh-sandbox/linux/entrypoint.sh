@@ -6,6 +6,12 @@ set -euo pipefail
 umask 077
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+if [ -f "$SCRIPT_DIR/dummy-proxy.mjs" ]; then
+  ASSET_DIR="$SCRIPT_DIR"
+else
+  ASSET_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+fi
+
 SANDBOX_ROOT="${DSH_SANDBOX_HOME:-/home/sandbox}"
 mkdir -p \
   "$SANDBOX_ROOT/Documents/deepseek-harness/default-workspace" \
@@ -51,7 +57,7 @@ READY_FILE="$TMPDIR/dummy-proxy-ready.json"
 TRACE_FILE="${DSH_SANDBOX_TRACE:-$TMPDIR/dummy-proxy-trace.ndjson}"
 PROXY_PORT="${DSH_SANDBOX_PROXY_PORT:-0}"
 
-node "$SCRIPT_DIR/dummy-proxy.mjs" \
+node "$ASSET_DIR/dummy-proxy.mjs" \
   --host 127.0.0.1 \
   --port "$PROXY_PORT" \
   --ready-file "$READY_FILE" \
@@ -113,7 +119,7 @@ case "$MODE" in
     shift || true
     RO_ARGS=()
     [ -d /opt/dsh-sandbox ] && RO_ARGS+=(--expect-ro-path /opt/dsh-sandbox)
-    node "$SCRIPT_DIR/smoke-check.mjs" "${RO_ARGS[@]}" "$@"
+    node "$ASSET_DIR/smoke-check.mjs" "${RO_ARGS[@]}" "$@"
     ;;
   run)
     shift || true
