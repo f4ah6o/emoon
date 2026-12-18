@@ -10,7 +10,7 @@ import { spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import {
   chmodSync, closeSync, existsSync, fstatSync, linkSync, lstatSync, mkdirSync,
-  mkdtempSync, openSync, readFileSync, readdirSync, readSync, rmSync, statSync,
+  mkdtempSync, openSync, readFileSync, readdirSync, readSync, renameSync, rmSync, statSync,
   symlinkSync, unlinkSync, writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -443,6 +443,13 @@ try {
   }, [], /absolute symbolic link target/)
   ok('reject absolute symlink target')
 
+  if (process.platform === 'linux') {
+    expectRejection('symlink-proc-magic', ({ dist: d }) => {
+      symlinkSync('/proc/self/fd/0', join(d, 'proc-self-fd'))
+    }, [], /absolute symbolic link target/)
+    ok('reject Linux /proc/self/fd magic-link symlink')
+  }
+
   expectRejection('symlink-file-loop', ({ dist: d }) => {
     symlinkSync('self-loop', join(d, 'self-loop'))
   }, [], /symbolic link depth exceeds 40/)
@@ -872,6 +879,60 @@ try {
     assert.equal(readFileSync(out, 'utf8'), 'OLD OUTPUT BEFORE FAILURE\n', 'old output must be preserved on failure')
     assert.deepEqual(readdirSync(outDir), ['out'], 'temporary sibling must be removed on failure')
     ok('failure after staging (source removed mid-pack) preserves old output and removes temporary sibling')
+  }
+
+  // -------------------------------------------------------------------------
+  // 5b. After scanning, replace a directory with a symlink to an outside
+  //     directory. Source re-opening must still confine resolution to the
+  //     original distribution root and must not publish a partial output.
+  // -------------------------------------------------------------------------
+  {
+    const caseDir = join(root, 'post-scan-symlink-swap')
+    mkdirSync(caseDir)
+    const rt = makeRuntime(caseDir)
+    const d = join(caseDir, 'dist')
+    mkdirSync(join(d, 'zdir'), { recursive: true })
+    writeFileSync(join(d, 'a-big.bin'), Buffer.alloc(96 * MiB, 0x44))
+    writeFileSync(join(d, 'zdir', 'target.txt'), 'original target\n')
+    const outside = join(caseDir, 'outside')
+    mkdirSync(outside)
+    writeFileSync(join(outside, 'target.txt'), 'outside secret\n')
+    const outDir = join(caseDir, 'outdir')
+    mkdirSync(outDir)
+    const out = join(outDir, 'out')
+    writeFileSync(out, 'OLD OUTPUT BEFORE SWAP\n')
+    const child = spawn(packer, ['--runtime', rt, '--dir', d, '--out', out], {
+      stdio: ['ignore', 'pipe', 'pipe'],
+    })
+    let stdout = ''
+    let stderr = ''
+    child.stdout.on('data', chunk => { stdout += chunk })
+    child.stderr.on('data', chunk => { stderr += chunk })
+    let swapped = false
+    let killed = false
+    const watcher = setInterval(() => {
+      if (swapped) return
+      const names = readdirSync(outDir)
+      if (names.some(name => name.startsWith('.emoon-pack.tmp-'))) {
+        try {
+          renameSync(join(d, 'zdir'), join(caseDir, 'zdir-original'))
+          symlinkSync(outside, join(d, 'zdir'))
+          swapped = true
+        } catch { /* the packer may have finished before the swap */ }
+      }
+    }, 1)
+    const safety = setTimeout(() => { killed = true; child.kill('SIGKILL') }, 60000)
+    const code = await new Promise(resolveCode => child.on('close', resolveCode))
+    clearInterval(watcher)
+    clearTimeout(safety)
+    assert.equal(killed, false, 'packing timed out in post-scan symlink swap test')
+    assert.equal(code, 1, `expected packing failure, stdout=${stdout} stderr=${stderr}`)
+    assert.ok(swapped, 'test did not swap the directory after the temporary sibling appeared')
+    assert.match(stderr, /^emoon-pack: /)
+    assert.match(stderr, /escapes|symbolic link|changed|dangling|missing/)
+    assert.equal(readFileSync(out, 'utf8'), 'OLD OUTPUT BEFORE SWAP\n', 'old output must be preserved on swap failure')
+    assert.deepEqual(readdirSync(outDir), ['out'], 'temporary sibling must be removed on swap failure')
+    ok('post-scan directory swap to an outside symlink is rejected without publishing')
   }
 
   // -------------------------------------------------------------------------

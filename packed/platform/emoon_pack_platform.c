@@ -31,6 +31,29 @@
 #include <sys/random.h>
 #endif
 
+#if defined(__linux__)
+#include <sys/syscall.h>
+#if defined(__has_include)
+#if __has_include(<linux/openat2.h>)
+#include <linux/openat2.h>
+#endif
+#endif
+#ifndef RESOLVE_BENEATH
+struct open_how {
+  uint64_t flags;
+  uint64_t mode;
+  uint64_t resolve;
+};
+#define RESOLVE_NO_MAGICLINKS 0x02
+#define RESOLVE_BENEATH 0x08
+#endif
+#ifndef SYS_openat2
+#ifdef __NR_openat2
+#define SYS_openat2 __NR_openat2
+#endif
+#endif
+#endif
+
 #ifndef PATH_MAX
 #define PATH_MAX 4096
 #endif
@@ -887,6 +910,57 @@ static int validate_logical_relative(const char *path) {
   return 0;
 }
 
+#if defined(__linux__)
+// Resolve a source path relative to the root descriptor in one kernel
+// operation. RESOLVE_BENEATH keeps every symlink target inside the root and
+// RESOLVE_NO_MAGICLINKS rejects /proc-style magic links. In-root symlinks are
+// intentionally followed because the scanner already recorded them as regular
+// entries. The portable resolver below remains the fallback for kernels or
+// build environments without openat2.
+static int open_source_beneath(int rootfd, const char *relative) {
+#ifdef SYS_openat2
+  struct open_how how;
+  memset(&how, 0, sizeof(how));
+  how.flags = (uint64_t)(O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+  how.mode = 0;
+  how.resolve = RESOLVE_BENEATH | RESOLVE_NO_MAGICLINKS;
+  return (int)syscall(SYS_openat2, rootfd, relative, &how, sizeof(how));
+#else
+  (void)rootfd;
+  (void)relative;
+  errno = ENOSYS;
+  return -1;
+#endif
+}
+
+static int source_open_error(const char *relative, int error_number) {
+  switch (error_number) {
+    case EXDEV:
+      set_error("symbolic link escapes the distribution root: %s", relative);
+      break;
+    case ELOOP:
+      set_error(
+          "symbolic link depth exceeds 40 while resolving (or a magic link was rejected): %s",
+          relative);
+      break;
+    case ENOENT:
+      set_error("dangling or missing path in distribution: %s", relative);
+      break;
+    case ENOTDIR:
+      set_error("path component is not a directory: %s", relative);
+      break;
+    case EAGAIN:
+      set_error("path component changed while resolving: %s", relative);
+      break;
+    default:
+      set_error("cannot open '%s' in distribution: %s", relative,
+                strerror(error_number));
+      break;
+  }
+  return -1;
+}
+#endif
+
 uint64_t emoon_pack_source_open(uint64_t root_handle, moonbit_bytes_t path,
                                 int32_t path_len) {
   clear_error();
@@ -905,10 +979,32 @@ uint64_t emoon_pack_source_open(uint64_t root_handle, moonbit_bytes_t path,
   }
   int fd = -1;
   struct stat st;
+#if defined(__linux__)
+  fd = open_source_beneath(root->fd, relative);
+  if (fd < 0 && (errno == ENOSYS || errno == EINVAL)) {
+    fd = -1;
+    if (resolve_relative(root->fd, relative, &fd, &st) != 0) {
+      free(relative);
+      return 0;
+    }
+  } else if (fd < 0) {
+    int saved = errno;
+    source_open_error(relative, saved);
+    free(relative);
+    return 0;
+  } else if (fstat(fd, &st) != 0) {
+    set_error("cannot stat distribution member '%s': %s", relative,
+              strerror(errno));
+    (void)close(fd);
+    free(relative);
+    return 0;
+  }
+#else
   if (resolve_relative(root->fd, relative, &fd, &st) != 0) {
     free(relative);
     return 0;
   }
+#endif
   if (!S_ISREG(st.st_mode)) {
     set_error("distribution member is not a regular file: %s", relative);
     (void)close(fd);
