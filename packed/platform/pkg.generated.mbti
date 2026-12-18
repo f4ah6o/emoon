@@ -8,17 +8,98 @@ import {
 // Values
 pub fn create_output(Root, Reader, String) -> Output raise PlatformError
 
+pub fn effective_uid() -> UInt32
+
+pub fn errno_exist() -> Int32
+
+pub fn errno_noent() -> Int32
+
+pub fn fs_close(Int32) -> Unit
+
+pub fn fs_close_checked(Int32) -> Unit raise FsError
+
+pub fn fs_fchmod(Int32, Int32) -> Unit raise FsError
+
+pub fn fs_flock_exclusive(Int32) -> Unit raise FsError
+
+pub fn fs_fsync(Int32) -> Unit raise FsError
+
+pub fn fs_list_dir(Int32) -> Array[Bytes] raise FsError
+
+pub fn fs_mkdir_at(Int32, Bytes, Int32) -> Unit raise FsError
+
+pub fn fs_open_create_at(Int32, Bytes, Int32) -> Int32 raise FsError
+
+pub fn fs_open_dir_at(Int32, Bytes) -> Int32 raise FsError
+
+pub fn fs_open_dir_retry_at(Int32, Bytes) -> Int32 raise FsError
+
+pub fn fs_open_lock_at(Int32, Bytes) -> Int32 raise FsError
+
+pub fn fs_open_read_at(Int32, Bytes) -> Int32 raise FsError
+
+pub fn fs_open_root() -> Int32 raise FsError
+
+pub fn fs_read(Int32, Bytes, Int32, Int32) -> Int32 raise FsError
+
+pub fn fs_remove_tree_at(Int32, Bytes) -> Unit raise FsError
+
+pub fn fs_rename_at(Int32, Bytes, Int32, Bytes) -> Unit raise FsError
+
+pub fn fs_stat_at(Int32, Bytes) -> FileStat raise FsError
+
+pub fn fs_stat_fd(Int32) -> FileStat raise FsError
+
+pub fn fs_unlink_at(Int32, Bytes, Int32) -> Unit raise FsError
+
+pub fn fs_write(Int32, Bytes, Int32, Int32) -> Unit raise FsError
+
+pub fn host_getpid() -> Int32
+
+pub fn host_os() -> Int32
+
+pub fn ignore_sigxfsz() -> Unit
+
+pub fn image_open(String) -> ImageHandle raise FsError
+
 pub fn open_root(String) -> Root raise PlatformError
 
 pub fn open_runtime(String) -> Reader raise PlatformError
 
+pub fn secure_random(Int32) -> Bytes raise FsError
+
 // Errors
+#derive(Eq, @debug.Debug)
+pub(all) suberror FsError {
+  FsError(Int32, String)
+}
+pub fn FsError::code(Self) -> Int32
+pub fn FsError::message(Self) -> String
+
 #derive(Eq, @debug.Debug)
 pub(all) suberror PlatformError {
   PlatformError(String)
 }
 
 // Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) struct FileStat {
+  mode : UInt32
+  uid : UInt32
+  gid : UInt32
+  nlink : UInt64
+  size : UInt64
+  dev : UInt64
+  ino : UInt64
+}
+
+pub struct ImageHandle {
+  mut handle : UInt64
+}
+pub fn ImageHandle::close(Self) -> Unit
+pub fn ImageHandle::read_at(Self, UInt64, Int32) -> Bytes raise FsError
+pub fn ImageHandle::size(Self) -> UInt64
+
 pub struct Output {
   mut handle : UInt64
 }

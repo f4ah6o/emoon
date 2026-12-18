@@ -1,0 +1,10 @@
+import {
+  "f4ah6o/emoon/packed/format",
+  "f4ah6o/emoon/packed/compression",
+  "f4ah6o/emoon/packed/platform",
+  "moonbitlang/core/encoding/utf8",
+  "moonbitlang/core/env",
+  "moonbitlang/core/debug",
+}
+
+supported_targets = "native"

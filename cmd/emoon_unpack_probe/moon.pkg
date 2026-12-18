@@ -1,0 +1,9 @@
+import {
+  "f4ah6o/emoon/packed/extractor",
+  "f4ah6o/emoon/packed/platform",
+  "moonbitlang/core/env",
+}
+
+supported_targets = "native"
+
+pkgtype(kind: "executable")

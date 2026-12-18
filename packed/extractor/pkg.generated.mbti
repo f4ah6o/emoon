@@ -1,0 +1,96 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "f4ah6o/emoon/packed/extractor"
+
+import {
+  "f4ah6o/emoon/packed/format",
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub fn cache_base_from_env_values(String?, String?, Int32) -> String raise ExtractError
+
+pub fn cache_root_path(String, String) -> String
+
+pub fn extract_file(String, String) -> String raise ExtractError
+
+pub fn extract_file_from_env(String) -> String raise ExtractError
+
+pub fn extract_image(PackedImage, String) -> String raise ExtractError
+
+pub fn hex_lower(Bytes) -> String
+
+pub fn is_cache_key(String) -> Bool
+
+pub fn is_staging_name_for_key(String, String) -> Bool
+
+pub fn load_tail_image(&ImageSource) -> TailLoad
+
+pub fn make_staging_name(String, Int32, Bytes) -> String
+
+pub fn normalize_cache_base(String) -> String raise ExtractError
+
+pub fn probe_file(String) -> ProbeResult
+
+pub fn probe_source(&ImageSource) -> ProbeResult
+
+pub fn resolve_cache_base_from_env() -> String raise ExtractError
+
+pub fn split_path_bytes(String) -> Array[Bytes] raise ExtractError
+
+pub fn verify_carrier(PackedImage) -> Unit raise ExtractError
+
+// Errors
+#derive(Eq, @debug.Debug)
+pub(all) suberror ExtractError {
+  BareImage
+  InvalidImage(String)
+  CacheError(String)
+  IoError(String)
+}
+pub fn ExtractError::message(Self) -> String
+
+// Types and methods
+pub struct FileSource {
+  // private fields
+}
+pub fn FileSource::open(String) -> Self raise ExtractError
+pub impl ImageSource for FileSource
+
+pub struct MemorySource {
+  // private fields
+}
+pub fn MemorySource::new(Bytes) -> Self
+pub impl ImageSource for MemorySource
+
+pub struct PackedImage {
+  // private fields
+}
+pub fn PackedImage::cache_key(Self) -> String
+pub fn PackedImage::close(Self) -> Unit
+pub fn PackedImage::footer(Self) -> @format.Footer
+pub fn PackedImage::footer_bytes(Self) -> Bytes
+pub fn PackedImage::image_start(Self) -> UInt64
+pub fn PackedImage::manifest(Self) -> @format.Manifest
+pub fn PackedImage::manifest_bytes(Self) -> Bytes
+
+#derive(Eq, @debug.Debug)
+pub(all) enum ProbeResult {
+  Bare
+  Invalid(String)
+  Valid
+}
+
+pub(all) enum TailLoad {
+  TailBare
+  TailInvalid(String)
+  TailValid(PackedImage)
+}
+
+// Type aliases
+
+// Traits
+pub(open) trait ImageSource {
+  fn source_size(Self) -> UInt64
+  fn read_at(Self, UInt64, Int32) -> Bytes raise ExtractError
+  fn close(Self) -> Unit
+}

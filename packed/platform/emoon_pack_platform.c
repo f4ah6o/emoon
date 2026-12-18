@@ -17,11 +17,13 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <signal.h>
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <time.h>
@@ -1447,4 +1449,1004 @@ void emoon_pack_output_abort(uint64_t handle) {
   }
   free(output->leaf);
   free(output);
+}
+
+// ---------------------------------------------------------------------------
+// Extraction cache and image primitives (Phase 4, backward-compatible
+// additions). These remain thin POSIX wrappers: cache-key policy, manifest
+// verification, hashing, and directory ownership/mode policy live in the
+// Pure MoonBit extractor. All failures set both a thread-local message and
+// errno companion so the caller can distinguish ENOENT/EEXIST.
+// ---------------------------------------------------------------------------
+
+#define EMOON_MAX_COMPONENT_BYTES 4096
+#define EMOON_MAX_IMAGE_READ 268435456
+#define EMOON_MAX_LISTING_BYTES 268435456u
+#define EMOON_MAX_LISTING_ENTRIES 1000000u
+#define EMOON_MAX_REMOVE_DEPTH 512u
+
+static _Thread_local int g_errno = 0;
+
+static void clear_fs_error(void) {
+  clear_error();
+  g_errno = 0;
+}
+
+static void set_fs_error(int error_code, const char *format, ...) {
+  g_errno = error_code;
+  va_list args;
+  va_start(args, format);
+  (void)vsnprintf(g_error, sizeof(g_error), format, args);
+  va_end(args);
+}
+
+int32_t emoon_pack_last_errno(void) { return (int32_t)g_errno; }
+
+int32_t emoon_pack_host_os(void) {
+#if defined(__APPLE__)
+  return 0;
+#elif defined(__linux__)
+  return 1;
+#else
+  return 2;
+#endif
+}
+
+int32_t emoon_pack_getpid(void) { return (int32_t)getpid(); }
+
+uint32_t emoon_pack_geteuid(void) { return (uint32_t)geteuid(); }
+
+int32_t emoon_pack_errno_noent(void) { return (int32_t)ENOENT; }
+
+int32_t emoon_pack_errno_exist(void) { return (int32_t)EEXIST; }
+
+void emoon_pack_ignore_sigxfsz(void) {
+#if defined(SIGXFSZ)
+  (void)signal(SIGXFSZ, SIG_IGN);
+#endif
+}
+
+// Copy one single path component (no '/', NUL, '.', or '..'). The caller owns
+// the returned buffer. Used by every dirfd primitive that accepts a name.
+static char *copy_component(moonbit_bytes_t name, int32_t length,
+                            const char *what) {
+  if (name == NULL || length <= 0) {
+    set_fs_error(EINVAL, "%s must not be empty", what);
+    return NULL;
+  }
+  if (length > EMOON_MAX_COMPONENT_BYTES) {
+    set_fs_error(ENAMETOOLONG, "%s is too long", what);
+    return NULL;
+  }
+  const unsigned char *bytes = (const unsigned char *)name;
+  if (memchr(bytes, '\0', (size_t)length) != NULL) {
+    set_fs_error(EINVAL, "%s must not contain a NUL byte", what);
+    return NULL;
+  }
+  if (memchr(bytes, '/', (size_t)length) != NULL) {
+    set_fs_error(EINVAL, "%s must be a single path component", what);
+    return NULL;
+  }
+  if ((length == 1 && bytes[0] == '.') ||
+      (length == 2 && bytes[0] == '.' && bytes[1] == '.')) {
+    set_fs_error(EINVAL, "%s must not be '.' or '..'", what);
+    return NULL;
+  }
+  char *copy = (char *)malloc((size_t)length + 1u);
+  if (copy == NULL) {
+    set_fs_error(ENOMEM, "out of memory");
+    return NULL;
+  }
+  memcpy(copy, bytes, (size_t)length);
+  copy[length] = '\0';
+  return copy;
+}
+
+// ---------------------------------------------------------------------------
+// Image file handle with fd-based pread
+// ---------------------------------------------------------------------------
+
+typedef struct {
+  int fd;
+  uint64_t size;
+} EmoonImage;
+
+uint64_t emoon_pack_image_open(moonbit_bytes_t path, int32_t path_len) {
+  clear_fs_error();
+  if (path == NULL || path_len <= 0 || path_len > (int32_t)EMOON_MAX_PATH_BYTES ||
+      memchr(path, '\0', (size_t)path_len) != NULL) {
+    set_fs_error(EINVAL, "image path must be nonempty and contain no NUL byte");
+    return 0;
+  }
+  char *copy = (char *)malloc((size_t)path_len + 1u);
+  if (copy == NULL) {
+    set_fs_error(ENOMEM, "out of memory");
+    return 0;
+  }
+  memcpy(copy, path, (size_t)path_len);
+  copy[path_len] = '\0';
+  int fd;
+  do {
+    fd = open(copy, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+  } while (fd < 0 && errno == EINTR);
+  if (fd < 0) {
+    int saved = errno;
+    set_fs_error(saved, "cannot open image '%s': %s", copy, strerror(saved));
+    free(copy);
+    return 0;
+  }
+  free(copy);
+  struct stat status;
+  if (fstat(fd, &status) != 0) {
+    int saved = errno;
+    set_fs_error(saved, "cannot inspect image: %s", strerror(saved));
+    (void)close(fd);
+    return 0;
+  }
+  if (!S_ISREG(status.st_mode)) {
+    set_fs_error(EINVAL, "image is not a regular file");
+    (void)close(fd);
+    return 0;
+  }
+  if (status.st_size < 0) {
+    set_fs_error(EINVAL, "image has a negative size");
+    (void)close(fd);
+    return 0;
+  }
+  EmoonImage *image = (EmoonImage *)calloc(1, sizeof(EmoonImage));
+  if (image == NULL) {
+    set_fs_error(ENOMEM, "out of memory");
+    (void)close(fd);
+    return 0;
+  }
+  image->fd = fd;
+  image->size = (uint64_t)status.st_size;
+  return (uint64_t)(uintptr_t)image;
+}
+
+uint64_t emoon_pack_image_size(uint64_t handle) {
+  const EmoonImage *image = (const EmoonImage *)(uintptr_t)handle;
+  if (image == NULL || image->fd < 0) {
+    return 0;
+  }
+  return image->size;
+}
+
+moonbit_bytes_t emoon_pack_image_read(uint64_t handle, uint64_t offset,
+                                      int32_t length) {
+  clear_fs_error();
+  EmoonImage *image = (EmoonImage *)(uintptr_t)handle;
+  if (image == NULL || image->fd < 0) {
+    set_fs_error(EBADF, "invalid image handle");
+    return moonbit_make_bytes(0, 0);
+  }
+  if (length < 0 || (uint64_t)length > (uint64_t)EMOON_MAX_IMAGE_READ) {
+    set_fs_error(EINVAL, "invalid image read length");
+    return moonbit_make_bytes(0, 0);
+  }
+  if (length == 0) {
+    return moonbit_make_bytes(0, 0);
+  }
+  if (offset > image->size || (uint64_t)length > image->size - offset) {
+    set_fs_error(EINVAL, "image read is out of bounds");
+    return moonbit_make_bytes(0, 0);
+  }
+  moonbit_bytes_t out = moonbit_make_bytes(length, 0);
+  if (out == NULL) {
+    set_fs_error(ENOMEM, "out of memory");
+    return moonbit_make_bytes(0, 0);
+  }
+  unsigned char *bytes = (unsigned char *)out;
+  size_t got = 0;
+  while (got < (size_t)length) {
+    off_t position = (off_t)(offset + (uint64_t)got);
+    ssize_t count = pread(image->fd, bytes + got, (size_t)length - got, position);
+    if (count < 0) {
+      if (errno == EINTR) {
+        continue;
+      }
+      int saved = errno;
+      set_fs_error(saved, "cannot read image: %s", strerror(saved));
+      return moonbit_make_bytes(0, 0);
+    }
+    if (count == 0) {
+      set_fs_error(EIO, "unexpected end of image");
+      return moonbit_make_bytes(0, 0);
+    }
+    got += (size_t)count;
+  }
+  return out;
+}
+
+void emoon_pack_image_close(uint64_t handle) {
+  EmoonImage *image = (EmoonImage *)(uintptr_t)handle;
+  if (image == NULL) {
+    return;
+  }
+  if (image->fd >= 0) {
+    (void)close(image->fd);
+    image->fd = -1;
+  }
+  free(image);
+}
+
+// ---------------------------------------------------------------------------
+// Cryptographically secure random bytes (never falls back to weak PRNG)
+// ---------------------------------------------------------------------------
+
+static int secure_random_fill(unsigned char *out, size_t count) {
+#if defined(__APPLE__) || defined(__linux__)
+  size_t offset = 0;
+  int entropy_ok = 1;
+  while (offset < count) {
+    size_t chunk = count - offset;
+    if (chunk > 256u) {
+      chunk = 256u;
+    }
+    if (getentropy(out + offset, chunk) != 0) {
+      entropy_ok = 0;
+      break;
+    }
+    offset += chunk;
+  }
+  if (entropy_ok) {
+    return 0;
+  }
+#endif
+  int fd;
+  do {
+    fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
+  } while (fd < 0 && errno == EINTR);
+  if (fd < 0) {
+    return -1;
+  }
+  size_t got = 0;
+  int saved = 0;
+  while (got < count) {
+    ssize_t amount = read(fd, out + got, count - got);
+    if (amount < 0) {
+      if (errno == EINTR) {
+        continue;
+      }
+      saved = errno;
+      break;
+    }
+    if (amount == 0) {
+      saved = EIO;
+      break;
+    }
+    got += (size_t)amount;
+  }
+  (void)close(fd);
+  if (got != count) {
+    errno = saved != 0 ? saved : EIO;
+    return -1;
+  }
+  return 0;
+}
+
+moonbit_bytes_t emoon_pack_secure_random(int32_t count) {
+  clear_fs_error();
+  if (count <= 0 || count > 256) {
+    set_fs_error(EINVAL, "invalid random byte count");
+    return moonbit_make_bytes(0, 0);
+  }
+  moonbit_bytes_t out = moonbit_make_bytes(count, 0);
+  if (out == NULL) {
+    set_fs_error(ENOMEM, "out of memory");
+    return moonbit_make_bytes(0, 0);
+  }
+  if (secure_random_fill((unsigned char *)out, (size_t)count) != 0) {
+    int saved = errno != 0 ? errno : EIO;
+    set_fs_error(saved, "secure random source unavailable: %s", strerror(saved));
+    return moonbit_make_bytes(0, 0);
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// Directory descriptors: open, create, list, stat, unlink, rename, remove tree
+// ---------------------------------------------------------------------------
+
+static int openat_retry(int dirfd, const char *name, int flags, mode_t mode) {
+  int fd;
+  do {
+    fd = openat(dirfd, name, flags, mode);
+  } while (fd < 0 && errno == EINTR);
+  return fd;
+}
+
+static void fs_pause_millis(long millis) {
+  struct timespec pause;
+  pause.tv_sec = millis / 1000L;
+  pause.tv_nsec = (millis % 1000L) * 1000000L;
+  while (nanosleep(&pause, &pause) != 0 && errno == EINTR) {
+  }
+}
+
+// macOS APFS may transiently report ENOENT to openat(O_CREAT) when another
+// process is concurrently creating the same directory entry. Retry only that
+// errno for creation-style opens; every other error is reported immediately.
+#define EMOON_CREATE_RETRY_ATTEMPTS 128
+
+int32_t emoon_pack_fs_open_root(void) {
+  clear_fs_error();
+  int fd = openat_retry(AT_FDCWD, "/", O_RDONLY | O_DIRECTORY | O_CLOEXEC, 0);
+  if (fd < 0) {
+    int saved = errno;
+    set_fs_error(saved, "cannot open filesystem root: %s", strerror(saved));
+  }
+  return (int32_t)fd;
+}
+
+int32_t emoon_pack_fs_open_dir_at(int32_t parent, moonbit_bytes_t name,
+                                  int32_t length) {
+  clear_fs_error();
+  char *component = copy_component(name, length, "directory name");
+  if (component == NULL) {
+    return -1;
+  }
+  int fd = openat_retry(parent, component,
+                        O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC, 0);
+  if (fd < 0) {
+    int saved = errno;
+    set_fs_error(saved, "cannot open directory '%s': %s", component,
+                 strerror(saved));
+  }
+  free(component);
+  return (int32_t)fd;
+}
+
+// Bounded-retry directory open for callers that just created (or observed a
+// concurrent mkdir of) the directory. Retries only ENOENT for the APFS
+// create-vs-lookup race; other errors and persistent absence still fail.
+int32_t emoon_pack_fs_open_dir_retry_at(int32_t parent, moonbit_bytes_t name,
+                                        int32_t length) {
+  clear_fs_error();
+  char *component = copy_component(name, length, "directory name");
+  if (component == NULL) {
+    return -1;
+  }
+  int fd = -1;
+  for (int attempt = 0; attempt < EMOON_CREATE_RETRY_ATTEMPTS; attempt++) {
+    fd = openat_retry(parent, component,
+                      O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC, 0);
+    if (fd >= 0 || errno != ENOENT) {
+      break;
+    }
+    fs_pause_millis(1L);
+  }
+  if (fd < 0) {
+    int saved = errno;
+    set_fs_error(saved, "cannot open directory '%s': %s", component,
+                 strerror(saved));
+  }
+  free(component);
+  return (int32_t)fd;
+}
+
+int32_t emoon_pack_fs_mkdir_at(int32_t parent, moonbit_bytes_t name,
+                               int32_t length, int32_t mode) {
+  clear_fs_error();
+  if (mode < 0 || (mode & ~0777) != 0) {
+    set_fs_error(EINVAL, "invalid directory mode");
+    return -1;
+  }
+  char *component = copy_component(name, length, "directory name");
+  if (component == NULL) {
+    return -1;
+  }
+  int result;
+  do {
+    result = mkdirat(parent, component, (mode_t)mode);
+  } while (result != 0 && errno == EINTR);
+  if (result != 0) {
+    int saved = errno;
+    set_fs_error(saved, "cannot create directory '%s': %s", component,
+                 strerror(saved));
+  }
+  free(component);
+  return result;
+}
+
+int32_t emoon_pack_fs_unlink_at(int32_t parent, moonbit_bytes_t name,
+                                int32_t length, int32_t flags) {
+  clear_fs_error();
+  if (flags != 0 && flags != AT_REMOVEDIR) {
+    set_fs_error(EINVAL, "invalid unlink flags");
+    return -1;
+  }
+  char *component = copy_component(name, length, "unlink name");
+  if (component == NULL) {
+    return -1;
+  }
+  int result;
+  do {
+    result = unlinkat(parent, component, flags);
+  } while (result != 0 && errno == EINTR);
+  if (result != 0) {
+    int saved = errno;
+    set_fs_error(saved, "cannot unlink '%s': %s", component, strerror(saved));
+  }
+  free(component);
+  return result;
+}
+
+int32_t emoon_pack_fs_rename_at(int32_t old_parent, moonbit_bytes_t old_name,
+                                int32_t old_length, int32_t new_parent,
+                                moonbit_bytes_t new_name, int32_t new_length) {
+  clear_fs_error();
+  char *old_component = copy_component(old_name, old_length, "rename source");
+  if (old_component == NULL) {
+    return -1;
+  }
+  char *new_component = copy_component(new_name, new_length, "rename target");
+  if (new_component == NULL) {
+    free(old_component);
+    return -1;
+  }
+  int result;
+  do {
+    result = renameat(old_parent, old_component, new_parent, new_component);
+  } while (result != 0 && errno == EINTR);
+  if (result != 0) {
+    int saved = errno;
+    set_fs_error(saved, "cannot rename '%s' to '%s': %s", old_component,
+                 new_component, strerror(saved));
+  }
+  free(old_component);
+  free(new_component);
+  return result;
+}
+
+int32_t emoon_pack_fs_fsync(int32_t fd) {
+  clear_fs_error();
+  if (fd < 0) {
+    set_fs_error(EBADF, "invalid descriptor for fsync");
+    return -1;
+  }
+  int result;
+  do {
+    result = fsync(fd);
+  } while (result != 0 && errno == EINTR);
+  if (result != 0) {
+    int saved = errno;
+    set_fs_error(saved, "cannot fsync descriptor: %s", strerror(saved));
+  }
+  return result;
+}
+
+int32_t emoon_pack_fs_fchmod(int32_t fd, int32_t mode) {
+  clear_fs_error();
+  if (fd < 0) {
+    set_fs_error(EBADF, "invalid descriptor for fchmod");
+    return -1;
+  }
+  if (mode < 0 || (mode & ~0777) != 0) {
+    set_fs_error(EINVAL, "invalid permission mode");
+    return -1;
+  }
+  int result;
+  do {
+    result = fchmod(fd, (mode_t)mode);
+  } while (result != 0 && errno == EINTR);
+  if (result != 0) {
+    int saved = errno;
+    set_fs_error(saved, "cannot change permissions: %s", strerror(saved));
+  }
+  return result;
+}
+
+int32_t emoon_pack_fs_close(int32_t fd) {
+  clear_fs_error();
+  if (fd < 0) {
+    set_fs_error(EBADF, "invalid descriptor for close");
+    return -1;
+  }
+  int result = close(fd);
+  if (result != 0) {
+    int saved = errno;
+    set_fs_error(saved, "cannot close descriptor: %s", strerror(saved));
+  }
+  return result;
+}
+
+typedef struct {
+  unsigned char *data;
+  size_t length;
+  size_t capacity;
+} FsListing;
+
+static int fs_listing_reserve(FsListing *listing, size_t extra) {
+  if (extra > SIZE_MAX - listing->length) {
+    return -1;
+  }
+  size_t needed = listing->length + extra;
+  if (needed <= listing->capacity) {
+    return 0;
+  }
+  size_t next = listing->capacity == 0 ? 256u : listing->capacity;
+  while (next < needed) {
+    if (next > SIZE_MAX / 2u) {
+      return -1;
+    }
+    next *= 2u;
+  }
+  unsigned char *grown = (unsigned char *)realloc(listing->data, next);
+  if (grown == NULL) {
+    return -1;
+  }
+  listing->data = grown;
+  listing->capacity = next;
+  return 0;
+}
+
+static int fs_listing_append(FsListing *listing, const void *bytes,
+                             size_t count) {
+  if (fs_listing_reserve(listing, count) != 0) {
+    return -1;
+  }
+  memcpy(listing->data + listing->length, bytes, count);
+  listing->length += count;
+  return 0;
+}
+
+static int fs_listing_u32(FsListing *listing, uint32_t value) {
+  unsigned char encoded[4];
+  encoded[0] = (unsigned char)(value & 0xffu);
+  encoded[1] = (unsigned char)((value >> 8) & 0xffu);
+  encoded[2] = (unsigned char)((value >> 16) & 0xffu);
+  encoded[3] = (unsigned char)((value >> 24) & 0xffu);
+  return fs_listing_append(listing, encoded, sizeof(encoded));
+}
+
+moonbit_bytes_t emoon_pack_fs_list_dir(int32_t fd) {
+  clear_fs_error();
+  moonbit_bytes_t empty = moonbit_make_bytes(0, 0);
+  if (fd < 0) {
+    set_fs_error(EBADF, "invalid directory descriptor");
+    return empty;
+  }
+  int reopened = openat_retry(fd, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC, 0);
+  if (reopened < 0) {
+    int saved = errno;
+    set_fs_error(saved, "cannot reopen directory for listing: %s",
+                 strerror(saved));
+    return empty;
+  }
+  DIR *stream = fdopendir(reopened);
+  if (stream == NULL) {
+    int saved = errno;
+    (void)close(reopened);
+    set_fs_error(saved, "cannot list directory: %s", strerror(saved));
+    return empty;
+  }
+  FsListing listing = {0};
+  int saved = 0;
+  uint32_t count = 0;
+  if (fs_listing_u32(&listing, 0u) != 0) {
+    saved = ENOMEM;
+  }
+  while (saved == 0) {
+    errno = 0;
+    struct dirent *item = readdir(stream);
+    if (item == NULL) {
+      if (errno != 0) {
+        saved = errno;
+      }
+      break;
+    }
+    const char *child = item->d_name;
+    size_t child_length = strlen(child);
+    if (strcmp(child, ".") == 0 || strcmp(child, "..") == 0) {
+      continue;
+    }
+    if (child_length == 0 || child_length > 255u ||
+        (uint64_t)listing.length + 4u + (uint64_t)child_length >
+            (uint64_t)EMOON_MAX_LISTING_BYTES ||
+        count >= EMOON_MAX_LISTING_ENTRIES) {
+      saved = EOVERFLOW;
+      break;
+    }
+    if (fs_listing_u32(&listing, (uint32_t)child_length) != 0 ||
+        fs_listing_append(&listing, child, child_length) != 0) {
+      saved = ENOMEM;
+      break;
+    }
+    count += 1;
+  }
+  (void)closedir(stream);
+  if (saved != 0) {
+    free(listing.data);
+    set_fs_error(saved, "cannot list directory: %s", strerror(saved));
+    return empty;
+  }
+  listing.data[0] = (unsigned char)(count & 0xffu);
+  listing.data[1] = (unsigned char)((count >> 8) & 0xffu);
+  listing.data[2] = (unsigned char)((count >> 16) & 0xffu);
+  listing.data[3] = (unsigned char)((count >> 24) & 0xffu);
+  if (listing.length > (size_t)INT32_MAX) {
+    free(listing.data);
+    set_fs_error(EOVERFLOW, "directory listing is too large");
+    return empty;
+  }
+  moonbit_bytes_t result = moonbit_make_bytes((int32_t)listing.length, 0);
+  if (result != NULL && listing.length > 0) {
+    memcpy(result, listing.data, listing.length);
+  }
+  free(listing.data);
+  return result;
+}
+
+static void put_u32_le(unsigned char *out, uint32_t value) {
+  out[0] = (unsigned char)(value & 0xffu);
+  out[1] = (unsigned char)((value >> 8) & 0xffu);
+  out[2] = (unsigned char)((value >> 16) & 0xffu);
+  out[3] = (unsigned char)((value >> 24) & 0xffu);
+}
+
+static void put_u64_le(unsigned char *out, uint64_t value) {
+  for (int index = 0; index < 8; index++) {
+    out[index] = (unsigned char)((value >> (8 * index)) & 0xffu);
+  }
+}
+
+static moonbit_bytes_t stat_to_bytes(const struct stat *status) {
+  moonbit_bytes_t out = moonbit_make_bytes(48, 0);
+  if (out == NULL) {
+    return out;
+  }
+  unsigned char *bytes = (unsigned char *)out;
+  put_u32_le(bytes + 0, (uint32_t)status->st_mode);
+  put_u32_le(bytes + 4, (uint32_t)status->st_uid);
+  put_u32_le(bytes + 8, (uint32_t)status->st_gid);
+  put_u32_le(bytes + 12, 0u);
+  put_u64_le(bytes + 16, (uint64_t)status->st_nlink);
+  put_u64_le(bytes + 24,
+             status->st_size < 0 ? 0u : (uint64_t)status->st_size);
+  put_u64_le(bytes + 32, (uint64_t)status->st_dev);
+  put_u64_le(bytes + 40, (uint64_t)status->st_ino);
+  return out;
+}
+
+moonbit_bytes_t emoon_pack_fs_stat_at(int32_t parent, moonbit_bytes_t name,
+                                      int32_t length) {
+  clear_fs_error();
+  moonbit_bytes_t empty = moonbit_make_bytes(0, 0);
+  char *component = copy_component(name, length, "stat name");
+  if (component == NULL) {
+    return empty;
+  }
+  struct stat status;
+  int result;
+  do {
+    result = fstatat(parent, component, &status, AT_SYMLINK_NOFOLLOW);
+  } while (result != 0 && errno == EINTR);
+  if (result != 0) {
+    int saved = errno;
+    set_fs_error(saved, "cannot stat '%s': %s", component, strerror(saved));
+    free(component);
+    return empty;
+  }
+  free(component);
+  moonbit_bytes_t encoded = stat_to_bytes(&status);
+  if (encoded == NULL) {
+    set_fs_error(ENOMEM, "out of memory");
+    return empty;
+  }
+  return encoded;
+}
+
+moonbit_bytes_t emoon_pack_fs_stat_fd(int32_t fd) {
+  clear_fs_error();
+  moonbit_bytes_t empty = moonbit_make_bytes(0, 0);
+  if (fd < 0) {
+    set_fs_error(EBADF, "invalid descriptor for fstat");
+    return empty;
+  }
+  struct stat status;
+  int result;
+  do {
+    result = fstat(fd, &status);
+  } while (result != 0 && errno == EINTR);
+  if (result != 0) {
+    int saved = errno;
+    set_fs_error(saved, "cannot fstat descriptor: %s", strerror(saved));
+    return empty;
+  }
+  moonbit_bytes_t encoded = stat_to_bytes(&status);
+  if (encoded == NULL) {
+    set_fs_error(ENOMEM, "out of memory");
+    return empty;
+  }
+  return encoded;
+}
+
+int32_t emoon_pack_fs_open_read_at(int32_t parent, moonbit_bytes_t name,
+                                   int32_t length) {
+  clear_fs_error();
+  char *component = copy_component(name, length, "file name");
+  if (component == NULL) {
+    return -1;
+  }
+  int fd = openat_retry(parent, component, O_RDONLY | O_NOFOLLOW | O_CLOEXEC, 0);
+  if (fd < 0) {
+    int saved = errno;
+    set_fs_error(saved, "cannot open file '%s' for reading: %s", component,
+                 strerror(saved));
+  }
+  free(component);
+  return (int32_t)fd;
+}
+
+int32_t emoon_pack_fs_open_create_at(int32_t parent, moonbit_bytes_t name,
+                                     int32_t length, int32_t mode) {
+  clear_fs_error();
+  if (mode < 0 || (mode & ~0777) != 0) {
+    set_fs_error(EINVAL, "invalid file mode");
+    return -1;
+  }
+  char *component = copy_component(name, length, "file name");
+  if (component == NULL) {
+    return -1;
+  }
+  int fd = -1;
+  for (int attempt = 0; attempt < EMOON_CREATE_RETRY_ATTEMPTS; attempt++) {
+    fd = openat_retry(parent, component,
+                      O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC,
+                      (mode_t)mode);
+    if (fd >= 0 || errno != ENOENT) {
+      break;
+    }
+    fs_pause_millis(1L);
+  }
+  if (fd < 0) {
+    int saved = errno;
+    set_fs_error(saved, "cannot create file '%s': %s", component,
+                 strerror(saved));
+  }
+  free(component);
+  return (int32_t)fd;
+}
+
+int32_t emoon_pack_fs_open_lock_at(int32_t parent, moonbit_bytes_t name,
+                                   int32_t length) {
+  clear_fs_error();
+  char *component = copy_component(name, length, "lock name");
+  if (component == NULL) {
+    return -1;
+  }
+  int fd = -1;
+  for (int attempt = 0; attempt < EMOON_CREATE_RETRY_ATTEMPTS; attempt++) {
+    fd = openat_retry(parent, component,
+                      O_CREAT | O_RDWR | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (fd >= 0 || errno != ENOENT) {
+      break;
+    }
+    fs_pause_millis(1L);
+  }
+  if (fd < 0) {
+    int saved = errno;
+    set_fs_error(saved, "cannot open lock '%s': %s", component,
+                 strerror(saved));
+  }
+  free(component);
+  return (int32_t)fd;
+}
+
+int32_t emoon_pack_fs_flock_exclusive(int32_t fd) {
+  clear_fs_error();
+  if (fd < 0) {
+    set_fs_error(EBADF, "invalid lock descriptor");
+    return -1;
+  }
+  int result;
+  do {
+    result = flock(fd, LOCK_EX);
+  } while (result != 0 && errno == EINTR);
+  if (result != 0) {
+    int saved = errno;
+    set_fs_error(saved, "cannot acquire exclusive lock: %s", strerror(saved));
+  }
+  return result;
+}
+
+int32_t emoon_pack_fs_read(int32_t fd, moonbit_bytes_t buffer,
+                           int32_t buffer_offset, int32_t capacity) {
+  clear_fs_error();
+  if (fd < 0) {
+    set_fs_error(EBADF, "invalid descriptor for read");
+    return -1;
+  }
+  if (buffer == NULL || buffer_offset < 0 || capacity < 0 ||
+      buffer_offset > Moonbit_array_length(buffer) ||
+      capacity > Moonbit_array_length(buffer) - buffer_offset) {
+    set_fs_error(EINVAL, "invalid read buffer range");
+    return -1;
+  }
+  if (capacity == 0) {
+    return 0;
+  }
+  ssize_t count;
+  do {
+    count = read(fd, (unsigned char *)buffer + (size_t)buffer_offset,
+                 (size_t)capacity);
+  } while (count < 0 && errno == EINTR);
+  if (count < 0) {
+    int saved = errno;
+    set_fs_error(saved, "cannot read file: %s", strerror(saved));
+    return -1;
+  }
+  if (count > (ssize_t)INT32_MAX) {
+    set_fs_error(EOVERFLOW, "read result is too large");
+    return -1;
+  }
+  return (int32_t)count;
+}
+
+int32_t emoon_pack_fs_write(int32_t fd, moonbit_bytes_t data,
+                            int32_t offset, int32_t length) {
+  clear_fs_error();
+  if (fd < 0) {
+    set_fs_error(EBADF, "invalid descriptor for write");
+    return -1;
+  }
+  if (data == NULL || offset < 0 || length < 0 ||
+      offset > Moonbit_array_length(data) ||
+      length > Moonbit_array_length(data) - offset) {
+    set_fs_error(EINVAL, "invalid write buffer range");
+    return -1;
+  }
+  if (length == 0) {
+    return 0;
+  }
+  const unsigned char *bytes = (const unsigned char *)data + (size_t)offset;
+  size_t total = (size_t)length;
+  size_t written = 0;
+  while (written < total) {
+    ssize_t count = write(fd, bytes + written, total - written);
+    if (count < 0) {
+      if (errno == EINTR) {
+        continue;
+      }
+      int saved = errno;
+      set_fs_error(saved, "cannot write file: %s", strerror(saved));
+      return -1;
+    }
+    if (count == 0) {
+      set_fs_error(EIO, "cannot write file: write returned zero bytes");
+      return -1;
+    }
+    written += (size_t)count;
+  }
+  return 0;
+}
+
+// Remove one path component without following symlinks. Directories are
+// opened with O_NOFOLLOW|O_DIRECTORY and traversed via dirfd; symlinks and
+// every non-directory are unlinked with unlinkat. Missing entries succeed.
+static int remove_tree_entry(int parent, const char *name, unsigned depth) {
+  if (depth > EMOON_MAX_REMOVE_DEPTH) {
+    set_fs_error(ELOOP, "cache tree is too deep to remove safely");
+    return -1;
+  }
+  struct stat status;
+  int result;
+  do {
+    result = fstatat(parent, name, &status, AT_SYMLINK_NOFOLLOW);
+  } while (result != 0 && errno == EINTR);
+  if (result != 0) {
+    if (errno == ENOENT) {
+      return 0;
+    }
+    int saved = errno;
+    set_fs_error(saved, "cannot inspect '%s' for removal: %s", name,
+                 strerror(saved));
+    return -1;
+  }
+  if (!S_ISDIR(status.st_mode)) {
+    do {
+      result = unlinkat(parent, name, 0);
+    } while (result != 0 && errno == EINTR);
+    if (result != 0 && errno != ENOENT) {
+      int saved = errno;
+      set_fs_error(saved, "cannot remove '%s': %s", name, strerror(saved));
+      return -1;
+    }
+    return 0;
+  }
+  int directory = openat_retry(parent, name,
+                               O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC,
+                               0);
+  if (directory < 0) {
+    int saved = errno;
+    if (saved == ENOENT) {
+      return 0;
+    }
+    if (saved == ELOOP || saved == ENOTDIR) {
+      // Raced from directory to symlink/file: unlink without following.
+      do {
+        result = unlinkat(parent, name, 0);
+      } while (result != 0 && errno == EINTR);
+      if (result == 0 || errno == ENOENT) {
+        return 0;
+      }
+      saved = errno;
+    }
+    set_fs_error(saved, "cannot open '%s' for removal: %s", name,
+                 strerror(saved));
+    return -1;
+  }
+  struct stat opened;
+  if (fstat(directory, &opened) != 0 || !S_ISDIR(opened.st_mode)) {
+    int saved = errno != 0 ? errno : ENOTDIR;
+    (void)close(directory);
+    set_fs_error(saved, "cannot verify '%s' for removal", name);
+    return -1;
+  }
+  DIR *stream = fdopendir(directory);
+  if (stream == NULL) {
+    int saved = errno;
+    (void)close(directory);
+    set_fs_error(saved, "cannot list '%s' for removal: %s", name,
+                 strerror(saved));
+    return -1;
+  }
+  int outcome = 0;
+  for (;;) {
+    errno = 0;
+    struct dirent *item = readdir(stream);
+    if (item == NULL) {
+      if (errno != 0) {
+        int saved = errno;
+        set_fs_error(saved, "cannot list '%s' for removal: %s", name,
+                     strerror(saved));
+        outcome = -1;
+      }
+      break;
+    }
+    const char *child = item->d_name;
+    if (strcmp(child, ".") == 0 || strcmp(child, "..") == 0) {
+      continue;
+    }
+    char child_copy[256];
+    size_t child_length = strlen(child);
+    if (child_length == 0 || child_length >= sizeof(child_copy)) {
+      set_fs_error(ENAMETOOLONG, "unexpected entry name while removing '%s'",
+                   name);
+      outcome = -1;
+      break;
+    }
+    memcpy(child_copy, child, child_length + 1u);
+    if (remove_tree_entry(dirfd(stream), child_copy, depth + 1u) != 0) {
+      outcome = -1;
+      break;
+    }
+  }
+  (void)closedir(stream);
+  if (outcome != 0) {
+    return -1;
+  }
+  do {
+    result = unlinkat(parent, name, AT_REMOVEDIR);
+  } while (result != 0 && errno == EINTR);
+  if (result != 0 && errno != ENOENT) {
+    int saved = errno;
+    set_fs_error(saved, "cannot remove directory '%s': %s", name,
+                 strerror(saved));
+    return -1;
+  }
+  return 0;
+}
+
+int32_t emoon_pack_fs_remove_tree_at(int32_t parent, moonbit_bytes_t name,
+                                     int32_t length) {
+  clear_fs_error();
+  char *component = copy_component(name, length, "cleanup name");
+  if (component == NULL) {
+    return -1;
+  }
+  int result = remove_tree_entry(parent, component, 0);
+  free(component);
+  return result;
 }
