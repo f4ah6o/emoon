@@ -310,22 +310,103 @@ function packFixture(name, distDir, runtimePath, extraArgs = []) {
   return out
 }
 
+// Synthetic structurally valid ELF64 runtime: ELF header, one PT_LOAD program
+// header covering the whole 128-byte file, no section header table. This is
+// deliberately generated here (not copied from a system binary) and must not
+// contain any v2 metadata marker.
+function makeElf64Runtime() {
+  const elf = Buffer.alloc(128)
+  Buffer.from([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0]).copy(elf, 0)
+  elf.writeUInt16LE(2, 16) // e_type = ET_EXEC
+  elf.writeUInt16LE(62, 18) // e_machine = EM_X86_64
+  elf.writeUInt32LE(1, 20) // e_version = EV_CURRENT
+  elf.writeBigUInt64LE(64n, 32) // e_phoff
+  elf.writeUInt16LE(64, 52) // e_ehsize
+  elf.writeUInt16LE(56, 54) // e_phentsize
+  elf.writeUInt16LE(1, 56) // e_phnum
+  elf.writeUInt16LE(0, 58) // e_shentsize (no section table)
+  elf.writeUInt16LE(0, 60) // e_shnum
+  elf.writeUInt16LE(0, 62) // e_shstrndx
+  elf.writeUInt32LE(1, 64) // p_type = PT_LOAD
+  elf.writeUInt32LE(5, 68) // p_flags = R|X
+  elf.writeBigUInt64LE(0n, 72) // p_offset
+  elf.writeBigUInt64LE(0x400000n, 80) // p_vaddr
+  elf.writeBigUInt64LE(128n, 96) // p_filesz
+  elf.writeBigUInt64LE(128n, 104) // p_memsz
+  elf.writeBigUInt64LE(0x1000n, 112) // p_align
+  return elf
+}
+
+// Synthetic structurally valid thin arm64 Mach-O carrier. Layout mirrors an
+// ld64 -sectcreate link followed by ad-hoc signing: __TEXT covers the header
+// and load commands, __EMOON is page-rounded around its single __packed
+// section, and __LINKEDIT follows as a trailing non-empty segment. The image
+// is therefore NOT at physical EOF; probing/extraction must read exactly the
+// __EMOON,__packed section bytes.
+function makeMachOPackedCarrier(image) {
+  const page = 0x4000
+  const emoonFilesize = Math.ceil(image.length / page) * page
+  const linkeditOff = page + emoonFilesize
+  const total = linkeditOff + 64
+  const buf = Buffer.alloc(total)
+  buf.writeUInt32LE(0xfeedfacf, 0) // MH_MAGIC_64
+  buf.writeUInt32LE(0x0100000c, 4) // CPU_TYPE_ARM64
+  buf.writeUInt32LE(0, 8) // CPU_SUBTYPE_ARM64_ALL
+  buf.writeUInt32LE(2, 12) // MH_EXECUTE
+  buf.writeUInt32LE(3, 16) // ncmds
+  buf.writeUInt32LE(376, 20) // sizeofcmds = 152 + 152 + 72
+  const writeSegment = (at, name, vmaddr, vmsize, fileoff, filesize, nsects, flags, maxprot, initprot) => {
+    buf.writeUInt32LE(0x19, at) // LC_SEGMENT_64
+    buf.writeUInt32LE(72 + nsects * 80, at + 4)
+    buf.write(name, at + 8, 16, 'latin1')
+    buf.writeBigUInt64LE(vmaddr, at + 24)
+    buf.writeBigUInt64LE(vmsize, at + 32)
+    buf.writeBigUInt64LE(fileoff, at + 40)
+    buf.writeBigUInt64LE(filesize, at + 48)
+    buf.writeUInt32LE(maxprot, at + 56)
+    buf.writeUInt32LE(initprot, at + 60)
+    buf.writeUInt32LE(nsects, at + 64)
+    buf.writeUInt32LE(flags, at + 68)
+  }
+  const writeSection = (at, sectname, segname, addr, size, offset, flags) => {
+    buf.write(sectname, at, 16, 'latin1')
+    buf.write(segname, at + 16, 16, 'latin1')
+    buf.writeBigUInt64LE(addr, at + 32)
+    buf.writeBigUInt64LE(size, at + 40)
+    buf.writeUInt32LE(offset, at + 48)
+    buf.writeUInt32LE(2, at + 52)
+    buf.writeUInt32LE(flags, at + 64)
+  }
+  const textCmd = 32
+  const emoonCmd = 184
+  const linkeditCmd = 336
+  const vmaddrText = 0x100000000n
+  const vmaddrEmoon = vmaddrText + BigInt(page)
+  const vmaddrLinkedit = vmaddrEmoon + BigInt(emoonFilesize)
+  writeSegment(textCmd, '__TEXT', vmaddrText, BigInt(page), 0n, BigInt(page), 1, 0, 5, 5)
+  writeSection(textCmd + 72, '__text', '__TEXT', vmaddrText + 408n, 16n, 408, 0x80000400)
+  writeSegment(emoonCmd, '__EMOON', vmaddrEmoon, BigInt(emoonFilesize), BigInt(page), BigInt(emoonFilesize), 1, 4, 3, 0)
+  writeSection(emoonCmd + 72, '__packed', '__EMOON', vmaddrEmoon, BigInt(image.length), page, 0)
+  writeSegment(linkeditCmd, '__LINKEDIT', vmaddrLinkedit, BigInt(page), BigInt(linkeditOff), 64n, 0, 0, 1, 1)
+  image.copy(buf, page)
+  return { buf, total, imageStart: page, imageSize: image.length, emoonCmd, linkeditCmd, sectionAt: emoonCmd + 72 }
+}
+
 // ---------------------------------------------------------------------------
 // Main test suite.
 // ---------------------------------------------------------------------------
 
 try {
-  // Runtime prefix is arbitrary non-image bytes (Phase 4 tail carrier).
-  const runtimeSize = 777
-  const runtimeBytes = Buffer.alloc(runtimeSize)
-  for (let index = 0; index < runtimeSize; index += 1) {
-    runtimeBytes[index] = (index * 37 + 11) & 0xff
-  }
-  assert.ok(!runtimeBytes.includes(Buffer.from('EMOONPK2', 'latin1')))
-  assert.ok(!runtimeBytes.includes(Buffer.from('2KPNOOME', 'latin1')))
-  assert.ok(!runtimeBytes.includes(Buffer.from('EMANIF02', 'latin1')))
-  const runtimePath = tempPath('runtime.bin')
-  writeFileSync(runtimePath, runtimeBytes, { mode: 0o644 })
+  // Strict ELF64 carrier e2e: pack a synthetic structurally valid ELF64
+  // runtime. The image is appended after the ELF logical EOF and ends at
+  // physical EOF (footer at EOF).
+  const elfRuntime = makeElf64Runtime()
+  const runtimeSize = elfRuntime.length
+  assert.ok(!elfRuntime.includes(Buffer.from('EMOONPK2', 'latin1')))
+  assert.ok(!elfRuntime.includes(Buffer.from('2KPNOOME', 'latin1')))
+  assert.ok(!elfRuntime.includes(Buffer.from('EMANIF02', 'latin1')))
+  const runtimePath = tempPath('runtime-elf64.bin')
+  writeFileSync(runtimePath, elfRuntime, { mode: 0o644 })
 
   const fullDistDir = tempPath('dist-full')
   const fullFiles = makeFullDistribution(fullDistDir)
@@ -352,23 +433,32 @@ try {
     assert.equal(valid.stdout.trim(), 'valid')
     assert.equal(valid.stderr, '')
 
-    const shortBare = tempPath('bare-short.bin')
-    writeFileSync(shortBare, Buffer.from('a small bare runtime\n'))
-    const shortResult = runProbe(['--probe', shortBare])
-    assert.equal(shortResult.status, 3, `stdout=${shortResult.stdout} stderr=${shortResult.stderr}`)
-    assert.equal(shortResult.stdout, '')
-    assert.match(shortResult.stderr, /bare/)
+    // A structurally valid ELF64 without a v2 image is bare.
+    const bareElf = tempPath('bare-elf64.bin')
+    writeFileSync(bareElf, elfRuntime)
+    const bareResult = runProbe(['--probe', bareElf])
+    assert.equal(bareResult.status, 3, `stdout=${bareResult.stdout} stderr=${bareResult.stderr}`)
+    assert.equal(bareResult.stdout, '')
+    assert.match(bareResult.stderr, /bare/)
 
-    const longBare = tempPath('bare-long.bin')
-    const longBytes = Buffer.alloc(4096)
-    for (let index = 0; index < longBytes.length; index += 1) longBytes[index] = (index * 29 + 7) & 0xff
-    writeFileSync(longBare, longBytes)
-    assert.equal(runProbe(['--probe', longBare]).status, 3)
+    // Unstructured/non-executable bytes are invalid under the strict carrier
+    // parser; they must not be classified as bare.
+    const unstructured = tempPath('unstructured-4096.bin')
+    const unstructuredBytes = Buffer.alloc(4096)
+    for (let index = 0; index < unstructuredBytes.length; index += 1) unstructuredBytes[index] = (index * 29 + 7) & 0xff
+    writeFileSync(unstructured, unstructuredBytes)
+    const unstructuredProbe = runProbe(['--probe', unstructured])
+    assert.equal(unstructuredProbe.status, 1, unstructuredProbe.stderr)
+    assert.match(unstructuredProbe.stderr, /invalid packed image/)
+    assert.doesNotMatch(unstructuredProbe.stderr, /\bbare\b/)
+    const shortText = tempPath('short-text.bin')
+    writeFileSync(shortText, Buffer.from('a small unstructured runtime\n'))
+    assert.equal(runProbe(['--probe', shortText]).status, 1)
 
     // Extraction of a bare image uses the same dedicated exit code and
     // creates no cache directory.
     const bareBase = tempPath('cache-bare')
-    const bareExtract = runProbe([shortBare, bareBase])
+    const bareExtract = runProbe([bareElf, bareBase])
     assert.equal(bareExtract.status, 3, bareExtract.stderr)
     assert.equal(bareExtract.stdout, '')
     assert.ok(!existsSync(bareBase), 'bare extraction must not create a cache')
@@ -384,10 +474,22 @@ try {
       ['footer-both-magics', (b) => { b[footer.footerStart] = 0; b[footer.footerStart + 255] = 0 }],
       ['footer-image-size', (b) => { b[footer.footerStart + 64] ^= 0x01 }],
       ['footer-version', (b) => { b[footer.footerStart + 10] ^= 0x01 }],
+      // Entire footer zeroed: every v2 metadata magic disappears while the
+      // ELF overlay remains. This must be invalid, never bare.
+      ['footer-zero-all', (b) => { b.fill(0, footer.footerStart) }],
+      ['manifest-magic-zero', (b) => { b.fill(0, footer.manifestStart, footer.manifestStart + 8) }],
       ['manifest-byte', (b) => { b[footer.manifestStart + 40] ^= 0x01 }],
       ['payload-first-byte', (b) => { b[footer.payloadStart] ^= 0x01 }],
       ['payload-middle-byte', (b) => { b[footer.payloadStart + Math.floor(footer.payloadSize / 2)] ^= 0x01 }],
       ['trailing-byte', (b) => { b[b.length - 1] ^= 0x01 }],
+      // ELF header/logical EOF corruption: must be invalid from the carrier
+      // structure, not a fallback to bare/unsupported classification.
+      ['elf-header-magic', (b) => { b[0] ^= 0xff }],
+      ['elf-class32', (b) => { b[4] = 1 }],
+      ['elf-big-endian', (b) => { b[5] = 2 }],
+      ['elf-ehsize', (b) => { b.writeUInt16LE(63, 52) }],
+      ['elf-logical-eof', (b) => { b.writeBigUInt64LE(136n, 96); b.writeBigUInt64LE(136n, 104) }],
+      ['elf-segment-oob', (b) => { b.writeBigUInt64LE(0x100000n, 96) }],
     ]
     for (const [label, mutate] of variants) {
       const variant = writeVariant(footer.buf, `corrupt-${label}.packed`, mutate)
@@ -405,7 +507,85 @@ try {
     const appended = tempPath('corrupt-appended.packed')
     writeFileSync(appended, Buffer.concat([footer.buf, Buffer.from([0])]))
     assert.equal(runProbe(['--probe', appended]).status, 1)
-    ok('probe distinguishes valid, bare, and invalid; corrupt footer/manifest/payload/truncation never degrade to bare')
+    // Footer removed entirely (only the last 256 bytes deleted).
+    const noFooter = tempPath('corrupt-no-footer.packed')
+    writeFileSync(noFooter, footer.buf.subarray(0, footer.footerStart))
+    const noFooterResult = runProbe(['--probe', noFooter])
+    assert.equal(noFooterResult.status, 1, noFooterResult.stderr)
+    assert.match(noFooterResult.stderr, /invalid packed image/)
+    assert.doesNotMatch(noFooterResult.stderr, /\bbare\b/)
+    // A valid footer at physical EOF whose image_start is not the ELF logical
+    // EOF (extra padding inserted between runtime and image).
+    const overlayGap = tempPath('corrupt-overlay-gap.packed')
+    writeFileSync(overlayGap, Buffer.concat([
+      footer.buf.subarray(0, runtimeSize),
+      Buffer.alloc(8),
+      footer.buf.subarray(runtimeSize),
+    ]))
+    const gapResult = runProbe(['--probe', overlayGap])
+    assert.equal(gapResult.status, 1, gapResult.stderr)
+    assert.match(gapResult.stderr, /invalid packed image/)
+    assert.doesNotMatch(gapResult.stderr, /\bbare\b/)
+    ok('probe distinguishes valid, bare, and invalid; corrupt footer/manifest/payload/truncation and ELF header/logical-EOF/overlay mismatches never degrade to bare')
+  }
+
+  // -------------------------------------------------------------------------
+  // 1b. Synthetic Mach-O arm64 carrier: the exact v2 image lives in the
+  //     __EMOON,__packed section, not at physical EOF. Probe/extract must read
+  //     from the section offset; corrupt/duplicate/out-of-bounds sections are
+  //     invalid and never bare.
+  // -------------------------------------------------------------------------
+  {
+    const v2Image = footer.buf.subarray(runtimeSize)
+    const macho = makeMachOPackedCarrier(v2Image)
+    const machoPath = tempPath('carrier-macho-packed')
+    writeFileSync(machoPath, macho.buf, { mode: 0o644 })
+    assert.ok(macho.total > macho.imageStart + macho.imageSize, 'Mach-O image must not end at physical EOF')
+    const machoProbeResult = runProbe(['--probe', machoPath])
+    assert.equal(machoProbeResult.status, 0, machoProbeResult.stderr)
+    assert.equal(machoProbeResult.stdout.trim(), 'valid')
+    const machoBase = tempPath('cache-macho')
+    const machoRoot = join(machoBase, 'emoon', 'packed-v2', key)
+    const machoExtract = runProbe([machoPath, machoBase])
+    assert.equal(machoExtract.status, 0, machoExtract.stderr)
+    assert.equal(machoExtract.stdout.trim(), machoRoot)
+    verifyExtractedTree(machoRoot, fullFiles, 'Mach-O section extraction')
+    const machoWarm = runProbe([machoPath, machoBase])
+    assert.equal(machoWarm.status, 0, machoWarm.stderr)
+    assert.equal(machoWarm.stdout.trim(), machoRoot)
+
+    const machoVariants = [
+      ['flags-zerofill', (b) => { b.writeUInt32LE(1, macho.sectionAt + 64) }],
+      ['flags-reserved', (b) => { b.writeUInt32LE(0x01000000, macho.sectionAt + 64) }],
+      ['reserved1', (b) => { b.writeUInt32LE(1, macho.sectionAt + 68) }],
+      ['duplicate-nsects', (b) => { b.writeUInt32LE(2, macho.emoonCmd + 64) }],
+      ['section-out-of-bounds', (b) => { b.writeBigUInt64LE(BigInt(macho.total + 100), macho.sectionAt + 40) }],
+      ['section-size-mismatch', (b) => { b.writeBigUInt64LE(BigInt(macho.imageSize + 8), macho.sectionAt + 40) }],
+      ['section-offset-moved', (b) => { b.writeUInt32LE(macho.imageStart + 8, macho.sectionAt + 48) }],
+      ['missing-packed', (b) => { b.write('__packeX', macho.sectionAt, 'latin1') }],
+      ['stray-packed-in-text', (b) => { b.write('__packed', 104, 'latin1') }],
+      ['segment-out-of-bounds', (b) => { b.writeBigUInt64LE(BigInt(macho.total + 100), macho.emoonCmd + 48) }],
+      ['footer-zero-all', (b) => { b.fill(0, macho.imageStart + macho.imageSize - 256, macho.imageStart + macho.imageSize) }],
+      ['manifest-magic-zero', (b) => {
+        const manifestAt = macho.imageStart + macho.imageSize - 256 - footer.manifestSize
+        b.fill(0, manifestAt, manifestAt + 8)
+      }],
+      ['payload-byte', (b) => { b[macho.imageStart] ^= 0x01 }],
+    ]
+    for (const [label, mutate] of machoVariants) {
+      const variant = writeVariant(macho.buf, `corrupt-macho-${label}.packed`, mutate)
+      const result = runProbe(['--probe', variant])
+      assert.equal(result.status, 1, `macho ${label}: expected invalid, got status=${result.status} stderr=${result.stderr}`)
+      assert.equal(result.stdout, '')
+      assert.match(result.stderr, /invalid packed image/, `${label}: ${result.stderr}`)
+      assert.doesNotMatch(result.stderr, /\bbare\b/, `${label}: corrupt Mach-O must not degrade to bare`)
+    }
+    const machoAppended = tempPath('corrupt-macho-appended.packed')
+    writeFileSync(machoAppended, Buffer.concat([macho.buf, Buffer.from([0])]))
+    const machoAppendedResult = runProbe(['--probe', machoAppended])
+    assert.equal(machoAppendedResult.status, 1, machoAppendedResult.stderr)
+    assert.doesNotMatch(machoAppendedResult.stderr, /\bbare\b/)
+    ok(`Mach-O arm64 section carrier: valid probe, cold extraction, warm hit, and ${machoVariants.length + 1} corrupt section/duplicate/out-of-bounds/footer/manifest/payload/trailing variants rejected without degrading to bare`)
   }
 
   // -------------------------------------------------------------------------

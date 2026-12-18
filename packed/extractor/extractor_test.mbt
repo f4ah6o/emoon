@@ -24,6 +24,162 @@ fn test_flip_byte(data : Bytes, index : Int) -> Bytes {
 }
 
 ///|
+fn test_put_u16(arr : Array[Byte], offset : Int, value : UInt32) -> Unit {
+  let mut i = 0
+  while i < 2 {
+    arr[offset + i] = ((value >> (i * 8)) & 0xFFU).to_byte()
+    i += 1
+  }
+}
+
+///|
+fn test_put_u32(arr : Array[Byte], offset : Int, value : UInt32) -> Unit {
+  let mut i = 0
+  while i < 4 {
+    arr[offset + i] = ((value >> (i * 8)) & 0xFFU).to_byte()
+    i += 1
+  }
+}
+
+///|
+fn test_put_u64(arr : Array[Byte], offset : Int, value : UInt64) -> Unit {
+  let mut i = 0
+  while i < 8 {
+    arr[offset + i] = ((value >> (i * 8)) & 0xFFUL).to_byte()
+    i += 1
+  }
+}
+
+///|
+fn test_patch_u32(data : Bytes, offset : Int, value : UInt32) -> Bytes {
+  let arr = data.to_array()
+  let mut i = 0
+  while i < 4 {
+    arr[offset + i] = ((value >> (i * 8)) & 0xFFU).to_byte()
+    i += 1
+  }
+  Bytes::from_array(arr)
+}
+
+///|
+fn test_patch_u64(data : Bytes, offset : Int, value : UInt64) -> Bytes {
+  let arr = data.to_array()
+  let mut i = 0
+  while i < 8 {
+    arr[offset + i] = ((value >> (i * 8)) & 0xFFUL).to_byte()
+    i += 1
+  }
+  Bytes::from_array(arr)
+}
+
+///|
+/// Minimal structurally valid ELF64 runtime: 64-byte ELF header, one
+/// PT_LOAD program header at 64..120 covering the whole 128-byte file, no
+/// section header table (e_shoff = e_shnum = e_shstrndx = 0). The ELF logical
+/// EOF is 128, exactly the physical file size.
+fn test_runtime_elf() -> Bytes {
+  let arr = Bytes::make(128, b'\x00').to_array()
+  let ident : Bytes = b"\x7fELF\x02\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00"
+  let mut i = 0
+  while i < ident.length() {
+    arr[i] = ident[i]
+    i += 1
+  }
+  test_put_u16(arr, 16, 2U) // ET_EXEC
+  test_put_u16(arr, 18, 62U) // EM_X86_64
+  test_put_u32(arr, 20, 1U) // EV_CURRENT
+  test_put_u64(arr, 32, 64UL) // e_phoff
+  test_put_u16(arr, 52, 64U) // e_ehsize
+  test_put_u16(arr, 54, 56U) // e_phentsize
+  test_put_u16(arr, 56, 1U) // e_phnum
+  test_put_u16(arr, 58, 0U) // e_shentsize (no section table)
+  test_put_u16(arr, 60, 0U) // e_shnum
+  test_put_u16(arr, 62, 0U) // e_shstrndx
+  test_put_u32(arr, 64, 1U) // PT_LOAD
+  test_put_u32(arr, 68, 5U) // R|X
+  test_put_u64(arr, 72, 0UL) // p_offset
+  test_put_u64(arr, 80, 0x400000UL) // p_vaddr
+  test_put_u64(arr, 96, 128UL) // p_filesz
+  test_put_u64(arr, 104, 128UL) // p_memsz
+  test_put_u64(arr, 112, 0x1000UL) // p_align
+  Bytes::from_array(arr)
+}
+
+///|
+/// Minimal structurally valid thin arm64 Mach-O executable carrying the exact
+/// v2 image in `__EMOON,__packed`. Layout: header at 0, __TEXT LC_SEGMENT_64
+/// (72 bytes) at 32 covering [0,256), __EMOON LC_SEGMENT_64 (152 bytes) at
+/// 104 with one __packed section at 256. The section is also file EOF here;
+/// page-rounded linker layouts are covered by packed/executable tests.
+fn test_runtime_macho_packed(image : Bytes) -> Bytes {
+  let total = 256 + image.length()
+  let arr = Bytes::make(total, b'\x00').to_array()
+  test_put_u32(arr, 0, 0xfeedfacfU)
+  test_put_u32(arr, 4, 0x0100000cU)
+  test_put_u32(arr, 8, 0U)
+  test_put_u32(arr, 12, 2U)
+  test_put_u32(arr, 16, 2U) // ncmds
+  test_put_u32(arr, 20, 224U) // sizeofcmds = 72 + 152
+  // __TEXT segment at 32 (nsects = 0).
+  test_put_u32(arr, 32, 0x19U)
+  test_put_u32(arr, 36, 72U)
+  let text_name : Bytes = b"__TEXT"
+  let mut ti = 0
+  while ti < text_name.length() {
+    arr[40 + ti] = text_name[ti]
+    ti += 1
+  }
+  test_put_u64(arr, 32 + 24, 0x100000000UL)
+  test_put_u64(arr, 32 + 32, 0x4000UL)
+  test_put_u64(arr, 32 + 40, 0UL)
+  test_put_u64(arr, 32 + 48, 256UL)
+  test_put_u32(arr, 32 + 64, 0U)
+  // __EMOON segment at 104 (nsects = 1).
+  let emoon_cmd = 104
+  test_put_u32(arr, emoon_cmd, 0x19U)
+  test_put_u32(arr, emoon_cmd + 4, 152U)
+  let emoon_name : Bytes = b"__EMOON"
+  let mut ei = 0
+  while ei < emoon_name.length() {
+    arr[emoon_cmd + 8 + ei] = emoon_name[ei]
+    ei += 1
+  }
+  test_put_u64(arr, emoon_cmd + 24, 0x100000000UL + 256UL)
+  test_put_u64(
+    arr,
+    emoon_cmd + 32,
+    if image.length() < 0x4000 { 0x4000UL } else { image.length().to_uint64() },
+  )
+  test_put_u64(arr, emoon_cmd + 40, 256UL)
+  test_put_u64(arr, emoon_cmd + 48, image.length().to_uint64())
+  test_put_u32(arr, emoon_cmd + 64, 1U)
+  test_put_u32(arr, emoon_cmd + 68, 4U)
+  // __EMOON,__packed section at 104 + 72 = 176.
+  let sec = emoon_cmd + 72
+  let packed_name : Bytes = b"__packed"
+  let mut pi = 0
+  while pi < packed_name.length() {
+    arr[sec + pi] = packed_name[pi]
+    pi += 1
+  }
+  let mut si = 0
+  while si < emoon_name.length() {
+    arr[sec + 16 + si] = emoon_name[si]
+    si += 1
+  }
+  test_put_u64(arr, sec + 32, 0x100000000UL + 256UL)
+  test_put_u64(arr, sec + 40, image.length().to_uint64())
+  test_put_u32(arr, sec + 48, 256U)
+  test_put_u32(arr, sec + 64, 0U)
+  let mut k = 0
+  while k < image.length() {
+    arr[256 + k] = image[k]
+    k += 1
+  }
+  Bytes::from_array(arr)
+}
+
+///|
 fn expect_cache_base_ok(raw : String, expected : String) -> Unit raise {
   let actual = @extractor.normalize_cache_base(raw) catch {
     error => abort("expected valid cache base, got \{error.message()}")
@@ -284,7 +440,7 @@ fn build_test_image(
 
 ///|
 fn sample_test_image() -> TestImage {
-  let runtime = @utf8.encode("DUMMY-RUNTIME-PREFIX-0123456789")
+  let runtime = test_runtime_elf()
   let repeated = "hello packed v2 world! ".repeat(40)
   let files : Array[TestFile] = [
     { path: "a-empty.txt", data: Bytes::make(0, b'\x00'), executable: false },
@@ -321,6 +477,13 @@ fn load_tail_result(bytes : Bytes) -> @extractor.TailLoad {
 }
 
 ///|
+fn load_carrier_result(bytes : Bytes) -> @extractor.TailLoad {
+  let source = @extractor.MemorySource::new(bytes)
+  let trait_source : &@extractor.ImageSource = source
+  @extractor.load_carrier_image(trait_source)
+}
+
+///|
 test "tail loader accepts a complete in-memory v2 image and verifies carrier" {
   let image = sample_test_image()
   let loaded = load_tail_result(image.bytes)
@@ -346,18 +509,61 @@ test "tail loader accepts a complete in-memory v2 image and verifies carrier" {
 }
 
 ///|
-test "tail reader classifies bare runtimes without a v2 footer" {
+test "legacy tail reader stays explicit; strict probe accepts only structured carriers" {
+  // The explicit legacy tail heuristic is unchanged for tests/callers that
+  // opt into it.
   let short_runtime = @utf8.encode("tiny bare runtime")
-  assert_eq(memory_probe(short_runtime), @extractor.Bare)
   match load_tail_result(short_runtime) {
     @extractor.TailBare => ()
-    _ => abort("expected @extractor.TailBare for short runtime")
+    _ => abort("expected legacy @extractor.TailBare for short runtime")
   }
   let long_runtime = Bytes::make(4096, b'\x5a')
-  assert_eq(memory_probe(long_runtime), @extractor.Bare)
   match load_tail_result(long_runtime) {
     @extractor.TailBare => ()
-    _ => abort("expected @extractor.TailBare for long unstructured runtime")
+    _ => abort("expected legacy @extractor.TailBare for long unstructured runtime")
+  }
+  // Normal probe/load paths are strict: non-executable bytes are invalid,
+  // never bare.
+  match memory_probe(short_runtime) {
+    @extractor.Invalid(_) => ()
+    _ => abort("strict probe must reject non-executable bytes")
+  }
+  match memory_probe(long_runtime) {
+    @extractor.Invalid(_) => ()
+    _ => abort("strict probe must reject unstructured bytes")
+  }
+  match load_carrier_result(long_runtime) {
+    @extractor.TailInvalid(_) => ()
+    _ => abort("strict loader must reject unstructured bytes")
+  }
+  // A structurally valid ELF64 runtime without an image is Bare.
+  let bare_elf = test_runtime_elf()
+  assert_eq(memory_probe(bare_elf), @extractor.Bare)
+  match load_carrier_result(bare_elf) {
+    @extractor.TailBare => ()
+    _ => abort("strict loader must classify valid bare ELF as TailBare")
+  }
+  // A structurally valid Mach-O arm64 carrier section is loaded/extracted
+  // from its section offset even though the image is not a tail overlay.
+  let sample = sample_test_image()
+  let sample_image = sample.bytes[sample.runtime_size:sample.bytes.length()].to_owned()
+  let packed_macho = test_runtime_macho_packed(sample_image)
+  assert_eq(memory_probe(packed_macho), @extractor.Valid)
+  match load_carrier_result(packed_macho) {
+    @extractor.TailValid(packed) => {
+      assert_eq(packed.image_start(), 256UL)
+      assert_eq(packed.image_size(), sample_image.length().to_uint64())
+      @extractor.verify_carrier(packed) catch {
+        error => abort("unexpected Mach-O carrier failure: \{error.message()}")
+      }
+      packed.close()
+    }
+    _ => abort("expected strict Mach-O carrier to load")
+  }
+  let bad_macho_header = test_patch_u32(packed_macho, 0, 0x12345678U)
+  match memory_probe(bad_macho_header) {
+    @extractor.Invalid(_) => ()
+    _ => abort("corrupt Mach-O header must probe Invalid")
   }
 }
 

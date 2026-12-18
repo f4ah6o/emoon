@@ -8,6 +8,7 @@ pub struct PackedImage {
   priv footer : @format.Footer
   priv manifest : @format.Manifest
   priv image_start : UInt64
+  priv image_size : UInt64
   priv footer_bytes : Bytes
   priv manifest_bytes : Bytes
 }
@@ -35,6 +36,13 @@ pub fn PackedImage::manifest_bytes(self : PackedImage) -> Bytes {
 ///|
 pub fn PackedImage::image_start(self : PackedImage) -> UInt64 {
   self.image_start
+}
+
+///|
+/// Size of the verified image window: the ELF overlay image or the exact
+/// Mach-O `__EMOON,__packed` section size.
+pub fn PackedImage::image_size(self : PackedImage) -> UInt64 {
+  self.image_size
 }
 
 ///|
@@ -75,12 +83,13 @@ fn bytes_equal(a : Bytes, b : Bytes) -> Bool {
 }
 
 ///|
-/// Phase 4 tail-carrier heuristic: decide whether the final 256 bytes look
+/// Phase 4 legacy tail-carrier heuristic: decide whether the final 256 bytes look
 /// like a v2 footer at all. A valid footer always carries both magics; one
 /// damaged magic must still be classified as a corrupt packed image rather
 /// than bare. Fixed header fields catch a footer whose magic bytes were both
-/// overwritten while its layout survived. Real ELF/Mach-O carriers replace
-/// this heuristic with strict structural parsing in Phases 5/6.
+/// overwritten while its layout survived. This helper is used only by the
+/// explicit legacy `load_tail_image` API/tests; normal probing and extraction
+/// use strict `packed/executable` carrier parsing and never this heuristic.
 fn looks_like_footer_candidate(footer_bytes : Bytes) -> Bool {
   let start_magic = bytes_equal(
     footer_bytes[0:8].to_owned(),
@@ -184,10 +193,10 @@ fn source_contains_v2_magic(source : &ImageSource) -> Bool {
 }
 
 ///|
-/// Outcome of loading a portable v2 image that ends at the source's physical
-/// EOF (runtime prefix + `[payload][manifest][footer]`). The Phase 4 probe
-/// carrier uses this tail reader; ELF geometry and Mach-O section carriers
-/// will supply an image-window source to the same loader core.
+/// Outcome of loading a v2 metadata unit from a carrier. `TailBare` means no
+/// v2 image is present in a valid carrier; `TailInvalid` is a damaged or
+/// unsupported carrier/image; `TailValid` carries verified footer+manifest
+/// bytes (payload bytes are verified separately, while streaming).
 pub(all) enum TailLoad {
   TailBare
   TailInvalid(String)
@@ -195,7 +204,10 @@ pub(all) enum TailLoad {
 }
 
 ///|
-/// Load and validate footer + manifest from a tail-positioned v2 image.
+/// Legacy Phase 4 explicit tail-loader API: load and validate footer +
+/// manifest from a tail-positioned v2 image using the tail heuristic. This is
+/// retained for tests and explicit callers only. Normal probe/extract paths
+/// use strict carriers (`probe_source`, `load_carrier_image`, `extract_file`).
 /// Payload bytes are not hashed here. Never returns `TailValid` for a damaged
 /// footer or manifest.
 pub fn load_tail_image(source : &ImageSource) -> TailLoad {
@@ -264,10 +276,112 @@ pub fn load_tail_image(source : &ImageSource) -> TailLoad {
     footer: metadata.footer,
     manifest: metadata.manifest,
     image_start,
+    image_size: decoded_footer.image_size,
     footer_bytes,
     manifest_bytes,
   }
   TailValid(image)
+}
+
+///|
+/// Load and validate footer + manifest bytes from an already located image
+/// window. The window may be an ELF overlay ending at physical EOF or a
+/// Mach-O carrier section that ends before EOF; in both cases the footer is
+/// the final 256 bytes of the image window. Payload bytes are not hashed
+/// here. Never returns `TailValid` for a damaged footer/manifest or a window
+/// whose footer geometry does not match the extent.
+fn load_extent_image(
+  source : &ImageSource,
+  extent : @executable.ImageExtent,
+) -> TailLoad {
+  let total = source.source_size()
+  if extent.image_size < @format.footer_size.to_uint64() {
+    return TailInvalid("image is shorter than its footer")
+  }
+  if extent.image_start > total ||
+    extent.image_size > total - extent.image_start {
+    return TailInvalid("image extent exceeds carrier size")
+  }
+  let image_end = extent.image_start + extent.image_size
+  let footer_position = image_end - @format.footer_size.to_uint64()
+  let footer_bytes = source.read_at(footer_position, @format.footer_size)
+  catch {
+    IoError(message) => return TailInvalid("cannot read footer bytes: \{message}")
+    InvalidImage(message) =>
+      return TailInvalid("cannot read footer bytes: \{message}")
+    CacheError(message) =>
+      return TailInvalid("cannot read footer bytes: \{message}")
+    BareImage => return TailInvalid("cannot read footer bytes")
+  }
+  if footer_bytes.length() != @format.footer_size {
+    return TailInvalid("footer bytes are truncated")
+  }
+  let decoded_footer = @format.decode_footer(footer_bytes) catch {
+    error => return TailInvalid("footer: \{format_error_text(error)}")
+  }
+  if decoded_footer.image_size != extent.image_size {
+    return TailInvalid("footer image_size does not match the carrier image window")
+  }
+  @format.validate_image_extent(decoded_footer, extent.image_start, image_end)
+  catch {
+    error => return TailInvalid("image extent: \{format_error_text(error)}")
+  }
+  if decoded_footer.manifest_size > @format.manifest_size_limit {
+    return TailInvalid("manifest exceeds the format size limit")
+  }
+  let manifest_size = decoded_footer.manifest_size.to_int()
+  if manifest_size < @format.manifest_header_size {
+    return TailInvalid("manifest is shorter than its header")
+  }
+  if decoded_footer.manifest_offset > extent.image_size ||
+    decoded_footer.manifest_size >
+    extent.image_size - decoded_footer.manifest_offset {
+    return TailInvalid("manifest range exceeds the image")
+  }
+  let manifest_position = extent.image_start + decoded_footer.manifest_offset
+  let manifest_bytes = source.read_at(manifest_position, manifest_size) catch {
+    IoError(message) =>
+      return TailInvalid("cannot read manifest bytes: \{message}")
+    InvalidImage(message) =>
+      return TailInvalid("cannot read manifest bytes: \{message}")
+    CacheError(message) =>
+      return TailInvalid("cannot read manifest bytes: \{message}")
+    BareImage => return TailInvalid("cannot read manifest bytes")
+  }
+  if manifest_bytes.length() != manifest_size {
+    return TailInvalid("manifest bytes are truncated")
+  }
+  let metadata = @format.decode_metadata(footer_bytes, manifest_bytes) catch {
+    error => return TailInvalid("metadata: \{format_error_text(error)}")
+  }
+  let image : PackedImage = {
+    source,
+    footer: metadata.footer,
+    manifest: metadata.manifest,
+    image_start: extent.image_start,
+    image_size: extent.image_size,
+    footer_bytes,
+    manifest_bytes,
+  }
+  TailValid(image)
+}
+
+///|
+/// Strict carrier loader: parse the executable structure, require the footer
+/// and image extent to match the carrier geometry (ELF logical EOF overlay or
+/// exact Mach-O `__EMOON,__packed` section), then read and verify footer +
+/// manifest hashes. Payload bytes are verified later during extraction or by
+/// `verify_carrier`; use `probe_source`/`probe_file` for full verification
+/// including the global payload hash.
+pub fn load_carrier_image(source : &ImageSource) -> TailLoad {
+  let adapter = ImageSourceAdapter::new(source)
+  let byte_source : &@executable.ByteSource = adapter
+  match @executable.locate_carrier(byte_source) {
+    @executable.CarrierProbe::Bare => TailBare
+    @executable.CarrierProbe::Invalid(message) => TailInvalid(message)
+    @executable.CarrierProbe::Valid(extent) =>
+      load_extent_image(source, extent)
+  }
 }
 
 ///|
@@ -319,10 +433,13 @@ fn digest_matches(actual : Bytes, expected : Bytes) -> Bool {
 /// cache contents.
 pub fn verify_carrier(image : PackedImage) -> Unit raise ExtractError {
   let total = image.source.source_size()
-  if total < @format.footer_size.to_uint64() {
-    raise InvalidImage("carrier is shorter than a footer")
+  if image.image_size < @format.footer_size.to_uint64() ||
+    image.image_start > total ||
+    image.image_size > total - image.image_start {
+    raise InvalidImage("carrier image extent is outside the source")
   }
-  let footer_position = total - @format.footer_size.to_uint64()
+  let footer_position = image.image_start + image.image_size -
+    @format.footer_size.to_uint64()
   let footer_again = image.source.read_at(footer_position, @format.footer_size)
   if footer_again.length() != @format.footer_size {
     raise InvalidImage("carrier footer read is truncated")
@@ -371,21 +488,19 @@ pub fn verify_carrier(image : PackedImage) -> Unit raise ExtractError {
 }
 
 ///|
-/// Probe a source using the Phase 4 tail carrier. `Valid` is returned only
-/// when footer, manifest, and the global payload hash all verify.
+/// Strictly probe a source. ELF64 and Mach-O arm64 are structurally parsed by
+/// `packed/executable`; a v2 image is accepted only from the exact ELF
+/// overlay (`image_start == logical EOF`) or the exact Mach-O
+/// `__EMOON,__packed` section. `Valid` is returned only when footer, manifest,
+/// and the global payload hash all verify. Corrupt or unsupported carriers
+/// never degrade to `Bare`.
 pub fn probe_source(source : &ImageSource) -> ProbeResult {
-  match load_tail_image(source) {
-    TailBare => Bare
-    TailInvalid(message) => Invalid(message)
-    TailValid(image) => {
-      verify_carrier(image) catch {
-        InvalidImage(message) => return Invalid(message)
-        CacheError(message) => return Invalid(message)
-        IoError(message) => return Invalid(message)
-        BareImage => return Invalid("bare image inside a packed carrier")
-      }
-      Valid
-    }
+  let adapter = ImageSourceAdapter::new(source)
+  let byte_source : &@executable.ByteSource = adapter
+  match @executable.probe_carrier(byte_source) {
+    @executable.CarrierProbe::Bare => Bare
+    @executable.CarrierProbe::Invalid(message) => Invalid(message)
+    @executable.CarrierProbe::Valid(_extent) => Valid
   }
 }
 

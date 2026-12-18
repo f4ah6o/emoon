@@ -45,6 +45,26 @@ pub impl ImageSource for MemorySource with close(_self) -> Unit {
 }
 
 ///|
+/// Generic carrier byte-source adapter used by the strict executable probe.
+pub impl @executable.ByteSource for MemorySource with byte_size(self) -> UInt64 {
+  self.data.length().to_uint64()
+}
+
+///|
+pub impl @executable.ByteSource for MemorySource with read_bytes_at(
+  self,
+  offset,
+  length,
+) -> Bytes? {
+  let total = self.data.length().to_uint64()
+  if length < 0 || offset > total || length.to_uint64() > total - offset {
+    return None
+  }
+  let start = offset.to_int()
+  Some(self.data[start:start + length].to_owned())
+}
+
+///|
 /// Regular packed file read with fd-based pread. The final path component is
 /// opened with O_NOFOLLOW and O_CLOEXEC; the descriptor is closed explicitly.
 pub struct FileSource {
@@ -78,4 +98,55 @@ pub impl ImageSource for FileSource with read_at(
 ///|
 pub impl ImageSource for FileSource with close(self) -> Unit {
   self.inner.close()
+}
+
+///|
+pub impl @executable.ByteSource for FileSource with byte_size(self) -> UInt64 {
+  self.inner.size()
+}
+
+///|
+pub impl @executable.ByteSource for FileSource with read_bytes_at(
+  self,
+  offset,
+  length,
+) -> Bytes? {
+  if length < 0 || length > 268435456 {
+    return None
+  }
+  let data = self.inner.read_at(offset, length) catch { _ => return None }
+  if data.length() != length {
+    None
+  } else {
+    Some(data)
+  }
+}
+
+///|
+/// Adapter for callers that only have a generic `&ImageSource`.
+priv struct ImageSourceAdapter {
+  source : &ImageSource
+}
+
+///|
+fn ImageSourceAdapter::new(source : &ImageSource) -> ImageSourceAdapter {
+  { source, }
+}
+
+///|
+impl @executable.ByteSource for ImageSourceAdapter with byte_size(self) -> UInt64 {
+  self.source.source_size()
+}
+
+///|
+impl @executable.ByteSource for ImageSourceAdapter with read_bytes_at(
+  self,
+  offset,
+  length,
+) -> Bytes? {
+  try {
+    Some(self.source.read_at(offset, length))
+  } catch {
+    _ => None
+  }
 }

@@ -1,6 +1,7 @@
 import {
   "f4ah6o/emoon/packed/format",
   "f4ah6o/emoon/packed/compression",
+  "f4ah6o/emoon/packed/executable",
   "f4ah6o/emoon/packed/platform",
   "moonbitlang/core/encoding/utf8",
   "moonbitlang/core/env",

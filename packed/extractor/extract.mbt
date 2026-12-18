@@ -739,7 +739,7 @@ pub fn extract_file(
     trait_source.close()
     source.inner.close()
   }
-  match load_tail_image(trait_source) {
+  match load_carrier_image(trait_source) {
     TailBare => raise BareImage
     TailInvalid(message) => raise InvalidImage(message)
     TailValid(image) => extract_image(image, cache_base)

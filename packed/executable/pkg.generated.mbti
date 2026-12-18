@@ -1,0 +1,47 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "f4ah6o/emoon/packed/executable"
+
+import {
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub fn locate_carrier(&ByteSource) -> CarrierProbe
+
+pub fn probe_carrier(&ByteSource) -> CarrierProbe
+
+pub fn probe_elf64(&ByteSource) -> CarrierProbe
+
+pub fn probe_macho_arm64(&ByteSource) -> CarrierProbe
+
+// Errors
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) enum CarrierKind {
+  Elf64
+  MachOArm64
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum CarrierProbe {
+  Bare
+  Invalid(String)
+  Valid(ImageExtent)
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct ImageExtent {
+  kind : CarrierKind
+  image_start : UInt64
+  image_size : UInt64
+  logical_eof : UInt64
+}
+
+// Type aliases
+
+// Traits
+pub(open) trait ByteSource {
+  fn byte_size(Self) -> UInt64
+  fn read_bytes_at(Self, UInt64, Int32) -> Bytes?
+}

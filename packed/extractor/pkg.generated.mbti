@@ -2,6 +2,7 @@
 package "f4ah6o/emoon/packed/extractor"
 
 import {
+  "f4ah6o/emoon/packed/executable",
   "f4ah6o/emoon/packed/format",
   "moonbitlang/core/debug",
 }
@@ -22,6 +23,8 @@ pub fn hex_lower(Bytes) -> String
 pub fn is_cache_key(String) -> Bool
 
 pub fn is_staging_name_for_key(String, String) -> Bool
+
+pub fn load_carrier_image(&ImageSource) -> TailLoad
 
 pub fn load_tail_image(&ImageSource) -> TailLoad
 
@@ -54,12 +57,14 @@ pub struct FileSource {
   // private fields
 }
 pub fn FileSource::open(String) -> Self raise ExtractError
+pub impl @executable.ByteSource for FileSource
 pub impl ImageSource for FileSource
 
 pub struct MemorySource {
   // private fields
 }
 pub fn MemorySource::new(Bytes) -> Self
+pub impl @executable.ByteSource for MemorySource
 pub impl ImageSource for MemorySource
 
 pub struct PackedImage {
@@ -69,6 +74,7 @@ pub fn PackedImage::cache_key(Self) -> String
 pub fn PackedImage::close(Self) -> Unit
 pub fn PackedImage::footer(Self) -> @format.Footer
 pub fn PackedImage::footer_bytes(Self) -> Bytes
+pub fn PackedImage::image_size(Self) -> UInt64
 pub fn PackedImage::image_start(Self) -> UInt64
 pub fn PackedImage::manifest(Self) -> @format.Manifest
 pub fn PackedImage::manifest_bytes(Self) -> Bytes
