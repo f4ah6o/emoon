@@ -1,0 +1,1563 @@
+{
+  "$schema": "./schema.json",
+  "ledger_schema_version": 1,
+  "fixture_set": "packed-v1",
+  "ledger_version": "1.0.0",
+  "status": "phase0-scaffolding-only",
+  "format": {
+    "name": "emoon packed distribution format v1",
+    "format_version": 1,
+    "footer_length": 160,
+    "footer_checksum_covered_bytes": 128,
+    "manifest_header_length": 24,
+    "manifest_entry_fixed_length": 64,
+    "spec": "native/packed/FORMAT.md",
+    "baseline": "docs/emoon-pack-baseline.md"
+  },
+  "provenance": {
+    "prepared_at_utc": "2026-12-18T06:50:53Z",
+    "host_platform": "Darwin arm64 (macOS)",
+    "worktree_head_commit": "ae82f7bb03ccc6512a9b1dc9e6928b440ab46473",
+    "source_sha256": {
+      "docs/emoon-pack-baseline.md": "365b6d382d5ed81a8217f19769bd54c1cd0be8fe5f0554bd8b4137e19d0cb7b4",
+      "native/packed/FORMAT.md": "5a86e4c675abf5d310a7dede0ae33cd5e84a7da99388ea64b633daf13c10523a",
+      "native/packed/test_pack_format.cc": "85a849143111d29c9b684941c9309bdef7780d672d9b1b5a5e6e9349b9cb8ec4",
+      "native/packed/pack_format.h": "a76615d384db20eb4175de18522ece1304ed26c903103832d13d605ab6a7d640",
+      "native/packed/pack_format.cc": "67e5e778558982d6f9bf8c18942584beabb11ea7a2e5572cf4647e54faf11aba",
+      "native/packed/pack_builder.h": "5db06e12895b8ce9743b451d2bef34de64ca11780a5c9033267e4afca9c028a3",
+      "native/packed/pack_builder.cc": "57daa0bddcb8590dba83b30b912b8858777cdc2ff65649ff43706622b02b18fc",
+      "native/packed/emoon_unpack.cc": "05c43f70ef5055a670d5b6f678aef98e7466f8b2db6394236009999308f91ef7",
+      "native/packed/emoon_unpack.h": "ab913aa5da0f7254f9faab48d67343dfd1e14986d696e791a3a9c70e643c8452",
+      "native/packed/test_runtime.cc": "d1c4065dde50eb0a4ed6bdbf50a27458d0559cf5b2d640101a6c45d2e2afceac",
+      "native/packed/packer.cc": "7c99859135948a56cf350bd60691d40494d85cdd3ce13ef64cbea6484d589e1f",
+      "native/packed/Makefile": "d59a6f876bab2941d334bd89f1c093643c5de35f30d41193b2158f8b826e60e3",
+      ".github/workflows/ci.yml": "e059d9077c6b9a0306288203f35dee25c5e245334365392cdae2b8811310297f"
+    }
+  },
+  "verification_status": {
+    "cpp_built_here": false,
+    "cpp_tests_run_here": false,
+    "golden_bytes_generated": false,
+    "binary_fixture_files_present": 0,
+    "basis": "Source inspection only on macOS arm64. The native/packed C++ harness, the Linux ELF64 test_runtime, and emoon-pack were neither built nor run on this host; no golden bytes were produced. All expectations are derived from native/packed/FORMAT.md, docs/emoon-pack-baseline.md, native/packed/test_pack_format.cc, and the referenced source functions."
+  },
+  "result_encoding": {
+    "runtime_api": {
+      "0": "emoon_unpack_self returned 0: bare runtime, no appended payload",
+      "-1": "emoon_unpack_self returned -1: invalid packed data, caller arguments, cache, or filesystem failure",
+      "1": "emoon_unpack_self returned 1: success; root receives the NUL-terminated absolute distribution root"
+    },
+    "test_runtime_exit": {
+      "0": "emoon_unpack_self returned 1; stdout is the extracted root path",
+      "2": "emoon_unpack_self returned 0 (bare runtime); stderr reports emoon_unpack_self=0",
+      "3": "emoon_unpack_self returned -1; stderr reports emoon_unpack_self=-1"
+    },
+    "packer_cli_exit": {
+      "0": "success or --help/-h",
+      "1": "packing failure; stderr is 'emoon-pack: <error>'",
+      "2": "CLI usage error: unknown/missing/invalid argument or invalid --level text"
+    }
+  },
+  "availability_legend": {
+    "source-generated": "Existing C++ test source constructs the input at test runtime (literal structs, create_basic_distribution, test_packer_rejects_bad_links, or the Makefile-built test_runtime). No input bytes are stored in this directory, and nothing was generated on this macOS host.",
+    "synthetic-generated-later": "No fixture bytes exist yet. A future Linux fixture generator must deterministically derive the input (for example by mutating a valid packed container, synthesizing a cache tree, or building a hostile source tree) and verify it; it is not a checked-in golden.",
+    "planned-golden": "No fixture bytes exist yet. Deterministic bytes are intended to be generated on Linux, validated, and checked in later under golden/v1/<case-id>/ together with provenance and SHA-256SUMS. Nothing has been generated or added at ledger version 1.0.0."
+  },
+  "status_legend": {
+    "existing-test": "An existing named C++ assertion in native/packed/test_pack_format.cc exercises the outcome. The test was not run on this host. For container cases, inputs are built at Linux test time; the existing test is the oracle for the listed assertion strings, while the wider expected contract and invariants are derived from the specification and source.",
+    "spec-only": "Derived from FORMAT.md and the referenced C++ source, but no existing C++ test covers the case. The input is not present and the case is not verified. Existing tests must not be cited as proof for it.",
+    "planned-unverified": "A boundary or future compatibility area with no concrete oracle or fixture yet. It is deliberately kept out of cases[] and must not be run as an executable case."
+  },
+  "cases": [
+    {
+      "id": "packed-v1.format-manifest.valid-sorted-accepted",
+      "category": "format-manifest",
+      "title": "Valid sorted manifest entries are accepted",
+      "status": "existing-test",
+      "data_availability": "source-generated",
+      "input": {
+        "kind": "in-memory ManifestEntry vector (no container bytes)",
+        "api": "emoon::packed::validate_manifest_entries(entries, payload_length=20, &error)",
+        "entries": [
+          {"path": "a.txt", "executable": false, "size": 0, "compressed_offset": 0, "compressed_length": 9, "sha256": "all-zero default; this validator does not inspect plaintext hashes"},
+          {"path": "dir/b.txt", "executable": true, "size": 12, "compressed_offset": 9, "compressed_length": 11, "sha256": "all-zero default; this validator does not inspect plaintext hashes"}
+        ]
+      },
+      "expected": {"api": "validate_manifest_entries", "outcome": "accept", "boolean": true},
+      "invariants": [
+        "Paths are nonempty relative paths in strictly increasing unsigned bytewise order.",
+        "Compressed extents start at 0, are contiguous and ordered, each at least 4 bytes long, and exactly cover payload_length 20.",
+        "This is a unit-level manifest validator case, not a complete packed container."
+      ],
+      "oracle": {
+        "kind": "existing-cpp-test",
+        "test_file": "native/packed/test_pack_format.cc",
+        "test_function": "test_format_validation",
+        "assertions": ["valid sorted manifest is accepted"],
+        "spec_refs": ["native/packed/FORMAT.md#manifest", "native/packed/pack_format.cc:validate_manifest_entries"]
+      }
+    },
+    {
+      "id": "packed-v1.format-manifest.traversal-path-rejected",
+      "category": "format-manifest",
+      "title": "Manifest traversal path is rejected",
+      "status": "existing-test",
+      "data_availability": "source-generated",
+      "input": {
+        "kind": "in-memory ManifestEntry vector",
+        "api": "emoon::packed::validate_manifest_entries(entries, payload_length=9, &error)",
+        "entries": [
+          {"path": "../escape", "executable": false, "size": 0, "compressed_offset": 0, "compressed_length": 9, "sha256": "all-zero default"}
+        ]
+      },
+      "expected": {"api": "validate_manifest_entries", "outcome": "reject", "boolean": false},
+      "invariants": [
+        "A '..' path component is forbidden regardless of extent arithmetic.",
+        "Invalid manifest paths are rejected rather than normalized."
+      ],
+      "oracle": {
+        "kind": "existing-cpp-test",
+        "test_file": "native/packed/test_pack_format.cc",
+        "test_function": "test_format_validation",
+        "assertions": ["manifest traversal path is rejected"],
+        "spec_refs": ["native/packed/FORMAT.md#manifest", "native/packed/pack_format.cc:valid_relative_path"]
+      },
+      "notes": "Only the '../escape' example is covered by the existing test; other path-grammar negatives are tracked as planned_boundaries."
+    },
+    {
+      "id": "packed-v1.format-manifest.duplicate-paths-rejected",
+      "category": "format-manifest",
+      "title": "Duplicate manifest paths are rejected",
+      "status": "existing-test",
+      "data_availability": "source-generated",
+      "input": {
+        "kind": "in-memory ManifestEntry vector",
+        "api": "emoon::packed::validate_manifest_entries(entries, payload_length=18, &error)",
+        "entries": [
+          {"path": "a.txt", "executable": false, "size": 0, "compressed_offset": 0, "compressed_length": 9, "sha256": "all-zero default"},
+          {"path": "a.txt", "executable": false, "size": 0, "compressed_offset": 9, "compressed_length": 9, "sha256": "all-zero default"}
+        ]
+      },
+      "expected": {"api": "validate_manifest_entries", "outcome": "reject", "boolean": false},
+      "invariants": [
+        "Duplicate relative paths are invalid even when their compressed extents are contiguous and cover payload_length 18.",
+        "Ordering is strict: equality is not accepted as sorted order."
+      ],
+      "oracle": {
+        "kind": "existing-cpp-test",
+        "test_file": "native/packed/test_pack_format.cc",
+        "test_function": "test_format_validation",
+        "assertions": ["duplicate manifest paths are rejected"],
+        "spec_refs": ["native/packed/FORMAT.md#manifest", "native/packed/pack_format.cc:validate_manifest_entries"]
+      }
+    },
+    {
+      "id": "packed-v1.format-manifest.unsorted-entries-rejected",
+      "category": "format-manifest",
+      "title": "Unsorted manifest entries are rejected",
+      "status": "existing-test",
+      "data_availability": "source-generated",
+      "input": {
+        "kind": "in-memory ManifestEntry vector",
+        "api": "emoon::packed::validate_manifest_entries(entries, payload_length=20, &error)",
+        "entries": [
+          {"path": "dir/b.txt", "executable": true, "size": 12, "compressed_offset": 9, "compressed_length": 11, "sha256": "all-zero default"},
+          {"path": "a.txt", "executable": false, "size": 0, "compressed_offset": 0, "compressed_length": 9, "sha256": "all-zero default"}
+        ]
+      },
+      "expected": {"api": "validate_manifest_entries", "outcome": "reject", "boolean": false},
+      "invariants": [
+        "Manifest entry order is strict unsigned bytewise path order, independent of extent order.",
+        "Unsorted input is invalid per the manifest contract.",
+        "Coverage caveat (source-derived): this exact existing input reverses the entries but keeps their original compressed offsets (9, then 0). validate_manifest_entries therefore rejects at entry 0 because compressed_offset 9 != expected_offset 0, before the path-order comparison at entry 1 is reached. The existing assertion only checks rejection, so it does not isolate the sorting error; packed-v1.format-manifest.unsorted-paths-with-contiguous-extents-rejected is the separate unexecuted case that isolates it."
+      ],
+      "oracle": {
+        "kind": "existing-cpp-test",
+        "test_file": "native/packed/test_pack_format.cc",
+        "test_function": "test_format_validation",
+        "assertions": ["unsorted manifest entries are rejected"],
+        "spec_refs": ["native/packed/FORMAT.md#manifest", "native/packed/pack_format.cc:path_less_bytewise", "native/packed/pack_format.cc:validate_manifest_entries"]
+      },
+      "notes": "The existing test is mapped under its exact assertion string, but the input is rejected by the extent-order check first. Do not cite it as isolated proof of strict bytewise path ordering."
+    },
+    {
+      "id": "packed-v1.format-manifest.noncontiguous-compressed-bounds-rejected",
+      "category": "format-manifest",
+      "title": "Non-contiguous or corrupt compressed bounds are rejected",
+      "status": "existing-test",
+      "data_availability": "source-generated",
+      "input": {
+        "kind": "in-memory ManifestEntry vector",
+        "api": "emoon::packed::validate_manifest_entries(entries, payload_length=21, &error)",
+        "entries": [
+          {"path": "a.txt", "executable": false, "size": 0, "compressed_offset": 0, "compressed_length": 9, "sha256": "all-zero default"},
+          {"path": "dir/b.txt", "executable": true, "size": 12, "compressed_offset": 10, "compressed_length": 11, "sha256": "all-zero default"}
+        ]
+      },
+      "expected": {"api": "validate_manifest_entries", "outcome": "reject", "boolean": false},
+      "invariants": [
+        "Compressed extents must be contiguous and ordered: the second entry must start where the first extent ends (offset 9), not at 10.",
+        "Extents must exactly cover the payload without gaps or overlaps."
+      ],
+      "oracle": {
+        "kind": "existing-cpp-test",
+        "test_file": "native/packed/test_pack_format.cc",
+        "test_function": "test_format_validation",
+        "assertions": ["non-contiguous or corrupt compressed bounds are rejected"],
+        "spec_refs": ["native/packed/FORMAT.md#payload", "native/packed/pack_format.cc:validate_manifest_entries"]
+      }
+    },
+    {
+      "id": "packed-v1.format-manifest.encode-decode-roundtrip",
+      "category": "format-manifest",
+      "title": "Manifest encode/decode round trip",
+      "status": "existing-test",
+      "data_availability": "source-generated",
+      "input": {
+        "kind": "in-memory encode then decode",
+        "api": "decode_manifest(encode_manifest(entries), payload_length=20, expected_entry_count=2, &decoded, &error)",
+        "entries": [
+          {"path": "a.txt", "executable": false, "size": 0, "compressed_offset": 0, "compressed_length": 9, "sha256": "all-zero default"},
+          {"path": "dir/b.txt", "executable": true, "size": 12, "compressed_offset": 9, "compressed_length": 11, "sha256": "all-zero default"}
+        ]
+      },
+      "expected": {"api": "decode_manifest", "outcome": "accept", "boolean": true, "decoded_size": 2, "decoded_entry_1_executable": true},
+      "invariants": [
+        "Encoded manifest begins with EMOONMF1, version 1, flags 0, entry count 2 (24-byte header).",
+        "Each entry is a 64-byte fixed portion followed by exactly path_length path bytes; the executable flag round-trips as boolean.",
+        "Derived encoded length for these two entries is 24 + (64 + 5) + (64 + 9) = 166 bytes; no encoded bytes are stored here."
+      ],
+      "oracle": {
+        "kind": "existing-cpp-test",
+        "test_file": "native/packed/test_pack_format.cc",
+        "test_function": "test_format_validation",
+        "assertions": ["manifest encode/decode round trip"],
+        "spec_refs": ["native/packed/FORMAT.md#manifest", "native/packed/pack_format.cc:encode_manifest", "native/packed/pack_format.cc:decode_manifest"]
+      }
+    },
+    {
+      "id": "packed-v1.format-manifest.nonboolean-executable-bits-rejected",
+      "category": "format-manifest",
+      "title": "Non-regular/non-boolean entry type bits are rejected",
+      "status": "existing-test",
+      "data_availability": "source-generated",
+      "input": {
+        "kind": "encoded manifest with one mutated fixed-portion field",
+        "api": "decode_manifest(mutated_bytes, payload_length=20, expected_entry_count=2, &decoded, &error)",
+        "base": "encode_manifest of the two entries in packed-v1.format-manifest.encode-decode-roundtrip",
+        "mutation": "encoded[kManifestHeaderLength + 4] = 2, i.e. byte 28, the first byte of the first entry's 32-bit executable field; all other bytes unchanged"
+      },
+      "expected": {"api": "decode_manifest", "outcome": "reject", "boolean": false},
+      "invariants": [
+        "The manifest executable field is exactly 0 or 1; value 2 is rejected.",
+        "The format has no separate file-type field; this existing test mutates the executable u32 at fixed-portion offset 4 and labels it non-regular/non-boolean type bits.",
+        "Source-derived implementation diagnostic (not asserted by the existing test): 'manifest executable field is not boolean'."
+      ],
+      "oracle": {
+        "kind": "existing-cpp-test",
+        "test_file": "native/packed/test_pack_format.cc",
+        "test_function": "test_format_validation",
+        "assertions": ["non-regular/non-boolean entry type bits are rejected"],
+        "spec_refs": ["native/packed/FORMAT.md#manifest", "native/packed/pack_format.cc:decode_manifest"]
+      }
+    },
+    {
+      "id": "packed-v1.format-manifest.unsorted-paths-with-contiguous-extents-rejected",
+      "category": "format-manifest",
+      "title": "Unsorted paths with otherwise valid contiguous extents are rejected by strict bytewise ordering",
+      "status": "spec-only",
+      "data_availability": "synthetic-generated-later",
+      "input": {
+        "kind": "in-memory ManifestEntry vector to be synthesized by a future Linux test (not present)",
+        "api": "emoon::packed::validate_manifest_entries(entries, payload_length=20, &error)",
+        "entries": [
+          {"path": "dir/b.txt", "executable": true, "size": 12, "compressed_offset": 0, "compressed_length": 11, "sha256": "all-zero default"},
+          {"path": "a.txt", "executable": false, "size": 0, "compressed_offset": 11, "compressed_length": 9, "sha256": "all-zero default"}
+        ]
+      },
+      "expected": {"api": "validate_manifest_entries", "outcome": "reject", "boolean": false, "diagnostic_contains": "manifest entries are not sorted bytewise"},
+      "invariants": [
+        "Both paths satisfy the path grammar; compressed extents 0..11 and 11..20 are contiguous, each at least 4 bytes, and exactly cover payload_length 20.",
+        "Entry 0 (dir/b.txt) passes all per-entry extent checks; entry 1 (a.txt) fails only because path_less_bytewise('dir/b.txt', 'a.txt') is false.",
+        "This isolates the strict unsigned bytewise path-order check that the existing unsorted fixture reaches only after its extent-order failure."
+      ],
+      "oracle": {
+        "kind": "specification",
+        "existing_test": null,
+        "spec_refs": ["native/packed/FORMAT.md#manifest", "native/packed/pack_format.cc:path_less_bytewise", "native/packed/pack_format.cc:validate_manifest_entries"],
+        "derivation": "validate_manifest_entries compares the previous and current paths for each index > 0. After entry 0 passes, entry 1's path a.txt is not bytewise greater than dir/b.txt (0x61 < 0x64), so the validator fails with 'manifest entries are not sorted bytewise'."
+      },
+      "notes": "Spec-only and not executed. The existing test's unsorted manifest entries are rejected by assertion name, but source inspection shows its exact reversed entries fail at the compressed_offset check for entry 0 first; this case is needed to actually pin the sorting comparator through the validator."
+    },
+    {
+      "id": "packed-v1.format-manifest.header-flags-nonzero-rejected",
+      "category": "format-manifest",
+      "title": "Nonzero manifest header flags are rejected at container load",
+      "status": "spec-only",
+      "data_availability": "synthetic-generated-later",
+      "input": {
+        "kind": "mutated valid v1 container (future Linux generator)",
+        "base": "any valid basic packed container generated on Linux from create_basic_distribution plus the source-built test_runtime",
+        "mutation": [
+          "Write u32le 1 at footer.manifest_offset + 12 (manifest header flags). Keep manifest length and all entry bytes unchanged.",
+          "Recompute footer.manifest_sha256 as SHA-256 of the complete mutated manifest bytes.",
+          "Recompute footer bytes 128..159 as SHA-256 of footer bytes 0..127."
+        ],
+        "run": "Execute the mutated packed file with a fresh XDG_CACHE_HOME/HOME cache."
+      },
+      "expected": {"runtime_return": -1, "test_runtime_exit": 3, "diagnostic_contains": "manifest flags must be zero"},
+      "invariants": [
+        "The v1 manifest header flags field must be zero.",
+        "The footer checksum and manifest SHA-256 are valid for the mutation, so failure occurs at decode_manifest, not earlier.",
+        "Invalid containers never fall back to bare and never publish a final cache directory."
+      ],
+      "oracle": {
+        "kind": "specification",
+        "existing_test": null,
+        "spec_refs": ["native/packed/FORMAT.md#manifest", "native/packed/pack_format.cc:decode_manifest", "native/packed/emoon_unpack.cc:load_container"],
+        "derivation": "FORMAT.md says manifest flags must be zero; decode_manifest checks bytes 12..15 after magic, version, and count checks. load_container maps decode_manifest failure to LoadResult::invalid and unpack_self_impl returns -1."
+      },
+      "notes": "The existing test only covers the per-entry executable u32 being non-boolean; it does not cover the manifest header flags field."
+    },
+    {
+      "id": "packed-v1.format-manifest.header-version-nonzero-rejected",
+      "category": "format-manifest",
+      "title": "Non-v1 manifest header version is rejected at container load",
+      "status": "spec-only",
+      "data_availability": "synthetic-generated-later",
+      "input": {
+        "kind": "mutated valid v1 container (future Linux generator)",
+        "base": "valid basic packed container generated on Linux",
+        "mutation": [
+          "Write u32le 2 at footer.manifest_offset + 8 (manifest header version).",
+          "Recompute footer.manifest_sha256 over the complete mutated manifest bytes; manifest length is unchanged.",
+          "Recompute the footer trailing checksum over footer bytes 0..127."
+        ],
+        "run": "Execute with a fresh XDG_CACHE_HOME/HOME cache."
+      },
+      "expected": {"runtime_return": -1, "test_runtime_exit": 3, "diagnostic_contains": "manifest version mismatch"},
+      "invariants": [
+        "The v1 reader accepts manifest version exactly 1.",
+        "A v1 reader rejects an unknown manifest version instead of guessing or treating the overlay as bare.",
+        "No final cache directory is published."
+      ],
+      "oracle": {
+        "kind": "specification",
+        "existing_test": null,
+        "spec_refs": ["native/packed/FORMAT.md#manifest", "native/packed/pack_format.cc:decode_manifest"],
+        "derivation": "decode_manifest rejects read_u32le(bytes + 8) != kFormatVersion with 'manifest version mismatch' after magic checking."
+      }
+    },
+    {
+      "id": "packed-v1.format-manifest.header-count-mismatch-rejected",
+      "category": "format-manifest",
+      "title": "Manifest entry count differing from footer count is rejected",
+      "status": "spec-only",
+      "data_availability": "synthetic-generated-later",
+      "input": {
+        "kind": "mutated valid v1 container (future Linux generator)",
+        "base": "valid basic packed container generated on Linux with footer.entry_count 2 and manifest header count 2",
+        "mutation": [
+          "Write u64le 3 at footer.manifest_offset + 16 (manifest header entry count). Leave footer.entry_count at 2 and leave all entry bytes unchanged.",
+          "Recompute footer.manifest_sha256 over the mutated manifest bytes; manifest length is unchanged.",
+          "Recompute the footer trailing checksum over footer bytes 0..127."
+        ],
+        "run": "Execute with a fresh XDG_CACHE_HOME/HOME cache."
+      },
+      "expected": {"runtime_return": -1, "test_runtime_exit": 3, "diagnostic_contains": "manifest entry count does not match footer"},
+      "invariants": [
+        "Manifest header entry count must equal footer entry count.",
+        "Footer entry count 2 is within the maximum, so decode_footer passes and decode_manifest detects the mismatch."
+      ],
+      "oracle": {
+        "kind": "specification",
+        "existing_test": null,
+        "spec_refs": ["native/packed/FORMAT.md#manifest", "native/packed/FORMAT.md#footer", "native/packed/pack_format.cc:decode_manifest"],
+        "derivation": "decode_manifest compares the manifest header u64 count at offset 16 with expected_entry_count from the footer and fails with 'manifest entry count does not match footer'."
+      }
+    },
+    {
+      "id": "packed-v1.format-manifest.trailing-bytes-rejected",
+      "category": "format-manifest",
+      "title": "Trailing bytes after the last manifest entry are rejected",
+      "status": "spec-only",
+      "data_availability": "synthetic-generated-later",
+      "input": {
+        "kind": "mutated valid v1 container (future Linux generator)",
+        "base": "valid basic packed container generated on Linux",
+        "mutation": [
+          "Insert one byte 0x00 immediately after the original manifest bytes and before the footer, shifting the footer by one byte.",
+          "Increment footer.manifest_length by 1; leave footer.manifest_offset, footer.payload_length, and footer.entry_count unchanged.",
+          "Recompute footer.manifest_sha256 over the complete new manifest byte range (original manifest plus 0x00).",
+          "Recompute the footer trailing checksum over footer bytes 0..127."
+        ],
+        "run": "Execute with a fresh XDG_CACHE_HOME/HOME cache."
+      },
+      "expected": {"runtime_return": -1, "test_runtime_exit": 3, "diagnostic_contains": "manifest contains trailing bytes"},
+      "invariants": [
+        "The manifest must be consumed exactly by its header and declared entries.",
+        "Geometry still holds because manifest_offset + manifest_length + 160 equals the new file size; manifest SHA-256 matches the mutated bytes.",
+        "The declared entry count stays consistent so trailing-byte rejection is reached."
+      ],
+      "oracle": {
+        "kind": "specification",
+        "existing_test": null,
+        "spec_refs": ["native/packed/FORMAT.md#manifest", "native/packed/pack_format.cc:decode_manifest", "native/packed/pack_format.cc:validate_footer_geometry"],
+        "derivation": "decode_manifest parses count entries then rejects position != bytes.size() with 'manifest contains trailing bytes'. Geometry permits the one-byte-longer manifest only if the footer stays exactly at EOF."
+      }
+    },
+    {
+      "id": "packed-v1.format-footer.encode-decode-roundtrip",
+      "category": "format-footer",
+      "title": "Footer encode/decode round trip",
+      "status": "existing-test",
+      "data_availability": "source-generated",
+      "input": {
+        "kind": "in-memory Footer struct, encode then decode",
+        "api": "decode_footer(encode_footer(footer), &decoded_footer, &error)",
+        "footer": {
+          "payload_offset": 100,
+          "payload_length": 20,
+          "manifest_offset": 120,
+          "manifest_length": 166,
+          "payload_sha256": "32 bytes, each 0x01",
+          "manifest_sha256": "32 bytes, each 0x02",
+          "entry_count": 2
+        }
+      },
+      "expected": {"api": "decode_footer", "outcome": "accept", "boolean": true, "decoded_payload_offset": 100, "decoded_entry_count": 2},
+      "invariants": [
+        "Encoded footer is exactly 160 bytes: magic EMOONPCK, version 1, length 160, geometry, two SHA-256 digests, entry count, zero flags.",
+        "Trailing 32 bytes are SHA-256 of footer bytes 0..127.",
+        "This is a pure encode/decode unit case; validate_footer_geometry and a real file are not exercised."
+      ],
+      "oracle": {
+        "kind": "existing-cpp-test",
+        "test_file": "native/packed/test_pack_format.cc",
+        "test_function": "test_format_validation",
+        "assertions": ["footer encode/decode round trip"],
+        "spec_refs": ["native/packed/FORMAT.md#footer", "native/packed/pack_format.cc:encode_footer", "native/packed/pack_format.cc:decode_footer"]
+      }
+    },
+    {
+      "id": "packed-v1.format-footer.corrupt-checksum-rejected",
+      "category": "format-footer",
+      "title": "Corrupt footer checksum is rejected",
+      "status": "existing-test",
+      "data_availability": "source-generated",
+      "input": {
+        "kind": "encoded 160-byte footer with one mutated covered byte",
+        "api": "decode_footer(mutated_footer, &decoded_footer, &error)",
+        "base": "encode_footer of the Footer struct in packed-v1.format-footer.encode-decode-roundtrip",
+        "mutation": "encoded_footer[100] ^= 0x80. Offset 100 lies inside manifest_sha256 (offsets 80..111); the trailing checksum field (128..159) is left unchanged."
+      },
+      "expected": {"api": "decode_footer", "outcome": "reject", "boolean": false},
+      "invariants": [
+        "The trailing footer checksum covers footer bytes 0..127, including embedded geometry and both SHA-256 digests.",
+        "Mutating a covered byte without recomputing the trailing checksum is detected as a footer checksum mismatch.",
+        "Existing test mutates byte 100 (manifest_sha256), not a byte of the checksum field itself."
+      ],
+      "oracle": {
+        "kind": "existing-cpp-test",
+        "test_file": "native/packed/test_pack_format.cc",
+        "test_function": "test_format_validation",
+        "assertions": ["corrupt footer checksum is rejected"],
+        "spec_refs": ["native/packed/FORMAT.md#footer", "native/packed/pack_format.cc:decode_footer"]
+      }
+    },
+    {
+      "id": "packed-v1.format-footer.version-nonzero-rejected",
+      "category": "format-footer",
+      "title": "Non-v1 footer version is rejected",
+      "status": "spec-only",
+      "data_availability": "synthetic-generated-later",
+      "input": {
+        "kind": "mutated valid v1 container (future Linux generator)",
+        "base": "valid basic packed container generated on Linux",
+        "mutation": [
+          "Write u32le 2 at footer offset 8 (format version); keep footer magic EMOONPCK intact.",
+          "Recompute the footer trailing checksum as SHA-256 of footer bytes 0..127."
+        ],
+        "run": "Execute with a fresh XDG_CACHE_HOME/HOME cache."
+      },
+      "expected": {"runtime_return": -1, "test_runtime_exit": 3, "diagnostic_contains": "footer version mismatch"},
+      "invariants": [
+        "The v1 footer version must be exactly 1.",
+        "The recomputed trailing checksum is valid, so decode_footer reaches and reports the version check rather than checksum mismatch."
+      ],
+      "oracle": {
+        "kind": "specification",
+        "existing_test": null,
+        "spec_refs": ["native/packed/FORMAT.md#footer", "native/packed/pack_format.cc:decode_footer", "native/packed/emoon_unpack.cc:load_container"],
+        "derivation": "decode_footer validates magic and trailing checksum first, then rejects read_u32le(bytes + 8) != 1 with 'footer version mismatch'."
+      }
+    },
+    {
+      "id": "packed-v1.format-footer.length-non160-rejected",
+      "category": "format-footer",
+      "title": "Footer length field other than 160 is rejected",
+      "status": "spec-only",
+      "data_availability": "synthetic-generated-later",
+      "input": {
+        "kind": "mutated valid v1 container (future Linux generator)",
+        "base": "valid basic packed container generated on Linux",
+        "mutation": [
+          "Write u32le 159 at footer offset 12 (footer length); the actual file layout still has a 160-byte footer.",
+          "Recompute the footer trailing checksum over footer bytes 0..127."
+        ],
+        "run": "Execute with a fresh XDG_CACHE_HOME/HOME cache."
+      },
+      "expected": {"runtime_return": -1, "test_runtime_exit": 3, "diagnostic_contains": "footer length mismatch"},
+      "invariants": [
+        "Footer length field must be exactly 160 and is checked independently of actual file size.",
+        "A valid trailing checksum lets decode_footer reach the length check."
+      ],
+      "oracle": {
+        "kind": "specification",
+        "existing_test": null,
+        "spec_refs": ["native/packed/FORMAT.md#footer", "native/packed/pack_format.cc:decode_footer"],
+        "derivation": "decode_footer rejects read_u32le(bytes + 12) != kFooterLength with 'footer length mismatch'."
+      }
+    },
+    {
+      "id": "packed-v1.format-footer.flags-nonzero-rejected",
+      "category": "format-footer",
+      "title": "Nonzero footer flags are rejected",
+      "status": "spec-only",
+      "data_availability": "synthetic-generated-later",
+      "input": {
+        "kind": "mutated valid v1 container (future Linux generator)",
+        "base": "valid basic packed container generated on Linux",
+        "mutation": [
+          "Write u64le 1 at footer offset 120 (flags).",
+          "Recompute the footer trailing checksum over footer bytes 0..127, which include the flags field."
+        ],
+        "run": "Execute with a fresh XDG_CACHE_HOME/HOME cache."
+      },
+      "expected": {"runtime_return": -1, "test_runtime_exit": 3, "diagnostic_contains": "footer flags must be zero"},
+      "invariants": [
+        "Footer flags must be exactly zero in v1.",
+        "A recomputed checksum cannot make reserved flags acceptable."
+      ],
+      "oracle": {
+        "kind": "specification",
+        "existing_test": null,
+        "spec_refs": ["native/packed/FORMAT.md#footer", "native/packed/pack_format.cc:decode_footer"],
+        "derivation": "decode_footer checks read_u64le(bytes + 120) != 0 after version and length and fails with 'footer flags must be zero'."
+      }
+    },
+    {
+      "id": "packed-v1.format-footer.count-over-maximum-rejected",
+      "category": "format-footer",
+      "title": "Footer entry count above 1,000,000 is rejected",
+      "status": "spec-only",
+      "data_availability": "synthetic-generated-later",
+      "input": {
+        "kind": "mutated valid v1 container (future Linux generator)",
+        "base": "valid basic packed container generated on Linux",
+        "mutation": [
+          "Write u64le 1000001 (kMaxEntryCount + 1) at footer offset 112 (entry_count).",
+          "Recompute the footer trailing checksum over footer bytes 0..127."
+        ],
+        "run": "Execute with a fresh XDG_CACHE_HOME/HOME cache."
+      },
+      "expected": {"runtime_return": -1, "test_runtime_exit": 3, "diagnostic_contains": "footer entry count exceeds maximum"},
+      "invariants": [
+        "Maximum entry count is 1,000,000 and is enforced in decode_footer before geometry or manifest allocation/decoding.",
+        "An excessive count does not cause allocation based on attacker-controlled manifest contents."
+      ],
+      "oracle": {
+        "kind": "specification",
+        "existing_test": null,
+        "spec_refs": ["native/packed/FORMAT.md#footer", "native/packed/FORMAT.md#manifest", "native/packed/pack_format.cc:decode_footer"],
+        "derivation": "decode_footer reads entry_count and returns false with 'footer entry count exceeds maximum' when it is greater than kMaxEntryCount."
+      }
+    },
+    {
+      "id": "packed-v1.format-footer.geometry-payload-offset-zero-rejected",
+      "category": "format-footer",
+      "title": "Zero payload offset is rejected by footer geometry validation",
+      "status": "spec-only",
+      "data_availability": "synthetic-generated-later",
+      "input": {
+        "kind": "mutated valid v1 container (future Linux generator)",
+        "base": "valid basic packed container generated on Linux",
+        "mutation": [
+          "Write u64le 0 at footer offset 16 (payload_offset).",
+          "Recompute the footer trailing checksum over footer bytes 0..127."
+        ],
+        "run": "Execute with a fresh XDG_CACHE_HOME/HOME cache."
+      },
+      "expected": {"runtime_return": -1, "test_runtime_exit": 3, "diagnostic_contains": "payload offset must be nonzero"},
+      "invariants": [
+        "payload_offset must be nonzero; embedded data cannot start at offset zero of the executable file.",
+        "decode_footer itself accepts the field value; validate_footer_geometry rejects it."
+      ],
+      "oracle": {
+        "kind": "specification",
+        "existing_test": null,
+        "spec_refs": ["native/packed/FORMAT.md#footer", "native/packed/pack_format.cc:validate_footer_geometry", "native/packed/emoon_unpack.cc:load_container"],
+        "derivation": "After decode_footer succeeds, validate_footer_geometry checks payload_offset == 0 and fails with 'payload offset must be nonzero'."
+      }
+    },
+    {
+      "id": "packed-v1.format-footer.geometry-manifest-length-out-of-bounds-rejected",
+      "category": "format-footer",
+      "title": "Zero or above-128-MiB manifest length is rejected by geometry validation",
+      "status": "spec-only",
+      "data_availability": "synthetic-generated-later",
+      "input": {
+        "kind": "mutated valid v1 container (future Linux generator)",
+        "base": "valid basic packed container generated on Linux",
+        "variants": [
+          {"field": "manifest_length", "footer_offset": 40, "u64le_value": 0},
+          {"field": "manifest_length", "footer_offset": 40, "u64le_value": 134217729, "note": "128 MiB + 1"}
+        ],
+        "mutation": "For each variant write the u64le value at footer offset 40 and recompute the footer trailing checksum over footer bytes 0..127; run each separately with a fresh cache."
+      },
+      "expected": {"runtime_return": -1, "test_runtime_exit": 3, "diagnostic_contains": "manifest length is outside supported bounds"},
+      "invariants": [
+        "manifest_length must be nonzero and at most 128 MiB (134217728 bytes).",
+        "Geometry is checked before reading or hashing the manifest, so no manifest bytes are consumed for these variants."
+      ],
+      "oracle": {
+        "kind": "specification",
+        "existing_test": null,
+        "spec_refs": ["native/packed/FORMAT.md#footer", "native/packed/pack_format.cc:validate_footer_geometry"],
+        "derivation": "validate_footer_geometry rejects manifest_length == 0 or > kMaxManifestLength before extent arithmetic with 'manifest length is outside supported bounds'."
+      }
+    },
+    {
+      "id": "packed-v1.format-footer.geometry-manifest-gap-rejected",
+      "category": "format-footer",
+      "title": "Manifest not immediately following payload is rejected by geometry validation",
+      "status": "spec-only",
+      "data_availability": "synthetic-generated-later",
+      "input": {
+        "kind": "mutated valid v1 container (future Linux generator)",
+        "base": "valid basic packed container generated on Linux",
+        "mutation": [
+          "Write u64le (original footer.manifest_offset + 1) at footer offset 32 (manifest_offset). Leave payload_offset, payload_length, manifest_length, and file bytes unchanged.",
+          "Recompute the footer trailing checksum over footer bytes 0..127."
+        ],
+        "run": "Execute with a fresh XDG_CACHE_HOME/HOME cache."
+      },
+      "expected": {"runtime_return": -1, "test_runtime_exit": 3, "diagnostic_contains": "manifest does not immediately follow payload"},
+      "invariants": [
+        "manifest_offset must equal payload_offset + payload_length with no gap.",
+        "The trailing footer checksum is valid so geometry validation is reached; the gap check precedes footer_end comparison."
+      ],
+      "oracle": {
+        "kind": "specification",
+        "existing_test": null,
+        "spec_refs": ["native/packed/FORMAT.md#footer", "native/packed/pack_format.cc:validate_footer_geometry"],
+        "derivation": "validate_footer_geometry adds payload_offset + payload_length, finds manifest_offset differs, and fails with 'manifest does not immediately follow payload'."
+      }
+    },
+    {
+      "id": "packed-v1.format-footer.geometry-footer-not-at-eof-rejected",
+      "category": "format-footer",
+      "title": "Footer geometry not ending exactly at EOF is rejected",
+      "status": "spec-only",
+      "data_availability": "synthetic-generated-later",
+      "input": {
+        "kind": "mutated valid v1 container (future Linux generator)",
+        "base": "valid basic packed container generated on Linux",
+        "mutation": [
+          "Write u64le (original footer.manifest_length - 1) at footer offset 40 (manifest_length). Leave payload_offset, payload_length, manifest_offset, and file bytes unchanged; footer magic stays at the actual final 160 bytes.",
+          "Recompute the footer trailing checksum over footer bytes 0..127."
+        ],
+        "run": "Execute with a fresh XDG_CACHE_HOME/HOME cache."
+      },
+      "expected": {"runtime_return": -1, "test_runtime_exit": 3, "diagnostic_contains": "packed footer is not exactly at end of file"},
+      "invariants": [
+        "manifest_offset + manifest_length + 160 must equal file_size exactly.",
+        "payload_offset + payload_length still equals manifest_offset and manifest_length remains nonzero and within bounds, so the footer_end comparison is the failing geometry check."
+      ],
+      "oracle": {
+        "kind": "specification",
+        "existing_test": null,
+        "spec_refs": ["native/packed/FORMAT.md#footer", "native/packed/pack_format.cc:validate_footer_geometry"],
+        "derivation": "With manifest_length decremented by one, checked addition yields footer_end = file_size - 1 and validate_footer_geometry fails with 'packed footer is not exactly at end of file'."
+      }
+    },
+    {
+      "id": "packed-v1.format-footer.geometry-overflow-rejected",
+      "category": "format-footer",
+      "title": "Footer geometry overflowing unsigned 64-bit arithmetic is rejected",
+      "status": "spec-only",
+      "data_availability": "synthetic-generated-later",
+      "input": {
+        "kind": "mutated valid v1 container (future Linux generator)",
+        "base": "valid basic packed container generated on Linux",
+        "mutation": [
+          "Write u64le 18446744073709551615 (UINT64_MAX) at footer offset 16 (payload_offset) and u64le 1 at footer offset 24 (payload_length). Leave other fields unchanged.",
+          "Recompute the footer trailing checksum over footer bytes 0..127."
+        ],
+        "run": "Execute with a fresh XDG_CACHE_HOME/HOME cache."
+      },
+      "expected": {"runtime_return": -1, "test_runtime_exit": 3, "diagnostic_contains": "packed extents overflow 64 bits"},
+      "invariants": [
+        "All extent additions must be checked; payload_offset + payload_length wrapping modulo 2^64 is rejected.",
+        "decode_footer accepts the raw u64 fields; validate_footer_geometry detects overflow with checked_add."
+      ],
+      "oracle": {
+        "kind": "specification",
+        "existing_test": null,
+        "spec_refs": ["native/packed/FORMAT.md#footer", "native/packed/pack_format.cc:validate_footer_geometry"],
+        "derivation": "checked_add(payload_offset, payload_length, &payload_end) returns false for UINT64_MAX + 1; validate_footer_geometry fails with 'packed extents overflow 64 bits'."
+      }
+    },
+    {
+      "id": "packed-v1.container-valid.basic-pack-and-first-extraction",
+      "category": "container-valid",
+      "title": "Pack and extract a valid v1 distribution with assets, license, executable, empty file, and in-root links",
+      "status": "existing-test",
+      "data_availability": "source-generated",
+      "input": {
+        "kind": "source-generated input tree plus Linux-only source-built runtime",
+        "test_helpers": ["create_basic_distribution", "pack_distribution", "run_process"],
+        "runtime": "test_runtime built on Linux by `make -C native/packed OUT=<OUT> test`",
+        "packer": "emoon-pack built in the same <OUT>",
+        "command": "emoon-pack --runtime <OUT>/test_runtime --dir <work>/basic/source --out <work>/basic/packed-runtime --level 3",
+        "source_tree": [
+          {"path": "LICENSES/MIT.txt", "type": "regular", "mode": "0644", "content": "MIT license test text\n"},
+          {"path": "assets/index.html", "type": "regular", "mode": "0644", "content": "<html>emoon</html>\n"},
+          {"path": "assets/data.txt", "type": "regular", "mode": "0644", "content": "payload data\n"},
+          {"path": "bin/app", "type": "regular", "mode": "0755", "content": "#!/bin/sh\nexit 0\n"},
+          {"path": "nested/deep/file.bin", "type": "regular", "mode": "0644", "size_bytes": 32768, "content": "32768 bytes; byte[i] = (i * 37 + 11) & 0xff"},
+          {"path": "empty.bin", "type": "regular", "mode": "0644", "content": ""},
+          {"path": "assets/data-link.txt", "type": "symlink", "target": "data.txt", "note": "relative in-root file symlink"},
+          {"path": "assets/dir-link", "type": "symlink", "target": "../nested", "note": "relative in-root directory symlink"}
+        ],
+        "first_run": "Execute <work>/basic/packed-runtime with XDG_CACHE_HOME and HOME set to <work>/basic/cache."
+      },
+      "expected": {
+        "packer_exit": 0,
+        "packed_output_owner_execute": true,
+        "runtime_return": 1,
+        "test_runtime_exit": 0,
+        "root_prefix": "<cache>/emoon/packed-v1/<manifest-sha256-hex>",
+        "expected_manifest_order": [
+          "LICENSES/MIT.txt",
+          "assets/data-link.txt",
+          "assets/data.txt",
+          "assets/dir-link/deep/file.bin",
+          "assets/index.html",
+          "bin/app",
+          "empty.bin",
+          "nested/deep/file.bin"
+        ],
+        "executable_entries": ["bin/app"],
+        "directory_mode": "0700",
+        "file_modes": {"executable": "0700", "non_executable": "0600"},
+        "extracted_files": {
+          "LICENSES/MIT.txt": {"type": "regular", "mode": "0600", "content": "MIT license test text\n"},
+          "assets/data-link.txt": {"type": "regular", "mode": "0600", "content": "payload data\n"},
+          "assets/data.txt": {"type": "regular", "mode": "0600", "content": "payload data\n"},
+          "assets/dir-link/deep/file.bin": {"type": "regular", "mode": "0600", "size_bytes": 32768, "content": "same bytes as source nested/deep/file.bin"},
+          "assets/index.html": {"type": "regular", "mode": "0600", "content": "<html>emoon</html>\n"},
+          "bin/app": {"type": "regular", "mode": "0700", "content": "#!/bin/sh\nexit 0\n"},
+          "empty.bin": {"type": "regular", "mode": "0600", "size_bytes": 0, "content": ""},
+          "nested/deep/file.bin": {"type": "regular", "mode": "0600", "size_bytes": 32768, "content": "same bytes as source nested/deep/file.bin"}
+        }
+      },
+      "invariants": [
+        "Every regular file in the source tree is included, including LICENSES and assets; output manifest order is unsigned bytewise path order.",
+        "In-root file and directory symlinks are dereferenced, never stored as symlink entries: both the link-derived paths and the direct nested/ path yield regular-file entries.",
+        "Empty plaintext still has a nonempty zstd frame; executable flag is boolean and only bin/app is executable.",
+        "Extracted directories and root are mode 0700, executable files 0700, other files 0600; payload, manifest, per-file plaintext, and footer checksums are internally consistent.",
+        "The existing test asserts the content/mode items listed in oracle.assertions; other listed modes and exact manifest order are target contract derived from FORMAT.md and source, not separately asserted by this test."
+      ],
+      "oracle": {
+        "kind": "existing-cpp-test",
+        "test_file": "native/packed/test_pack_format.cc",
+        "test_function": "integration_tests",
+        "assertions": [
+          "create distribution fixture with assets and licenses",
+          "packer accepts valid distribution and in-root symlinks",
+          "packed output is executable",
+          "first extraction succeeds",
+          "distribution root is inside the private XDG cache",
+          "license file is included and extracted",
+          "asset file is included and extracted",
+          "in-root file symlink is dereferenced",
+          "extracted dereferenced link is a regular file, not a symlink",
+          "in-root directory symlink is dereferenced recursively",
+          "empty regular file is preserved",
+          "executable bit is preserved in private mode",
+          "cached distribution root is private"
+        ],
+        "spec_refs": ["native/packed/FORMAT.md#packing-rules", "native/packed/FORMAT.md#extraction-rules", "native/packed/pack_builder.cc:create_basic_distribution is test-side"]
+      },
+      "notes": "No packed bytes, runtime binary, or extracted tree are stored in this directory. The packed runtime is produced at Linux test time from test_runtime plus the distribution tree."
+    },
+    {
+      "id": "packed-v1.container-valid.empty-distribution",
+      "category": "container-valid",
+      "title": "Empty distribution packs and extracts as valid zero-entry v1 container",
+      "status": "existing-test",
+      "data_availability": "source-generated",
+      "input": {
+        "kind": "source-generated empty directory plus Linux-only source-built runtime",
+        "source_tree": "empty directory <work>/empty-case/source created with fs::create_directories",
+        "command": "emoon-pack --runtime <OUT>/test_runtime --dir <work>/empty-case/source --out <work>/empty-case/packed-runtime --level 3",
+        "run": "Execute packed-runtime with XDG_CACHE_HOME and HOME set to <work>/empty-case/cache."
+      },
+      "expected": {
+        "packer_exit": 0,
+        "runtime_return": 1,
+        "test_runtime_exit": 0,
+        "root_printed": "nonempty absolute <cache>/emoon/packed-v1/<manifest-sha256-hex>",
+        "footer": {"payload_length": 0, "entry_count": 0, "manifest_length": 24, "manifest_offset": "payload_offset + 0"},
+        "manifest": "24-byte header only: EMOONMF1, version 1, flags 0, entry count 0",
+        "extracted_tree": "empty directory mode 0700; only the per-key lock file exists beside it in packed-v1"
+      },
+      "invariants": [
+        "An empty distribution is valid: zero entries, zero payload bytes, 24-byte header-only manifest, nonzero runtime bytes, payload_offset nonzero.",
+        "manifest_sha256 is SHA-256 of the 24-byte manifest header; payload_sha256 is SHA-256 of the empty payload byte string.",
+        "Existing test asserts only packer success, runtime exit 0, and nonempty printed root; footer/manifest/tree details are target contract derived from FORMAT.md and pack_builder.cc."
+      ],
+      "oracle": {
+        "kind": "existing-cpp-test",
+        "test_file": "native/packed/test_pack_format.cc",
+        "test_function": "integration_tests",
+        "assertions": ["packer accepts an empty distribution", "empty distribution extracts successfully"],
+        "spec_refs": ["docs/emoon-pack-baseline.md#21-container-and-footer-geometry", "native/packed/pack_format.cc:validate_footer_geometry", "native/packed/pack_builder.cc:pack_distribution"]
+      }
+    },
+    {
+      "id": "packed-v1.container-valid.verified-cache-reuse",
+      "category": "container-valid",
+      "title": "Verified existing cache is reused on a second run",
+      "status": "existing-test",
+      "data_availability": "source-generated",
+      "input": {
+        "kind": "second execution of the valid basic packed runtime after first extraction",
+        "precondition": "packed-v1.container-valid.basic-pack-and-first-extraction completed successfully with <work>/basic/cache",
+        "command": "Execute <work>/basic/packed-runtime again with XDG_CACHE_HOME=HOME=<work>/basic/cache"
+      },
+      "expected": {"runtime_return": 1, "test_runtime_exit": 0, "stdout_trimmed": "exactly equals the first extraction's printed root"},
+      "invariants": [
+        "Existing final directory is validated as an exact private tree with matching metadata and plaintext hashes before reuse.",
+        "Even on a cache hit, the compressed payload range is rehashed against footer.payload_sha256 before returning the cached root.",
+        "No new staging directory or atomic rewrite is required for a valid cache hit; root path is <cache>/emoon/packed-v1/<manifest-sha256-hex>.",
+        "Existing test asserts exit code 0 and identical trimmed stdout only; it does not instrument syscalls or compare inode/mtime to prove absence of writes."
+      ],
+      "oracle": {
+        "kind": "existing-cpp-test",
+        "test_file": "native/packed/test_pack_format.cc",
+        "test_function": "integration_tests",
+        "assertions": ["verified existing cache is reused atomically"],
+        "spec_refs": ["native/packed/FORMAT.md#extraction-rules", "native/packed/emoon_unpack.cc:validate_existing_cache", "native/packed/emoon_unpack.cc:unpack_container"]
+      }
+    },
+    {
+      "id": "packed-v1.container-valid.packed-footer-and-payload-bounds-decodable",
+      "category": "container-valid",
+      "title": "Packed footer and payload bounds can be decoded from generated container",
+      "status": "existing-test",
+      "data_availability": "source-generated",
+      "input": {
+        "kind": "final 160 bytes of Linux-generated basic packed runtime",
+        "precondition": "basic-pack-and-first-extraction has produced <work>/basic/packed-runtime",
+        "api": "read_packed_footer(path, &footer): stat, open, pread last 160 bytes, emoon::packed::decode_footer"
+      },
+      "expected": {"api": "decode_footer", "outcome": "accept", "payload_length_greater_than_zero": true},
+      "invariants": [
+        "Generated container ends with a valid 160-byte footer whose trailing checksum verifies.",
+        "payload_length is greater than zero for the nonempty basic distribution; payload bounds are then read from the decoded footer.",
+        "Test helper checks decode_footer and payload_length > 0 only; full validate_footer_geometry is exercised implicitly by extraction, not by this read helper."
+      ],
+      "oracle": {
+        "kind": "existing-cpp-test",
+        "test_file": "native/packed/test_pack_format.cc",
+        "test_function": "integration_tests",
+        "assertions": ["packed footer and payload bounds can be decoded"],
+        "spec_refs": ["native/packed/FORMAT.md#footer", "native/packed/pack_format.cc:decode_footer"]
+      }
+    },
+    {
+      "id": "packed-v1.container-bare-invalid.bare-runtime-absent",
+      "category": "container-bare-invalid",
+      "title": "Bare runtime reports payload absent without creating a cache tree",
+      "status": "existing-test",
+      "data_availability": "source-generated",
+      "input": {
+        "kind": "Linux-built test_runtime executable with no appended payload",
+        "runtime": "<OUT>/test_runtime built from native/packed/test_runtime.cc plus emoon_unpack.o, pack_format.o, hash_util.o",
+        "command": "Execute <OUT>/test_runtime with XDG_CACHE_HOME=HOME=<work>/absent-cache",
+        "note": "load_container opens /proc/self/exe and classifies this ELF64 LSB executable as bare because the final 160 bytes lack EMOONPCK magic and the ELF section table ends exactly at EOF."
+      },
+      "expected": {"runtime_return": 0, "test_runtime_exit": 2, "stdout": "", "stderr_contains": "emoon_unpack_self=0"},
+      "invariants": [
+        "No footer magic and valid narrow ELF64 LSB shape (class 64, little-endian, e_shentsize == 64, e_shnum > 0, section table within file, EOF exactly after section table) yields bare state 0.",
+        "Bare state creates no distribution root and prints no root path; test_runtime maps 0 to exit code 2.",
+        "Existing test asserts exit code 2 only; stderr text and cache non-creation are source-derived."
+      ],
+      "oracle": {
+        "kind": "existing-cpp-test",
+        "test_file": "native/packed/test_pack_format.cc",
+        "test_function": "integration_tests",
+        "assertions": ["unpacked runtime reports payload absent"],
+        "spec_refs": ["native/packed/FORMAT.md#extraction-rules", "docs/emoon-pack-baseline.md#32-runtime-states-and-bare-versus-corrupt-handling", "native/packed/emoon_unpack.cc:load_container"]
+      },
+      "notes": "Requires Linux ELF64 and /proc/self/exe; not built or executed on macOS. Mach-O bare geometry is a separate Phase 1+ design item."
+    },
+    {
+      "id": "packed-v1.container-bare-invalid.corrupt-footer-last-byte-rejected",
+      "category": "container-bare-invalid",
+      "title": "Corrupt footer checksum in a real container is rejected as invalid",
+      "status": "existing-test",
+      "data_availability": "source-generated",
+      "input": {
+        "kind": "mutated copy of Linux-generated basic packed runtime",
+        "base": "packed-v1.container-valid.basic-pack-and-first-extraction packed-runtime",
+        "mutation": "Copy packed-runtime to <work>/basic/corrupt-footer; flip the final byte (offset file_size - 1, the last byte of the trailing footer checksum) with XOR 0x01; chmod 0755.",
+        "command": "Execute corrupt-footer with fresh cache XDG_CACHE_HOME=HOME=<work>/basic/corrupt-footer-cache"
+      },
+      "expected": {"runtime_return": -1, "test_runtime_exit": 3, "diagnostic_source_derived": "footer checksum mismatch"},
+      "invariants": [
+        "Footer magic remains present, so the file is never considered bare.",
+        "The trailing checksum no longer matches SHA-256 of footer bytes 0..127; load fails as invalid before cache work.",
+        "No final cache directory is published."
+      ],
+      "oracle": {
+        "kind": "existing-cpp-test",
+        "test_file": "native/packed/test_pack_format.cc",
+        "test_function": "integration_tests",
+        "assertions": ["corrupt footer is rejected as invalid"],
+        "spec_refs": ["native/packed/FORMAT.md#footer", "native/packed/pack_format.cc:decode_footer", "native/packed/emoon_unpack.cc:load_container"]
+      }
+    },
+    {
+      "id": "packed-v1.container-bare-invalid.damaged-footer-magic-no-bare-fallback",
+      "category": "container-bare-invalid",
+      "title": "Damaged footer magic cannot fall back to plain bare startup",
+      "status": "existing-test",
+      "data_availability": "source-generated",
+      "input": {
+        "kind": "mutated copy of Linux-generated basic packed runtime",
+        "base": "packed-v1.container-valid.basic-pack-and-first-extraction packed-runtime",
+        "mutation": "Copy packed-runtime over <work>/basic/corrupt-footer; flip byte at offset file_size - 160 with XOR 0x01. That is the first byte of footer magic EMOONPCK (0x45 -> 0x44). Copy retains executable mode from packed-runtime.",
+        "command": "Execute corrupt-footer with the warm cache XDG_CACHE_HOME=HOME=<work>/basic/cache from the successful basic extraction"
+      },
+      "expected": {"runtime_return": -1, "test_runtime_exit": 3, "diagnostic_source_derived": "unexpected ELF extent or missing packed footer"},
+      "invariants": [
+        "With footer magic absent, load_container accepts only the narrow bare ELF64 LSB shape ending exactly at its section table.",
+        "The packed executable has an ELF prefix but appended payload/manifest/footer bytes make file_size exceed section-table end, so it is invalid rather than bare.",
+        "A warm cache cannot bypass container load; existing test asserts exit code 3 only."
+      ],
+      "oracle": {
+        "kind": "existing-cpp-test",
+        "test_file": "native/packed/test_pack_format.cc",
+        "test_function": "integration_tests",
+        "assertions": ["damaged magic cannot fall back to plain startup"],
+        "spec_refs": ["native/packed/FORMAT.md#container-layout", "docs/emoon-pack-baseline.md#32-runtime-states-and-bare-versus-corrupt-handling", "native/packed/emoon_unpack.cc:load_container"]
+      }
+    },
+    {
+      "id": "packed-v1.container-bare-invalid.truncated-by-one-byte-invalid-with-warm-cache",
+      "category": "container-bare-invalid",
+      "title": "Footer truncated by one byte is invalid even on warm startup",
+      "status": "existing-test",
+      "data_availability": "source-generated",
+      "input": {
+        "kind": "truncated copy of Linux-generated basic packed runtime",
+        "base": "packed-v1.container-valid.basic-pack-and-first-extraction packed-runtime with original size S",
+        "mutation": "Copy packed-runtime over <work>/basic/corrupt-footer; fs::resize_file to S - 1 bytes.",
+        "command": "Execute truncated file with warm cache XDG_CACHE_HOME=HOME=<work>/basic/cache from successful basic extraction"
+      },
+      "expected": {"runtime_return": -1, "test_runtime_exit": 3, "diagnostic_source_derived": "unexpected ELF extent or missing packed footer"},
+      "invariants": [
+        "A truncated overlay is invalid; missing expected final footer magic is not evidence of a bare runtime.",
+        "Warm cache cannot bypass load_container; existing test asserts exit code 3 only.",
+        "This case is the missing=1 iteration of the single assertion site at test_pack_format.cc line 508."
+      ],
+      "oracle": {
+        "kind": "existing-cpp-test",
+        "test_file": "native/packed/test_pack_format.cc",
+        "test_function": "integration_tests",
+        "assertions": ["truncated footer is invalid even on warm startup"],
+        "spec_refs": ["native/packed/FORMAT.md#container-layout", "native/packed/FORMAT.md#footer", "native/packed/emoon_unpack.cc:load_container"]
+      }
+    },
+    {
+      "id": "packed-v1.container-bare-invalid.truncated-by-160-bytes-footer-removed-invalid-with-warm-cache",
+      "category": "container-bare-invalid",
+      "title": "Whole footer removed is invalid even on warm startup",
+      "status": "existing-test",
+      "data_availability": "source-generated",
+      "input": {
+        "kind": "truncated copy of Linux-generated basic packed runtime",
+        "base": "packed-v1.container-valid.basic-pack-and-first-extraction packed-runtime with original size S",
+        "mutation": "Copy packed-runtime over <work>/basic/corrupt-footer; fs::resize_file to S - 160 bytes, removing the complete footer.",
+        "command": "Execute truncated file with warm cache XDG_CACHE_HOME=HOME=<work>/basic/cache from successful basic extraction"
+      },
+      "expected": {"runtime_return": -1, "test_runtime_exit": 3, "diagnostic_source_derived": "unexpected ELF extent or missing packed footer"},
+      "invariants": [
+        "Removing all 160 footer bytes does not make the packed executable bare.",
+        "The ELF prefix fails exact section-table-at-EOF bare geometry because payload and manifest bytes remain appended; existing test asserts exit code 3 only.",
+        "This case is the missing=160 iteration of the single assertion site at test_pack_format.cc line 508."
+      ],
+      "oracle": {
+        "kind": "existing-cpp-test",
+        "test_file": "native/packed/test_pack_format.cc",
+        "test_function": "integration_tests",
+        "assertions": ["truncated footer is invalid even on warm startup"],
+        "spec_refs": ["native/packed/FORMAT.md#container-layout", "native/packed/FORMAT.md#footer", "native/packed/emoon_unpack.cc:load_container"]
+      }
+    },
+    {
+      "id": "packed-v1.payload-integrity.first-frame-magic-byte-flip-rejected-fresh-cache",
+      "category": "payload-integrity",
+      "title": "Corrupt zstd payload byte at payload start is rejected with fresh cache",
+      "status": "existing-test",
+      "data_availability": "source-generated",
+      "input": {
+        "kind": "mutated copy of Linux-generated basic packed runtime",
+        "base": "packed-v1.container-valid.basic-pack-and-first-extraction packed-runtime and decoded footer",
+        "mutation": "Copy packed-runtime to <work>/basic/corrupt-payload; chmod 0755; flip one byte at offset footer.payload_offset with XOR 0x01. This is the first compressed payload byte, the first byte of the first zstd frame magic 28 b5 2f fd (0x28 -> 0x29). Footer payload_sha256 is left stale.",
+        "command": "Execute corrupt-payload with fresh cache XDG_CACHE_HOME=HOME=<work>/basic/corrupt-payload-cache"
+      },
+      "expected": {"runtime_return": -1, "test_runtime_exit": 3, "diagnostic_source_derived": "compressed extent is not a regular zstd frame: LICENSES/MIT.txt"},
+      "invariants": [
+        "Each compressed extent must begin with regular zstd magic 28 b5 2f fd; the mutated first byte fails the explicit magic check before decompression.",
+        "The manifest is unchanged and valid; footer geometry still holds; footer.payload_sha256 would also fail extraction's final compressed-payload hash check.",
+        "Invalid container publishes no final cache directory; existing test asserts exit code 3 only."
+      ],
+      "oracle": {
+        "kind": "existing-cpp-test",
+        "test_file": "native/packed/test_pack_format.cc",
+        "test_function": "integration_tests",
+        "assertions": ["corrupt zstd payload is rejected as invalid"],
+        "spec_refs": ["native/packed/FORMAT.md#payload", "native/packed/emoon_unpack.cc:decompress_entry", "native/packed/emoon_unpack.cc:extract_all"]
+      }
+    },
+    {
+      "id": "packed-v1.payload-integrity.warm-cache-does-not-mask-damaged-payload",
+      "category": "payload-integrity",
+      "title": "Warm valid cache does not mask a damaged compressed payload",
+      "status": "existing-test",
+      "data_availability": "source-generated",
+      "input": {
+        "kind": "payload-corrupted copy executed against previously valid warm cache",
+        "packed_file": "<work>/basic/corrupt-payload from packed-v1.payload-integrity.first-frame-magic-byte-flip-rejected-fresh-cache",
+        "cache": "<work>/basic/cache containing the valid extracted tree from packed-v1.container-valid.basic-pack-and-first-extraction",
+        "command": "Execute corrupt-payload with XDG_CACHE_HOME=HOME=<work>/basic/cache"
+      },
+      "expected": {"runtime_return": -1, "test_runtime_exit": 3, "diagnostic_source_derived": "cached payload SHA-256 mismatch"},
+      "invariants": [
+        "Even when validate_existing_cache accepts the complete existing tree, unpack_container rehashes the executable's compressed payload range against footer.payload_sha256 before returning success.",
+        "Damaged payload bytes therefore fail rather than being hidden by a warm cache.",
+        "Existing test asserts only exit code 3; it does not assert whether the warm cache tree is modified, left intact, or cleaned after failure."
+      ],
+      "oracle": {
+        "kind": "existing-cpp-test",
+        "test_file": "native/packed/test_pack_format.cc",
+        "test_function": "integration_tests",
+        "assertions": ["warm cache does not mask a damaged payload"],
+        "spec_refs": ["native/packed/FORMAT.md#extraction-rules", "docs/emoon-pack-baseline.md#23-payload-zstd-and-hashes", "native/packed/emoon_unpack.cc:unpack_container"]
+      }
+    },
+    {
+      "id": "packed-v1.payload-integrity.interior-frame-checksum-byte-flip-rejected",
+      "category": "payload-integrity",
+      "title": "Interior zstd frame corruption after valid magic is rejected",
+      "status": "spec-only",
+      "data_availability": "synthetic-generated-later",
+      "input": {
+        "kind": "mutated valid v1 container (future Linux generator)",
+        "base": "valid basic packed container generated on Linux with decoded manifest entries",
+        "target_selection": "First manifest entry with nonzero plaintext size; derive its compressed extent from the manifest.",
+        "mutation": [
+          "Flip one byte with XOR 0x01 at absolute offset footer.payload_offset + entry.compressed_offset + entry.compressed_length - 1, the final byte of that entry's compressed extent.",
+          "Keep the frame's first four magic bytes and all manifest/footer metadata unchanged; do not recompute any hash."
+        ],
+        "run": "Execute the mutated copy with a fresh XDG_CACHE_HOME/HOME cache."
+      },
+      "expected": {
+        "runtime_return": -1,
+        "test_runtime_exit": 3,
+        "diagnostic_any_of": ["zstd decompress:", "decompressed file SHA-256 mismatch", "compressed payload SHA-256 mismatch"]
+      },
+      "invariants": [
+        "The regular zstd frame magic remains intact, so the mutation is not caught by the four-byte magic check.",
+        "Packer enables the zstd frame checksum; the mutated trailing frame byte is not accepted as valid plaintext. Any corruption that still decodes is caught by plaintext size/hash or compressed payload hash validation.",
+        "No final cache directory is published on failure."
+      ],
+      "oracle": {
+        "kind": "specification",
+        "existing_test": null,
+        "spec_refs": ["native/packed/FORMAT.md#payload", "docs/emoon-pack-baseline.md#23-payload-zstd-and-hashes", "native/packed/emoon_unpack.cc:decompress_entry", "native/packed/emoon_unpack.cc:extract_all"],
+        "derivation": "decompress_entry checks extent length and regular zstd magic, then feeds the whole extent to ZSTD_decompressStream and checks exact frame end, produced size, and plaintext SHA-256; extract_all finally compares the accumulated compressed payload hash. The exact first failing diagnostic depends on which integrity layer detects the chosen flip, so any listed stage is acceptable, but success is never acceptable."
+      },
+      "notes": "Existing coverage flips only the first payload byte (frame magic). This interior mutation is not covered by an existing test and has not been executed."
+    },
+    {
+      "id": "packed-v1.packer-input-links.escape-symlink-rejected",
+      "category": "packer-input-links",
+      "title": "Packer rejects a symlink escaping the distribution root",
+      "status": "existing-test",
+      "data_availability": "source-generated",
+      "input": {
+        "kind": "source-generated hostile directory tree with symlinks (test_packer_rejects_bad_links)",
+        "root": "<work>/bad-links/escape-root",
+        "tree": [
+          {"path": "ok.txt", "type": "regular", "mode": "0644", "content": "ok\n"},
+          {"path": "escape", "type": "symlink", "target": "../outside.txt"}
+        ],
+        "outside_root": "<work>/bad-links/outside.txt regular file content 'outside\\n' (exists outside the distribution root as the link target)",
+        "command": "emoon-pack --runtime <OUT>/test_runtime --dir <work>/bad-links/escape-root --out <work>/bad-links/escape-pack --level 3",
+        "env": "XDG_CACHE_HOME=HOME=<work>/bad-link-pack-cache"
+      },
+      "expected": {
+        "packer_exit_nonzero": true,
+        "cli_contract_exit": 1,
+        "output_published_at_out": false,
+        "diagnostic_source_derived_contains": "symbolic link escapes the distribution root"
+      },
+      "invariants": [
+        "Symlink resolution uses Linux openat2 with RESOLVE_BENEATH | RESOLVE_NO_MAGICLINKS; a link whose resolution leaves the distribution root is an error.",
+        "Input symlinks are never stored as links; escaping content is not packed.",
+        "On packing failure the temporary output is removed and no output file is published at --out; existing test asserts only that pack_distribution returns false (packer exit != 0), not exit 1, diagnostic text, or output absence."
+      ],
+      "oracle": {
+        "kind": "existing-cpp-test",
+        "test_file": "native/packed/test_pack_format.cc",
+        "test_function": "test_packer_rejects_bad_links",
+        "assertions": ["packer rejects a symlink escaping the distribution root"],
+        "spec_refs": ["native/packed/FORMAT.md#packing-rules", "native/packed/pack_builder.cc:open_resolved", "native/packed/pack_builder.cc:scan_directory", "native/packed/packer.cc:main"]
+      }
+    },
+    {
+      "id": "packed-v1.packer-input-links.dangling-symlink-rejected",
+      "category": "packer-input-links",
+      "title": "Packer rejects a dangling symlink",
+      "status": "existing-test",
+      "data_availability": "source-generated",
+      "input": {
+        "kind": "source-generated hostile directory tree with symlinks (test_packer_rejects_bad_links)",
+        "root": "<work>/bad-links/dangling-root",
+        "tree": [
+          {"path": "ok.txt", "type": "regular", "mode": "0644", "content": "ok\n"},
+          {"path": "dangling", "type": "symlink", "target": "missing-target"}
+        ],
+        "command": "emoon-pack --runtime <OUT>/test_runtime --dir <work>/bad-links/dangling-root --out <work>/bad-links/dangling-pack --level 3",
+        "env": "XDG_CACHE_HOME=HOME=<work>/bad-link-pack-cache"
+      },
+      "expected": {
+        "packer_exit_nonzero": true,
+        "cli_contract_exit": 1,
+        "output_published_at_out": false,
+        "diagnostic_source_derived_contains": "dangling or missing symbolic link target"
+      },
+      "invariants": [
+        "A symlink whose target does not resolve is an error, not a skipped entry.",
+        "Existing test asserts only that pack_distribution returns false (packer exit != 0), not exit 1, diagnostic text, or output absence."
+      ],
+      "oracle": {
+        "kind": "existing-cpp-test",
+        "test_file": "native/packed/test_pack_format.cc",
+        "test_function": "test_packer_rejects_bad_links",
+        "assertions": ["packer rejects a dangling symlink"],
+        "spec_refs": ["native/packed/FORMAT.md#packing-rules", "native/packed/pack_builder.cc:openat2_error", "native/packed/pack_builder.cc:scan_directory"]
+      }
+    },
+    {
+      "id": "packed-v1.packer-input-links.symbolic-link-loop-rejected",
+      "category": "packer-input-links",
+      "title": "Packer rejects a symbolic link loop",
+      "status": "existing-test",
+      "data_availability": "source-generated",
+      "input": {
+        "kind": "source-generated hostile directory tree with symlinks (test_packer_rejects_bad_links)",
+        "root": "<work>/bad-links/loop-root",
+        "tree": [
+          {"path": "ok.txt", "type": "regular", "mode": "0644", "content": "ok\n"},
+          {"path": "a", "type": "symlink", "target": "b"},
+          {"path": "b", "type": "symlink", "target": "a"}
+        ],
+        "command": "emoon-pack --runtime <OUT>/test_runtime --dir <work>/bad-links/loop-root --out <work>/bad-links/loop-pack --level 3",
+        "env": "XDG_CACHE_HOME=HOME=<work>/bad-link-pack-cache"
+      },
+      "expected": {
+        "packer_exit_nonzero": true,
+        "cli_contract_exit": 1,
+        "output_published_at_out": false,
+        "diagnostic_source_derived_contains": "symbolic link loop"
+      },
+      "invariants": [
+        "A-to-B-to-A symlink resolution failing with ELOOP is an error; source appends '(symbolic link loop)' to the openat2 diagnostic.",
+        "Existing test asserts only that pack_distribution returns false (packer exit != 0), not exit 1, diagnostic text, or output absence."
+      ],
+      "oracle": {
+        "kind": "existing-cpp-test",
+        "test_file": "native/packed/test_pack_format.cc",
+        "test_function": "test_packer_rejects_bad_links",
+        "assertions": ["packer rejects a symbolic link loop"],
+        "spec_refs": ["native/packed/FORMAT.md#packing-rules", "native/packed/pack_builder.cc:openat2_error", "native/packed/pack_builder.cc:scan_directory"]
+      }
+    },
+    {
+      "id": "packed-v1.packer-input-links.ancestor-directory-loop-rejected",
+      "category": "packer-input-links",
+      "title": "Packer rejects a directory symlink to an ancestor (directory traversal loop)",
+      "status": "existing-test",
+      "data_availability": "source-generated",
+      "input": {
+        "kind": "source-generated hostile directory tree with symlinks (test_packer_rejects_bad_links)",
+        "root": "<work>/bad-links/self-loop-root",
+        "tree": [
+          {"path": "ok.txt", "type": "regular", "mode": "0644", "content": "ok\n"},
+          {"path": "self", "type": "symlink", "target": "."}
+        ],
+        "command": "emoon-pack --runtime <OUT>/test_runtime --dir <work>/bad-links/self-loop-root --out <work>/bad-links/self-loop-pack --level 3",
+        "env": "XDG_CACHE_HOME=HOME=<work>/bad-link-pack-cache"
+      },
+      "expected": {
+        "packer_exit_nonzero": true,
+        "cli_contract_exit": 1,
+        "output_published_at_out": false,
+        "diagnostic_source_derived_contains": "symbolic link creates a directory traversal loop: self"
+      },
+      "invariants": [
+        "A directory symlink resolving back to the already active distribution root is detected by active (device, inode) tracking before recursive rescanning.",
+        "This is the ancestor-alias loop case; existing test asserts only that pack_distribution returns false (packer exit != 0), not exit 1, diagnostic text, or output absence."
+      ],
+      "oracle": {
+        "kind": "existing-cpp-test",
+        "test_file": "native/packed/test_pack_format.cc",
+        "test_function": "test_packer_rejects_bad_links",
+        "assertions": ["packer rejects a directory traversal loop"],
+        "spec_refs": ["native/packed/FORMAT.md#packing-rules", "docs/emoon-pack-baseline.md#33-packing-scan-links-aliases-and-publication", "native/packed/pack_builder.cc:scan_directory"]
+      }
+    },
+    {
+      "id": "packed-v1.cache-integrity.planted-file-symlink-never-followed-cache-rebuilt",
+      "category": "cache-integrity",
+      "title": "Planted cache symlink is never followed and cache is rebuilt",
+      "status": "existing-test",
+      "data_availability": "source-generated",
+      "input": {
+        "kind": "tampered warm cache from the valid basic extraction",
+        "precondition": "basic-pack-and-first-extraction succeeded; root is its printed <cache>/emoon/packed-v1/<manifest-sha256-hex>",
+        "tamper": "On host Linux: unlink root/assets/data.txt, then symlink('/etc/passwd', root/assets/data.txt). The cache member is replaced by an absolute symlink pointing outside the cache.",
+        "command": "Execute the same valid basic packed-runtime with XDG_CACHE_HOME=HOME=<work>/basic/cache"
+      },
+      "expected": {
+        "runtime_return": 1,
+        "test_runtime_exit": 0,
+        "printed_root": "the same <cache>/emoon/packed-v1/<manifest-sha256-hex> root",
+        "tampered_path_after": {"lstat_type": "regular file (not symlink)", "content": "payload data\n", "mode": "0600"},
+        "cache_rebuilt": true
+      },
+      "invariants": [
+        "validate_existing_cache rejects the non-regular symlink member; cache operations are component-relative with O_NOFOLLOW and fstatat(AT_SYMLINK_NOFOLLOW), so the link target /etc/passwd is never used as distribution content.",
+        "The invalid final tree is removed without following the symlink and re-extracted into staging from the verified container, then atomically published at the same hash path.",
+        "Existing test asserts exit 0, restored content, and lstat showing a regular non-symlink file; it does not separately assert /etc/passwd access side effects or printed-root equality."
+      ],
+      "oracle": {
+        "kind": "existing-cpp-test",
+        "test_file": "native/packed/test_pack_format.cc",
+        "test_function": "integration_tests",
+        "assertions": ["planted cache symlink is never followed and cache is rebuilt"],
+        "spec_refs": ["native/packed/FORMAT.md#extraction-rules", "native/packed/emoon_unpack.cc:validate_existing_cache", "native/packed/emoon_unpack.cc:remove_tree_at", "native/packed/emoon_unpack.cc:unpack_container"]
+      }
+    },
+    {
+      "id": "packed-v1.cache-integrity.cached-file-content-tamper-detected-and-rebuilt",
+      "category": "cache-integrity",
+      "title": "Same-length cached file content tamper is detected and cache is rebuilt",
+      "status": "spec-only",
+      "data_availability": "synthetic-generated-later",
+      "input": {
+        "kind": "tampered warm cache from a valid basic extraction (future Linux generator)",
+        "precondition": "valid basic packed container extracted into a fresh cache; root is <cache>/emoon/packed-v1/<manifest-sha256-hex>",
+        "tamper": "Overwrite root/assets/data.txt with the same-length wrong content 'PAYLOAD data\\n' instead of 'payload data\\n', preserving mode 0600, owner, and link count. Leave all other cached files and the packed container unchanged.",
+        "command": "Execute the same valid packed-runtime with XDG_CACHE_HOME=HOME=<cache>"
+      },
+      "expected": {
+        "runtime_return": 1,
+        "test_runtime_exit": 0,
+        "printed_root": "<cache>/emoon/packed-v1/<manifest-sha256-hex>",
+        "tampered_file_after": {"type": "regular", "mode": "0600", "content": "payload data\n"},
+        "diagnostic_source_derived": "cached file SHA-256 mismatch: assets/data.txt"
+      },
+      "invariants": [
+        "validate_existing_cache checks each expected file's owner, nlink == 1, exact size, exact mode 0700/0600, and exact plaintext SHA-256.",
+        "Same-length tampering passes shape/size checks but fails plaintext hash validation; the invalid final directory is removed and re-extracted, restoring original bytes and private modes.",
+        "No partial final tree is exposed during rebuild."
+      ],
+      "oracle": {
+        "kind": "specification",
+        "existing_test": null,
+        "spec_refs": ["native/packed/FORMAT.md#extraction-rules", "docs/emoon-pack-baseline.md#4-extraction-cache-and-security-behavior", "native/packed/emoon_unpack.cc:validate_existing_cache", "native/packed/emoon_unpack.cc:unpack_container"],
+        "derivation": "validate_existing_cache opens each expected path without symlinks, compares metadata, then computes SHA-256 over entry.size bytes and rejects a mismatch. unpack_container removes an invalid final directory and proceeds to extract into staging and rename."
+      },
+      "notes": "Existing test covers a planted symlink, not same-length content tampering. This case is not executed or generated."
+    },
+    {
+      "id": "packed-v1.concurrency.six-first-extractions-same-atomic-root",
+      "category": "concurrency",
+      "title": "Six concurrent first extractions all succeed and publish the same atomic cache root",
+      "status": "existing-test",
+      "data_availability": "source-generated",
+      "input": {
+        "kind": "six child processes concurrently executing the same Linux-generated basic packed runtime against a fresh cache",
+        "packed_runtime": "<work>/basic/packed-runtime from basic-pack-and-first-extraction",
+        "children": 6,
+        "work": "<work>/concurrency",
+        "cache": "<work>/concurrency/cache (XDG_CACHE_HOME and HOME for each child)",
+        "capture": "Each child redirects stdout and stderr to its own concurrent-output-<index> file, then execs packed-runtime with no arguments."
+      },
+      "expected": {
+        "all_children_exit_0": true,
+        "outputs": "Every child's trimmed stdout is a nonempty identical absolute path <cache>/emoon/packed-v1/<manifest-sha256-hex>.",
+        "final_cache": "Complete, valid extracted tree under that key; per-key lock file <key>.lock remains outside the exact tree; no stale .tmp-<key>- staging directories remain after all children finish."
+      },
+      "invariants": [
+        "All cooperating extractors serialize on the per-key lock file using flock(LOCK_EX).",
+        "One first extractor publishes via same-parent rename; later extractors validate and reuse the final tree or accept a raced valid final directory after rename failure.",
+        "No partial final directory ever becomes visible; output path is identical across children.",
+        "Existing test is a six-child smoke test, not a stress proof or adversarial writer simulation; it asserts all exit 0 and equal nonempty trimmed roots."
+      ],
+      "oracle": {
+        "kind": "existing-cpp-test",
+        "test_file": "native/packed/test_pack_format.cc",
+        "test_function": "test_concurrent_execution",
+        "assertions": ["six concurrent first extractions all succeed", "concurrent extractions publish the same atomic cache root"],
+        "spec_refs": ["native/packed/FORMAT.md#extraction-rules", "docs/emoon-pack-baseline.md#4-extraction-cache-and-security-behavior", "native/packed/emoon_unpack.cc:unpack_container"]
+      }
+    },
+    {
+      "id": "packed-v1.recovery.disk-full-style-write-failure-exits-invalid-without-partial-final",
+      "category": "recovery",
+      "title": "Disk-full-style write failure exits invalid and does not publish a partial root",
+      "status": "existing-test",
+      "data_availability": "source-generated",
+      "input": {
+        "kind": "valid basic packed runtime executed with a file-size resource limit",
+        "packed_runtime": "<work>/basic/packed-runtime",
+        "cache": "<work>/basic/limited-cache (fresh; XDG_CACHE_HOME=HOME=limited-cache)",
+        "rlimit": "In child before exec: RLIMIT_FSIZE soft = hard = 8192 bytes; test_runtime ignores SIGXFSZ so writes fail with EFBIG instead of killing the process."
+      },
+      "expected": {"runtime_return": -1, "test_runtime_exit": 3},
+      "invariants": [
+        "A write failure while staging (EFBIG, disk-full style) aborts extraction before rename publication; no partial final <key> directory is visible.",
+        "StagingCleanup removes the incomplete staging tree on failure; a retry requires space for a complete new staging tree.",
+        "Existing test asserts only exit code 3; it does not inspect the failed cache tree for absence of final/staging directories. This is RLIMIT_FSIZE simulation, not real ENOSPC."
+      ],
+      "oracle": {
+        "kind": "existing-cpp-test",
+        "test_file": "native/packed/test_pack_format.cc",
+        "test_function": "integration_tests",
+        "assertions": ["disk-full style write failure does not publish a partial root"],
+        "spec_refs": ["native/packed/FORMAT.md#extraction-rules", "docs/emoon-pack-baseline.md#4-extraction-cache-and-security-behavior", "native/packed/emoon_unpack.cc:extract_entry", "native/packed/emoon_unpack.cc:unpack_container"]
+      }
+    },
+    {
+      "id": "packed-v1.recovery.restart-after-disk-full-style-interruption-completes-root",
+      "category": "recovery",
+      "title": "Restart after interrupted disk-full-style extraction verifies and publishes a complete root",
+      "status": "existing-test",
+      "data_availability": "source-generated",
+      "input": {
+        "kind": "second run of the valid basic packed runtime against the cache left by the failed limited run",
+        "packed_runtime": "<work>/basic/packed-runtime",
+        "cache": "<work>/basic/limited-cache (same directory used by packed-v1.recovery.disk-full-style-write-failure-exits-invalid-without-partial-final)",
+        "rlimit": "None (normal run_process with no RLIMIT_FSIZE override)"
+      },
+      "expected": {
+        "runtime_return": 1,
+        "test_runtime_exit": 0,
+        "printed_root": "<cache>/emoon/packed-v1/<manifest-sha256-hex>",
+        "spot_check": "read_file(printed_root + '/nested/deep/file.bin') has size 32768 and matches original pattern bytes",
+        "complete_tree": "All eight expected regular files present with exact sizes, modes, and plaintext SHA-256 values"
+      },
+      "invariants": [
+        "Restart cleans up same-key stale staging while holding the per-key lock, then extracts a complete new staging tree and publishes it atomically.",
+        "Final tree passes exact-tree validation; retry succeeds because enough space is available for a complete staging copy.",
+        "Existing test asserts exit code 0 and size 32768 of nested/deep/file.bin; full-tree hash verification is performed by extraction, and the spot check is the only content assertion in this test."
+      ],
+      "oracle": {
+        "kind": "existing-cpp-test",
+        "test_file": "native/packed/test_pack_format.cc",
+        "test_function": "integration_tests",
+        "assertions": ["restart after interrupted disk-full extraction verifies and publishes a complete root"],
+        "spec_refs": ["native/packed/FORMAT.md#extraction-rules", "native/packed/emoon_unpack.cc:cleanup_stale_staging", "native/packed/emoon_unpack.cc:unpack_container"]
+      }
+    },
+    {
+      "id": "packed-v1.recovery.pre-existing-same-key-stale-staging-cleaned-up",
+      "category": "recovery",
+      "title": "Pre-existing stale staging directory for the same key is cleaned before extraction",
+      "status": "spec-only",
+      "data_availability": "synthetic-generated-later",
+      "input": {
+        "kind": "synthetic cache tree plus valid basic packed runtime (future Linux generator)",
+        "packed_runtime": "valid basic packed container; derive <key> as lowercase hex of footer.manifest_sha256",
+        "cache_setup": [
+          "Create <cache>/emoon/packed-v1/ with mode 0700, current user ownership, and no final <key> directory.",
+          "Create stale directory <cache>/emoon/packed-v1/.tmp-<key>-424242-0123456789abcdef with mode 0700 containing partial regular files and a partial subdirectory, as a crashed extractor might leave behind.",
+          "Run the valid packed runtime with XDG_CACHE_HOME=HOME=<cache>."
+        ]
+      },
+      "expected": {
+        "runtime_return": 1,
+        "test_runtime_exit": 0,
+        "printed_root": "<cache>/emoon/packed-v1/<key>",
+        "stale_staging_after": "removed",
+        "final_tree": "complete validated extracted tree at <cache>/emoon/packed-v1/<key>",
+        "lock_file": "<cache>/emoon/packed-v1/<key>.lock exists mode 0600 and is not part of the exact extracted tree"
+      },
+      "invariants": [
+        "After acquiring the per-key flock, unpack_container calls cleanup_stale_staging, which removes sibling directories whose names start with '.tmp-<key>-' for the current manifest SHA-256 key.",
+        "Only same-key staging prefix is targeted; unrelated cache entries are outside this case.",
+        "A successful extraction publishes only complete verified staging via rename; the lock file remains excluded from the extracted tree.",
+        "Normal cleanup succeeds and is followed by a new staging directory and publication; cleanup failure itself is not asserted here."
+      ],
+      "oracle": {
+        "kind": "specification",
+        "existing_test": null,
+        "spec_refs": ["native/packed/FORMAT.md#extraction-rules", "native/packed/emoon_unpack.cc:cleanup_stale_staging", "native/packed/emoon_unpack.cc:unpack_container"],
+        "derivation": "unpack_container holds LOCK_EX on <key>.lock, calls cleanup_stale_staging(packed_directory, key) before create_staging_directory, then extracts and renames staging to final. cleanup_stale_staging scans for prefix '.tmp-' + key + '-' and removes each matching tree with remove_tree_at."
+      },
+      "notes": "The existing restart test recovers after an in-process failed extraction; it does not plant a pre-existing stale staging directory. This case is planned as synthetic-generated-later and has not been executed."
+    }
+  ],
+  "planned_boundaries": [
+    {
+      "id": "packed-v1.planned.v2-v1-read-compatibility-differential",
+      "title": "Future v2/v1 differential and v1 read compatibility",
+      "status": "planned-unverified",
+      "data_availability": "planned-golden",
+      "summary": "Future format v2 is outside the v1 baseline reviewed here. Compatibility must be defined by the v2 design owner and checked by feeding shared, versioned golden containers to both the C++ v1 reader and the MoonBit implementation. No v2 binary, v2 fixture, or differential result exists in this ledger.",
+      "missing_oracle": "No v2 specification or implementation is cited by this v1 ledger, and no shared golden bytes have been generated. The v1 reader's behavior on unknown v2 footer/manifest versions is covered only as rejection of version != 1 here; any v2 read-compatibility contract is undefined.",
+      "planned_verification": [
+        "After the v2 design is approved, define which v1 containers v2 must read, which v2 containers v1 must accept or reject, and the exact expected tree/state for each.",
+        "Generate immutable v1 and future v2 golden containers on Linux with pinned tool versions and store them under golden/<version>/ with provenance and SHA-256SUMS.",
+        "Run C++ v1 reader and MoonBit reader against the same golden bytes and compare states, errors, extracted tree bytes, and modes under case ids.",
+        "Keep all differential results explicitly unverified until Linux execution evidence is attached."
+      ],
+      "source_refs": ["docs/emoon-pack-baseline.md#1-scope-and-status", "docs/emoon-pack-baseline.md#8-unresolved-questions-for-the-macos-phase", "tests/fixtures/packed-v1/README.md"]
+    },
+    {
+      "id": "packed-v1.planned.large-file-over-4gib-and-offset-boundaries",
+      "title": "Files, payloads, and offsets above 4 GiB and boundary arithmetic",
+      "status": "planned-unverified",
+      "data_availability": "synthetic-generated-later",
+      "summary": "Existing tests use at most a 32768-byte file and small 64-bit fields. There is no executed coverage for >4 GiB plaintext files, >4 GiB payloads, offsets crossing 2^32, off_t limits, sparse files, or arithmetic near UINT64_MAX beyond planned footer-overflow mutation.",
+      "missing_oracle": "No existing test or checked-in golden exercises large offsets. Exact platform off_t and filesystem limits on the Linux CI runner must be characterized before defining pass criteria.",
+      "planned_verification": [
+        "On a Linux host with enough sparse-file and filesystem support, generate deterministic sparse inputs and pack/extract >4 GiB boundary cases without checking gigantic files into git.",
+        "Verify compressed_offset, compressed_length, offsets, manifest length, and footer arithmetic at 32-bit and 64-bit boundaries using independent parsers.",
+        "Compare C++ and MoonBit state/results and record resource requirements and runtime cost for CI gating."
+      ],
+      "source_refs": ["docs/emoon-pack-baseline.md#6-coverage-matrix-and-uncovered-gaps", "docs/emoon-pack-baseline.md#7-linux-verification-commands-not-run-here", "native/packed/pack_format.h"]
+    },
+    {
+      "id": "packed-v1.planned.unicode-case-normalization-and-non-utf8-paths",
+      "title": "Unicode, non-UTF-8 raw bytes, case collisions, and normalization",
+      "status": "planned-unverified",
+      "data_availability": "planned-golden",
+      "summary": "v1 paths are raw byte strings with no UTF-8 validation, Unicode normalization, or case-insensitive collision handling. Existing tests cover only ASCII paths. APFS Unicode normalization and case-insensitive collisions versus Linux case-sensitive behavior are unresolved for a macOS implementation.",
+      "missing_oracle": "No existing fixture pins canonical raw-byte ordering or behavior for NFC/NFD equivalents, combining characters, non-UTF-8 bytes, or names differing only in case. Darwin filesystem collision policy is an open design question.",
+      "planned_verification": [
+        "Define a small corpus of raw path byte strings covering valid UTF-8, combining sequences, NFC/NFD pairs, case-only pairs, and invalid UTF-8, sorted by unsigned bytewise order.",
+        "Pin manifest ordering and path acceptance/rejection expected from the v1 Linux reader in versioned golden files.",
+        "Specify whether a macOS implementation rejects collisions, preserves raw bytes where the filesystem allows, or otherwise fails closed; test against both case-sensitive and case-insensitive environments."
+      ],
+      "source_refs": ["docs/emoon-pack-baseline.md#22-manifest", "docs/emoon-pack-baseline.md#6-coverage-matrix-and-uncovered-gaps", "docs/emoon-pack-baseline.md#8-unresolved-questions-for-the-macos-phase"]
+    },
+    {
+      "id": "packed-v1.planned.manifest-path-and-size-limit-boundaries",
+      "title": "Manifest path grammar and documented size/count limits",
+      "status": "planned-unverified",
+      "data_availability": "synthetic-generated-later",
+      "summary": "Existing tests cover one traversal example but not absolute paths, trailing slash, NUL bytes, empty components, '.' components, 255/256-byte components, 128/129 depth, 4096/4097-byte paths, 1,000,000/1,000,001 entries, or 128 MiB manifest boundaries.",
+      "missing_oracle": "No existing test cases define at-limit versus over-limit behavior for these grammar and size boundaries; they must be derived from valid_relative_path, scan_directory, decode_manifest, and validate_manifest_entries and then executed on Linux.",
+      "planned_verification": [
+        "Add concrete spec-only cases and deterministic generators for each documented path rule at accepted and rejected boundaries.",
+        "Measure and gate resource-heavy entry-count and 128 MiB manifest boundaries separately from fast CI cases.",
+        "Record whether each boundary is enforced in format decoding, packer scanning, or both."
+      ],
+      "source_refs": ["docs/emoon-pack-baseline.md#22-manifest", "docs/emoon-pack-baseline.md#6-coverage-matrix-and-uncovered-gaps", "native/packed/pack_format.cc:valid_relative_path"]
+    },
+    {
+      "id": "packed-v1.planned.zstd-frame-edge-matrix",
+      "title": "Zstd frame edge cases: skippable, concatenated, trailing bytes, truncation, dictionary, checksum absence",
+      "status": "planned-unverified",
+      "data_availability": "synthetic-generated-later",
+      "summary": "Existing payload tests flip the first frame magic byte and reuse a warm cache. The baseline notes there are no targeted tests for skippable frames, concatenated extra frames, trailing extent bytes, varied truncation, dictionary IDs, or missing frame checksums.",
+      "missing_oracle": "Expected first failing diagnostic and acceptance behavior for each frame-header variation must be derived from the v1 contract and confirmed with the pinned zstd version on Linux; only regular checksum-enabled dictionary-free single frames are valid v1 writer output.",
+      "planned_verification": [
+        "Generate deterministic synthetic zstd extents and rewrite manifest compressed lengths/offsets and footer hashes so each frame variation reaches the intended check.",
+        "Verify strict rejection where FORMAT.md forbids skippable frames, concatenated extra frames, trailing bytes, truncation, dictionaries, or non-v1 writer encodings.",
+        "Keep diagnostic assertions coarse where zstd error text is version-dependent, and assert core state/result plus tree invariants."
+      ],
+      "source_refs": ["docs/emoon-pack-baseline.md#23-payload-zstd-and-hashes", "docs/emoon-pack-baseline.md#6-coverage-matrix-and-uncovered-gaps", "native/packed/emoon_unpack.cc:decompress_entry"]
+    },
+    {
+      "id": "packed-v1.planned.cache-integrity-and-environment-matrix",
+      "title": "Cache integrity matrix and cache environment edge cases",
+      "status": "planned-unverified",
+      "data_availability": "synthetic-generated-later",
+      "summary": "Existing tests cover one planted file symlink, reuse, one disk-full-style failure, and restart. Not yet covered: cached wrong owner, wrong mode, nlink > 1, missing expected file or directory, extra file or directory, directory symlink or special object, symlinked base component, relative or traversing XDG_CACHE_HOME/HOME, missing both variables, and returned-root capacity failure without truncation.",
+      "missing_oracle": "No existing tests assert these negative cache/environment behaviors. Some owner and permission mutations require suitable unprivileged test setup on Linux; exact expectations come from validate_existing_cache, normalize_absolute_path, and the state contract.",
+      "planned_verification": [
+        "Create one synthetic cache mutation per integrity rule, with explicit owner/mode/nlink setup and cleanup, and assert rejection plus fail-closed/rebuild behavior as designed.",
+        "Exercise environment-path validation and capacity behavior via a small C++ harness calling emoon_unpack_self directly, since test_runtime always passes full 4096-byte capacity.",
+        "Ensure error cases never follow symlinks and never publish partial final trees."
+      ],
+      "source_refs": ["docs/emoon-pack-baseline.md#4-extraction-cache-and-security-behavior", "docs/emoon-pack-baseline.md#6-coverage-matrix-and-uncovered-gaps", "native/packed/emoon_unpack.cc:validate_existing_cache", "native/packed/emoon_unpack.cc:cache_base_from_environment"]
+    },
+    {
+      "id": "packed-v1.planned.real-enospc-quota-fsync-rename-and-crash-timing",
+      "title": "Real disk exhaustion, fsync/rename failures, and crash timing",
+      "status": "planned-unverified",
+      "data_availability": "synthetic-generated-later",
+      "summary": "Disk-full is simulated only with RLIMIT_FSIZE 8192 in run_process. Real ENOSPC, quota exhaustion, fsync or rename failures, stale-staging behavior under failure of cleanup itself, and true process crashes between staging, fsync, and rename are not exercised.",
+      "missing_oracle": "Existing tests do not inject these failures or kill a process at specific syscall boundaries. Fault-injection expectations must be derived from publication order, lock lifetime, and cleanup rules, and may need a dedicated harness.",
+      "planned_verification": [
+        "Design failure injection for write, fsync, rename, and cleanup steps and record whether final publication is suppressed.",
+        "Add subprocess crash/kill timing around staging, fsync, and rename, then verify a later same-key start recovers and leaves no partial final tree.",
+        "Distinguish in-file-descriptor error propagation from out-of-space filesystem conditions and document CI feasibility."
+      ],
+      "source_refs": ["docs/emoon-pack-baseline.md#4-extraction-cache-and-security-behavior", "docs/emoon-pack-baseline.md#6-coverage-matrix-and-uncovered-gaps", "native/packed/emoon_unpack.cc:unpack_container"]
+    },
+    {
+      "id": "packed-v1.planned.bare-image-geometry-and-sub-160-byte-edge",
+      "title": "Nonstandard bare image geometry, sub-160-byte files, and Darwin bare rule",
+      "status": "planned-unverified",
+      "data_availability": "synthetic-generated-later",
+      "summary": "The only bare ELF sample is the Linux harness test_runtime output. Nonstandard ELF layouts and the implementation edge where any regular file shorter than 160 bytes is classified absent before the ELF check are untested. Darwin has no ELF self image and needs a Mach-O bare validation rule with fail-closed overlay behavior.",
+      "missing_oracle": "No existing test asserts sub-160-byte classification or malformed ELF header variants. macOS Mach-O bare geometry is not defined in the v1 format spec.",
+      "planned_verification": [
+        "Generate minimal malformed and nonstandard ELF64 files on Linux with a dedicated self-execution harness to pin accepted-bare versus invalid classifications.",
+        "Define and separately document the Darwin/Mach-O bare rule for the macOS implementation without weakening overlayed-container rejection.",
+        "Verify damaged/missing footer magic never falls back to bare for any image that carries an overlay."
+      ],
+      "source_refs": ["docs/emoon-pack-baseline.md#32-runtime-states-and-bare-versus-corrupt-handling", "docs/emoon-pack-baseline.md#6-coverage-matrix-and-uncovered-gaps", "native/packed/emoon_unpack.cc:load_container"]
+    },
+    {
+      "id": "packed-v1.planned.packer-special-inputs-output-aliases-and-cli",
+      "title": "Packer special inputs, alias cases, mutable-tree races, and CLI integration gaps",
+      "status": "planned-unverified",
+      "data_availability": "synthetic-generated-later",
+      "summary": "Existing tests cover four bad symlink shapes and a basic valid tree. Untested: FIFO/socket/device inputs, hardlink content representation, mutable-tree races, output inside the input tree, existing output aliasing the runtime, symlinked root or runtime arguments, and CLI usage errors/exit code 2/invalid levels/exact summary text.",
+      "missing_oracle": "Existing test_packer_rejects_bad_links and pack_distribution cover only their named assertions. Expected CLI and alias behavior is described in FORMAT.md, baseline sections 3.1 and 3.3, packer.cc, and pack_builder.cc, but not asserted by tests.",
+      "planned_verification": [
+        "Create deterministic special-file and hardlink trees on Linux and verify rejection or separate-content packing according to spec.",
+        "Exercise output/runtime aliasing and symlinked root/runtime arguments, and decide/test documented behavior for output placed inside input.",
+        "Add CLI table-driven tests for exit statuses 0, 1, 2, --help/-h, missing/unknown/repeated flags, --level parsing and zstd range, and exact success summary shape."
+      ],
+      "source_refs": ["docs/emoon-pack-baseline.md#31-emoon-pack", "docs/emoon-pack-baseline.md#33-packing-scan-links-aliases-and-publication", "docs/emoon-pack-baseline.md#6-coverage-matrix-and-uncovered-gaps", "native/packed/packer.cc", "native/packed/pack_builder.cc"]
+    }
+  ],
+  "artifacts": {
+    "present": ["README.md", "cases.json", "schema.json"],
+    "not_present": ["golden/", "generated/"],
+    "note": "No .bin, .zst, executable, extracted-tree, or captured-output fixture files exist under tests/fixtures/packed-v1 at ledger version 1.0.0. Source-generated entries are created only when the existing C++ harness runs on Linux; planned-golden and synthetic-generated-later entries are future work."
+  }
+}
