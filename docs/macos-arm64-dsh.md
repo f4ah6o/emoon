@@ -8,6 +8,20 @@ Chromium, a developer checkout, Node, pnpm, MoonBit or a configured
 `DSH_APP_DIR`. The Phase 6 carrier, relink, signing and extraction contracts
 are documented in [`macos-arm64-packed.md`](macos-arm64-packed.md).
 
+> **Phase 9 status (supersedes the Phase 7 artifact numbers below).** The final
+> `dist/dsh` was rebuilt from repository HEAD `2d0bf05` (including the Phase 5
+> zstd/v1 compatibility changes) and is **487,922,992 bytes**, SHA-256
+> `da9435b65726eda60c445ef622af92742e1cc855238ab6f7eaa73d6ece2233e5`, mode
+> `0755`. Cold and warm isolated launches were measured with the same disposable
+> HOME. Section 1 and §7 below preserve the historical Phase 7 measurements
+> (artifact 487,904,560 bytes, SHA-256 `bb9a43f5...`). See
+> [`emoon-pack-final-report.md`](emoon-pack-final-report.md) for the final
+> artifact, regression results, cold/warm evidence, performance, and the current
+> verified/unverified matrix. Phase 7's statement that zstd and v1 images are
+> out of scope is superseded by Phase 5's native zstd backend and read-only v1
+> compatibility on macOS; real Linux execution and a real C++ v1 differential
+> remain unverified.
+
 ## 1. Result
 
 Measured on this host (Apple Silicon arm64, macOS 27.3):

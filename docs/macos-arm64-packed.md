@@ -7,6 +7,16 @@ it as a self-extracting app. ELF packing, v1 images, zstd, Developer ID
 signing, notarization, and DeepSeek Harness Phase 7-8 integration are out of
 scope here.
 
+> **Later-phase status.** Phase 5 added the native zstd backend and read-only v1
+> compatibility to the MoonBit implementation (`emoon-pack --compression zstd`,
+> `emoon-unpack-probe --probe-v1` / `--extract-v1`; see
+> [`emoon-pack-v1-compat.md`](emoon-pack-v1-compat.md)), and Phase 9 rebuilt the
+> final `dist/dsh` from HEAD `2d0bf05` and measured cold and warm launches (see
+> [`emoon-pack-final-report.md`](emoon-pack-final-report.md)). The statements
+> below that zstd/v1 are out of scope describe the Phase 6 state. Real Linux
+> execution and a real C++ v1 differential remain unverified, and the old
+> `native/packed` implementation is retained.
+
 The Phase 7 single-file DeepSeek Harness Desktop build, packaged helper
 resolution (`resources/helpers/emoon-open-dialog`), staging tool and real
 isolated launch evidence are documented separately in

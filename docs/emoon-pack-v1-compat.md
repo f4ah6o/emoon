@@ -4,6 +4,12 @@ Status: implemented and verified on macOS arm64 (Darwin, APFS). Linux execution,
 the real Linux C++ v1 packer/extractor, and a real emoon Linux ELF payload were
 not run in this environment; see [Unverified items](#unverified-items).
 
+> Phase 9 update: the final `dist/dsh` has since been rebuilt from HEAD
+> `2d0bf05` and a real DSH cold/warm launch was measured; `stage_electron_dist`
+> and the DSH build acceptance also ran in Phase 7/9. See
+> [`emoon-pack-final-report.md`](emoon-pack-final-report.md). The "not re-run
+> by Phase 5" notes below are historical.
+
 ## 1. What is implemented
 
 - **Read-only Packed Format v1 metadata reader** in `packed/legacy` (pure

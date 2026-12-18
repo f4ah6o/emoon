@@ -1,5 +1,11 @@
 # emoon packed distribution baseline
 
+> Historical Phase 0 source-only baseline, preserved as the v1 contract record.
+> Implementation and verification status after Phases 1–9 is summarized in
+> [`emoon-pack-final-report.md`](emoon-pack-final-report.md); statements below
+> such as "macOS currently has no packed self-extractor link path" describe the
+> Phase 0 tree, not the final state.
+
 ## 1. Scope and status
 
 This is a source-only baseline for the Linux ELF64 Packed Format v1 implementation in `native/packed`. It is not a macOS port design, build report, or test report. No C++ build, test executable, packed binary, or runtime command was run on this macOS host while preparing it.

@@ -308,7 +308,15 @@ function makeRuntimeEnv(root, name) {
 function residualProcesses(uniqueNeedle) {
   const result = run('/bin/ps', ['-ax', '-o', 'pid=,command='], { timeout: 10000 })
   assert.equal(result.status, 0, `ps failed: ${result.stderr}`)
-  return result.stdout.split('\n').filter((line) => line.includes(uniqueNeedle))
+  // Match the executable at the start of the command line, not an arbitrary
+  // substring: this test runner's own `--runtime /abs/.../emoon.exe` argument
+  // would otherwise make every invocation look like a leaked emoon process.
+  return result.stdout.split('\n').filter((line) => {
+    const match = line.trim().match(/^(\d+)\s+(.*)$/)
+    if (!match) return false
+    const command = match[2].trim()
+    return command === uniqueNeedle || command.startsWith(`${uniqueNeedle} `)
+  })
 }
 
 function windowEvidenceLine(lines) {
