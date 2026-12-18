@@ -1,5 +1,7 @@
 import {
   "f4ah6o/emoon/css_prepare",
+  "f4ah6o/gpui/platform/linux_text",
+  "f4ah6o/gpui/text",
   "mizchi/crater-dom/html",
   "mizchi/crater-renderer/renderer",
   "mizchi/crater-core/node",
@@ -15,7 +17,6 @@ import {
   "moonbitlang/core/encoding/base64",
   "moonbitlang/core/string",
   "moonbitlang/core/env",
-  "f4ah6o/emoon/gpui_rs",
 }
 
 supported_targets = "native"
@@ -23,7 +24,7 @@ supported_targets = "native"
 options(
   link: {
     "native": {
-      "cc-link-flags": "-L./native/gpui_ffi/target/release -lemoon_gpui_ffi -lX11 -lpthread -ldl -lm",
+      "cc-link-flags": "-lpangoft2-1.0 -lpango-1.0 -lgobject-2.0 -lglib-2.0 -lfontconfig -lfreetype -lpthread -ldl -lm",
     },
   },
 )
