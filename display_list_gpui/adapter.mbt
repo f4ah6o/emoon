@@ -87,7 +87,7 @@ fn has_nul_unit(s : String) -> Bool {
 
 ///|
 fn sanitize_font_family(raw : String) -> String? {
-  let trimmed = raw.trim().to_string()
+  let trimmed = raw.trim().to_owned()
   if trimmed.length() == 0 || trimmed.length() > 256 || has_nul_unit(trimmed) {
     return None
   }
@@ -105,6 +105,52 @@ fn sanitize_font_weight(raw : Double) -> Int {
   } else {
     raw.to_int()
   }
+}
+
+///|
+fn hex_nibble(n : UInt64) -> Char {
+  let v = (n & 0xFUL).to_int()
+  if v < 10 {
+    Int::unsafe_to_char(48 + v)
+  } else {
+    Int::unsafe_to_char(97 + (v - 10))
+  }
+}
+
+///|
+fn push_u64_hex(buf : StringBuilder, value : UInt64) -> Unit {
+  for i = 15; i >= 0; i = i - 1 {
+    buf.write_char(hex_nibble(value >> (i * 4)))
+  }
+}
+
+///|
+/// Build a deterministic 64-character lowercase hex content identity required
+/// by `@scene.ImageData::new`.
+fn image_content_identity(
+  resource_id : UInt64,
+  width : Int,
+  height : Int,
+  rgba : Bytes,
+) -> String {
+  let mut h0 : UInt64 = 0xcbf29ce484222325UL ^ resource_id
+  let mut h1 : UInt64 = 0x84222325cbf29ce4UL ^ width.to_uint64()
+  let mut h2 : UInt64 = 0x100000001b3UL ^ height.to_uint64()
+  let mut h3 : UInt64 = 0x9e3779b97f4a7c15UL ^ rgba.length().to_uint64()
+  let prime : UInt64 = 0x100000001b3UL
+  for i = 0; i < rgba.length(); i = i + 1 {
+    let b = rgba[i].to_uint64()
+    h0 = (h0 ^ b) * prime
+    h1 = (h1 ^ (b + i.to_uint64())) * prime
+    h2 = (h2 ^ ((b << 8) | (i.to_uint64() & 0xFFUL))) * prime
+    h3 = (h3 ^ (b * 31UL + 17UL)) * prime
+  }
+  let buf = StringBuilder::new()
+  push_u64_hex(buf, h0)
+  push_u64_hex(buf, h1)
+  push_u64_hex(buf, h2)
+  push_u64_hex(buf, h3)
+  buf.to_string()
 }
 
 ///|
@@ -401,38 +447,69 @@ pub fn display_list_to_scene(
           Ok(r) => r
           Err(_) => continue
         }
-        let resource_id = next_resource_id
-        let img_data = match
-          @scene.ImageData::new("emoon-image-\{resource_id}", iw, ih, 1) {
-          Ok(d) => d
-          Err(_) => return Err("failed to construct ImageData")
+        let mut reused_id : UInt64? = None
+        for existing in images {
+          if existing.width == iw &&
+            existing.height == ih &&
+            existing.rgba == rgba {
+            reused_id = Some(existing.resource_id)
+            break
+          }
         }
         let clip_id = clip_chain_id_for(clip_chains, clip_stack)
-        match
-          @scene.SceneItem::image(
-            next_item_id,
-            resource_id,
-            0,
-            bounds,
-            bounds,
-            identity,
-            1.0,
-            clip_id,
-          ) {
-          Ok(item) => {
-            resources.push(@scene.SceneResource::image(resource_id, img_data))
-            images.push({
-              resource_id,
-              frame_index: 0,
-              width: iw,
-              height: ih,
-              rgba,
-            })
-            items.push(item)
-            next_resource_id = next_resource_id + 1UL
-            next_item_id = next_item_id + 1UL
+        match reused_id {
+          Some(resource_id) =>
+            match
+              @scene.SceneItem::image(
+                next_item_id,
+                resource_id,
+                0,
+                bounds,
+                bounds,
+                identity,
+                1.0,
+                clip_id,
+              ) {
+              Ok(item) => {
+                items.push(item)
+                next_item_id = next_item_id + 1UL
+              }
+              Err(_) => return Err("failed to build ImageItem")
+            }
+          None => {
+            let resource_id = next_resource_id
+            let content_id = image_content_identity(resource_id, iw, ih, rgba)
+            let img_data = match @scene.ImageData::new(content_id, iw, ih, 1) {
+              Ok(d) => d
+              Err(_) => return Err("failed to construct ImageData")
+            }
+            match
+              @scene.SceneItem::image(
+                next_item_id,
+                resource_id,
+                0,
+                bounds,
+                bounds,
+                identity,
+                1.0,
+                clip_id,
+              ) {
+              Ok(item) => {
+                resources.push(@scene.SceneResource::image(resource_id, img_data))
+                images.push({
+                  resource_id,
+                  frame_index: 0,
+                  width: iw,
+                  height: ih,
+                  rgba,
+                })
+                items.push(item)
+                next_resource_id = next_resource_id + 1UL
+                next_item_id = next_item_id + 1UL
+              }
+              Err(_) => return Err("failed to build ImageItem")
+            }
           }
-          Err(_) => return Err("failed to build ImageItem")
         }
       }
       _ => ()

@@ -115,7 +115,7 @@ test "display_list_to_scene maps SVG icon images to ImageItem and UploadedImage"
 ///|
 test "display_list_to_scene preserves nested clip chains" {
   let dl = @display_list.render_html_to_display_list(
-    "<div style=\"width:80px;height:80px;overflow:hidden\"><div style=\"width:40px;height:40px;background:#112233\"></div></div>",
+    "<div style=\"width:120px;height:120px;overflow:hidden;background:#222222\"><div style=\"width:80px;height:80px;overflow:hidden;background:#333333\"><div style=\"width:40px;height:40px;background:#112233\"></div></div></div>",
     [],
     200.0,
     100.0,
@@ -124,8 +124,14 @@ test "display_list_to_scene preserves nested clip chains" {
     Ok(v) => v
     Err(e) => fail("unexpected error: " + e)
   }
-  // Viewport clip + overflow:hidden child clip should produce at least 2 clip chains
   assert_true(converted.snapshot.clip_chains().length() >= 2)
+  let mut max_depth = 0
+  for chain in converted.snapshot.clip_chains() {
+    if chain.rects().length() > max_depth {
+      max_depth = chain.rects().length()
+    }
+  }
+  assert_true(max_depth >= 2)
   // Helper sanity check so make_cmd stays exercised
   let c = make_cmd(1, 0.0, 0.0, 10.0, 10.0, 0xFFFFFFFFU)
   assert_eq(c.op, 1)
