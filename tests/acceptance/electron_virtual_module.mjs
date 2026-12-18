@@ -5,9 +5,19 @@
  */
 
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+import {
+  chmodSync,
+  copyFileSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import Module, { createRequire, registerHooks } from 'node:module'
-import { resolve } from 'node:path'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
 
 const mbtPath = resolve(import.meta.dirname, '../../electron_v2/electron_module_js.mbt')
 const mbtSrc = readFileSync(mbtPath, 'utf8')
@@ -102,7 +112,16 @@ const factoryMod = await import(`data:text/javascript;base64,${Buffer.from(facto
   second.destroy()
 }
 
-const host = { appName: 'emoon-test', appVersion: '0.2.0' }
+const dialogCalls = []
+let nextOpenDialogResult = { canceled: true, filePaths: [] }
+const host = {
+  appName: 'emoon-test',
+  appVersion: '0.2.0',
+  showOpenDialog: async (opts) => {
+    dialogCalls.push(opts)
+    return nextOpenDialogResult
+  },
+}
 const electronImpl = factoryMod.createElectronModule(host)
 globalThis.__emoonVirtualElectron = electronImpl
 
@@ -168,8 +187,25 @@ if (childView.webContents.getURL() !== 'app://sidebar.html') {
   throw new Error(`Unexpected childView URL: ${childView.webContents.getURL()}`)
 }
 
-const openRes = await esmElectron.dialog.showOpenDialog(win, { properties: ['openFile'] })
+const firstOpenOptions = { properties: ['openFile'] }
+const openRes = await esmElectron.dialog.showOpenDialog(win, firstOpenOptions)
 if (openRes.canceled !== true) throw new Error('Expected default dialog canceled=true')
+assert.equal(dialogCalls[0], firstOpenOptions)
+
+const unicodeOpenPath = '/tmp/é🌙/ファイル.txt'
+const openOptions = {
+  properties: ['openFile', 'openDirectory', 'createDirectory', 'multiSelections', 'showHiddenFiles'],
+  defaultPath: '/tmp/é🌙',
+  title: 'Select é🌙',
+  buttonLabel: '開く',
+  filters: [{ name: 'Unicode é', extensions: ['txt', 'md'] }],
+}
+nextOpenDialogResult = { canceled: false, filePaths: [unicodeOpenPath] }
+assert.deepEqual(await esmElectron.dialog.showOpenDialog(openOptions), nextOpenDialogResult)
+assert.equal(dialogCalls[1], openOptions)
+assert.deepEqual(await esmElectron.dialog.showOpenDialog(win, openOptions), nextOpenDialogResult)
+assert.equal(dialogCalls[2], openOptions)
+assert.equal(dialogCalls.length, 3)
 
 await esmElectron.shell.openExternal('https://example.com')
 let blockedShell = false
@@ -335,3 +371,106 @@ console.log('Diagnostic Main handler and document revocation PASS')
   assert.deepEqual(seen, [1, 2, 3])
 }
 console.log('Main host queue and cancellation PASS')
+
+if (process.platform === 'darwin') {
+  const tempDir = mkdtempSync(join(tmpdir(), 'emoon-open-dialog-test-'))
+  try {
+    const factoryPath = join(tempDir, 'factory.mjs')
+    const childPath = join(tempDir, 'child.mjs')
+    const helperPath = join(tempDir, 'emoon-open-dialog')
+    const nodePath = join(tempDir, 'node')
+
+    writeFileSync(factoryPath, factoryJs)
+    writeFileSync(childPath, `import { pathToFileURL } from 'node:url'
+const { createElectronModule } = await import(pathToFileURL(process.argv[2]).href)
+const electron = createElectronModule({})
+const options = JSON.parse(process.env.EMOON_OPEN_DIALOG_OPTIONS_JSON || '{}')
+try {
+  const result = await electron.dialog.showOpenDialog(options)
+  process.stdout.write(JSON.stringify({ ok: true, result }) + String.fromCharCode(10))
+} catch (error) {
+  process.stdout.write(JSON.stringify({ ok: false, message: error.message, code: error.code || null }) + String.fromCharCode(10))
+}
+`)
+    writeFileSync(helperPath, `#!/usr/bin/env node
+const fs = require('node:fs')
+const payload = process.argv[2]
+const parsedPayload = JSON.parse(payload)
+fs.writeFileSync(process.env.EMOON_FAKE_OPEN_DIALOG_CAPTURE, JSON.stringify({
+  argumentCount: process.argv.length - 2,
+  payload: parsedPayload,
+}))
+const mode = process.env.EMOON_FAKE_OPEN_DIALOG_MODE
+if (mode === 'invalid-json') {
+  process.stdout.write('not json' + String.fromCharCode(10))
+} else if (mode === 'invalid-shape') {
+  process.stdout.write(JSON.stringify({ canceled: 'yes', filePaths: [] }) + String.fromCharCode(10))
+} else if (mode === 'helper-error') {
+  process.stderr.write('synthetic helper failure' + String.fromCharCode(10))
+  process.exitCode = 7
+} else if (mode === 'cancel') {
+  process.stdout.write(JSON.stringify({ canceled: true, filePaths: [] }) + String.fromCharCode(10))
+} else {
+  const filePaths = JSON.parse(process.env.EMOON_FAKE_OPEN_DIALOG_PATHS || '[]')
+  process.stdout.write(JSON.stringify({ canceled: false, filePaths }) + String.fromCharCode(10))
+}
+`)
+    chmodSync(helperPath, 0o755)
+    copyFileSync(realpathSync(process.execPath), nodePath)
+    chmodSync(nodePath, 0o755)
+
+    function runDialogCase(mode, dialogOptions, filePaths = []) {
+      const capturePath = join(tempDir, `capture-${mode}.json`)
+      const child = spawnSync(nodePath, [childPath, factoryPath], {
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          PATH: `${tempDir}:${process.env.PATH || ''}`,
+          ELECTRON_RUN_AS_NODE: '1',
+          EMOON_FAKE_OPEN_DIALOG_CAPTURE: capturePath,
+          EMOON_FAKE_OPEN_DIALOG_MODE: mode,
+          EMOON_FAKE_OPEN_DIALOG_PATHS: JSON.stringify(filePaths),
+          EMOON_OPEN_DIALOG_OPTIONS_JSON: JSON.stringify(dialogOptions),
+        },
+      })
+      if (child.error) throw child.error
+      assert.equal(child.status, 0, child.stderr || child.stdout)
+      const lines = child.stdout.trim().split('\n').filter(Boolean)
+      const outcome = JSON.parse(lines.at(-1))
+      return { capturePath, outcome }
+    }
+
+    const dialogOptions = {
+      properties: ['openFile', 'openDirectory', 'createDirectory', 'multiSelections', 'showHiddenFiles'],
+      defaultPath: '/tmp/é🌙/開始',
+      title: 'Choose é🌙',
+      buttonLabel: '開く',
+      filters: [{ name: 'Documents é', extensions: ['txt', 'md'] }],
+    }
+    const unicodePaths = ['/tmp/é🌙/ファイル.txt', '/tmp/é🌙/second file.txt']
+    const valid = runDialogCase('valid', dialogOptions, unicodePaths)
+    assert.deepEqual(valid.outcome, {
+      ok: true,
+      result: { canceled: false, filePaths: unicodePaths },
+    })
+    const captured = JSON.parse(readFileSync(valid.capturePath, 'utf8'))
+    assert.equal(captured.argumentCount, 1)
+    assert.deepEqual(captured.payload, dialogOptions)
+
+    const canceled = runDialogCase('cancel', { properties: ['openFile'] })
+    assert.deepEqual(canceled.outcome, {
+      ok: true,
+      result: { canceled: true, filePaths: [] },
+    })
+
+    for (const mode of ['invalid-json', 'invalid-shape', 'helper-error']) {
+      const failed = runDialogCase(mode, { properties: ['openFile'] })
+      assert.equal(failed.outcome.ok, false)
+      assert.match(failed.outcome.message, /open dialog|invalid/i)
+      if (mode === 'helper-error') assert.equal(failed.outcome.code, 'EMOON_OPEN_DIALOG_FAILED')
+    }
+    console.log('macOS open dialog protocol PASS')
+  } finally {
+    rmSync(tempDir, { recursive: true, force: true })
+  }
+}

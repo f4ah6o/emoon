@@ -5,9 +5,10 @@
 /// and Section 4 ("未対応 API はモジュール名とスタックを添えて明示的に失敗させる。秘密値は記録しない").
 pub fn electron_virtual_module_js() -> String {
   let s =
+    #|import { execFile } from 'node:child_process';
     #|import { EventEmitter } from 'node:events';
     #|import { homedir, tmpdir } from 'node:os';
-    #|import { join } from 'node:path';
+    #|import { dirname, join, resolve } from 'node:path';
     #|
     #|function makeUnimplementedProxy(modName, base = {}) {
     #|  return new Proxy(base, {
@@ -1475,11 +1476,77 @@ pub fn electron_virtual_module_js() -> String {
     #|    off: (...a) => themeEmitter.off(...a),
     #|  });
     #|
+    #|  function normalizeOpenDialogOptions(input) {
+    #|    const source = input && typeof input === 'object' ? input : {};
+    #|    const out = {};
+    #|    if (Array.isArray(source.properties)) {
+    #|      out.properties = source.properties.filter((property) => typeof property === 'string');
+    #|    }
+    #|    for (const key of ['defaultPath', 'title', 'buttonLabel']) {
+    #|      if (typeof source[key] === 'string') out[key] = source[key];
+    #|    }
+    #|    if (Array.isArray(source.filters)) {
+    #|      out.filters = source.filters.map((filter) => {
+    #|        const item = filter && typeof filter === 'object' ? filter : {};
+    #|        return {
+    #|          name: typeof item.name === 'string' ? item.name : '',
+    #|          extensions: Array.isArray(item.extensions)
+    #|            ? item.extensions.filter((extension) => typeof extension === 'string')
+    #|            : [],
+    #|        };
+    #|      });
+    #|    }
+    #|    return out;
+    #|  }
+    #|  function validateOpenDialogResult(value) {
+    #|    if (!value || typeof value !== 'object' || typeof value.canceled !== 'boolean' ||
+    #|        !Array.isArray(value.filePaths) ||
+    #|        value.filePaths.some((path) => typeof path !== 'string') ||
+    #|        (value.canceled && value.filePaths.length !== 0) ||
+    #|        (!value.canceled && value.filePaths.length === 0)) {
+    #|      throw new Error('emoon: invalid open dialog result');
+    #|    }
+    #|    return { canceled: value.canceled, filePaths: [...value.filePaths] };
+    #|  }
+    #|  function parseOpenDialogOutput(stdout) {
+    #|    let value;
+    #|    try {
+    #|      value = JSON.parse(stdout);
+    #|    } catch {
+    #|      throw new Error('emoon: invalid open dialog output');
+    #|    }
+    #|    return validateOpenDialogResult(value);
+    #|  }
+    #|  function runOpenDialogHelper(options) {
+    #|    return new Promise((resolvePromise, rejectPromise) => {
+    #|      const payload = JSON.stringify(normalizeOpenDialogOptions(options));
+    #|      const helper = resolve(dirname(process.execPath), 'emoon-open-dialog');
+    #|      execFile(helper, [payload], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 }, (error, stdout, stderr) => {
+    #|        if (error) {
+    #|          const detail = typeof stderr === 'string' && stderr.trim()
+    #|            ? `: ${stderr.trim().split('\n')[0]}`
+    #|            : '';
+    #|          const failure = new Error(`emoon: open dialog helper failed${detail}`);
+    #|          failure.code = 'EMOON_OPEN_DIALOG_FAILED';
+    #|          failure.cause = error;
+    #|          rejectPromise(failure);
+    #|          return;
+    #|        }
+    #|        try {
+    #|          resolvePromise(parseOpenDialogOutput(stdout));
+    #|        } catch (parseError) {
+    #|          rejectPromise(parseError);
+    #|        }
+    #|      });
+    #|    });
+    #|  }
+    #|
     #|  const dialog = makeUnimplementedProxy('dialog', {
     #|    async showOpenDialog(winOrOpts, maybeOpts) {
     #|      const opts = maybeOpts || winOrOpts || {};
     #|      if (typeof hostBridge.showOpenDialog === 'function') return hostBridge.showOpenDialog(opts);
-    #|      return { canceled: true, filePaths: [] };
+    #|      if (process.platform !== 'darwin') return { canceled: true, filePaths: [] };
+    #|      return runOpenDialogHelper(opts);
     #|    },
     #|    async showSaveDialog(winOrOpts, maybeOpts) {
     #|      const opts = maybeOpts || winOrOpts || {};
