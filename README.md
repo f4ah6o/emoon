@@ -34,6 +34,7 @@ Instead of bundling Chromium (~120–150+ MB uncompressed / ~80–100 MB zipped)
 
 ### Tooling, Verification & Packaging
 
+- `env/dsh-sandbox/` — Lightweight isolated verification environments as code (Intel Linux OCI container & `unshare`, arm64 macOS Seatbelt `sandbox-exec` & Lima, Intel Windows `.wsb` & PowerShell) with a zero-dependency loopback dummy API & egress-blocking proxy (`dummy-proxy.mjs`). See [`env/dsh-sandbox/README.md`](env/dsh-sandbox/README.md).
 - `scripts/` — Build, linking, packaging, and benchmark utilities (`build_libnode.mbtx`, `link_with_libnode.mbtx`, `build_linux_runtime.sh`, `stage_electron_dist.mjs`, `pack_vfs.mjs`, `vlmkit_diff.mbtx`, `vlmkit_verify_dsh.mjs`, `size_report.mbtx`, `bench_compare.mbtx`).
 - `scripts/vrt/` — Linux x64 visual regression and 3-run repeatability suite (`dsh_vrt.mjs`, `repeat.mjs`, `before-after.mjs`).
 - `targets/deepseek-harness/` — Isolated DeepSeek Harness Desktop PoC baseline (`pin_baseline.mjs`), API coverage audit (`audit_api_coverage.mjs`), Host IPC gate (`gate2_host_ipc.mjs`), and selective `nodecute` `libnode` verifier (`verify_nodecute_libnode.mjs`).
@@ -141,6 +142,7 @@ moon run --target native cmd/demo_windows  # Windows (Win32 + D3D11)
 
 ## Documentation
 
+- [`env/dsh-sandbox/README.md`](env/dsh-sandbox/README.md) — Lightweight isolated DSH verification environments (Intel Linux, arm64 macOS, Intel Windows) with loopback dummy API proxy.
 - [`docs/nodecute-selective-libnode.md`](docs/nodecute-selective-libnode.md) — Selective static `libnode.a` build pipeline with `f4ah6o/nodecute` (`cute-emoon`).
 - [`docs/linux-packed-runtime.md`](docs/linux-packed-runtime.md) — Linux x86-64 static runtime rebuild and single-file packed distribution guide.
 - [`docs/ipc-transport.md`](docs/ipc-transport.md) & [`docs/linux-renderer-port.md`](docs/linux-renderer-port.md) — IPC transport and Linux renderer architecture notes.
