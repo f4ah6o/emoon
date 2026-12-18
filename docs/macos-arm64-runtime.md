@@ -1,4 +1,4 @@
-# macOS runtime bring-up (arm64 and amd64)
+# macOS arm64 runtime bring-up
 
 The AppKit backend presents the existing RGBA raster output in a native window.
 The initial input contract is click, ASCII/special keys, Cmd+Q and window close.
@@ -14,7 +14,7 @@ xcrun --sdk macosx clang -fobjc-arc -I native/gpui_ffi/include -framework AppKit
 _build/appkit_smoke
 ```
 
-With a staged **Darwin static libnode matching the host** and the MoonBit dependency
+With a staged **Darwin arm64 static libnode** and the MoonBit dependency
 cache already available, use `EMOON_LIBNODE_DIR=/path/to/stage
 scripts/build_macos_runtime.sh _build/macos-runtime`. The stage requires the
 corresponding public headers, `lib/libnode.a`, and its dependent static archives.
@@ -38,14 +38,12 @@ Only when a long build is authorized:
    the exact SHA-256 against Node.js's signed release manifest with trusted
    release keys. Extract into the checkout's private `_build/macos-node-source`
    tree. Do not install Node on the Mac or change its regular profiles.
-2. Use a native terminal and matching MoonBit toolchain. On Intel Macs (amd64),
-   use `x86_64` for Mach-O and `x64` for Node. Build from the verified tree:
+2. On an ARM64 terminal, from that verified source tree, configure and build:
 
    ```sh
    export CC="$(xcrun --sdk macosx --find clang)"
    export CXX="$(xcrun --sdk macosx --find clang++)"
-   case $(uname -m) in arm64) cpu=arm64 ;; x86_64) cpu=x64 ;; *) exit 2 ;; esac
-   ./configure --dest-os=mac --dest-cpu="$cpu" --without-npm --without-corepack \
+   ./configure --dest-os=mac --dest-cpu=arm64 --without-npm --without-corepack \
      --without-node-snapshot --with-intl=small-icu
    nice -n 10 make -j2
    ```
@@ -54,9 +52,9 @@ Only when a long build is authorized:
    `libnode.a` is already produced. Don't use `--fully-static` on macOS.
    Preserve enough free disk for routine use; on the current 8-GB Mac start
    with at most two jobs and monitor memory pressure and free disk.
-3. Stage `libnode.a` and its static dependency archives from this exact
-   `out/Release` tree into a fresh `_build/libnode-v24.22.3-darwin-$(uname -m)/lib`.
-   Validate each archive with `lipo <archive> -verify_arch "$(uname -m)"` and reject differing
+3. Stage ARM64 `libnode.a` and its static dependency archives from this exact
+   `out/Release` tree into a fresh `_build/libnode-v24.22.3-darwin-arm64/lib`.
+   Validate each archive with `lipo <archive> -verify_arch arm64` and reject differing
    duplicates rather than overwriting. Copy Node's `src/{node.h,node_version.h,
    node_api.h,node_api_types.h,js_native_api.h,js_native_api_types.h}` (as six
    individual files), `deps/v8/include/`, and `deps/uv/include/` into the same
@@ -69,12 +67,7 @@ References: [Node v24.22.3 build prerequisites](https://github.com/nodejs/node/b
 [Node v24.22.3 configure.py](https://github.com/nodejs/node/blob/v24.22.3/configure.py),
 [emoon’s Linux nodecute CI recipe](https://github.com/f4ah6o/emoon/blob/main/.github/workflows/nodecute-libnode-verify.yml).
 
-## macOS window smoke (verified on arm64 only)
-
-On Intel, run the same fixture below (its directory retains the original name).
-Check for the native window, both `MAC_WINDOW_APP_LOADED` and `MAC_WINDOW_APP_QUIT`,
-and exit code 0. The runtime build also checks the Mach-O slice and Node `process.arch`.
-The M2 measurements below do not establish an Intel result.
+## Verified macOS window smoke
 
 On an Apple M2 Mac mini with macOS 26.5 and Xcode 26.5, the complete
 Darwin arm64 executable linked against static Node v24.22.3 (V8
