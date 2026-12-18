@@ -1419,6 +1419,7 @@ pub fn electron_virtual_module_js() -> String {
     #|    isMinimized() { return this._minimized; }
     #|    isMaximized() { return this._maximized; }
     #|    isVisible() { return this._visible; }
+    #|    // Compatibility state/events only: these three setters do not change the native window.
     #|    isFullScreen() { return this._fullscreen; }
     #|    setFullScreen(flag) {
     #|      const fullscreen = Boolean(flag);
@@ -1521,7 +1522,7 @@ pub fn electron_virtual_module_js() -> String {
     #|    return new Promise((resolvePromise, rejectPromise) => {
     #|      const payload = JSON.stringify(normalizeOpenDialogOptions(options));
     #|      const helper = resolve(dirname(process.execPath), 'emoon-open-dialog');
-    #|      execFile(helper, [payload], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 }, (error, stdout, stderr) => {
+    #|      const child = execFile(helper, [], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 }, (error, stdout, stderr) => {
     #|        if (error) {
     #|          const detail = typeof stderr === 'string' && stderr.trim()
     #|            ? `: ${stderr.trim().split('\n')[0]}`
@@ -1538,12 +1539,16 @@ pub fn electron_virtual_module_js() -> String {
     #|          rejectPromise(parseError);
     #|        }
     #|      });
+    #|      // A failed spawn/early exit may close stdin first; execFile reports
+    #|      // the process failure and bounds/validates its output above.
+    #|      child.stdin.on('error', () => {});
+    #|      child.stdin.end(payload, 'utf8');
     #|    });
     #|  }
     #|
     #|  const dialog = makeUnimplementedProxy('dialog', {
     #|    async showOpenDialog(winOrOpts, maybeOpts) {
-    #|      const opts = maybeOpts || winOrOpts || {};
+    #|      const opts = (winOrOpts instanceof BrowserWindow ? maybeOpts : winOrOpts) ?? {};
     #|      if (typeof hostBridge.showOpenDialog === 'function') return hostBridge.showOpenDialog(opts);
     #|      if (process.platform !== 'darwin') return { canceled: true, filePaths: [] };
     #|      return runOpenDialogHelper(opts);
@@ -1677,10 +1682,11 @@ pub fn electron_virtual_module_js() -> String {
     #|    getCursorScreenPoint: () => ({ x: 0, y: 0 }),
     #|  });
     #|
-    #|  const autoUpdater = new EventEmitter();
+    #|  const autoUpdater = makeUnimplementedProxy('autoUpdater', new EventEmitter());
     #|  let autoUpdaterFeedUrl = '';
     #|  autoUpdater.setFeedURL = (options) => {
-    #|    autoUpdaterFeedUrl = typeof options === 'string' ? options : options?.url;
+    #|    const url = typeof options === 'string' ? options : options?.url;
+    #|    autoUpdaterFeedUrl = typeof url === 'string' ? url : '';
     #|  };
     #|  autoUpdater.getFeedURL = () => autoUpdaterFeedUrl;
     #|  autoUpdater.checkForUpdates = () => {

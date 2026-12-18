@@ -21,6 +21,7 @@
 
 #ifdef EMOON_HAS_LIBNODE
 #include <node.h>
+#include <node_version.h>
 #include <uv.h>
 #include <v8.h>
 #include "web_random.h"
@@ -55,6 +56,17 @@ bool g_platform_initialized = false;
 #ifdef EMOON_HAS_LIBNODE
 std::unique_ptr<node::MultiIsolatePlatform> g_platform;
 std::shared_ptr<node::InitializationResult> g_init_result;
+
+v8::Isolate* context_isolate(v8::Local<v8::Context> context) {
+  if (context.IsEmpty()) return nullptr;
+#if NODE_MAJOR_VERSION >= 26
+  // V8 >= 15 removed Context::GetIsolate. These entry points execute inside
+  // an entered isolate; callers also check the context's owner/state.
+  return v8::Isolate::GetCurrent();
+#else
+  return context->GetIsolate();
+#endif
+}
 
 struct Invoke {
   int32_t window;
@@ -214,9 +226,20 @@ struct WindowCalls {
 
   // Bind once in native dispatch order. The caller handles rejection as in
   // drain. No JS continuation holds a pointer to this stack or the recipient.
+  bool owns_sampled_promise(v8::Local<v8::Promise> promise) const {
+    if (!on_worker() || promise.IsEmpty()) return false;
+#if NODE_MAJOR_VERSION >= 26
+    // These private consumers only see Promises returned by a Call in the
+    // worker's Node context or reloaded from that isolate's Globals.
+    return true;
+#else
+    return promise->GetIsolate() == worker_isolate;
+#endif
+  }
+
   bool observe(const Invoke& job, v8::Local<v8::Promise> promise) {
-    if (!on_worker() || state->stopping.load() || job.window <= 0 ||
-        !job.document || promise.IsEmpty() || promise->GetIsolate() != worker_isolate)
+    if (!owns_sampled_promise(promise) || state->stopping.load() ||
+        job.window <= 0 || !job.document)
       return false;
     auto it = documents.find(job.window);
     if (it == documents.end() || it->second.token != job.document) return false;
@@ -273,7 +296,7 @@ struct WindowCalls {
   // inspect a rejection reason, coerce an object or retain a V8 handle here.
   std::optional<InvokeReply> snapshot(const Invoke& job,
                                       v8::Local<v8::Promise> promise, bool resource) const {
-    if (!on_worker() || promise.IsEmpty() || promise->GetIsolate() != worker_isolate) return {};
+    if (!owns_sampled_promise(promise)) return {};
     auto it = documents.find(job.window);
     if (state->stopping.load() || job.window <= 0 || !job.document || !job.request ||
         it == documents.end() || it->second.token != job.document ||
@@ -431,7 +454,7 @@ struct WindowCalls {
       return false;
     v8::HandleScope handles(iso);
     auto ctx = node::GetMainContext(state->env);
-    if (ctx.IsEmpty() || ctx->GetIsolate() != iso) return false;
+    if (context_isolate(ctx) != iso || node::GetCurrentEnvironment(ctx) != state->env) return false;
     v8::Context::Scope context_scope(ctx);
     node::CallbackScope scope(state->env, ctx->Global(), {0, 0});
     v8::TryCatch caught(iso);
@@ -469,7 +492,7 @@ struct WindowCalls {
       return false;
     v8::HandleScope handles(iso);
     auto ctx = node::GetMainContext(state->env);
-    if (ctx.IsEmpty() || ctx->GetIsolate() != iso) return false;
+    if (context_isolate(ctx) != iso || node::GetCurrentEnvironment(ctx) != state->env) return false;
     v8::Context::Scope context_scope(ctx);
     node::CallbackScope scope(state->env, ctx->Global(), {0, 0});
     v8::TryCatch caught(iso);
@@ -843,11 +866,15 @@ v8::Local<v8::Private> module_state_key(v8::Isolate* iso) {
 }
 
 V8ContextState* module_state_from_context(v8::Local<v8::Context> ctx) {
-  auto* iso = ctx->GetIsolate();
+  auto* iso = context_isolate(ctx);
+  if (!iso) return nullptr;
   v8::Local<v8::Value> raw;
   if (!ctx->Global()->GetPrivate(ctx, module_state_key(iso)).ToLocal(&raw) ||
       !raw->IsExternal()) return nullptr;
-  return static_cast<V8ContextState*>(raw.As<v8::External>()->Value());
+  auto* state = static_cast<V8ContextState*>(raw.As<v8::External>()->Value());
+  return state && state->isolate == iso && state->owner == std::this_thread::get_id() &&
+                 !state->context.IsEmpty() && state->context.Get(iso) == ctx
+             ? state : nullptr;
 }
 
 std::string utf8_value(v8::Isolate* iso, v8::Local<v8::Value> value) {
@@ -858,8 +885,9 @@ std::string utf8_value(v8::Isolate* iso, v8::Local<v8::Value> value) {
 
 v8::MaybeLocal<v8::Module> compile_registered_module(
     V8ContextState* state, v8::Local<v8::Context> ctx, const std::string& url) {
-  auto* iso = ctx->GetIsolate();
-  if (!state || state->revoked->load()) return {};
+  auto* iso = context_isolate(ctx);
+  if (!iso || !state || state->isolate != iso || state->owner != std::this_thread::get_id() ||
+      state->context.IsEmpty() || state->context.Get(iso) != ctx || state->revoked->load()) return {};
   auto it = state->modules.find(url);
   if (it == state->modules.end()) {
     iso->ThrowException(v8::Exception::Error(v8::String::NewFromUtf8Literal(
@@ -897,7 +925,8 @@ v8::MaybeLocal<v8::Module> resolve_registered_module(
     v8::Local<v8::Context> context, v8::Local<v8::String> specifier,
     v8::Local<v8::FixedArray> import_attributes, v8::Local<v8::Module> referrer) {
   (void)import_attributes;
-  auto* iso = context->GetIsolate();
+  auto* iso = context_isolate(context);
+  if (!iso) return {};
   auto* state = module_state_from_context(context);
   if (!state || state->revoked->load()) {
     iso->ThrowException(v8::Exception::Error(v8::String::NewFromUtf8Literal(
@@ -974,7 +1003,8 @@ v8::MaybeLocal<v8::Promise> import_registered_module_dynamically(
     v8::Local<v8::FixedArray> import_attributes) {
   (void)host_defined_options;
   (void)import_attributes;
-  auto* iso = context->GetIsolate();
+  auto* iso = context_isolate(context);
+  if (!iso) return {};
   v8::EscapableHandleScope escape(iso);
   v8::Local<v8::Promise::Resolver> resolver;
   if (!v8::Promise::Resolver::New(context).ToLocal(&resolver)) return {};

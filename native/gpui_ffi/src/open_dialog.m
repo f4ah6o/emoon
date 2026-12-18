@@ -1,10 +1,6 @@
 #import <AppKit/AppKit.h>
 #import <dispatch/dispatch.h>
-
-static NSString *EmoonUTF8String(const char *bytes) {
-  if (bytes == NULL) return nil;
-  return [NSString stringWithUTF8String:bytes];
-}
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
 static NSArray<NSString *> *EmoonProperties(NSDictionary *options) {
   id value = options[@"properties"];
@@ -107,17 +103,43 @@ static int EmoonWriteResult(BOOL canceled, NSArray<NSString *> *filePaths) {
   return 0;
 }
 
-int main(int argc, const char *argv[]) {
-  @autoreleasepool {
-    if (argc != 2) return EmoonFail(@"expected exactly one JSON options argument");
-    NSString *jsonText = EmoonUTF8String(argv[1]);
-    if (jsonText == nil) return EmoonFail(@"options argument is not valid UTF-8");
+static void EmoonSelectionModes(NSArray<NSString *> *properties, BOOL *files, BOOL *directories) {
+  *directories = EmoonHasProperty(properties, @"openDirectory");
+  // emoon uses a file chooser when neither mode is requested, including []
+  // and multiSelections-only, so the panel always has something to select.
+  *files = EmoonHasProperty(properties, @"openFile") || !*directories;
+}
 
-    NSError *error = nil;
-    NSData *jsonData = [jsonText dataUsingEncoding:NSUTF8StringEncoding];
-    id parsed = [NSJSONSerialization JSONObjectWithData:jsonData options:0 error:&error];
+static NSArray<UTType *> *EmoonContentTypes(NSArray<NSString *> *extensions) API_AVAILABLE(macos(11.0)) {
+  NSMutableArray<UTType *> *types = [NSMutableArray array];
+  for (NSString *extension in extensions) {
+    UTType *type = [UTType typeWithFilenameExtension:extension];
+    if (type != nil && ![types containsObject:type]) [types addObject:type];
+  }
+  return types;
+}
+
+static NSData *EmoonReadOptions(void) {
+  const NSUInteger limit = 16 * 1024 * 1024;
+  NSMutableData *result = [NSMutableData data];
+  NSFileHandle *input = [NSFileHandle fileHandleWithStandardInput];
+  for (;;) {
+    NSData *chunk = [input readDataUpToLength:64 * 1024 error:NULL];
+    if (chunk == nil || chunk.length > limit - result.length) return nil;
+    if (chunk.length == 0) return result;
+    [result appendData:chunk];
+  }
+}
+
+int main(int argc, const char *argv[]) {
+  (void)argv;
+  @autoreleasepool {
+    if (argc != 1) return EmoonFail(@"options must be supplied on stdin");
+    NSData *jsonData = EmoonReadOptions();
+    if (jsonData == nil) return EmoonFail(@"could not read options from stdin (limit 16 MiB)");
+    id parsed = [NSJSONSerialization JSONObjectWithData:jsonData options:0 error:NULL];
     if (![parsed isKindOfClass:[NSDictionary class]]) {
-      return EmoonFail(@"options argument must be a JSON object");
+      return EmoonFail(@"stdin options must be a JSON object");
     }
 
     NSDictionary *options = (NSDictionary *)parsed;
@@ -128,8 +150,10 @@ int main(int argc, const char *argv[]) {
     [application finishLaunching];
 
     NSOpenPanel *panel = [NSOpenPanel openPanel];
-    panel.canChooseFiles = EmoonHasProperty(properties, @"openFile");
-    panel.canChooseDirectories = EmoonHasProperty(properties, @"openDirectory");
+    BOOL files, directories;
+    EmoonSelectionModes(properties, &files, &directories);
+    panel.canChooseFiles = files;
+    panel.canChooseDirectories = directories;
     panel.allowsMultipleSelection = EmoonHasProperty(properties, @"multiSelections");
     panel.canCreateDirectories = EmoonHasProperty(properties, @"createDirectory");
     panel.showsHiddenFiles = EmoonHasProperty(properties, @"showHiddenFiles");
@@ -142,7 +166,12 @@ int main(int argc, const char *argv[]) {
     if (buttonLabel != nil) panel.prompt = buttonLabel;
 
     NSArray<NSString *> *allowedTypes = EmoonAllowedFileTypes(options);
-    if (panel.canChooseFiles && allowedTypes.count > 0) panel.allowedFileTypes = allowedTypes;
+    if (panel.canChooseFiles && allowedTypes.count > 0) {
+      if (@available(macOS 11.0, *)) {
+        NSArray<UTType *> *contentTypes = EmoonContentTypes(allowedTypes);
+        if (contentTypes.count > 0) panel.allowedContentTypes = contentTypes;
+      }
+    }
 
     [application activateIgnoringOtherApps:YES];
     NSModalResponse response = EmoonRunPanelOnMainThread(panel);

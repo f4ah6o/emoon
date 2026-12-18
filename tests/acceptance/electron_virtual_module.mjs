@@ -205,7 +205,11 @@ assert.deepEqual(await esmElectron.dialog.showOpenDialog(openOptions), nextOpenD
 assert.equal(dialogCalls[1], openOptions)
 assert.deepEqual(await esmElectron.dialog.showOpenDialog(win, openOptions), nextOpenDialogResult)
 assert.equal(dialogCalls[2], openOptions)
-assert.equal(dialogCalls.length, 3)
+assert.deepEqual(await esmElectron.dialog.showOpenDialog(win), nextOpenDialogResult)
+assert.deepEqual(dialogCalls[3], {})
+assert.deepEqual(await esmElectron.dialog.showOpenDialog(), nextOpenDialogResult)
+assert.deepEqual(dialogCalls[4], {})
+assert.equal(dialogCalls.length, 5)
 
 await esmElectron.shell.openExternal('https://example.com')
 let blockedShell = false
@@ -240,6 +244,11 @@ if (esmElectron.screen.getPrimaryDisplay().bounds.width !== 1920) throw new Erro
 
 assert.equal(typeof esmElectron.autoUpdater.on, 'function')
 assert.equal(typeof esmElectron.autoUpdater.once, 'function')
+assert.equal(esmElectron.autoUpdater.getFeedURL(), '')
+assert.throws(() => esmElectron.autoUpdater.downloadUpdate(), {
+  code: 'EMOON_UNIMPLEMENTED_API',
+  message: /electron\.autoUpdater\.downloadUpdate/,
+})
 esmElectron.autoUpdater.setFeedURL({ url: 'https://updates.example.com/feed' })
 assert.equal(esmElectron.autoUpdater.getFeedURL(), 'https://updates.example.com/feed')
 const updateEvents = []
@@ -251,6 +260,10 @@ await new Promise((resolve) => setImmediate(resolve))
 assert.deepEqual(updateEvents, ['checking-for-update', 'update-not-available'])
 esmElectron.autoUpdater.setFeedURL('https://updates.example.com/string-feed')
 assert.equal(esmElectron.autoUpdater.getFeedURL(), 'https://updates.example.com/string-feed')
+for (const invalid of [{}, { url: 42 }, null, undefined]) {
+  esmElectron.autoUpdater.setFeedURL(invalid)
+  assert.equal(esmElectron.autoUpdater.getFeedURL(), '')
+}
 esmElectron.autoUpdater.quitAndInstall()
 
 // Verify unimplemented API throws explicit error with module name and stack trace
@@ -394,7 +407,11 @@ try {
 `)
     writeFileSync(helperPath, `#!/usr/bin/env node
 const fs = require('node:fs')
-const payload = process.argv[2]
+if (process.env.EMOON_FAKE_OPEN_DIALOG_MODE === 'early-exit') {
+  process.stderr.write('helper exited without reading stdin')
+  process.exit(7)
+}
+const payload = fs.readFileSync(0, 'utf8')
 const parsedPayload = JSON.parse(payload)
 fs.writeFileSync(process.env.EMOON_FAKE_OPEN_DIALOG_CAPTURE, JSON.stringify({
   argumentCount: process.argv.length - 2,
@@ -454,7 +471,7 @@ if (mode === 'invalid-json') {
       result: { canceled: false, filePaths: unicodePaths },
     })
     const captured = JSON.parse(readFileSync(valid.capturePath, 'utf8'))
-    assert.equal(captured.argumentCount, 1)
+    assert.equal(captured.argumentCount, 0)
     assert.deepEqual(captured.payload, dialogOptions)
 
     const canceled = runDialogCase('cancel', { properties: ['openFile'] })
@@ -463,11 +480,11 @@ if (mode === 'invalid-json') {
       result: { canceled: true, filePaths: [] },
     })
 
-    for (const mode of ['invalid-json', 'invalid-shape', 'helper-error']) {
+    for (const mode of ['invalid-json', 'invalid-shape', 'helper-error', 'early-exit']) {
       const failed = runDialogCase(mode, { properties: ['openFile'] })
       assert.equal(failed.outcome.ok, false)
       assert.match(failed.outcome.message, /open dialog|invalid/i)
-      if (mode === 'helper-error') assert.equal(failed.outcome.code, 'EMOON_OPEN_DIALOG_FAILED')
+      if (mode === 'helper-error' || mode === 'early-exit') assert.equal(failed.outcome.code, 'EMOON_OPEN_DIALOG_FAILED')
     }
     console.log('macOS open dialog protocol PASS')
   } finally {

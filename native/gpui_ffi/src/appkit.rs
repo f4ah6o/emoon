@@ -5,6 +5,8 @@ use crate::{EmoonDrawCmd, EmoonImeState};
 // and returned by the owner's nonblocking poll rather than re-entering Rust.
 extern "C" {
     fn emoon_appkit_init() -> i32;
+    fn emoon_appkit_is_main_thread() -> i32;
+    fn emoon_appkit_shutdown();
     fn emoon_appkit_create(id: u64, title: *const u8, len: usize, w: f64, h: f64);
     fn emoon_appkit_destroy(id: u64);
     fn emoon_appkit_title(id: u64, title: *const u8, len: usize);
@@ -20,7 +22,16 @@ impl AppKitBackend {
     }
 }
 
+impl Drop for AppKitBackend {
+    fn drop(&mut self) {
+        unsafe { emoon_appkit_shutdown() }
+    }
+}
+
 impl WindowBackend for AppKitBackend {
+    fn can_shutdown(&self) -> bool {
+        unsafe { emoon_appkit_is_main_thread() != 0 }
+    }
     fn backend_name(&self) -> &'static str { "appkit-rgba8" }
     fn on_window_created(&self, id: u64, title: &str, w: f64, h: f64) {
         unsafe { emoon_appkit_create(id, title.as_ptr(), title.len(), w, h) }

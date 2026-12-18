@@ -1,6 +1,6 @@
 use crate::{EmoonDrawCmd, EmoonImeState};
 
-#[cfg(all(target_os = "macos", not(feature = "real-gpui")))]
+#[cfg(all(target_os = "macos", target_arch = "aarch64", not(feature = "real-gpui")))]
 #[path = "appkit.rs"]
 mod appkit;
 
@@ -8,6 +8,11 @@ mod appkit;
 /// automated `vlmkit` visual regression tests) from a real native OS window
 /// presentation backend.
 pub trait WindowBackend: Send + Sync {
+    // AppKit must be torn down on its owning process main thread.
+    fn can_shutdown(&self) -> bool {
+        true
+    }
+
     fn backend_name(&self) -> &'static str;
     fn on_window_created(&self, window_id: u64, title: &str, width: f64, height: f64);
     fn on_window_destroyed(&self, window_id: u64);
@@ -729,7 +734,7 @@ mod x11 {
 }
 
 pub fn default_backend(native: bool) -> Box<dyn WindowBackend> {
-    #[cfg(all(target_os = "macos", not(feature = "real-gpui")))]
+    #[cfg(all(target_os = "macos", target_arch = "aarch64", not(feature = "real-gpui")))]
     if native {
         if let Some(backend) = appkit::AppKitBackend::new() {
             return Box::new(backend);

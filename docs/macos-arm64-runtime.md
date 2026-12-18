@@ -3,6 +3,22 @@
 The AppKit backend presents the existing RGBA raster output in a native window.
 The initial input contract is click, ASCII/special keys, Cmd+Q and window close.
 IME, accessibility and resizing are not part of this initial backend.
+`BrowserWindow.setFullScreen` (including its events), `setVibrancy` and
+`setBackgroundColor` update JavaScript compatibility state only. They do not
+change the native AppKit window, backdrop or pixel background.
+
+On Apple Silicon the link wrapper gives each concurrent link a private temporary
+scalar MoonBit archive and leaves the generated input archive unchanged. The
+Node shim selects the V8 API at compile time from the staged Node headers.
+The native backend is enabled for macOS arm64; macOS x86_64 can compile the
+headless crate, not the AppKit runtime.
+
+Hosted macOS CI covers AppKit window/paint/lifecycle smoke, native open-dialog
+option parsing, virtual Electron APIs and the dialog-helper stdin protocol.
+For emoon, a dialog that specifies neither file nor folder mode defaults to
+file selection, including empty or multi-select-only option arrays.
+The dialog protocol tests do not click a live `NSOpenPanel` or sign in to DSH;
+these require a separate interactive, authorized local test.
 
 Run the offline native backend smoke from the repository root:
 

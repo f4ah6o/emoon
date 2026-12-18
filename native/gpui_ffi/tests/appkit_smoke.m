@@ -27,6 +27,12 @@ int main(void) {
         NSBitmapImageRep *snapshot = [view bitmapImageRepForCachingDisplayInRect:view.bounds];
         [view cacheDisplayInRect:view.bounds toBitmapImageRep:snapshot];
         NSColor *pixel = [[snapshot colorAtX:48 y:32] colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
+        NSBitmapImageRep *presented = [view valueForKey:@"bitmap"];
+        assert([presented.colorSpace isEqual:NSColorSpace.sRGBColorSpace]);
+        // Window capture may be color-managed for the active display. Check
+        // the presented bitmap's exact input RGBA and sRGB tag separately.
+        const uint8_t *sample = presented.bitmapData + 32 * presented.bytesPerRow + 48 * 4;
+        assert(sample[0] == 244 && sample[1] == 32 && sample[2] == 24 && sample[3] == 255);
         assert(pixel.redComponent > .70 && pixel.greenComponent < .35 && pixel.blueComponent < .35);
         NSPoint click = [view convertPoint:NSMakePoint(8, 12) toView:nil];
         NSEvent *event = [NSEvent mouseEventWithType:NSEventTypeLeftMouseDown location:click modifierFlags:0
@@ -37,9 +43,17 @@ int main(void) {
         assert(![window.delegate windowShouldClose:window]);
         assert(emoon_gpui_poll_event() == 1 && emoon_gpui_event_kind() == 4);
         assert(emoon_gpui_window_set_visible(id, 0) == 0 && !window.isVisible);
-        assert(emoon_gpui_window_destroy(id) == 0);
+        // Leave the window and an input event for shutdown itself to clear.
+        [view mouseDown:event];
         assert(emoon_gpui_shutdown() == 0);
-        puts("AppKit SMOKE PASS: real window, RGBA, local pointer, close, hide and teardown");
+        assert(!window.isVisible && window.delegate == nil);
+        assert(emoon_gpui_init_native(1) == 0);
+        assert(emoon_gpui_event_kind() == 0 && emoon_gpui_poll_event() == 0);
+        uint64_t rebuilt = emoon_gpui_window_create((const uint8_t *)name, strlen(name), 96, 64);
+        assert(rebuilt != 0 && rebuilt != id);
+        assert(emoon_gpui_window_destroy(rebuilt) == 0);
+        assert(emoon_gpui_shutdown() == 0);
+        puts("AppKit SMOKE PASS: window, sRGB, local input, shutdown and reinitialization");
         return 0;
     }
 }

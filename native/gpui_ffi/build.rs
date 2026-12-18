@@ -10,8 +10,12 @@ fn main() {
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("macos") {
         return;
     }
-    if env::var("CARGO_CFG_TARGET_ARCH").as_deref() != Ok("aarch64") {
-        panic!("AppKit requires Apple Silicon (arm64)");
+    // Keep this in sync with the native AppKit cfg in window_backend.rs.
+    // Other architectures can still build the headless crate.
+    if env::var("CARGO_CFG_TARGET_ARCH").as_deref() != Ok("aarch64")
+        || env::var_os("CARGO_FEATURE_REAL_GPUI").is_some()
+    {
+        return;
     }
     let dir = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo OUT_DIR"));
     let object = dir.join("appkit.o");

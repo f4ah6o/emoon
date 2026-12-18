@@ -6,6 +6,7 @@
 typedef struct { uint64_t window_id; int32_t kind; double x, y; int32_t button; } EmoonEvent;
 static EmoonEvent queue[256];
 static size_t first, count;
+static BOOL launched;
 static NSMutableDictionary<NSNumber *, NSWindow *> *windows;
 
 static void push(EmoonEvent event) {
@@ -81,11 +82,33 @@ int emoon_appkit_init(void) {
     @autoreleasepool {
         if (!windows) {
             [NSApplication sharedApplication];
-            [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
-            [NSApp finishLaunching];
+            if (NSApp == nil) return 0;
+            if (!launched) {
+                [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
+                [NSApp finishLaunching];
+                launched = YES;
+            }
             windows = [NSMutableDictionary dictionary];
         }
         return NSApp != nil;
+    }
+}
+
+int emoon_appkit_is_main_thread(void) {
+    return [NSThread isMainThread];
+}
+
+void emoon_appkit_shutdown(void) {
+    if (![NSThread isMainThread]) return;
+    @autoreleasepool {
+        for (NSWindow *window in windows.allValues) {
+            window.delegate = nil;
+            [window orderOut:nil];
+            [window close];
+        }
+        windows = nil;
+        first = count = 0;
+        memset(queue, 0, sizeof queue);
     }
 }
 
@@ -138,10 +161,13 @@ void emoon_appkit_present(uint64_t id, const uint8_t *rgba, size_t width, size_t
         EmoonView *view = (EmoonView *)windows[@(id)].contentView;
         if (!view) return;
         if (view.bitmap.pixelsWide != (NSInteger)width || view.bitmap.pixelsHigh != (NSInteger)height) {
-            view.bitmap = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL
+            NSBitmapImageRep *bitmap = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL
                 pixelsWide:(NSInteger)width pixelsHigh:(NSInteger)height bitsPerSample:8 samplesPerPixel:4
                 hasAlpha:YES isPlanar:NO colorSpaceName:NSDeviceRGBColorSpace
                 bitmapFormat:NSBitmapFormatAlphaNonpremultiplied bytesPerRow:(NSInteger)(width * 4) bitsPerPixel:32];
+            // The raster engine supplies sRGB bytes: attach the space without
+            // transforming as though they had been authored in device RGB.
+            view.bitmap = [bitmap bitmapImageRepByRetaggingWithColorSpace:NSColorSpace.sRGBColorSpace];
         }
         if (view.bitmap.bitmapData) {
             memcpy(view.bitmap.bitmapData, rgba, width * height * 4);
