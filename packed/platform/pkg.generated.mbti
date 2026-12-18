@@ -6,6 +6,8 @@ import {
 }
 
 // Values
+pub fn create_image_output(Root, String) -> Output raise PlatformError
+
 pub fn create_output(Root, Reader, String) -> Output raise PlatformError
 
 pub fn effective_uid() -> UInt32
@@ -105,6 +107,7 @@ pub struct Output {
 }
 pub fn Output::abort(Self) -> Unit
 pub fn Output::finish(Self, Int32) -> Unit raise PlatformError
+pub fn Output::finish_exact(Self, Int32) -> Unit raise PlatformError
 pub fn Output::open_staged_reader(Self) -> Reader raise PlatformError
 pub fn Output::write(Self, Bytes, Int32, Int32) -> Unit raise PlatformError
 pub fn Output::write_all(Self, Bytes) -> Unit raise PlatformError

@@ -97,6 +97,17 @@ extern "C" fn c_output_open_reader(handle : UInt64) -> UInt64 = "emoon_pack_outp
 extern "C" fn c_output_finish(handle : UInt64, runtime_mode : Int) -> Int = "emoon_pack_output_finish"
 
 ///|
+extern "C" fn c_output_finish_exact(handle : UInt64, mode : Int) -> Int = "emoon_pack_output_finish_exact"
+
+///|
+#borrow(out_path)
+extern "C" fn c_image_output_create(
+  root_handle : UInt64,
+  out_path : Bytes,
+  out_len : Int,
+) -> UInt64 = "emoon_pack_image_output_create"
+
+///|
 extern "C" fn c_output_abort(handle : UInt64) -> Unit = "emoon_pack_output_abort"
 
 ///|
@@ -259,6 +270,19 @@ pub fn create_output(root : Root, runtime : Reader, out_path : String) -> Output
 }
 
 ///|
+/// Create a staged output for a pure v2 image (no runtime prefix). The output
+/// still cannot be inside the distribution root, may not be a symbolic link,
+/// and is published atomically by `finish_exact`.
+pub fn create_image_output(root : Root, out_path : String) -> Output raise PlatformError {
+  let raw = @utf8.encode(out_path)
+  let handle = c_image_output_create(root.handle, raw, raw.length())
+  if handle == 0UL {
+    raise PlatformError(last_error())
+  }
+  { handle, }
+}
+
+///|
 pub fn Output::write(self : Output, data : Bytes, offset : Int, length : Int) -> Unit raise PlatformError {
   if self.handle == 0UL {
     raise PlatformError("output handle is closed")
@@ -297,6 +321,18 @@ pub fn Output::finish(self : Output, runtime_mode : Int) -> Unit raise PlatformE
     raise PlatformError("output handle is closed")
   }
   if c_output_finish(self.handle, runtime_mode) != 0 {
+    raise PlatformError(last_error())
+  }
+}
+
+///|
+/// Apply an exact low permission mode without adding execute bits, fsync, and
+/// atomically publish the staged output. Intended for pure v2 image files.
+pub fn Output::finish_exact(self : Output, mode : Int) -> Unit raise PlatformError {
+  if self.handle == 0UL {
+    raise PlatformError("output handle is closed")
+  }
+  if c_output_finish_exact(self.handle, mode) != 0 {
     raise PlatformError(last_error())
   }
 }

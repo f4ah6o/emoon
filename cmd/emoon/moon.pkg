@@ -5,6 +5,8 @@ import {
   "f4ah6o/emoon/libnode_ffi",
   "f4ah6o/emoon/gpui_rs",
   "f4ah6o/emoon/electron_v2",
+  "f4ah6o/emoon/packed/extractor",
+  "f4ah6o/emoon/packed/platform",
   "moonbitlang/core/env",
   "moonbitlang/core/encoding/utf8",
   "moonbitlang/core/json",

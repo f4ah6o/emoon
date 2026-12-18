@@ -48,6 +48,19 @@ test "Mach-O arm64 synthetic fixtures: valid bare and exact packed section" {
 }
 
 ///|
+test "Mach-O arm64 accepts full 16-byte section names emitted by ld64" {
+  let bare = build_macho_bare()
+  let full = ex_patch_bytes(bare, 104, b"__gcc_except_tab")
+  expect_probe_bare(ex_probe(full), "Mach-O full 16-byte section name")
+  // A shorter NUL-terminated name must still have zero padding after the NUL.
+  let bad_padding = ex_patch_bytes(bare, 104 + 15, b"\x01")
+  expect_probe_invalid(
+    ex_probe(bad_padding),
+    "Mach-O nonzero padding after section-name NUL",
+  )
+}
+
+///|
 test "Mach-O arm64 header, magic, CPU, file type, and load-command region limits" {
   let bare = build_macho_bare()
   let image = ex_build_v2_image()

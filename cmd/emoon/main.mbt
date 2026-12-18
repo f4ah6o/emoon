@@ -5,6 +5,77 @@ extern "C" fn c_exit(code : Int) -> Unit = "exit"
 extern "C" fn distribution_root() -> Bytes = "emoon_distribution_root"
 
 ///|
+extern "C" fn executable_real_path() -> Bytes = "emoon_executable_real_path"
+
+///|
+/// Resolve a self-extracted distribution root without consulting `--app-dir`.
+/// Darwin uses the strict Mach-O v2 carrier through the Pure MoonBit
+/// extractor: a valid packed image returns its cache root, a structurally
+/// valid bare Mach-O returns None (preserving bare embedded-VFS startup), and
+/// corrupt packed images or cache/IO failures terminate with status 1 rather
+/// than degrading to bare. Linux keeps the legacy v1 self-extractor path.
+fn resolve_distribution_root() -> String? {
+  if @platform.host_os() == 0 {
+    let raw_path = executable_real_path()
+    if raw_path.length() == 0 {
+      println("emoon: invalid distribution or extraction failure: cannot resolve executable path")
+      c_exit(1)
+      return None
+    }
+    let executable_path = @utf8.decode_lossy(raw_path[:])
+    if !executable_path.has_prefix("/") || @utf8.encode(executable_path) != raw_path {
+      println("emoon: invalid distribution or extraction failure: invalid executable path encoding")
+      c_exit(1)
+      return None
+    }
+    let extracted : String? = try {
+      Some(@extractor.extract_file_from_env(executable_path))
+    } catch {
+      @extractor.BareImage => None
+      @extractor.InvalidImage(message) => {
+        println("emoon: invalid distribution or extraction failure: " + message)
+        c_exit(1)
+        None
+      }
+      @extractor.CacheError(message) => {
+        println("emoon: distribution extraction cache error: " + message)
+        c_exit(1)
+        None
+      }
+      @extractor.IoError(message) => {
+        println("emoon: distribution extraction IO error: " + message)
+        c_exit(1)
+        None
+      }
+    }
+    match extracted {
+      Some(root) =>
+        if root.has_prefix("/") {
+          Some(root)
+        } else {
+          println("emoon: invalid distribution or extraction failure: non-absolute cache root")
+          c_exit(1)
+          None
+        }
+      None => None
+    }
+  } else {
+    let root = distribution_root()
+    if root.length() > 0 {
+      let path = @utf8.decode_lossy(root[:])
+      if !path.has_prefix("/") || @utf8.encode(path) != root {
+        println("emoon: invalid distribution or extraction failure")
+        c_exit(1)
+        return None
+      }
+      Some(path)
+    } else {
+      None
+    }
+  }
+}
+
+///|
 fn parse_positive_int(s : String, fallback : Int) -> Int {
   let mut acc = 0
   let mut seen = false
@@ -64,6 +135,7 @@ fn main {
   let mut html_file_path = ""
   let mut verify_manifest_path = ""
   let mut app_dir = ""
+  let mut app_dir_requested = false
   let mut dump_width = 200
   let mut dump_height = 100
   let css_file_paths : Array[String] = []
@@ -98,6 +170,7 @@ fn main {
       i = i + 1
     } else if args[i] == "--app-dir" && i + 1 < args.length() {
       app_dir = args[i + 1]
+      app_dir_requested = true
       i = i + 1
     }
     i = i + 1
@@ -108,16 +181,13 @@ fn main {
     c_exit(1)
   }
   let mut packaged = false
-  if args.length() == 1 {
-    let root = distribution_root()
-    if root.length() > 0 {
-      let path = @utf8.decode_lossy(root[:])
-      if !path.has_prefix("/") || @utf8.encode(path) != root {
-        println("emoon: invalid distribution or extraction failure")
-        c_exit(1)
+  if !app_dir_requested {
+    match resolve_distribution_root() {
+      Some(root_path) => {
+        app_dir = root_path + "/resources/app"
+        packaged = true
       }
-      app_dir = path + "/resources/app"
-      packaged = true
+      None => ()
     }
   }
   let app_dir = if app_dir != "" {

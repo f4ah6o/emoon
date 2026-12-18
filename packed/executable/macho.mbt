@@ -77,8 +77,9 @@ fn push_mach_range(
 }
 
 ///|
-/// Validate a 16-byte Mach-O fixed name: nonempty, NUL-terminated within the
-/// field, with zero padding after the first NUL.
+/// Validate a 16-byte Mach-O fixed name: nonempty, and either exactly 16
+/// non-NUL bytes (ld64 emits names such as `__gcc_except_tab` this way) or
+/// NUL-terminated with zero padding after the first NUL.
 fn validate_macho_name(
   data : BytesView,
   start : Int,
@@ -92,9 +93,7 @@ fn validate_macho_name(
     raise CarrierParseError("Mach-O " + what + " name is empty")
   }
   if end == 16 {
-    raise CarrierParseError(
-      "Mach-O " + what + " name is not NUL-terminated within its 16-byte field",
-    )
+    return
   }
   let mut index = end + 1
   while index < 16 {

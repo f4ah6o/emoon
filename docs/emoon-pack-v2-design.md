@@ -135,7 +135,8 @@ Probe result values are exactly `bare=0`, `invalid=-1`, and `valid=1`; `valid` m
 - During the original runtime build, save all object files, static libraries, link inputs, framework flags, linker flags, and SDK/toolchain identifiers needed to reproduce the link.
 - To pack, relink `emoon` with `-sectcreate __EMOON __packed <image>` so the section contains exactly the image bytes and no other bytes.
 - After relinking, run ad-hoc signing: `codesign --force --sign -`; then verify strictly, including Mach-O structure and section bounds.
-- Probe result on M2 / macOS 27.3: a 1 GiB payload linked in 3.62 s with 1.60 GB RSS; re-signing took 4.84 s. A real emoon relink remains unverified.
+- Probe result on M2 / macOS 27.3: a 1 GiB payload linked in 3.62 s with 1.60 GB RSS; re-signing took 4.84 s. That synthetic probe is not a full emoon relink; Phase 6 minimal real emoon results are below.
+- Phase 6 now implements the saved relink plan, `--image-only` packer mode, relink CLI, ad-hoc signing/strict verification, and runtime self-extraction for the minimal arm64 fixture. See `docs/macos-arm64-packed.md`; DeepSeek Harness-scale relinks and Developer ID signing remain unverified.
 
 ## MoonBit implementation layout and phases
 
@@ -158,6 +159,6 @@ Probe result values are exactly `bare=0`, `invalid=-1`, and `valid=1`; `valid` m
 - Unicode implementation choice and version pinning remain open: reviewed pure-MoonBit normalization/case folding versus tightly scoped platform Unicode FFI, both requiring test vectors.
 - Exact ELF logical-EOF behavior may vary across linker, strip, and object-layout combinations.
 - zstd availability, deterministic output, memory use, and the acceptable C backend boundary are not yet proven.
-- Real emoon Mach-O relink size, link time, signing behavior, and runtime performance remain unverified.
+- Minimal real emoon Mach-O relink, signing, and runtime extraction are verified in `docs/macos-arm64-packed.md`; DeepSeek Harness-scale payload size/performance and Developer ID signing remain unverified.
 - Linux `openat2` behavior, v1 compatibility, and regression results cannot be confirmed from this macOS workspace.
 - Multi-user or shared-home cache ownership semantics may require stricter policy or explicit disablement.

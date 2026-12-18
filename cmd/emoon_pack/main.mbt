@@ -9,7 +9,8 @@ enum CompressionChoice {
 ///|
 #derive(Eq, Debug)
 struct Options {
-  runtime : String
+  runtime : String?
+  image_only : Bool
   dir : String
   out : String
   compression : CompressionChoice
@@ -34,13 +35,18 @@ suberror CliError {
 fn usage_text() -> String {
   [
     "usage: emoon-pack --runtime <file> --dir <directory> --out <file> [--compression store|deflate|zstd] [--level <n>]",
+    "       emoon-pack --image-only --dir <directory> --out <file> [--compression store|deflate|zstd] [--level <n>]",
     "",
     "Pack a runtime executable and a distribution directory into one executable.",
+    "With --image-only, write only the self-contained v2 image (no runtime",
+    "prefix); use scripts/pack_macos_relink.mjs to inject that image into a",
+    "Mach-O runtime's __EMOON,__packed section and ad-hoc sign it.",
     "",
     "Options:",
-    "  --runtime <file>       Runtime executable used as the carrier (symlinks are rejected)",
+    "  --runtime <file>       Runtime executable used as the tail-append carrier (symlinks are rejected; Mach-O runtimes are rejected)",
+    "  --image-only           Write only the v2 image for Mach-O relinking; cannot be combined with --runtime",
     "  --dir <directory>      Distribution root directory to scan (symlinks are rejected)",
-    "  --out <file>           Output file; must be outside the distribution root and not alias the runtime",
+    "  --out <file>           Output file; must be outside the distribution root and not alias the runtime (in tail-append mode)",
     "  --compression <codec>  store, deflate (default), or zstd (validated but unavailable in this build)",
     "  --level <n>            deflate: 0-9 (default 6); zstd: 1-19; store ignores the level",
     "  -h, --help             Show this help and exit",
@@ -102,6 +108,7 @@ fn parse_level_text(text : String) -> Int? {
 ///|
 fn parse_args(args : Array[String]) -> Command raise CliError {
   let mut runtime : String? = None
+  let mut image_only = false
   let mut dir : String? = None
   let mut out : String? = None
   let mut compression = DeflateChoice
@@ -111,6 +118,8 @@ fn parse_args(args : Array[String]) -> Command raise CliError {
     let argument = args[index]
     if argument == "--help" || argument == "-h" {
       return ShowHelp
+    } else if argument == "--image-only" {
+      image_only = true
     } else if argument == "--runtime" {
       if index + 1 >= args.length() {
         raise Usage("missing value for --runtime")
@@ -155,9 +164,11 @@ fn parse_args(args : Array[String]) -> Command raise CliError {
     }
     index += 1
   }
-  let runtime_value = match runtime {
-    Some(value) => value
-    None => raise Usage("missing required argument --runtime")
+  if image_only && runtime is Some(_) {
+    raise Usage("--image-only cannot be combined with --runtime")
+  }
+  if !image_only && runtime is None {
+    raise Usage("missing required argument --runtime (or use --image-only)")
   }
   let dir_value = match dir {
     Some(value) => value
@@ -168,7 +179,8 @@ fn parse_args(args : Array[String]) -> Command raise CliError {
     None => raise Usage("missing required argument --out")
   }
   PackOptions({
-    runtime: runtime_value,
+    runtime,
+    image_only,
     dir: dir_value,
     out: out_value,
     compression,
@@ -353,6 +365,29 @@ fn verify_staged_output(
 }
 
 ///|
+/// Recognise the Mach-O/fat container magic family so a Mach-O runtime can
+/// never be silently tail-appended. Arbitrary/non-Mach-O test runtimes remain
+/// accepted by the legacy tail-append mode.
+fn is_macho_runtime_prefix(buffer : Bytes, count : Int) -> Bool {
+  if count < 4 {
+    return false
+  }
+  let magic = buffer[0].to_int() |
+    (buffer[1].to_int() << 8) |
+    (buffer[2].to_int() << 16) |
+    (buffer[3].to_int() << 24)
+  // Thin 32/64-bit Mach-O, both endiannesses, and 32/64-bit fat headers.
+  magic == 0xfeedfacf ||
+  magic == 0xfeedface ||
+  magic == 0xcffaedfe ||
+  magic == 0xcefaedfe ||
+  magic == 0xbebafeca ||
+  magic == 0xcafebabe ||
+  magic == 0xbfbafeca ||
+  magic == 0xcafebabf
+}
+
+///|
 fn run_pack(options : Options) -> Unit raise CliError {
   let (codec, level) = resolve_codec(options)
   if !@compression.supports_codec(codec) {
@@ -362,10 +397,25 @@ fn run_pack(options : Options) -> Unit raise CliError {
     @platform.PlatformError(message) => raise Packing(message)
   }
   defer root.close()
-  let runtime = @platform.open_runtime(options.runtime) catch {
-    @platform.PlatformError(message) => raise Packing(message)
+  let runtime : @platform.Reader? = if options.image_only {
+    None
+  } else {
+    match options.runtime {
+      Some(path) =>
+        Some(
+          @platform.open_runtime(path) catch {
+            @platform.PlatformError(message) => raise Packing(message)
+          },
+        )
+      None => raise Packing("missing runtime for tail-append packing")
+    }
   }
-  defer runtime.close()
+  defer {
+    match runtime {
+      Some(reader) => reader.close()
+      None => ()
+    }
+  }
 
   let scanned = root.scan() catch {
     @platform.PlatformError(message) => raise Packing(message)
@@ -386,33 +436,66 @@ fn run_pack(options : Options) -> Unit raise CliError {
   // Output validation happens before any byte is written; the temporary
   // sibling is created outside the input tree and is unlinked on every
   // failure path by the deferred abort below.
-  let output = @platform.create_output(root, runtime, options.out) catch {
-    @platform.PlatformError(message) => raise Packing(message)
+  let output = if options.image_only {
+    @platform.create_image_output(root, options.out) catch {
+      @platform.PlatformError(message) => raise Packing(message)
+    }
+  } else {
+    match runtime {
+      Some(reader) =>
+        @platform.create_output(root, reader, options.out) catch {
+          @platform.PlatformError(message) => raise Packing(message)
+        }
+      None => raise Packing("missing runtime for tail-append packing")
+    }
   }
   defer output.abort()
 
   let max_chunk = @compression.max_chunk_plaintext
   let buffer = Bytes::make(max_chunk, b'\x00')
-  let runtime_size = runtime.size()
+  let runtime_size = match runtime {
+    Some(reader) => reader.size()
+    None => 0UL
+  }
   let mut copied : UInt64 = 0UL
-  while true {
-    let count = runtime.read_chunk(buffer, max_chunk) catch {
-      @platform.PlatformError(message) =>
-        raise Packing("cannot read runtime executable: \{message}")
+  match runtime {
+    Some(reader) => {
+      let first = reader.read_chunk(buffer, max_chunk) catch {
+        @platform.PlatformError(message) =>
+          raise Packing("cannot read runtime executable: \{message}")
+      }
+      if first > 0 && is_macho_runtime_prefix(buffer, first) {
+        raise Packing(
+          "Mach-O runtimes cannot be tail-appended; use --image-only and scripts/pack_macos_relink.mjs to relink with -sectcreate __EMOON __packed",
+        )
+      }
+      if first > 0 {
+        output.write(buffer, 0, first) catch {
+          @platform.PlatformError(message) => raise Packing(message)
+        }
+        copied = copied + first.to_uint64()
+      }
+      while true {
+        let count = reader.read_chunk(buffer, max_chunk) catch {
+          @platform.PlatformError(message) =>
+            raise Packing("cannot read runtime executable: \{message}")
+        }
+        if count == 0 {
+          break
+        }
+        output.write(buffer, 0, count) catch {
+          @platform.PlatformError(message) => raise Packing(message)
+        }
+        copied = copied + count.to_uint64()
+      }
+      if copied == 0UL {
+        raise Packing("runtime copy is empty")
+      }
+      if copied != runtime_size {
+        raise Packing("runtime executable changed size while copying")
+      }
     }
-    if count == 0 {
-      break
-    }
-    output.write(buffer, 0, count) catch {
-      @platform.PlatformError(message) => raise Packing(message)
-    }
-    copied = copied + count.to_uint64()
-  }
-  if copied == 0UL {
-    raise Packing("runtime copy is empty")
-  }
-  if copied != runtime_size {
-    raise Packing("runtime executable changed size while copying")
+    None => ()
   }
 
   let mut index = 0
@@ -432,8 +515,15 @@ fn run_pack(options : Options) -> Unit raise CliError {
     @platform.PlatformError(message) => raise Packing(message)
   }
   verify_staged_output(output, runtime_size, stream.payload_size(), metadata, buffer)
-  output.finish(runtime.mode()) catch {
-    @platform.PlatformError(message) => raise Packing(message)
+  match runtime {
+    Some(reader) =>
+      output.finish(reader.mode()) catch {
+        @platform.PlatformError(message) => raise Packing(message)
+      }
+    None =>
+      output.finish_exact(0o600) catch {
+        @platform.PlatformError(message) => raise Packing(message)
+      }
   }
 
   let payload_bytes = stream.payload_size()
@@ -442,9 +532,15 @@ fn run_pack(options : Options) -> Unit raise CliError {
     payload_bytes +
     metadata.manifest_bytes.length().to_uint64() +
     metadata.footer_bytes.length().to_uint64()
-  println(
-    "packed \{plan.length()} files, \{uncompressed_bytes} uncompressed bytes, payload \{payload_bytes} bytes, output \{output_bytes} bytes",
-  )
+  if options.image_only {
+    println(
+      "wrote v2 image: \{plan.length()} files, \{uncompressed_bytes} uncompressed bytes, payload \{payload_bytes} bytes, image \{output_bytes} bytes",
+    )
+  } else {
+    println(
+      "packed \{plan.length()} files, \{uncompressed_bytes} uncompressed bytes, payload \{payload_bytes} bytes, output \{output_bytes} bytes",
+    )
+  }
 }
 
 ///|

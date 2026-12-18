@@ -1164,12 +1164,10 @@ static int split_output_path(const char *out, char **parent_out, char **leaf_out
   return 0;
 }
 
-uint64_t emoon_pack_output_create(uint64_t root_handle, uint64_t runtime_handle,
-                                  moonbit_bytes_t out_path, int32_t out_len) {
+static uint64_t create_output_internal(EmoonRoot *root, EmoonReader *runtime,
+                                       moonbit_bytes_t out_path, int32_t out_len) {
   clear_error();
-  EmoonRoot *root = (EmoonRoot *)(uintptr_t)root_handle;
-  EmoonReader *runtime = (EmoonReader *)(uintptr_t)runtime_handle;
-  if (root == NULL || runtime == NULL) {
+  if (root == NULL) {
     set_error("invalid handle for output creation");
     return 0;
   }
@@ -1231,6 +1229,10 @@ uint64_t emoon_pack_output_create(uint64_t root_handle, uint64_t runtime_handle,
     struct stat existing;
     if (fstatat(parent_fd, leaf, &existing, AT_SYMLINK_NOFOLLOW) == 0) {
       if (S_ISLNK(existing.st_mode)) {
+        if (runtime == NULL) {
+          set_error("output path must not be a symbolic link: %s", out);
+          goto fail;
+        }
         struct stat followed;
         if (fstatat(parent_fd, leaf, &followed, 0) == 0 &&
             followed.st_dev == runtime->dev && followed.st_ino == runtime->ino) {
@@ -1244,7 +1246,8 @@ uint64_t emoon_pack_output_create(uint64_t root_handle, uint64_t runtime_handle,
         set_error("output path exists and is not a regular file: %s", out);
         goto fail;
       }
-      if (existing.st_dev == runtime->dev && existing.st_ino == runtime->ino) {
+      if (runtime != NULL &&
+          existing.st_dev == runtime->dev && existing.st_ino == runtime->ino) {
         set_error("output path must not be the same file as the runtime executable: %s",
                   out);
         goto fail;
@@ -1254,7 +1257,8 @@ uint64_t emoon_pack_output_create(uint64_t root_handle, uint64_t runtime_handle,
       goto fail;
     }
   }
-  if (runtime->real_path != NULL && strcmp(candidate, runtime->real_path) == 0) {
+  if (runtime != NULL && runtime->real_path != NULL &&
+      strcmp(candidate, runtime->real_path) == 0) {
     set_error("output path must not alias the runtime executable: %s", out);
     goto fail;
   }
@@ -1320,6 +1324,33 @@ fail:
   free(leaf);
   free(out);
   return 0;
+}
+
+uint64_t emoon_pack_output_create(uint64_t root_handle, uint64_t runtime_handle,
+                                  moonbit_bytes_t out_path, int32_t out_len) {
+  EmoonRoot *root = (EmoonRoot *)(uintptr_t)root_handle;
+  EmoonReader *runtime = (EmoonReader *)(uintptr_t)runtime_handle;
+  if (root == NULL || runtime == NULL) {
+    clear_error();
+    set_error("invalid handle for output creation");
+    return 0;
+  }
+  return create_output_internal(root, runtime, out_path, out_len);
+}
+
+// Image-only output has no runtime prefix to alias. Distribution-root
+// containment, symlink rejection, and atomic sibling publication are
+// otherwise identical to the tail-append output path.
+uint64_t emoon_pack_image_output_create(uint64_t root_handle,
+                                        moonbit_bytes_t out_path,
+                                        int32_t out_len) {
+  EmoonRoot *root = (EmoonRoot *)(uintptr_t)root_handle;
+  if (root == NULL) {
+    clear_error();
+    set_error("invalid handle for image output creation");
+    return 0;
+  }
+  return create_output_internal(root, NULL, out_path, out_len);
 }
 
 int32_t emoon_pack_output_write(uint64_t handle, moonbit_bytes_t data, int32_t offset,
@@ -1395,14 +1426,11 @@ uint64_t emoon_pack_output_open_reader(uint64_t handle) {
   return (uint64_t)(uintptr_t)reader;
 }
 
-int32_t emoon_pack_output_finish(uint64_t handle, int32_t runtime_mode) {
-  clear_error();
-  EmoonOutput *output = (EmoonOutput *)(uintptr_t)handle;
+static int32_t finish_output(EmoonOutput *output, mode_t mode) {
   if (output == NULL || output->temp_fd < 0) {
     set_error("invalid output handle");
     return -1;
   }
-  mode_t mode = (mode_t)(((unsigned)runtime_mode & 0777u) | (unsigned)(S_IRUSR | S_IXUSR));
   if (fchmod(output->temp_fd, mode) != 0) {
     set_error("cannot set output permissions: %s", strerror(errno));
     return -1;
@@ -1428,6 +1456,25 @@ int32_t emoon_pack_output_finish(uint64_t handle, int32_t runtime_mode) {
     return -1;
   }
   return 0;
+}
+
+int32_t emoon_pack_output_finish(uint64_t handle, int32_t runtime_mode) {
+  clear_error();
+  EmoonOutput *output = (EmoonOutput *)(uintptr_t)handle;
+  mode_t mode = (mode_t)(((unsigned)runtime_mode & 0777u) | (unsigned)(S_IRUSR | S_IXUSR));
+  return finish_output(output, mode);
+}
+
+// Image-only outputs are plain data files, not executables. Apply an exact
+// low mode (for --image-only, 0600) without adding execute bits.
+int32_t emoon_pack_output_finish_exact(uint64_t handle, int32_t mode_value) {
+  clear_error();
+  EmoonOutput *output = (EmoonOutput *)(uintptr_t)handle;
+  if (mode_value < 0 || (mode_value & ~0777) != 0) {
+    set_error("invalid exact output mode");
+    return -1;
+  }
+  return finish_output(output, (mode_t)mode_value);
 }
 
 void emoon_pack_output_abort(uint64_t handle) {

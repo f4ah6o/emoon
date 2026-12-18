@@ -19,8 +19,13 @@ cache already available, use `EMOON_LIBNODE_DIR=/path/to/stage
 scripts/build_macos_runtime.sh _build/macos-runtime`. The stage requires the
 corresponding public headers, `lib/libnode.a`, and its dependent static archives.
 The installed Node CLI is not a substitute. This path is for `--app-dir`, not
-a self-extracting app; ELF packing is Linux only. A stage-free green AppKit
-smoke is not approval of the final runtime link or of DeepSeek Harness.
+a self-extracting app by itself: the same build output now also saves the
+relink inputs under `relink/` and the Phase 6 packed Mach-O path uses them
+with `--image-only` and `scripts/pack_macos_relink.mjs`. See
+[macos-arm64-packed.md](macos-arm64-packed.md) for the single-file Mach-O
+relink, ad-hoc signing, verification, and cache behavior. ELF packing remains
+Linux-only. A stage-free green AppKit smoke is not approval of the final
+runtime link or of DeepSeek Harness.
 
 For real DeepSeek Harness verification, use a disposable profile and a
 loopback-only mock after network isolation has been verified.
@@ -92,3 +97,17 @@ display-list commands, executed the renderer, and the process exited with
 code 0 and the CLI's `exited cleanly` message. Window capture did not
 succeed; there is no screenshot or pixel-level result for this full app run.
 DeepSeek Harness Desktop, resizing, IME and accessibility are not covered.
+
+## Packed single-file Mach-O status
+
+`scripts/build_macos_runtime.sh` now preserves the final clang link arguments
+and writes `relink/plan.json`, `relink/link-argv.nul`, and
+`relink/link-command.txt` alongside the bare executable. The Phase 6
+`--image-only` packer mode plus `scripts/pack_macos_relink.mjs` relink the
+exact v2 image into `__EMOON,__packed`, ad-hoc sign it, verify it strictly,
+and publish it atomically. `cmd/emoon` resolves its real executable path,
+uses the strict MoonBit v2 extractor on Darwin, and still skips extraction
+when `--app-dir` is given. See
+[macos-arm64-packed.md](macos-arm64-packed.md) for the plan format, CLI,
+verified results, and remaining limitations (including Developer ID and
+DeepSeek Harness Phase 7-8 exclusions).
