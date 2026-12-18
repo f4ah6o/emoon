@@ -46,7 +46,7 @@ EXE="_build/native/release/build/cmd/emoon/emoon.exe"
 
 section_size() {
   local bin="$1" sec="$2"
-  readelf -SW "$bin" | awk -v s="$sec" '$2 == s { print "0x" $6 }' | head -n 1 | xargs -r printf "%d"
+  readelf -SW "$bin" | sed -E 's/^[[:space:]]*\[[[:space:]]*[0-9]+\][[:space:]]*//' | awk -v s="$sec" '$1 == s { print "0x" $5 }' | head -n 1 | xargs -r printf "%d"
 }
 
 measure_variant() {
@@ -79,7 +79,7 @@ measure_variant() {
 }
 
 echo "=== Linux ELF Link-Flag A/B Measurement ==="
-echo "glibc: $(ldd --version | head -n 1)"
+echo "glibc: $(ldd --version 2>/dev/null | head -n 1)"
 echo "ld: $(ld --version | head -n 1)"
 measure_variant "baseline" 0 0 0
 measure_variant "relr" 1 0 0
