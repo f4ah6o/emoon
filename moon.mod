@@ -23,4 +23,5 @@ import {
   "f4ah6o/gpui@0.10.6",
   "dowdiness/js_engine@0.10.0",
   "moonbitlang/x@0.5.9",
+  "moonbit-community/normalization@0.5.0",
 }

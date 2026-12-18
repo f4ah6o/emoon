@@ -1,0 +1,246 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "f4ah6o/emoon/packed/format"
+
+import {
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub fn caseless_key(String) -> String
+
+pub let chunk_record_size : Int32
+
+pub fn decode_footer(BytesView) -> Footer raise FormatError
+
+pub fn decode_manifest(BytesView) -> Manifest raise FormatError
+
+pub fn decode_metadata(BytesView, BytesView) -> PackedMetadata raise FormatError
+
+pub fn digest_to_hex(BytesView) -> String
+
+pub fn encode_footer(Footer) -> Bytes raise FormatError
+
+pub fn encode_manifest(Manifest) -> Bytes raise FormatError
+
+pub fn encode_metadata(Manifest, Bytes) -> EncodedMetadata raise FormatError
+
+pub let entry_record_fixed_size : Int32
+
+pub let footer_hashed_size : Int32
+
+pub let footer_magic_end : Bytes
+
+pub let footer_magic_start : Bytes
+
+pub let footer_size : Int32
+
+pub let format_version : UInt16
+
+pub fn full_casefold(String) -> String
+
+pub fn is_nfc(String) -> Bool
+
+pub let manifest_header_size : Int32
+
+pub let manifest_magic : Bytes
+
+pub fn manifest_payload_size(Manifest) -> UInt64 raise FormatError
+
+pub let manifest_size_limit : UInt64
+
+pub let max_chunk_count : UInt64
+
+pub let max_chunk_plaintext : UInt32
+
+pub let max_chunk_stored : UInt64
+
+pub let max_component_len : Int32
+
+pub let max_entry_count : UInt64
+
+pub let max_path_components : Int32
+
+pub let max_path_len : Int32
+
+pub fn normalize_nfc(String) -> String
+
+pub fn sha256_bytes(BytesView) -> Bytes
+
+pub let sha256_empty : Bytes
+
+pub fn sha256_hex(BytesView) -> String
+
+pub let unicode_version : String
+
+pub fn validate_footer_layout(Footer) -> Unit raise FormatError
+
+pub fn validate_footer_manifest(Footer, Manifest) -> Unit raise FormatError
+
+pub fn validate_image_extent(Footer, UInt64, UInt64) -> Unit raise FormatError
+
+pub fn validate_manifest(Manifest) -> Unit raise FormatError
+
+pub fn validate_path(String) -> Unit raise FormatError
+
+pub fn validate_path_bytes(BytesView) -> String raise FormatError
+
+pub fn verify_chunk_plaintext(Chunk, BytesView) -> Unit raise FormatError
+
+pub fn verify_chunk_stored(Chunk, BytesView) -> Unit raise FormatError
+
+pub fn verify_entry_plaintext(Entry, BytesView) -> Unit raise FormatError
+
+pub fn verify_payload_sha256(Footer, BytesView) -> Unit raise FormatError
+
+// Errors
+#derive(Eq, @debug.Debug)
+pub(all) suberror FormatError {
+  FooterSizeInvalid
+  FooterMagicStartMismatch
+  FooterMagicEndMismatch
+  FooterLengthInvalid
+  UnsupportedFormatVersion
+  ReservedFlagsNonZero
+  ReservedBytesNonZero
+  IntegerOverflow
+  PayloadOffsetNonZero
+  ManifestOffsetInconsistent
+  ImageSizeInconsistent
+  ImageExtentMismatch
+  ManifestSizeExceedsLimit
+  EntryCountExceedsLimit
+  ChunkCountExceedsLimit
+  FooterHashMismatch
+  DigestLengthInvalid
+  ManifestTooShort
+  ManifestMagicMismatch
+  UnsupportedManifestVersion
+  ManifestHeaderLengthInvalid
+  ManifestFlagsNonZero
+  EntryTruncated
+  ChunkTruncated
+  ManifestTrailingBytes
+  InvalidEntryType
+  InvalidEntryFlags
+  EntryReservedNonZero
+  InvalidCodec
+  CodecFlagsNonZero
+  ChunkReservedNonZero
+  ChunkReserved2NonZero
+  ChunkStoredLengthZero
+  ChunkStoredLengthExceedsLimit
+  ChunkPlaintextLengthZero
+  ChunkPlaintextLengthExceedsLimit
+  StoreLengthMismatch
+  StoreHashMismatch
+  ChunkOffsetStartNonZero
+  ChunkOffsetGapOrOverlap
+  EmptyFileFirstChunkNonZero
+  EmptyFileHasChunks
+  EmptyFileHashMismatch
+  NonEmptyFileNoChunks
+  ChunkRangeOverflow
+  ChunkRangeOutOfBounds
+  ChunkRangeNotContiguous
+  EntryChunksNotExhausted
+  EntryPlaintextSizeMismatch
+  PathEmpty
+  PathTooLong
+  PathInvalidUtf8
+  PathAbsolute
+  PathTrailingSlash
+  PathEmptyComponent
+  PathDotComponent
+  PathTooManyComponents
+  PathComponentTooLong
+  PathNulByte
+  PathAsciiControl
+  PathBackslash
+  PathNotNfc
+  PathUnsorted
+  PathDuplicate
+  CaselessCollision
+  PathDirectoryFileConflict
+  EntryCountMismatch
+  ChunkCountMismatch
+  PayloadSizeMismatch
+  ManifestSizeMismatch
+  ManifestHashMismatch
+  PayloadHashMismatch
+  ChunkStoredLengthMismatch
+  ChunkStoredHashMismatch
+  ChunkPlaintextLengthMismatch
+  ChunkPlaintextHashMismatch
+  EntryPlaintextLengthMismatch
+  EntryPlaintextHashMismatch
+}
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) struct Chunk {
+  codec : Codec
+  stored_offset : UInt64
+  stored_length : UInt64
+  plaintext_length : UInt32
+  plaintext_sha256 : Bytes
+  stored_sha256 : Bytes
+}
+pub fn Chunk::new(codec~ : Codec, stored_offset~ : UInt64, stored_length~ : UInt64, plaintext_length~ : UInt32, plaintext_sha256~ : Bytes, stored_sha256~ : Bytes) -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) enum Codec {
+  Store
+  Deflate
+  Zstd
+}
+pub fn Codec::from_byte(Byte) -> Self?
+pub fn Codec::to_byte(Self) -> Byte
+
+#derive(Eq, @debug.Debug)
+pub(all) struct EncodedMetadata {
+  manifest_bytes : Bytes
+  footer_bytes : Bytes
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct Entry {
+  path : String
+  executable : Bool
+  plaintext_size : UInt64
+  plaintext_sha256 : Bytes
+  first_chunk : UInt64
+  chunk_count : UInt64
+}
+pub fn Entry::new(path~ : String, executable? : Bool, plaintext_size~ : UInt64, plaintext_sha256~ : Bytes, first_chunk~ : UInt64, chunk_count~ : UInt64) -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) struct Footer {
+  payload_offset : UInt64
+  payload_size : UInt64
+  manifest_offset : UInt64
+  manifest_size : UInt64
+  entry_count : UInt64
+  chunk_count : UInt64
+  image_size : UInt64
+  payload_sha256 : Bytes
+  manifest_sha256 : Bytes
+  footer_sha256 : Bytes
+}
+pub fn Footer::build(payload_size~ : UInt64, manifest_size~ : UInt64, entry_count~ : UInt64, chunk_count~ : UInt64, payload_sha256~ : Bytes, manifest_sha256~ : Bytes) -> Self raise FormatError
+
+#derive(Eq, @debug.Debug)
+pub(all) struct Manifest {
+  entries : Array[Entry]
+  chunks : Array[Chunk]
+}
+pub fn Manifest::new(entries? : Array[Entry], chunks? : Array[Chunk]) -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) struct PackedMetadata {
+  footer : Footer
+  manifest : Manifest
+}
+
+// Type aliases
+
+// Traits
