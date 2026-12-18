@@ -40,6 +40,7 @@ fi
 exec "$EMOON_REAL_CC" "${args[@]}"
 WRAPPER
 chmod +x "$TMP_DIR/cc"
+ln -s "$(command -v ar)" "$TMP_DIR/ar"
 
 EXE="_build/native/release/build/cmd/emoon/emoon.exe"
 
