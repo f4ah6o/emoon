@@ -1,0 +1,35 @@
+;; macOS Seatbelt (sandbox-exec) profile for zero-VM isolated dsh verification
+;; on arm64 macOS without polluting host $HOME or leaking external traffic.
+;;
+;; Parameters passed via `sandbox-exec -D KEY=VALUE`:
+;;   SANDBOX_TMP : Canonical realpath of disposable per-run workspace/HOME
+;;   SANDBOX_DIR : Canonical realpath of env/dsh-sandbox (read-only)
+
+(version 1)
+
+;; Start permissive for read/mach/sysctl so macOS frameworks and Node/emoon load,
+;; then explicitly deny all filesystem writes and all network access by default.
+(allow default)
+
+;; 1. Filesystem write isolation: block every write outside SANDBOX_TMP and safe /dev nodes
+(deny file-write*)
+(allow file-write*
+  (subpath (param "SANDBOX_TMP"))
+  (literal "/dev/null")
+  (literal "/dev/zero")
+  (literal "/dev/tty")
+  (literal "/dev/dtracehelper")
+  (regex #"^/dev/fd/[0-9]+$"))
+
+;; 2. Network isolation: loopback (127.0.0.1 / localhost) only, zero external egress
+(deny network*)
+(allow network*
+  (local ip "localhost:*")
+  (remote ip "localhost:*"))
+(allow network-bind
+  (local ip "localhost:*"))
+(allow network-inbound
+  (local ip "localhost:*"))
+(allow network-outbound
+  (remote ip "localhost:*")
+  (remote unix-socket))

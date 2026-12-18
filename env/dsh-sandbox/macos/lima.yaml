@@ -1,0 +1,41 @@
+# Lightweight Lima VM for arm64 macOS (Apple Virtualization.framework + Rosetta 2)
+# Runs the Intel Linux (linux/amd64) dsh-sandbox container without Docker Desktop.
+#
+# Quickstart on arm64 macOS:
+#   brew install lima
+#   limactl start --name=emoon-dsh env/dsh-sandbox/macos/lima.yaml
+#   limactl shell emoon-dsh podman build --platform=linux/amd64 -t emoon-dsh-sandbox -f env/dsh-sandbox/linux/Dockerfile env/dsh-sandbox
+#   limactl shell emoon-dsh podman run --rm --platform=linux/amd64 --network=none --read-only --cap-drop=ALL \
+#     --tmpfs /tmp --tmpfs /run --tmpfs /home/sandbox:uid=10001,gid=10001 emoon-dsh-sandbox smoke
+
+vmType: vz
+arch: aarch64
+rosetta:
+  enabled: true
+  binfmt: true
+
+cpus: 2
+memory: 2GiB
+disk: 8GiB
+
+images:
+  - location: "https://cloud-images.ubuntu.com/releases/24.04/release/ubuntu-24.04-server-cloudimg-arm64.img"
+    arch: "aarch64"
+
+mounts:
+  - location: "~"
+    writable: false
+
+containerd:
+  system: false
+  user: false
+
+provision:
+  - mode: system
+    script: |
+      #!/bin/bash
+      set -eux
+      export DEBIAN_FRONTEND=noninteractive
+      apt-get update
+      apt-get install -y --no-install-recommends podman uidmap slirp4netns fuse-overlayfs
+      rm -rf /var/lib/apt/lists/*

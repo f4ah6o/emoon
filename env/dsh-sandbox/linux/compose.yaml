@@ -1,0 +1,48 @@
+# Declarative Docker / Podman Compose for isolated Intel Linux (linux/amd64)
+# DeepSeek Harness Desktop (dsh) verification on emoon.
+#
+# Quickstart:
+#   # 1. Smoke test (verifies dummy proxy, egress block, read-only rootfs, Xvfb):
+#   docker compose -f env/dsh-sandbox/linux/compose.yaml run --rm dsh-sandbox smoke
+#
+#   # 2. Run emoon against a read-only DSH app checkout:
+#   EMOON_BIN=/abs/path/to/emoon.exe DSH_ROOT=/abs/path/to/deepseek-harness \
+#     docker compose -f env/dsh-sandbox/linux/compose.yaml run --rm dsh-sandbox run
+#
+#   # 3. Interactive shell inside the isolated sandbox:
+#   docker compose -f env/dsh-sandbox/linux/compose.yaml run --rm dsh-sandbox shell
+
+services:
+  dsh-sandbox:
+    build:
+      context: ..
+      dockerfile: linux/Dockerfile
+      platforms:
+        - linux/amd64
+    platform: linux/amd64
+    # Strict kernel-level network isolation: loopback (127.0.0.1) only, zero external egress.
+    network_mode: none
+    read_only: true
+    init: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,size=512m
+      - /run:rw,nosuid,nodev,size=64m
+      - /home/sandbox:rw,nosuid,nodev,uid=10001,gid=10001,size=512m
+    environment:
+      EMOON_BIN: /ro/bin/emoon.exe
+      DSH_APP_DIR: /ro/dsh/apps/desktop
+      EMOON_COLOR_SCHEME: light
+      DSH_SANDBOX_SCREEN: 1280x820x24
+    volumes:
+      - type: bind
+        source: ${EMOON_BIN:-/dev/null}
+        target: /ro/bin/emoon.exe
+        read_only: true
+      - type: bind
+        source: ${DSH_ROOT:-..}
+        target: /ro/dsh
+        read_only: true
