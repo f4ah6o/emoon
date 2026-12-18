@@ -1382,6 +1382,10 @@ pub fn electron_virtual_module_js() -> String {
     #|      this._visible = show;
     #|      this._minimized = false;
     #|      this._maximized = false;
+    #|      this._fullscreen = Boolean(opts.fullscreen);
+    #|      this._vibrancy = opts.vibrancy == null ? null : String(opts.vibrancy);
+    #|      this._vibrancyOptions = null;
+    #|      this._backgroundColor = opts.backgroundColor === undefined ? undefined : String(opts.backgroundColor);
     #|      this._menu = null;
     #|      this.contentView = new View();
     #|      this.webContents = createWebContents(this);
@@ -1414,6 +1418,20 @@ pub fn electron_virtual_module_js() -> String {
     #|    isMinimized() { return this._minimized; }
     #|    isMaximized() { return this._maximized; }
     #|    isVisible() { return this._visible; }
+    #|    isFullScreen() { return this._fullscreen; }
+    #|    setFullScreen(flag) {
+    #|      const fullscreen = Boolean(flag);
+    #|      if (this._fullscreen === fullscreen) return;
+    #|      this._fullscreen = fullscreen;
+    #|      this.emit(fullscreen ? 'enter-full-screen' : 'leave-full-screen');
+    #|    }
+    #|    setVibrancy(material, options) {
+    #|      this._vibrancy = material === null ? null : String(material);
+    #|      this._vibrancyOptions = material !== null && options && typeof options === 'object'
+    #|        ? { ...options }
+    #|        : null;
+    #|    }
+    #|    setBackgroundColor(color) { this._backgroundColor = String(color); }
     #|    setMinimumSize() {}
     #|    setMenu(m) { this._menu = m; }
     #|    setContentView(v) { this.contentView = v; }
@@ -1592,8 +1610,23 @@ pub fn electron_virtual_module_js() -> String {
     #|    getCursorScreenPoint: () => ({ x: 0, y: 0 }),
     #|  });
     #|
+    #|  const autoUpdater = new EventEmitter();
+    #|  let autoUpdaterFeedUrl = '';
+    #|  autoUpdater.setFeedURL = (options) => {
+    #|    autoUpdaterFeedUrl = typeof options === 'string' ? options : options?.url;
+    #|  };
+    #|  autoUpdater.getFeedURL = () => autoUpdaterFeedUrl;
+    #|  autoUpdater.checkForUpdates = () => {
+    #|    queueMicrotask(() => {
+    #|      autoUpdater.emit('checking-for-update');
+    #|      autoUpdater.emit('update-not-available');
+    #|    });
+    #|  };
+    #|  autoUpdater.quitAndInstall = () => {};
+    #|
     #|  return {
     #|    app,
+    #|    autoUpdater,
     #|    BrowserWindow,
     #|    ipcMain,
     #|    protocol,

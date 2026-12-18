@@ -41,6 +41,67 @@ const factoryMod = await import(`data:text/javascript;base64,${Buffer.from(facto
   assert.equal(finished, false)
 }
 
+// Regression coverage for per-window fullscreen, vibrancy, and background color state.
+{
+  const compat = factoryMod.createElectronModule({})
+  const first = new compat.BrowserWindow({
+    fullscreen: true,
+    vibrancy: 'sidebar',
+    backgroundColor: '#112233',
+  })
+  const second = new compat.BrowserWindow()
+  assert.equal(first.isFullScreen(), true)
+  assert.equal(second.isFullScreen(), false)
+  assert.equal(first._vibrancy, 'sidebar')
+  assert.equal(first._backgroundColor, '#112233')
+  assert.equal(second._vibrancy, null)
+  assert.equal(second._backgroundColor, undefined)
+
+  const firstEvents = []
+  const secondEvents = []
+  first.on('enter-full-screen', () => firstEvents.push(`enter:${first.isFullScreen()}`))
+  first.on('leave-full-screen', () => firstEvents.push(`leave:${first.isFullScreen()}`))
+  second.on('enter-full-screen', () => secondEvents.push(`enter:${second.isFullScreen()}`))
+  second.on('leave-full-screen', () => secondEvents.push(`leave:${second.isFullScreen()}`))
+
+  first.setFullScreen(true)
+  assert.deepEqual(firstEvents, [])
+  first.maximize()
+  assert.equal(first.isFullScreen(), true)
+  assert.deepEqual(firstEvents, [])
+  first.setFullScreen(false)
+  first.setFullScreen(false)
+  assert.equal(first.isMaximized(), true)
+  assert.equal(second.isFullScreen(), false)
+  first.unmaximize()
+  first.setFullScreen(true)
+  first.setFullScreen(true)
+  assert.equal(first.isMaximized(), false)
+  assert.deepEqual(firstEvents, ['leave:false', 'enter:true'])
+
+  second.maximize()
+  second.setFullScreen(true)
+  assert.equal(first.isFullScreen(), true)
+  assert.equal(second.isMaximized(), true)
+  second.unmaximize()
+  assert.equal(second.isFullScreen(), true)
+  second.setFullScreen(true)
+  assert.deepEqual(secondEvents, ['enter:true'])
+
+  first.setVibrancy('sidebar', { state: 'active' })
+  assert.equal(first._vibrancy, 'sidebar')
+  assert.deepEqual(first._vibrancyOptions, { state: 'active' })
+  first.setVibrancy(null)
+  assert.equal(first._vibrancy, null)
+  assert.equal(first._vibrancyOptions, null)
+  first.setBackgroundColor('#abcdef')
+  assert.equal(first._backgroundColor, '#abcdef')
+  assert.equal(second._vibrancy, null)
+  assert.equal(second._backgroundColor, undefined)
+  first.destroy()
+  second.destroy()
+}
+
 const host = { appName: 'emoon-test', appVersion: '0.2.0' }
 const electronImpl = factoryMod.createElectronModule(host)
 globalThis.__emoonVirtualElectron = electronImpl
@@ -140,6 +201,21 @@ if (esmElectron.powerMonitor.getSystemIdleState() !== 'active') throw new Error(
 if (esmElectron.systemPreferences.isDarkMode() !== true) throw new Error('systemPreferences failed')
 if (esmElectron.webUtils.getPathForFile({ path: '/tmp/a.txt' }) !== '/tmp/a.txt') throw new Error('webUtils failed')
 if (esmElectron.screen.getPrimaryDisplay().bounds.width !== 1920) throw new Error('screen failed')
+
+assert.equal(typeof esmElectron.autoUpdater.on, 'function')
+assert.equal(typeof esmElectron.autoUpdater.once, 'function')
+esmElectron.autoUpdater.setFeedURL({ url: 'https://updates.example.com/feed' })
+assert.equal(esmElectron.autoUpdater.getFeedURL(), 'https://updates.example.com/feed')
+const updateEvents = []
+esmElectron.autoUpdater.once('checking-for-update', () => updateEvents.push('checking-for-update'))
+esmElectron.autoUpdater.on('update-not-available', () => updateEvents.push('update-not-available'))
+esmElectron.autoUpdater.checkForUpdates()
+assert.deepEqual(updateEvents, [])
+await new Promise((resolve) => setImmediate(resolve))
+assert.deepEqual(updateEvents, ['checking-for-update', 'update-not-available'])
+esmElectron.autoUpdater.setFeedURL('https://updates.example.com/string-feed')
+assert.equal(esmElectron.autoUpdater.getFeedURL(), 'https://updates.example.com/string-feed')
+esmElectron.autoUpdater.quitAndInstall()
 
 // Verify unimplemented API throws explicit error with module name and stack trace
 let caught = null
