@@ -7,6 +7,7 @@ pub fn electron_virtual_module_js() -> String {
   let s =
     #|import { execFile } from 'node:child_process';
     #|import { EventEmitter } from 'node:events';
+    #|import { statSync } from 'node:fs';
     #|import { homedir, tmpdir } from 'node:os';
     #|import { dirname, join, resolve } from 'node:path';
     #|
@@ -1517,10 +1518,38 @@ pub fn electron_virtual_module_js() -> String {
     #|    }
     #|    return validateOpenDialogResult(value);
     #|  }
+    #|  function resolveOpenDialogHelper() {
+    #|    const adjacent = resolve(dirname(process.execPath), 'emoon-open-dialog');
+    #|    const candidates = [];
+    #|    const override = env.EMOON_OPEN_DIALOG_HELPER;
+    #|    // An explicit override must be an absolute path; a relative value would
+    #|    // resolve against the current directory and is ignored.
+    #|    if (typeof override === 'string' && override.length > 0 && resolve(override) === override) {
+    #|      candidates.push(override);
+    #|    }
+    #|    candidates.push(adjacent);
+    #|    if (typeof process.resourcesPath === 'string' && process.resourcesPath.length > 0) {
+    #|      // Packaged Electron-compatible layout: helpers live beside the
+    #|      // materialized app under the runtime's resources directory:
+    #|      //   <resources>/helpers/emoon-open-dialog
+    #|      // The parent directory is also accepted for hosts that expose the
+    #|      // application root rather than its resources directory.
+    #|      candidates.push(resolve(process.resourcesPath, 'helpers', 'emoon-open-dialog'));
+    #|      candidates.push(resolve(dirname(process.resourcesPath), 'helpers', 'emoon-open-dialog'));
+    #|    }
+    #|    for (const candidate of candidates) {
+    #|      try {
+    #|        if (statSync(candidate).isFile()) return candidate;
+    #|      } catch {
+    #|        // Try the next documented location.
+    #|      }
+    #|    }
+    #|    return adjacent;
+    #|  }
     #|  function runOpenDialogHelper(options) {
     #|    return new Promise((resolvePromise, rejectPromise) => {
     #|      const payload = JSON.stringify(normalizeOpenDialogOptions(options));
-    #|      const helper = resolve(dirname(process.execPath), 'emoon-open-dialog');
+    #|      const helper = resolveOpenDialogHelper();
     #|      execFile(helper, [payload], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 }, (error, stdout, stderr) => {
     #|        if (error) {
     #|          const detail = typeof stderr === 'string' && stderr.trim()

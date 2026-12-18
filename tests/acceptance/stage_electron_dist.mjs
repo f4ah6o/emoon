@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync,
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync,
   statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -13,10 +13,6 @@ assert.ok(process.argv[2], 'pass the path to the installed @electron/asar module
 const ASAR_MODULE = resolve(process.argv[2])
 const SCRATCH = tmpdir()
 
-if (process.platform !== 'linux') {
-  console.log('stage_electron_dist test skipped: requires Linux')
-  process.exit(0)
-}
 assert.ok(existsSync(ASAR_MODULE), `required @electron/asar module not found: ${ASAR_MODULE}`)
 const imported = await import(pathToFileURL(ASAR_MODULE).href)
 const asar = imported.default ?? imported
@@ -66,9 +62,11 @@ async function makeFixture(caseDir) {
 }
 
 function runStage(input, out) {
-  return spawnSync(process.execPath, [
-    SCRIPT, '--dir', input, '--out', out, '--asar', ASAR_MODULE,
-  ], { encoding: 'utf8', timeout: 10000 })
+  return runStageArgs(['--dir', input, '--out', out, '--asar', ASAR_MODULE])
+}
+
+function runStageArgs(args, timeout = 30000) {
+  return spawnSync(process.execPath, [SCRIPT, ...args], { encoding: 'utf8', timeout })
 }
 
 function mode(path) {
@@ -224,6 +222,240 @@ try {
   await expectReject('missing-package-json', (fixture) => {
     patchMissingPackageJson(fixture)
   }, /app\/package\.json/)
+
+  // macOS .app fixture: Contents/Frameworks and Contents/MacOS carry the
+  // Electron runtime and must never be staged; only Resources are materialized.
+  const CPU_TYPE_ARM64 = 0x0100000c
+  const CPU_TYPE_X86_64 = 0x01000007
+  function fakeMachO(cpuType = CPU_TYPE_ARM64, extra = '') {
+    const header = Buffer.alloc(32)
+    header.writeUInt32LE(0xfeedfacf, 0)
+    header.writeUInt32LE(cpuType, 4)
+    header.writeUInt32LE(3, 8)
+    header.writeUInt32LE(0x85, 12)
+    header.writeUInt32LE(0, 16)
+    header.writeUInt32LE(0, 20)
+    header.writeUInt32LE(0, 24)
+    header.writeUInt32LE(0, 28)
+    return Buffer.concat([header, Buffer.from(extra)])
+  }
+  async function makeMacFixture(caseDir, { addonCpu = CPU_TYPE_ARM64, main = 'lib/main.js', omitMain = false } = {}) {
+    const bundle = join(caseDir, 'DeepSeek Harness.app')
+    const contents = join(bundle, 'Contents')
+    const resources = join(contents, 'Resources')
+    const unpacked = join(resources, 'app.asar.unpacked')
+    mkdirSync(join(contents, 'MacOS'), { recursive: true })
+    mkdirSync(join(contents, 'Frameworks', 'Electron Framework.framework', 'Versions', 'A'), { recursive: true })
+    mkdirSync(join(contents, 'Frameworks', 'Electron Helper.app', 'Contents', 'MacOS'), { recursive: true })
+    writeFileSync(join(contents, 'Info.plist'), '<?xml version="1.0"?><plist version="1.0"><dict/></plist>\n')
+    writeFileSync(join(contents, 'MacOS', 'DeepSeek Harness'), fakeMachO())
+    chmodSync(join(contents, 'MacOS', 'DeepSeek Harness'), 0o755)
+    writeFileSync(join(contents, 'Frameworks', 'Electron Framework.framework', 'Versions', 'A', 'Electron Framework'), fakeMachO())
+    writeFileSync(join(contents, 'Frameworks', 'Electron Helper.app', 'Contents', 'MacOS', 'Electron Helper'), fakeMachO())
+    mkdirSync(join(resources, 'runtime', 'primary-runtime', 'dependencies', 'node', 'bin'), { recursive: true })
+    mkdirSync(join(resources, 'licenses'), { recursive: true })
+    mkdirSync(join(unpacked, 'dsh', 'native'), { recursive: true })
+    mkdirSync(join(unpacked, 'bin'), { recursive: true })
+    writeFileSync(join(contents, 'Frameworks', 'Electron Framework.framework', 'Versions', 'A', 'Info.plist'), 'framework\n')
+    // Electron/Chromium runtime payloads that may appear in Resources are excluded.
+    writeFileSync(join(resources, 'electron.icns'), 'fixture electron icon\n')
+    writeFileSync(join(resources, 'resources.pak'), 'fixture chromium resources pak\n')
+    writeFileSync(join(resources, 'icudtl.dat'), 'fixture icu data\n')
+    writeFileSync(join(resources, 'default_app.asar'), 'fixture electron default app\n')
+    // License notices and application resources are kept.
+    writeFileSync(join(resources, 'LICENSE.electron.txt'), 'fixture electron license\n')
+    writeFileSync(join(resources, 'LICENSES.chromium.html'), '<html>fixture chromium license</html>\n')
+    writeFileSync(join(resources, 'licenses', 'THIRD-PARTY-LICENSES.txt'), 'fixture third party licenses\n')
+    writeFileSync(join(resources, 'icon.png'), 'fixture icon\n')
+    writeFileSync(join(resources, 'app-update.yml'), 'provider: fixture\n')
+    const runtimeNode = join(resources, 'runtime', 'primary-runtime', 'dependencies', 'node', 'bin', 'node')
+    writeFileSync(runtimeNode, fakeMachO(CPU_TYPE_ARM64, 'fixture runtime node\n'))
+    chmodSync(runtimeNode, 0o755)
+    writeFileSync(join(resources, 'runtime', 'versions.json'), '{"node":"fixture","pnpm":"fixture"}\n')
+    const unpackedAddon = join(unpacked, 'dsh', 'native', 'addon.node')
+    writeFileSync(unpackedAddon, fakeMachO(addonCpu, 'napi_register_module_v1\0'))
+    const unpackedScript = join(unpacked, 'bin', 'tool.sh')
+    writeFileSync(unpackedScript, '#!/bin/sh\nexit 0\n')
+    chmodSync(unpackedScript, 0o755)
+
+    const appSource = join(caseDir, 'mac-app-src')
+    mkdirSync(join(appSource, 'lib'), { recursive: true })
+    mkdirSync(join(appSource, 'renderer'), { recursive: true })
+    mkdirSync(join(appSource, 'native'), { recursive: true })
+    mkdirSync(join(appSource, 'native', 'prebuilds', 'win32-x64'), { recursive: true })
+    mkdirSync(join(appSource, 'bin'), { recursive: true })
+    mkdirSync(join(appSource, 'node_modules', 'fixture-pkg'), { recursive: true })
+    writeFileSync(join(appSource, 'package.json'), JSON.stringify({
+      name: '@deepseek-ai/dsh-desktop-fixture', version: '0.0.1-fixture', main, type: 'module',
+    }) + '\n')
+    if (!omitMain) writeFileSync(join(appSource, 'lib', 'main.js'), "console.log('mac staged fixture')\n")
+    writeFileSync(join(appSource, 'renderer', 'welcome.html'), '<!doctype html><title>fixture</title>\n')
+    writeFileSync(join(appSource, 'native', 'addon.node'), fakeMachO(addonCpu, 'napi_register_module_v1\0'))
+    writeFileSync(join(appSource, 'native', 'prebuilds', 'win32-x64', 'foreign.node'), fakeMachO(CPU_TYPE_X86_64, 'napi_register_module_v1\0'))
+    writeFileSync(join(appSource, 'bin', 'tool.sh'), '#!/bin/sh\nexit 0\n')
+    chmodSync(join(appSource, 'bin', 'tool.sh'), 0o755)
+    writeFileSync(join(appSource, 'bin', 'runtime-tool'), '#!/bin/sh\nexit 0\n')
+    chmodSync(join(appSource, 'bin', 'runtime-tool'), 0o755)
+    writeFileSync(join(appSource, 'node_modules', 'fixture-pkg', 'LICENSE'), 'fixture dependency license\n')
+    await asar.createPackageWithOptions(appSource, join(resources, 'app.asar'), { unpack: '**/*.{node,sh}' })
+    return { bundle, resources, unpacked }
+  }
+  async function makeHelper(caseDir, name = 'emoon-open-dialog', mode = 0o755) {
+    const dir = join(caseDir, 'built-helper')
+    mkdirSync(dir, { recursive: true })
+    const helper = join(dir, name)
+    writeFileSync(helper, fakeMachO(CPU_TYPE_ARM64, 'fixture dialog helper\n'))
+    chmodSync(helper, mode)
+    return helper
+  }
+  function walkFiles(root, prefix = '') {
+    const result = []
+    for (const name of readdirSync(join(root, prefix)).sort()) {
+      const rel = prefix ? `${prefix}/${name}` : name
+      const stat = statSync(join(root, rel))
+      if (stat.isDirectory()) result.push(...walkFiles(root, rel))
+      else result.push(rel)
+    }
+    return result
+  }
+
+  {
+    const caseDir = join(base, 'mac-valid')
+    const { bundle, resources } = await makeMacFixture(caseDir)
+    const helper = await makeHelper(caseDir)
+    const dryOut = join(caseDir, 'dry-staged')
+    const dryMetadata = join(caseDir, 'dry-metadata.json')
+    const dry = runStageArgs([
+      '--dir', bundle, '--out', dryOut, '--asar', ASAR_MODULE,
+      '--platform', 'macos', '--helper', helper, '--dry-run', '--metadata', dryMetadata,
+    ])
+    assert.equal(dry.status, 0, dry.stderr)
+    assert.equal(existsSync(dryOut), false, 'dry-run must not create the output directory')
+    const dryReport = JSON.parse(dry.stdout)
+    assert.equal(dryReport.layout, 'macos')
+    assert.equal(dryReport.dryRun, true)
+    assert.equal(dryReport.helper.stagedPath, 'resources/helpers/emoon-open-dialog')
+    assert.ok(dryReport.planned.copiedFiles >= 8)
+    assert.ok(dryReport.excluded.resources.some(entry => entry.path === 'Contents/Resources/electron.icns'))
+    assert.ok(dryReport.excluded.resources.some(entry => entry.path === 'Contents/Resources/resources.pak'))
+    assert.ok(dryReport.excluded.resources.some(entry => entry.path === 'Contents/Resources/default_app.asar'))
+    assert.ok(dryReport.excluded.appBundleEntries.some(entry => entry.path === 'Contents/Frameworks'))
+    assert.ok(dryReport.excluded.appBundleEntries.some(entry => entry.path === 'Contents/MacOS'))
+    assert.deepEqual(JSON.parse(readFileSync(dryMetadata, 'utf8')), dryReport)
+
+    const out = join(caseDir, 'staged')
+    const metadata = join(caseDir, 'stage-metadata.json')
+    const staged = runStageArgs([
+      '--dir', bundle, '--out', out, '--asar', ASAR_MODULE,
+      '--helper', helper, '--metadata', metadata,
+    ])
+    assert.equal(staged.status, 0, staged.stderr)
+    assert.deepEqual(readdirSync(out), ['resources'])
+    for (const absent of ['Frameworks', 'MacOS', '_CodeSignature', 'Info.plist']) {
+      assert.equal(existsSync(join(out, absent)), false, `mac stage must not copy ${absent}`)
+      assert.equal(existsSync(join(out, 'resources', absent)), false, `mac stage must not copy resources/${absent}`)
+    }
+    const stagedFiles = walkFiles(out)
+    for (const rel of stagedFiles) {
+      assert.doesNotMatch(rel, /(?:^|\/)(?:Electron Framework\.framework|Electron Helper[^/]*\.app|Electron\.app|Electron Framework|electron\.icns|resources\.pak|icudtl\.dat|default_app\.asar)(?:\/|$)/,
+        `Electron/Chromium runtime artifact leaked into staging: ${rel}`)
+    }
+    assert.equal(readFileSync(join(out, 'resources', 'app', 'package.json'), 'utf8').includes('@deepseek-ai/dsh-desktop-fixture'), true)
+    assert.equal(JSON.parse(readFileSync(join(out, 'resources', 'app', 'package.json'), 'utf8')).main, 'lib/main.js')
+    assert.match(readFileSync(join(out, 'resources', 'app', 'lib', 'main.js'), 'utf8'), /mac staged fixture/)
+    assert.equal(mode(join(out, 'resources', 'app', 'bin', 'tool.sh')), 0o755)
+    assert.equal(mode(join(out, 'resources', 'app', 'bin', 'runtime-tool')), 0o755)
+    assert.equal(mode(join(out, 'resources', 'app', 'native', 'addon.node')), 0o644)
+    assert.equal(mode(join(out, 'resources', 'app.asar.unpacked', 'bin', 'tool.sh')), 0o755)
+    assert.equal(mode(join(out, 'resources', 'app.asar.unpacked', 'dsh', 'native', 'addon.node')), 0o644)
+    assert.equal(existsSync(join(out, 'resources', 'app.asar')), false, 'app.asar must be materialized, not copied')
+    assert.equal(mode(join(out, 'resources', 'runtime', 'primary-runtime', 'dependencies', 'node', 'bin', 'node')), 0o755)
+    assert.equal(readFileSync(join(out, 'resources', 'app-update.yml'), 'utf8'), 'provider: fixture\n')
+    assert.equal(readFileSync(join(out, 'resources', 'LICENSE.electron.txt'), 'utf8'), 'fixture electron license\n')
+    assert.equal(readFileSync(join(out, 'resources', 'LICENSES.chromium.html'), 'utf8'), '<html>fixture chromium license</html>\n')
+    assert.equal(readFileSync(join(out, 'resources', 'licenses', 'THIRD-PARTY-LICENSES.txt'), 'utf8'), 'fixture third party licenses\n')
+    const stagedHelper = join(out, 'resources', 'helpers', 'emoon-open-dialog')
+    assert.ok(statSync(stagedHelper).isFile())
+    assert.equal(mode(stagedHelper), 0o755)
+    assert.match(readFileSync(stagedHelper).toString('latin1'), /fixture dialog helper/)
+
+    const report = JSON.parse(readFileSync(metadata, 'utf8'))
+    assert.equal(report.layout, 'macos')
+    assert.equal(report.dryRun, false)
+    assert.equal(report.counts.files, stagedFiles.length)
+    assert.equal(report.helper.mode, '0755')
+    assert.equal(report.helper.stagedMode, '0755')
+    assert.equal(report.helper.stagedPath, 'resources/helpers/emoon-open-dialog')
+    assert.equal(report.package.name, '@deepseek-ai/dsh-desktop-fixture')
+    assert.equal(report.package.main, 'lib/main.js')
+    assert.equal(report.package.entryExists, true)
+    assert.ok(report.asar.unpackedFiles >= 2)
+    assert.ok(report.licenses.count >= 4, 'licenses inside app and resources are reported')
+    const activeModules = report.nativeModules.filter(entry => entry.active !== false)
+    const inactiveModules = report.nativeModules.filter(entry => entry.active === false)
+    assert.ok(activeModules.length >= 2)
+    assert.ok(activeModules.every(entry => entry.format === 'mach-o' && entry.archs.includes('arm64') && entry.nodeApi))
+    assert.equal(inactiveModules.length, 2, 'foreign-platform prebuild is recorded in materialized app and asar.unpacked only as inactive package data')
+    assert.ok(inactiveModules.every(entry => /prebuilds\/win32-x64\/foreign\.node$/.test(entry.path)))
+    assert.deepEqual(inactiveModules[0].archs, ['x86_64'])
+    assert.equal(report.verification.inactiveForeignPrebuilds, 2)
+    assert.equal(report.verification.electronChromiumArtifactsAbsent, true)
+    assert.equal(report.verification.helperExecutable, true)
+    assert.ok(report.excluded.appBundleEntries.some(entry => entry.path === 'Contents/Frameworks'))
+
+    const rerun = runStageArgs(['--dir', bundle, '--out', out, '--asar', ASAR_MODULE, '--helper', helper])
+    assert.equal(rerun.status, 1, 'an existing macOS output must be rejected')
+    assert.match(rerun.stderr, /fresh output|already exists/)
+
+    // A Resources directory input is accepted and resolves the enclosing bundle.
+    const resourcesOut = join(caseDir, 'staged-from-resources')
+    const fromResources = runStageArgs(['--dir', resources, '--out', resourcesOut, '--asar', ASAR_MODULE])
+    assert.equal(fromResources.status, 0, fromResources.stderr)
+    assert.ok(existsSync(join(resourcesOut, 'resources', 'app', 'package.json')))
+    assert.equal(existsSync(join(resourcesOut, 'resources', 'helpers')), false)
+  }
+
+  {
+    const caseDir = join(base, 'mac-wrong-arch')
+    const { bundle } = await makeMacFixture(caseDir, { addonCpu: CPU_TYPE_X86_64 })
+    const helper = await makeHelper(caseDir)
+    const out = join(caseDir, 'staged')
+    const rejected = runStageArgs(['--dir', bundle, '--out', out, '--asar', ASAR_MODULE, '--helper', helper])
+    assert.equal(rejected.status, 1, 'an x86_64-only native module must be rejected for macOS arm64 staging')
+    assert.match(rejected.stderr, /native module is not arm64/)
+    assert.equal(existsSync(out), false, 'rejected output must be cleaned')
+  }
+
+  {
+    const caseDir = join(base, 'mac-helper-mode')
+    const { bundle } = await makeMacFixture(caseDir)
+    const helper = await makeHelper(caseDir, 'emoon-open-dialog', 0o644)
+    const out = join(caseDir, 'staged')
+    const rejected = runStageArgs(['--dir', bundle, '--out', out, '--asar', ASAR_MODULE, '--helper', helper])
+    assert.equal(rejected.status, 1)
+    assert.match(rejected.stderr, /helper must be executable/)
+    assert.equal(existsSync(out), false)
+  }
+
+  {
+    const caseDir = join(base, 'mac-missing-entry')
+    const { bundle } = await makeMacFixture(caseDir, { omitMain: true })
+    const out = join(caseDir, 'staged')
+    const rejected = runStageArgs(['--dir', bundle, '--out', out, '--asar', ASAR_MODULE])
+    assert.equal(rejected.status, 1)
+    assert.match(rejected.stderr, /missing application entry point/)
+    assert.equal(existsSync(out), false, 'missing entry output must be cleaned')
+  }
+
+  {
+    const caseDir = join(base, 'mac-platform-mismatch')
+    const { bundle } = await makeMacFixture(caseDir)
+    const out = join(caseDir, 'staged')
+    const rejected = runStageArgs(['--dir', bundle, '--out', out, '--asar', ASAR_MODULE, '--platform', 'linux'])
+    assert.equal(rejected.status, 1)
+    assert.match(rejected.stderr, /does not match input layout/)
+    assert.equal(existsSync(out), false)
+  }
 
   console.log('stage_electron_dist acceptance PASS')
 } finally {

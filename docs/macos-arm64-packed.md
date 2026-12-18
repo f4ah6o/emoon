@@ -7,6 +7,11 @@ it as a self-extracting app. ELF packing, v1 images, zstd, Developer ID
 signing, notarization, and DeepSeek Harness Phase 7-8 integration are out of
 scope here.
 
+The Phase 7 single-file DeepSeek Harness Desktop build, packaged helper
+resolution (`resources/helpers/emoon-open-dialog`), staging tool and real
+isolated launch evidence are documented separately in
+[`macos-arm64-dsh.md`](macos-arm64-dsh.md).
+
 ## 1. Build the bare runtime and relink plan
 
 Use the staged Darwin arm64 static libnode; do not re-download or rebuild it
@@ -232,9 +237,18 @@ payload, but does not re-extract or rewrite the cache tree.
 
 The single-file requirement is strict for this path: place only the relinked
 executable in a separate directory and run it without `--app-dir` and without
-the distribution tree. The adjacent `emoon-open-dialog` helper is not embedded
-by Phase 6; the minimal fixture does not use native dialogs. Applications that
-call the helper still need it adjacent to the executable.
+the distribution tree. The Phase 6 runtime looks for the adjacent
+`emoon-open-dialog` helper and the minimal fixture does not use native
+dialogs. Phase 7 generalizes this in the same embedded Electron module:
+`EMOON_OPEN_DIALOG_HELPER` (absolute override), the adjacent helper, then
+`process.resourcesPath/helpers/emoon-open-dialog` and
+`dirname(process.resourcesPath)/helpers/emoon-open-dialog` are tried in that
+order. The generic staging script copies a built helper to
+`resources/helpers/<name>` with mode `0755`, the v2 manifest records its
+executable bit, and the strict extractor materializes it as `0700`. See
+[`macos-arm64-dsh.md`](macos-arm64-dsh.md) for the Phase 7 runtime rebuild,
+staging and real DSH evidence; bare/Phase 6 adjacent-helper behavior is
+unchanged.
 
 ## 5. Verification commands and observed results
 
@@ -336,7 +350,8 @@ the emoon result. Real-emoon relinks for gigabyte payloads were not measured.
 - Developer ID signing, notarization, hardened runtime, Gatekeeper/quarantine,
   and distribution through app bundles are **not implemented or verified**.
 - The full Phase 6 run used the 3-file AppKit fixture, not DeepSeek Harness
-  Desktop. DeepSeek Harness single-file distribution (`dist/dsh`) is Phase 7.
+  Desktop. The Phase 7 DeepSeek Harness single-file distribution (`dist/dsh`)
+  and its real launch evidence are in [`macos-arm64-dsh.md`](macos-arm64-dsh.md).
 - No screenshot or pixel-level capture was taken for the full relinked app;
   evidence is the AppKit/WindowServer on-screen window metadata plus the clean
   exit log. The fixture was already known not to support window capture.

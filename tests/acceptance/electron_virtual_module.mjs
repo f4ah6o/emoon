@@ -9,9 +9,11 @@ import { spawnSync } from 'node:child_process'
 import {
   chmodSync,
   copyFileSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   writeFileSync,
 } from 'node:fs'
@@ -382,6 +384,7 @@ if (process.platform === 'darwin') {
 
     writeFileSync(factoryPath, factoryJs)
     writeFileSync(childPath, `import { pathToFileURL } from 'node:url'
+if (process.env.EMOON_TEST_RESOURCES_PATH) process.resourcesPath = process.env.EMOON_TEST_RESOURCES_PATH
 const { createElectronModule } = await import(pathToFileURL(process.argv[2]).href)
 const electron = createElectronModule({})
 const options = JSON.parse(process.env.EMOON_OPEN_DIALOG_OPTIONS_JSON || '{}')
@@ -419,12 +422,15 @@ if (mode === 'invalid-json') {
     copyFileSync(realpathSync(process.execPath), nodePath)
     chmodSync(nodePath, 0o755)
 
-    function runDialogCase(mode, dialogOptions, filePaths = []) {
+    function runDialogCase(mode, dialogOptions, filePaths = [], extraEnv = {}) {
       const capturePath = join(tempDir, `capture-${mode}.json`)
       const child = spawnSync(nodePath, [childPath, factoryPath], {
         encoding: 'utf8',
         env: {
           ...process.env,
+          EMOON_OPEN_DIALOG_HELPER: '',
+          EMOON_TEST_RESOURCES_PATH: '',
+          ...extraEnv,
           PATH: `${tempDir}:${process.env.PATH || ''}`,
           ELECTRON_RUN_AS_NODE: '1',
           EMOON_FAKE_OPEN_DIALOG_CAPTURE: capturePath,
@@ -469,6 +475,43 @@ if (mode === 'invalid-json') {
       assert.match(failed.outcome.message, /open dialog|invalid/i)
       if (mode === 'helper-error') assert.equal(failed.outcome.code, 'EMOON_OPEN_DIALOG_FAILED')
     }
+
+    // A packaged distribution keeps the helper under resources/helpers. The
+    // runtime exposes resourcesPath after extracting app.asar to resources/app.
+    const packagedResources = join(tempDir, 'resources')
+    const packagedHelpers = join(packagedResources, 'helpers')
+    mkdirSync(packagedHelpers, { recursive: true })
+    renameSync(helperPath, join(packagedHelpers, 'emoon-open-dialog'))
+    const packaged = runDialogCase('valid', { properties: ['openFile', 'openDirectory'] }, unicodePaths, {
+      EMOON_TEST_RESOURCES_PATH: packagedResources,
+    })
+    assert.deepEqual(packaged.outcome, {
+      ok: true,
+      result: { canceled: false, filePaths: unicodePaths },
+    })
+
+    // An explicit absolute override wins over both documented default locations.
+    const customHelpers = join(tempDir, 'custom-helpers')
+    mkdirSync(customHelpers, { recursive: true })
+    const customHelper = join(customHelpers, 'emoon-open-dialog')
+    copyFileSync(join(packagedHelpers, 'emoon-open-dialog'), customHelper)
+    chmodSync(customHelper, 0o755)
+    const overridden = runDialogCase('valid', { properties: ['openFile'] }, unicodePaths, {
+      EMOON_TEST_RESOURCES_PATH: packagedResources,
+      EMOON_OPEN_DIALOG_HELPER: customHelper,
+    })
+    assert.deepEqual(overridden.outcome, {
+      ok: true,
+      result: { canceled: false, filePaths: unicodePaths },
+    })
+
+    // A relative override is ignored; with no default helper present the
+    // dialog fails closed instead of resolving a helper from the working directory.
+    const relativeOverride = runDialogCase('valid', { properties: ['openFile'] }, unicodePaths, {
+      EMOON_OPEN_DIALOG_HELPER: 'custom-helpers/emoon-open-dialog',
+    })
+    assert.equal(relativeOverride.outcome.ok, false)
+    assert.equal(relativeOverride.outcome.code, 'EMOON_OPEN_DIALOG_FAILED')
     console.log('macOS open dialog protocol PASS')
   } finally {
     rmSync(tempDir, { recursive: true, force: true })

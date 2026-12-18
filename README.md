@@ -145,6 +145,7 @@ moon run --target native cmd/demo_windows  # Windows (Win32 + D3D11)
 - [`env/dsh-sandbox/README.md`](env/dsh-sandbox/README.md) — Lightweight isolated DSH verification environments (Intel Linux, arm64 macOS, Intel Windows) with loopback dummy API proxy.
 - [`docs/nodecute-selective-libnode.md`](docs/nodecute-selective-libnode.md) — Selective static `libnode.a` build pipeline with `f4ah6o/nodecute` (`cute-emoon`).
 - [`docs/linux-packed-runtime.md`](docs/linux-packed-runtime.md) — Linux x86-64 static runtime rebuild and single-file packed distribution guide.
+- [`docs/macos-arm64-packed.md`](docs/macos-arm64-packed.md) & [`docs/macos-arm64-dsh.md`](docs/macos-arm64-dsh.md) — macOS arm64 packed Mach-O runtime and single-file DeepSeek Harness Desktop distribution (staging, helper packaging, isolated launch evidence).
 - [`docs/ipc-transport.md`](docs/ipc-transport.md) & [`docs/linux-renderer-port.md`](docs/linux-renderer-port.md) — IPC transport and Linux renderer architecture notes.
 - [`docs/dsh-desktop-baseline.md`](docs/dsh-desktop-baseline.md) & [`docs/dsh-desktop-vlmkit-verification.md`](docs/dsh-desktop-vlmkit-verification.md) — DeepSeek Harness Desktop API baseline and `mizchi/vlmkit` visual verification workflow.
 - [`scripts/vrt/README.md`](scripts/vrt/README.md) — Linux x64 visual regression and repeatability runner.
