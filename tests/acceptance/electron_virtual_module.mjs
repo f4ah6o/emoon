@@ -113,13 +113,25 @@ const factoryMod = await import(`data:text/javascript;base64,${Buffer.from(facto
 }
 
 const dialogCalls = []
+const saveDialogCalls = []
+const messageBoxCalls = []
 let nextOpenDialogResult = { canceled: true, filePaths: [] }
+const nextSaveDialogResult = { canceled: false, filePath: '/tmp/out.txt' }
+const nextMessageBoxResult = { response: 1, checkboxChecked: true }
 const host = {
   appName: 'emoon-test',
   appVersion: '0.2.0',
   showOpenDialog: async (opts) => {
     dialogCalls.push(opts)
     return nextOpenDialogResult
+  },
+  showSaveDialog: async (opts) => {
+    saveDialogCalls.push(opts)
+    return nextSaveDialogResult
+  },
+  showMessageBox: async (opts) => {
+    messageBoxCalls.push(opts)
+    return nextMessageBoxResult
   },
 }
 const electronImpl = factoryMod.createElectronModule(host)
@@ -210,6 +222,28 @@ assert.deepEqual(dialogCalls[3], {})
 assert.deepEqual(await esmElectron.dialog.showOpenDialog(), nextOpenDialogResult)
 assert.deepEqual(dialogCalls[4], {})
 assert.equal(dialogCalls.length, 5)
+
+const saveOptions = { title: 'Save é🌙', defaultPath: '/tmp/out.txt' }
+assert.deepEqual(await esmElectron.dialog.showSaveDialog(saveOptions), nextSaveDialogResult)
+assert.equal(saveDialogCalls[0], saveOptions)
+assert.deepEqual(await esmElectron.dialog.showSaveDialog(win, saveOptions), nextSaveDialogResult)
+assert.equal(saveDialogCalls[1], saveOptions)
+assert.deepEqual(await esmElectron.dialog.showSaveDialog(win), nextSaveDialogResult)
+assert.deepEqual(saveDialogCalls[2], {})
+assert.deepEqual(await esmElectron.dialog.showSaveDialog(), nextSaveDialogResult)
+assert.deepEqual(saveDialogCalls[3], {})
+assert.equal(saveDialogCalls.length, 4)
+
+const messageBoxOptions = { type: 'info', message: 'Hello é🌙', buttons: ['Cancel', 'OK'] }
+assert.deepEqual(await esmElectron.dialog.showMessageBox(messageBoxOptions), nextMessageBoxResult)
+assert.equal(messageBoxCalls[0], messageBoxOptions)
+assert.deepEqual(await esmElectron.dialog.showMessageBox(win, messageBoxOptions), nextMessageBoxResult)
+assert.equal(messageBoxCalls[1], messageBoxOptions)
+assert.deepEqual(await esmElectron.dialog.showMessageBox(win), nextMessageBoxResult)
+assert.deepEqual(messageBoxCalls[2], {})
+assert.deepEqual(await esmElectron.dialog.showMessageBox(), nextMessageBoxResult)
+assert.deepEqual(messageBoxCalls[3], {})
+assert.equal(messageBoxCalls.length, 4)
 
 await esmElectron.shell.openExternal('https://example.com')
 let blockedShell = false
