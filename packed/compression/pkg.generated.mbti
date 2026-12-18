@@ -1,0 +1,90 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "f4ah6o/emoon/packed/compression"
+
+import {
+  "f4ah6o/emoon/packed/format",
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub fn codec_from_byte(Byte) -> @format.Codec raise CompressionError
+
+pub fn compress_chunk(@format.Codec, BytesView, level? : Int32) -> Bytes raise CompressionError
+
+pub fn compress_chunk_best(BytesView, level? : Int32) -> CompressedChunk raise CompressionError
+
+pub fn decode_chunk_verified(@format.Chunk, BytesView, max_output_bytes? : Int32) -> Bytes raise CompressionError
+
+pub fn decode_stored(@format.Codec, BytesView, Int32, max_output_bytes? : Int32) -> Bytes raise CompressionError
+
+pub fn decode_stored_byte(Byte, BytesView, Int32, max_output_bytes? : Int32) -> Bytes raise CompressionError
+
+pub let default_deflate_level : Int32
+
+pub fn digest_to_hex(BytesView) -> String
+
+pub fn encode_chunk(@format.Codec, BytesView, UInt64, level? : Int32) -> EncodedChunk raise CompressionError
+
+pub fn encode_chunk_best(BytesView, UInt64, level? : Int32) -> EncodedChunk raise CompressionError
+
+pub let max_chunk_plaintext : Int32
+
+pub let max_chunk_stored : Int32
+
+pub let sha256_digest_size : Int32
+
+pub fn supports_codec(@format.Codec) -> Bool
+
+pub fn zstd_backend_available() -> Bool
+
+// Errors
+#derive(Eq, @debug.Debug)
+pub(all) suberror CompressionError {
+  EmptyChunk
+  PlaintextTooLarge
+  InvalidCompressionLevel(Int32)
+  StoredChunkTooLarge
+  InvalidPlaintextLength(Int32)
+  InvalidOutputLimit(Int32)
+  OutputTooLarge
+  StoredLengthMismatch
+  PlaintextLengthMismatch
+  InflateTruncated
+  InflateCorrupt
+  InflateTrailingData
+  InflateInvalidArgument
+  InflateCancelled
+  StoredLengthZero
+  StoreLengthMismatch
+  StoreHashMismatch
+  StoredHashMismatch
+  PlaintextHashMismatch
+  DigestLengthInvalid
+  UnknownCodec(Int32)
+  ZstdBackendUnavailable
+  HashAlreadyFinalized
+}
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) struct CompressedChunk {
+  codec : @format.Codec
+  stored_bytes : Bytes
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct EncodedChunk {
+  codec : @format.Codec
+  stored_bytes : Bytes
+  chunk : @format.Chunk
+}
+
+type Sha256
+pub fn Sha256::finalize(Self) -> Bytes raise CompressionError
+pub fn Sha256::finalize_hex(Self) -> String raise CompressionError
+pub fn Sha256::new() -> Self
+pub fn Sha256::update(Self, BytesView) -> Unit raise CompressionError
+
+// Type aliases
+
+// Traits

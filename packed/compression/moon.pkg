@@ -1,0 +1,9 @@
+options(
+  "allow-experimental-packages": [ "moonbitlang/core/compress/flate" ],
+)
+
+import {
+  "f4ah6o/emoon/packed/format",
+  "moonbitlang/core/compress/flate",
+  "moonbitlang/x/crypto",
+}

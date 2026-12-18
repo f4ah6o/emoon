@@ -1,0 +1,67 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "f4ah6o/emoon/packed/builder"
+
+import {
+  "f4ah6o/emoon/packed/compression",
+  "f4ah6o/emoon/packed/format",
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub fn compare_path_bytes(Bytes, Bytes) -> Int32
+
+pub fn plan_entries(Array[SourceEntry]) -> Array[PlannedEntry] raise BuildError
+
+// Errors
+#derive(Eq, @debug.Debug)
+pub(all) suberror BuildError {
+  BuildError(String)
+}
+pub fn BuildError::message(Self) -> String
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) struct PlannedEntry {
+  path : String
+  executable : Bool
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct SourceEntry {
+  path_bytes : Bytes
+  executable : Bool
+}
+pub fn SourceEntry::new(String, executable? : Bool) -> Self
+pub fn SourceEntry::raw(Bytes, executable? : Bool) -> Self
+
+pub struct StreamBuilder {
+  plan : Array[PlannedEntry]
+  entries : Array[@format.Entry]
+  chunks : Array[@format.Chunk]
+  payload_hasher : @compression.Sha256
+  mut file_hasher : @compression.Sha256?
+  mut next_entry : Int32
+  mut file_open : Bool
+  mut short_chunk_seen : Bool
+  mut first_chunk : UInt64
+  mut file_chunk_count : UInt64
+  mut file_plaintext_size : UInt64
+  mut payload_size : UInt64
+  mut uncompressed_size : UInt64
+  mut finished : Bool
+  level : Int32
+  codec : @format.Codec
+}
+pub fn StreamBuilder::begin_file(Self) -> Unit raise BuildError
+pub fn StreamBuilder::end_file(Self) -> Unit raise BuildError
+pub fn StreamBuilder::entry_count(Self) -> Int32
+pub fn StreamBuilder::feed_chunk(Self, BytesView) -> Bytes raise BuildError
+pub fn StreamBuilder::finish(Self) -> @format.EncodedMetadata raise BuildError
+pub fn StreamBuilder::is_finished(Self) -> Bool
+pub fn StreamBuilder::new(Array[PlannedEntry], level? : Int32, codec? : @format.Codec) -> Self raise BuildError
+pub fn StreamBuilder::payload_size(Self) -> UInt64
+pub fn StreamBuilder::uncompressed_size(Self) -> UInt64
+
+// Type aliases
+
+// Traits

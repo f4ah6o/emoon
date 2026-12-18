@@ -18,6 +18,7 @@ Instead of bundling Chromium (~120–150+ MB uncompressed / ~80–100 MB zipped)
 - `native/gpui_ffi/` & `gpui_rs/` — Panic-safe Rust C ABI staticlib for native windowing (X11 backend), Porter-Duff alpha compositing, rounded corners, PangoCairo/system text rendering, IME state, clipboard, `nativeTheme`, and headless RGBA8 capture.
 - `electron_v2/` — Generic Electron runtime (`resolve_app_manifest`, `verify_manifest_json`, `ScopedSessionAuth`, `IpcRouter`, `protocol_router`, `network_guard`, `ws_owner`/`ws_wire`, virtual `electron` ESM/CJS module, sandboxed Preload CJS runtime, and React 19 DOM shim).
 - `native/packed/` — Self-contained Linux C++20 packed-distribution builder (`emoon-pack`) and runtime self-extractor (`libemoon_unpack.a`) with zstd compression, SHA-256 verification, and atomic cache publication.
+- `packed/` — Pure MoonBit packed v2 builder stack (`format`, `compression`, `builder`, `platform`, `cmd/emoon_pack`) with SHA-256, store/raw-DEFLATE chunking, strict path policy, and atomic output publication. Linux x64 verification is recorded in the documentation.
 - `cmd/emoon/` — Generic single-binary entrypoint supporting `--app-dir <dir>`, `--self-test`, `--dump-rgba <path>`, `--dump-layout <path>`, `--html-file <path>`, `--css-file <path>`, `--width <w>`, `--height <h>`, `--verify-manifest <manifest.json>`, zero-arg packed execution, and `ELECTRON_RUN_AS_NODE=1`.
 
 ### Pure MoonBit PoC Stack
@@ -60,7 +61,7 @@ make -C native/packed all test
 cargo test --manifest-path native/gpui_ffi/Cargo.toml
 cargo build --release --manifest-path native/gpui_ffi/Cargo.toml
 
-# Type-check & test all 10 MoonBit packages
+# Type-check & test all 14 MoonBit packages
 moon update
 moon check --target native
 moon run scripts/patch_gpui_mbtx.mbtx --target native
@@ -74,12 +75,21 @@ moon test --target native \
   -p f4ah6o/emoon/gpui_rs \
   -p f4ah6o/emoon/display_list \
   -p f4ah6o/emoon/electron_v2 \
-  -p f4ah6o/emoon/nodecute_libnode
+  -p f4ah6o/emoon/nodecute_libnode \
+  -p f4ah6o/emoon/packed/format \
+  -p f4ah6o/emoon/packed/compression \
+  -p f4ah6o/emoon/packed/builder \
+  -p f4ah6o/emoon/packed/platform
 
 # Build release cmd/emoon & run headless self-test / acceptance suite
 moon build --target native --release cmd/emoon
 _build/native/release/build/cmd/emoon/emoon.exe --self-test
 node tests/acceptance/run_suite.mjs
+
+# Build & verify the Pure MoonBit emoon-pack v2 builder
+moon build --target native --release cmd/emoon_pack
+node tests/acceptance/emoon_pack_v2.mjs \
+  _build/native/release/build/cmd/emoon_pack/emoon_pack.exe
 ```
 
 ### 2. Selective Static `libnode.a` via `nodecute` (`cute-emoon`)
@@ -131,7 +141,7 @@ moon run --target native cmd/demo_windows  # Windows (Win32 + D3D11)
 
 ## Verified Baselines
 
-- **CI (`emoon CI` on `ubuntu-24.04`)**: Builds and verifies native C++ `libnode_shim` + smoke test, `libemoon_unpack.a`, Rust `gpui_ffi`, all 10 MoonBit packages, release `cmd/emoon` RGBA capture, acceptance & isolation suites, DeepSeek Harness Host IPC / API audits, `vlmkit_diff.mbtx`, and VRT unit tests.
+- **CI (`emoon CI` on `ubuntu-24.04`)**: Builds and verifies native C++ `libnode_shim` + smoke test, `libemoon_unpack.a`, Rust `gpui_ffi`, all 14 MoonBit packages, release `cmd/emoon` RGBA capture, and Pure MoonBit `emoon-pack` v2 acceptance, acceptance & isolation suites, DeepSeek Harness Host IPC / API audits, `vlmkit_diff.mbtx`, and VRT unit tests.
 - **Pure MoonBit single-binary footprint (`cmd/bench`, unmodified Stretchly v1.22.1 `miniBreak`, `x86_64-linux`)**: **8.96 MiB** unstripped / **7.44 MiB** stripped / **2.88 MiB** `gzip -9` (`ldd`: `libc.so.6` and `libm.so.6` only).
 - **Performance & Memory (`--release --once`)**: **80.34 ms** cold startup to first frame (`73 ms` boot + `2 ms` render), **0.60 ms/frame** steady-state Crater+GPUI render, **15.42 MiB** single-instance peak RSS. See [`docs/benchmark-vs-electron.md`](docs/benchmark-vs-electron.md).
 - **Visual Comparison vs. Chromium 156**: Stretchly v1.22.1 `5.98%` diff (`5.99/255` MAE, exact `#478484` BG, all controls + `<progress>` bar in-viewport); Gitify v8.3.0 compat `7.34%` diff (`3.07/255` MAE, exact `#0d1117` BG, 1–4 px alignment); Gitify real ESM `9.70%` diff (`4.76/255` MAE). See [`docs/visual-comparison.md`](docs/visual-comparison.md).

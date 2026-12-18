@@ -1,0 +1,14 @@
+import {
+  "moonbitlang/core/encoding/utf8",
+}
+
+supported_targets = "native"
+
+options(
+  "native-stub": [ "emoon_pack_platform.c" ],
+  link: {
+    "native": {
+      "stub-cc-flags": "-O2 -std=c11 -Wall -Wextra -Werror=implicit-function-declaration",
+    },
+  },
+)
