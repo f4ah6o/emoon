@@ -116,7 +116,6 @@ pub fn electron_virtual_module_js() -> String {
     #|      setMenu() {},
     #|      setIcon() {},
     #|    },
-    #|    quit() { appEmitter.emit('before-quit'); appEmitter.emit('will-quit'); },
     #|    quit() {
     #|      const before = { defaultPrevented: false, preventDefault() { this.defaultPrevented = true; } };
     #|      appEmitter.emit('before-quit', before);
@@ -1554,12 +1553,12 @@ pub fn electron_virtual_module_js() -> String {
     #|      return runOpenDialogHelper(opts);
     #|    },
     #|    async showSaveDialog(winOrOpts, maybeOpts) {
-    #|      const opts = maybeOpts || winOrOpts || {};
+    #|      const opts = (winOrOpts instanceof BrowserWindow ? maybeOpts : winOrOpts) ?? {};
     #|      if (typeof hostBridge.showSaveDialog === 'function') return hostBridge.showSaveDialog(opts);
     #|      return { canceled: true, filePath: undefined };
     #|    },
     #|    async showMessageBox(winOrOpts, maybeOpts) {
-    #|      const opts = maybeOpts || winOrOpts || {};
+    #|      const opts = (winOrOpts instanceof BrowserWindow ? maybeOpts : winOrOpts) ?? {};
     #|      if (typeof hostBridge.showMessageBox === 'function') return hostBridge.showMessageBox(opts);
     #|      return { response: 0, checkboxChecked: false };
     #|    },
