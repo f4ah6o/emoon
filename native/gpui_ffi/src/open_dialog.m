@@ -1,5 +1,4 @@
 #import <AppKit/AppKit.h>
-#import <dispatch/dispatch.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
 static NSArray<NSString *> *EmoonProperties(NSDictionary *options) {
@@ -69,15 +68,6 @@ static void EmoonApplyDefaultPath(NSOpenPanel *panel, NSString *path) {
     directory = parent;
   }
   panel.directoryURL = [NSURL fileURLWithPath:directory isDirectory:YES];
-}
-
-static NSModalResponse EmoonRunPanelOnMainThread(NSOpenPanel *panel) {
-  if ([NSThread isMainThread]) return [panel runModal];
-  __block NSModalResponse response = NSModalResponseCancel;
-  dispatch_sync(dispatch_get_main_queue(), ^{
-    response = [panel runModal];
-  });
-  return response;
 }
 
 static int EmoonFail(NSString *message) {
@@ -174,7 +164,7 @@ int main(int argc, const char *argv[]) {
     }
 
     [application activateIgnoringOtherApps:YES];
-    NSModalResponse response = EmoonRunPanelOnMainThread(panel);
+    NSModalResponse response = [panel runModal];
     BOOL canceled = response != NSModalResponseOK;
     NSMutableArray<NSString *> *filePaths = [NSMutableArray array];
     if (!canceled) {
