@@ -1125,7 +1125,7 @@ fn pump_renderer_timers(rt : @electron_v2.ElectronV2Runtime) -> Unit {
 
 ///|
 /// Non-blocking UI pump invoked by the owner wait loop while Main runs.
-/// Handles real pointer/keyboard events from the native window backend.
+/// Handles real pointer/keyboard events from the `gpui.mbt` backend.
 fn pump_ui(rt : @electron_v2.ElectronV2Runtime) -> Unit {
   pump_renderer_timers(rt)
   // Dispatch every key and its microtasks in order, but paint a queued burst
@@ -1134,7 +1134,7 @@ fn pump_ui(rt : @electron_v2.ElectronV2Runtime) -> Unit {
   let mut batch_size = 0
   let mut running = true
   while running {
-    let next = @gpui_rs.poll_event()
+    let next = rt.poll_event()
     if pending is Some(id) {
       let continues = match next {
         Some(e) => e.kind == 3 && e.window_id == id && batch_size < 32

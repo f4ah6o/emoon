@@ -1,10 +1,272 @@
 ///|
+/// Native window/input event polled by `cmd/emoon`'s UI pump.
+pub(all) struct NativeEvent {
+  window_id : UInt64
+  kind : Int
+  x : Double
+  y : Double
+  button : Int
+}
+
+///|
+enum GpuiBackendHost {
+  Headless(@headless_egl.Host)
+  X11(@x11.Host)
+}
+
+///|
+fn GpuiBackendHost::backend_name(self : GpuiBackendHost) -> String {
+  match self {
+    Headless(_) => "gpui-headless-egl"
+    X11(_) => "gpui-x11"
+  }
+}
+
+///|
+fn GpuiBackendHost::create_window(
+  self : GpuiBackendHost,
+  width : Int,
+  height : Int,
+  title : String,
+) -> Result[@platform.WindowId, String] {
+  match self {
+    Headless(h) =>
+      match h.create_window(width, height, title) {
+        Ok(id) => Ok(id)
+        Err(_) => Err("gpui headless_egl create_window failed")
+      }
+    X11(h) =>
+      match h.create_window(width, height, title) {
+        Ok(id) => Ok(id)
+        Err(_) => Err("gpui x11 create_window failed")
+      }
+  }
+}
+
+///|
+fn GpuiBackendHost::destroy_window(
+  self : GpuiBackendHost,
+  wid : @platform.WindowId,
+) -> Result[Unit, String] {
+  match self {
+    Headless(h) =>
+      match h.destroy_window(wid) {
+        Ok(_) => Ok(())
+        Err(_) => Err("gpui headless_egl destroy_window failed")
+      }
+    X11(h) =>
+      match h.destroy_window(wid) {
+        Ok(_) => Ok(())
+        Err(_) => Err("gpui x11 destroy_window failed")
+      }
+  }
+}
+
+///|
+fn GpuiBackendHost::set_size(
+  self : GpuiBackendHost,
+  wid : @platform.WindowId,
+  width : Int,
+  height : Int,
+) -> Result[Unit, String] {
+  match self {
+    Headless(h) =>
+      match h.set_size(wid, width, height) {
+        Ok(_) => Ok(())
+        Err(_) => Err("gpui headless_egl set_size failed")
+      }
+    X11(h) =>
+      match h.set_size(wid, width, height) {
+        Ok(_) => Ok(())
+        Err(_) => Err("gpui x11 set_size failed")
+      }
+  }
+}
+
+///|
+fn GpuiBackendHost::upload_image(
+  self : GpuiBackendHost,
+  resource_id : UInt64,
+  frame_index : Int,
+  width : Int,
+  height : Int,
+  rgba : Bytes,
+) -> Result[Unit, String] {
+  match self {
+    Headless(h) =>
+      match h.upload_image(resource_id, frame_index, width, height, rgba) {
+        Ok(_) => Ok(())
+        Err(_) => Err("gpui headless_egl upload_image failed")
+      }
+    X11(h) =>
+      match h.upload_image(resource_id, frame_index, width, height, rgba) {
+        Ok(_) => Ok(())
+        Err(_) => Err("gpui x11 upload_image failed")
+      }
+  }
+}
+
+///|
+fn GpuiBackendHost::present(
+  self : GpuiBackendHost,
+  wid : @platform.WindowId,
+  snapshot : @scene.SceneSnapshot,
+) -> Result[Unit, String] {
+  match self {
+    Headless(h) =>
+      match h.present(wid, snapshot) {
+        Ok(_) => Ok(())
+        Err(_) => Err("gpui headless_egl present failed")
+      }
+    X11(h) =>
+      match h.present(wid, snapshot) {
+        Ok(_) => Ok(())
+        Err(_) => Err("gpui x11 present failed")
+      }
+  }
+}
+
+///|
+fn GpuiBackendHost::present_and_capture(
+  self : GpuiBackendHost,
+  wid : @platform.WindowId,
+  snapshot : @scene.SceneSnapshot,
+) -> Result[(Int, Int, FixedArray[Byte]), String] {
+  match self {
+    Headless(h) =>
+      match h.present_and_capture(wid, snapshot) {
+        Ok(frame) => Ok(frame)
+        Err(_) => Err("gpui headless_egl present_and_capture failed")
+      }
+    X11(h) =>
+      match h.present_and_capture(wid, snapshot) {
+        Ok(frame) => Ok(frame)
+        Err(_) => Err("gpui x11 present_and_capture failed")
+      }
+  }
+}
+
+///|
+fn GpuiBackendHost::set_candidate_rect(
+  self : GpuiBackendHost,
+  wid : @platform.WindowId,
+  rect : @primitives.Rect,
+) -> Result[Unit, String] {
+  match self {
+    Headless(_) => Ok(())
+    X11(h) =>
+      match h.set_candidate_rect(wid, rect) {
+        Ok(_) => Ok(())
+        Err(_) => Err("gpui x11 set_candidate_rect failed")
+      }
+  }
+}
+
+///|
+fn GpuiBackendHost::next_event(
+  self : GpuiBackendHost,
+  timeout_ms : Int,
+) -> Result[@platform.Event?, String] {
+  match self {
+    Headless(h) =>
+      match h.next_event(timeout_ms~) {
+        Ok(ev) => Ok(ev)
+        Err(_) => Err("gpui headless_egl next_event failed")
+      }
+    X11(h) =>
+      match h.next_event(timeout_ms~) {
+        Ok(ev) => Ok(ev)
+        Err(_) => Err("gpui x11 next_event failed")
+      }
+  }
+}
+
+///|
+fn GpuiBackendHost::wake(self : GpuiBackendHost) -> Result[Unit, String] {
+  match self {
+    Headless(h) =>
+      match h.wake() {
+        Ok(_) => Ok(())
+        Err(_) => Err("gpui headless_egl wake failed")
+      }
+    X11(h) =>
+      match h.wake() {
+        Ok(_) => Ok(())
+        Err(_) => Err("gpui x11 wake failed")
+      }
+  }
+}
+
+///|
+fn GpuiBackendHost::stop(self : GpuiBackendHost) -> Result[Unit, String] {
+  match self {
+    Headless(h) =>
+      match h.stop() {
+        Ok(_) => Ok(())
+        Err(_) => Err("gpui headless_egl stop failed")
+      }
+    X11(h) =>
+      match h.stop() {
+        Ok(_) => Ok(())
+        Err(_) => Err("gpui x11 stop failed")
+      }
+  }
+}
+
+///|
+fn key_to_x11_keysym(key : @primitives.Key) -> Int {
+  match key {
+    Enter => 0xFF0D
+    Escape => 0xFF1B
+    Backspace => 0xFF08
+    Delete => 0xFFFF
+    Tab => 0xFF09
+    Space => 0x0020
+    ArrowLeft => 0xFF51
+    ArrowUp => 0xFF52
+    ArrowRight => 0xFF53
+    ArrowDown => 0xFF54
+    Home => 0xFF50
+    End => 0xFF57
+    PageUp => 0xFF55
+    PageDown => 0xFF56
+    Character(s) =>
+      match s.get_char(0) {
+        Some(ch) => ch.to_int()
+        None => 0
+      }
+  }
+}
+
+///|
+fn mouse_button_to_int(button : @primitives.MouseButton) -> Int {
+  match button {
+    Primary => 0
+    Middle => 1
+    Secondary => 2
+    Back => 3
+    Forward => 4
+  }
+}
+
+///|
+fn clamp_surface_dim(v : Double) -> Int {
+  let n = v.to_int()
+  if n > 0 { n } else { 1 }
+}
+
+///|
 /// A BrowserWindow managed by ElectronV2Runtime.
-/// Owns a native Rust GPUI window handle plus a dedicated V8-only Isolate with
+/// Owns a `gpui.mbt` window handle plus a dedicated V8-only Isolate with
 /// separate Preload (sandboxed CJS) and Renderer contexts (NO Node environment).
 pub struct ManagedWindow {
   id : UInt64
-  gpui_window : @gpui_rs.GpuiWindow
+  gpui_window : @platform.WindowId
+  mut surface_w : Int
+  mut surface_h : Int
+  mut last_capture_w : Int
+  mut last_capture_h : Int
+  mut last_capture_rgba : FixedArray[Byte]?
   mut isolate : @libnode_ffi.V8Isolate
   mut preload_ctx : @libnode_ffi.V8Context
   mut renderer_ctx : @libnode_ffi.V8Context
@@ -63,22 +325,44 @@ pub fn ManagedWindow::ipc_pending_count(self : ManagedWindow) -> Int {
 }
 
 ///|
-/// Generic Electron-compatible runtime built on libnode + Crater + Rust GPUI.
+/// Generic Electron-compatible runtime built on libnode + Crater + gpui.mbt.
 /// App-agnostic: boots any Electron app from its VFS `package.json` and registers
 /// custom schemes / scoped sessions on demand via standard Electron APIs.
-/// Does NOT link dowdiness/js_engine or gpui.mbt.
 pub struct ElectronV2Runtime {
   vfs : @assets.Vfs
   app_dir : String?
+  gpui_host : GpuiBackendHost
   windows : Map[UInt64, ManagedWindow]
+  gpui_to_window_id : Map[Int64, UInt64]
   registered_schemes : Array[String]
   mut next_window_id : UInt64
+  mut next_image_id : UInt
   mut shutting_down : Bool
   mut session_auth : ScopedSessionAuth?
 }
 
 ///|
-/// Initialize the shared V8/Node platform and Rust GPUI subsystem.
+fn start_gpui_host(native_window : Bool) -> Result[GpuiBackendHost, String] {
+  if native_window {
+    let has_display = match @env.get_env_var("DISPLAY") {
+      Some(d) => d != ""
+      None => false
+    }
+    if has_display {
+      match @x11.Host::start() {
+        Ok(h) => return Ok(X11(h))
+        Err(_) => ()
+      }
+    }
+  }
+  match @headless_egl.Host::start() {
+    Ok(h) => Ok(Headless(h))
+    Err(_) => Err("gpui headless_egl Host::start failed")
+  }
+}
+
+///|
+/// Initialize the shared V8/Node platform and gpui.mbt backend host.
 pub fn ElectronV2Runtime::start(
   vfs : @assets.Vfs,
   worker_threads? : Int = 4,
@@ -89,8 +373,8 @@ pub fn ElectronV2Runtime::start(
     Ok(_) => ()
     Err(e) => return Err(e)
   }
-  match @gpui_rs.gpui_init_native(native_window) {
-    Ok(_) => ()
+  let gpui_host = match start_gpui_host(native_window) {
+    Ok(h) => h
     Err(e) => {
       let _ = @libnode_ffi.platform_shutdown()
       return Err(e)
@@ -99,9 +383,12 @@ pub fn ElectronV2Runtime::start(
   Ok({
     vfs,
     app_dir,
+    gpui_host,
     windows: Map([]),
+    gpui_to_window_id: Map([]),
     registered_schemes: [],
     next_window_id: 1UL,
+    next_image_id: 1U,
     shutting_down: false,
     session_auth: None,
   })
@@ -229,29 +516,30 @@ pub fn ElectronV2Runtime::create_window(
   if self.shutting_down {
     return Err("cannot create BrowserWindow during shutdown")
   }
-  let gpui_window = match @gpui_rs.window_create(title, width, height) {
+  let surface_w = clamp_surface_dim(width)
+  let surface_h = clamp_surface_dim(height)
+  let gpui_window = match self.gpui_host.create_window(surface_w, surface_h, title) {
     Ok(w) => w
     Err(e) => return Err(e)
-  }
-  match gpui_window.set_visible(visible) {
-    Ok(_) => ()
-    Err(e) => {
-      let _ = gpui_window.destroy()
-      return Err(e)
-    }
   }
   let (isolate, preload_ctx, renderer_ctx) = match new_document() {
     Ok(doc) => doc
     Err(e) => {
-      let _ = gpui_window.destroy()
+      let _ = self.gpui_host.destroy_window(gpui_window)
       return Err(e)
     }
   }
   let id = self.next_window_id
   self.next_window_id = id + 1UL
+  self.gpui_to_window_id.set(gpui_window.value(), id)
   self.windows.set(id, {
     id,
     gpui_window,
+    surface_w,
+    surface_h,
+    last_capture_w: 0,
+    last_capture_h: 0,
+    last_capture_rgba: None,
     isolate,
     preload_ctx,
     renderer_ctx,
@@ -269,7 +557,7 @@ pub fn ElectronV2Runtime::create_window(
 }
 
 ///|
-/// Show or hide a BrowserWindow's native window.
+/// Show or hide a BrowserWindow's visibility state.
 pub fn ElectronV2Runtime::window_set_visible(
   self : ElectronV2Runtime,
   window_id : UInt64,
@@ -278,13 +566,8 @@ pub fn ElectronV2Runtime::window_set_visible(
   match self.windows.get(window_id) {
     None => Err("unknown BrowserWindow id")
     Some(win) => {
-      match win.gpui_window.set_visible(visible) {
-        Ok(_) => {
-          win.visible = visible
-          Ok(())
-        }
-        Err(e) => Err(e)
-      }
+      win.visible = visible
+      Ok(())
     }
   }
 }
@@ -335,29 +618,176 @@ pub fn ElectronV2Runtime::window_get_bounding_client_rect(
 }
 
 ///|
-/// Submit the window's Crater DisplayList to its native Rust GPUI window.
+fn ElectronV2Runtime::render_window_scene(
+  self : ElectronV2Runtime,
+  win : ManagedWindow,
+  target_w : Int,
+  target_h : Int,
+  capture : Bool,
+) -> Result[Int, String] {
+  let dl = win.layout.ensure_layout()
+  if target_w != win.surface_w || target_h != win.surface_h {
+    match self.gpui_host.set_size(win.gpui_window, target_w, target_h) {
+      Ok(_) => {
+        win.surface_w = target_w
+        win.surface_h = target_h
+      }
+      Err(e) => return Err(e)
+    }
+  }
+  let converted = match
+    @display_list_gpui.display_list_to_scene(
+      dl,
+      target_w.to_double(),
+      target_h.to_double(),
+    ) {
+    Ok(c) => c
+    Err(e) => return Err(e)
+  }
+  for img in converted.images {
+    match
+      self.gpui_host.upload_image(
+        img.resource_id,
+        img.frame_index,
+        img.width,
+        img.height,
+        img.rgba,
+      ) {
+      Ok(_) => ()
+      Err(e) => return Err(e)
+    }
+  }
+  if capture {
+    match self.gpui_host.present_and_capture(win.gpui_window, converted.snapshot) {
+      Ok((cw, ch, rgba)) => {
+        win.last_capture_w = cw
+        win.last_capture_h = ch
+        win.last_capture_rgba = Some(rgba)
+        Ok(dl.cmds.length())
+      }
+      Err(e) => Err(e)
+    }
+  } else {
+    match self.gpui_host.present(win.gpui_window, converted.snapshot) {
+      Ok(_) => {
+        win.last_capture_rgba = None
+        Ok(dl.cmds.length())
+      }
+      Err(e) => Err(e)
+    }
+  }
+}
+
+///|
+/// Submit the window's Crater DisplayList to its `gpui.mbt` window.
 pub fn ElectronV2Runtime::window_render_to_gpui(
   self : ElectronV2Runtime,
   window_id : UInt64,
 ) -> Result[Int, String] {
   match self.windows.get(window_id) {
     None => Err("unknown BrowserWindow id")
-    Some(win) => win.layout.ensure_layout().submit_to_gpui(win.gpui_window)
+    Some(win) => {
+      let target_w = clamp_surface_dim(win.layout.viewport_w)
+      let target_h = clamp_surface_dim(win.layout.viewport_h)
+      let capture = self.gpui_host is Headless(_)
+      self.render_window_scene(win, target_w, target_h, capture)
+    }
   }
 }
 
 ///|
-/// Capture the window's rendered RGBA8 framebuffer from Rust GPUI (for headless vlmkit diffing).
+/// Capture the window's rendered RGBA8 framebuffer from `gpui.mbt` (for headless diffing).
 pub fn ElectronV2Runtime::window_capture_rgba(
   self : ElectronV2Runtime,
   window_id : UInt64,
   width : Int,
   height : Int,
 ) -> Result[FixedArray[Byte], String] {
+  if width <= 0 || height <= 0 {
+    return Err("invalid capture dimensions")
+  }
   match self.windows.get(window_id) {
     None => Err("unknown BrowserWindow id")
-    Some(win) => win.gpui_window.capture_rgba(width, height)
+    Some(win) => {
+      match win.last_capture_rgba {
+        Some(buf) if win.last_capture_w == width && win.last_capture_h == height =>
+          return Ok(buf)
+        _ => ()
+      }
+      match self.render_window_scene(win, width, height, true) {
+        Err(e) => Err(e)
+        Ok(_) =>
+          match win.last_capture_rgba {
+            Some(buf) if win.last_capture_w == width && win.last_capture_h == height =>
+              Ok(buf)
+            _ => Err("gpui capture dimensions mismatch")
+          }
+      }
+    }
   }
+}
+
+///|
+/// Non-blocking poll for the next actionable native window/input event.
+pub fn ElectronV2Runtime::poll_event(self : ElectronV2Runtime) -> NativeEvent? {
+  if self.shutting_down {
+    return None
+  }
+  let mut steps = 0
+  while steps < 64 {
+    steps = steps + 1
+    match self.gpui_host.next_event(0) {
+      Ok(Some(ev)) => {
+        let win_id = self.gpui_to_window_id.get(ev.window().value()).unwrap_or(0UL)
+        match ev.kind() {
+          Input(PointerButtonPressed(position~, button~, ..)) =>
+            return Some({
+              window_id: win_id,
+              kind: 1,
+              x: position.x(),
+              y: position.y(),
+              button: mouse_button_to_int(button),
+            })
+          Input(KeyPressed(key~, ..)) => {
+            let sym = key_to_x11_keysym(key)
+            if sym != 0 {
+              return Some({
+                window_id: win_id,
+                kind: 3,
+                x: 0.0,
+                y: 0.0,
+                button: sym,
+              })
+            }
+          }
+          CloseRequested =>
+            return Some({
+              window_id: win_id,
+              kind: 4,
+              x: 0.0,
+              y: 0.0,
+              button: 0,
+            })
+          ExitRequested =>
+            return Some({
+              window_id: win_id,
+              kind: 7,
+              x: 0.0,
+              y: 0.0,
+              button: 0,
+            })
+          Resized(width~, height~) =>
+            match self.windows.get(win_id) {
+              Some(win) => win.layout.set_viewport(width, height)
+              None => ()
+            }
+          _ => ()
+        }
+      }
+      _ => return None
+    }
+  }
+  None
 }
 
 ///|
@@ -379,7 +809,7 @@ pub fn ElectronV2Runtime::window_set_scroll(
 }
 
 ///|
-/// Update active IME preedit text and sync cursor rect with Rust GPUI.
+/// Update active IME preedit text and sync cursor rect with `gpui.mbt`.
 pub fn ElectronV2Runtime::window_ime_update(
   self : ElectronV2Runtime,
   window_id : UInt64,
@@ -392,7 +822,11 @@ pub fn ElectronV2Runtime::window_ime_update(
     None => Err("unknown BrowserWindow id")
     Some(win) => {
       win.dom_ime.composition_update(preedit)
-      win.gpui_window.set_ime_state(true, cursor_x, cursor_y, cursor_h)
+      let h = if cursor_h > 0.0 { cursor_h } else { 1.0 }
+      match @primitives.Rect::new(cursor_x, cursor_y, 1.0, h) {
+        Ok(rect) => self.gpui_host.set_candidate_rect(win.gpui_window, rect)
+        Err(_) => Ok(())
+      }
     }
   }
 }
@@ -408,7 +842,6 @@ pub fn ElectronV2Runtime::window_ime_commit(
     None => Err("unknown BrowserWindow id")
     Some(win) => {
       win.dom_ime.composition_end(committed)
-      let _ = win.gpui_window.set_ime_state(false, 0.0, 0.0, 0.0)
       Ok(win.dom_ime.text())
     }
   }
@@ -429,7 +862,7 @@ pub fn ElectronV2Runtime::load_url(
     Some(win) => {
       guard win.begin_document() is Ok(_) else { return Err("document teardown failed") }
       win.current_url = url
-      let _ = @gpui_rs.wakeup()
+      let _ = self.gpui_host.wake()
       Ok(())
     }
   }
@@ -484,7 +917,7 @@ pub fn ElectronV2Runtime::window_count(self : ElectronV2Runtime) -> Int {
 }
 
 ///|
-/// Release one BrowserWindow's document, IPC bookkeeping and native GPUI
+/// Release one BrowserWindow's document, IPC bookkeeping and `gpui.mbt`
 /// window. The owner remains usable for every other window.
 pub fn ElectronV2Runtime::destroy_window(
   self : ElectronV2Runtime,
@@ -493,7 +926,8 @@ pub fn ElectronV2Runtime::destroy_window(
   match self.windows.get(id) {
     Some(win) => {
       let _ = win.discard_document()
-      let _ = win.gpui_window.destroy()
+      let _ = self.gpui_host.destroy_window(win.gpui_window)
+      self.gpui_to_window_id.remove(win.gpui_window.value())
       self.windows.remove(id)
       Ok(())
     }
@@ -502,16 +936,15 @@ pub fn ElectronV2Runtime::destroy_window(
 }
 
 ///|
-/// Return the active native Rust GPUI backend name (`"headless-rgba8"` or `"zed-gpui"`).
+/// Return the active `gpui.mbt` backend name (`"gpui-headless-egl"` or `"gpui-x11"`).
 pub fn ElectronV2Runtime::gpui_backend_name(
   self : ElectronV2Runtime,
 ) -> Result[String, String] {
-  ignore(self)
-  @gpui_rs.backend_name()
+  Ok(self.gpui_host.backend_name())
 }
 
 ///|
-/// Register an RGBA8 image buffer in the native Rust GPUI texture registry.
+/// Register an RGBA8 image buffer in the `gpui.mbt` GPU texture registry.
 pub fn ElectronV2Runtime::register_image(
   self : ElectronV2Runtime,
   rgba : Bytes,
@@ -521,7 +954,16 @@ pub fn ElectronV2Runtime::register_image(
   if self.shutting_down {
     return Err("runtime is shutting down")
   }
-  @gpui_rs.image_register(rgba, width, height)
+  if width <= 0 || height <= 0 || rgba.length() != width * height * 4 {
+    return Err("invalid RGBA8 image dimensions or byte length")
+  }
+  let img_id = self.next_image_id
+  self.next_image_id = img_id + 1U
+  let resource_id = 0x8000_0000_0000_0000UL | img_id.to_uint64()
+  match self.gpui_host.upload_image(resource_id, 0, width, height, rgba) {
+    Ok(_) => Ok(img_id)
+    Err(e) => Err(e)
+  }
 }
 
 ///|
@@ -529,7 +971,7 @@ pub fn ElectronV2Runtime::register_image(
 /// 1. Reject new requests (`shutting_down = true`)
 /// 2. Invalidate scoped session credentials
 /// 3. Revoke Preload/Renderer handles & destroy window contexts/isolates/GPUI windows
-/// 4. Shut down Rust GPUI and shared V8/Node platform
+/// 4. Stop `gpui.mbt` host and shut down shared V8/Node platform
 pub fn ElectronV2Runtime::shutdown(self : ElectronV2Runtime) -> Result[Unit, String] {
   self.shutting_down = true
   match self.session_auth {
@@ -540,11 +982,12 @@ pub fn ElectronV2Runtime::shutdown(self : ElectronV2Runtime) -> Result[Unit, Str
   for _, win in self.windows {
     if !win.closed {
       let _ = win.discard_document()
-      let _ = win.gpui_window.destroy()
+      let _ = self.gpui_host.destroy_window(win.gpui_window)
       win.closed = true
     }
   }
   self.windows.clear()
-  let _ = @gpui_rs.shutdown()
+  self.gpui_to_window_id.clear()
+  let _ = self.gpui_host.stop()
   @libnode_ffi.platform_shutdown()
 }

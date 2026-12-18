@@ -1,8 +1,14 @@
 import {
   "f4ah6o/emoon/assets",
   "f4ah6o/emoon/libnode_ffi",
-  "f4ah6o/emoon/gpui_rs",
   "f4ah6o/emoon/display_list",
+  "f4ah6o/emoon/display_list_gpui",
+  "f4ah6o/gpui/headless_egl",
+  "f4ah6o/gpui/x11",
+  "f4ah6o/gpui/platform",
+  "f4ah6o/gpui/primitives",
+  "f4ah6o/gpui/scene",
+  "moonbitlang/core/env",
   "moonbitlang/core/json",
   "moonbitlang/x/fs",
 }
@@ -12,7 +18,7 @@ supported_targets = "native"
 options(
   link: {
     "native": {
-      "cc-link-flags": "-L./native/libnode_shim/build -lemoon_node_shim @./native/libnode_shim/build/libnode.rsp -L./native/gpui_ffi/target/release -lemoon_gpui_ffi -lX11 -lstdc++ -lpthread -ldl -lm",
+      "cc-link-flags": "-L./native/libnode_shim/build -lemoon_node_shim @./native/libnode_shim/build/libnode.rsp -lX11 -lEGL -lGLESv2 -lxkbcommon -lpangoft2-1.0 -lpango-1.0 -lgobject-2.0 -lglib-2.0 -lfontconfig -lfreetype -lstdc++ -lpthread -ldl -lm",
     },
   },
 )
