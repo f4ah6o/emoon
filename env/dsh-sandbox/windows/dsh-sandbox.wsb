@@ -1,0 +1,29 @@
+<!--
+  Native Intel Windows (windows/amd64) Windows Sandbox configuration as code.
+  Boots a disposable micro-VM with networking disabled and read-only host mapping;
+  all state is permanently discarded when the sandbox window closes.
+
+  Usage (Windows 10/11 Pro/Enterprise with Windows Sandbox feature enabled):
+    1. Replace HostFolder below (or generate via bootstrap) if your repo is not at C:\src\emoon.
+    2. Double-click or run: start env\dsh-sandbox\windows\dsh-sandbox.wsb
+-->
+<Configuration>
+  <VGpu>Disable</VGpu>
+  <Networking>Disable</Networking>
+  <AudioInput>Disable</AudioInput>
+  <VideoInput>Disable</VideoInput>
+  <ClipboardRedirection>Disable</ClipboardRedirection>
+  <PrinterRedirection>Disable</PrinterRedirection>
+  <ProtectedClient>Enable</ProtectedClient>
+  <MemoryInMB>2048</MemoryInMB>
+  <MappedFolders>
+    <MappedFolder>
+      <HostFolder>C:\src\emoon</HostFolder>
+      <SandboxFolder>C:\ro\emoon</SandboxFolder>
+      <ReadOnly>true</ReadOnly>
+    </MappedFolder>
+  </MappedFolders>
+  <LogonCommand>
+    <Command>powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\ro\emoon\env\dsh-sandbox\windows\bootstrap.ps1 -Smoke</Command>
+  </LogonCommand>
+</Configuration>

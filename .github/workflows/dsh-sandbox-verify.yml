@@ -1,0 +1,98 @@
+name: dsh-sandbox verification
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - "env/dsh-sandbox/**"
+      - ".github/workflows/dsh-sandbox-verify.yml"
+  pull_request:
+    paths:
+      - "env/dsh-sandbox/**"
+      - ".github/workflows/dsh-sandbox-verify.yml"
+  workflow_dispatch:
+
+jobs:
+  linux-amd64:
+    name: Intel Linux (OCI container + dummy proxy)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Shell syntax checks & dummy-proxy unit tests
+        run: |
+          bash -n env/dsh-sandbox/linux/entrypoint.sh
+          bash -n env/dsh-sandbox/linux/run-unshare.sh
+          bash -n env/dsh-sandbox/macos/run-sandbox.sh
+          node --test env/dsh-sandbox/dummy-proxy.test.mjs
+
+      - name: Build lightweight linux/amd64 sandbox image
+        run: |
+          docker build --platform=linux/amd64 \
+            -t emoon-dsh-sandbox:ci \
+            -f env/dsh-sandbox/linux/Dockerfile \
+            env/dsh-sandbox
+          docker images emoon-dsh-sandbox:ci
+
+      - name: Run container smoke check (--network none, --read-only, --cap-drop ALL)
+        run: |
+          docker run --rm \
+            --platform=linux/amd64 \
+            --network=none \
+            --read-only \
+            --cap-drop=ALL \
+            --security-opt=no-new-privileges:true \
+            --tmpfs /tmp:rw,nosuid,nodev,size=256m \
+            --tmpfs /run:rw,nosuid,nodev,size=64m \
+            --tmpfs /home/sandbox:rw,nosuid,nodev,uid=10001,gid=10001,size=256m \
+            emoon-dsh-sandbox:ci smoke
+
+      - name: Validate compose.yaml syntax
+        run: docker compose -f env/dsh-sandbox/linux/compose.yaml config -q
+
+  macos-arm64:
+    name: arm64 macOS (Seatbelt sandbox-exec + dummy proxy)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Run dummy-proxy unit tests
+        run: node --test env/dsh-sandbox/dummy-proxy.test.mjs
+
+      - name: Run native Seatbelt sandbox smoke check
+        run: |
+          uname -m
+          bash env/dsh-sandbox/macos/run-sandbox.sh --smoke
+
+  windows-amd64:
+    name: Intel Windows (isolated profile + WSB XML + dummy proxy)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Run dummy-proxy unit tests
+        run: node --test env/dsh-sandbox/dummy-proxy.test.mjs
+
+      - name: Validate Windows Sandbox (.wsb) XML
+        shell: pwsh
+        run: |
+          [xml]$wsb = Get-Content -Raw env/dsh-sandbox/windows/dsh-sandbox.wsb
+          if ($wsb.Configuration.Networking -ne "Disable") { throw "Networking must be Disable" }
+          if ($wsb.Configuration.MappedFolders.MappedFolder.ReadOnly -ne "true") { throw "MappedFolder must be ReadOnly" }
+          Write-Host "dsh-sandbox.wsb XML validated OK"
+
+      - name: Run Windows isolated-profile smoke check
+        shell: pwsh
+        run: pwsh -File env/dsh-sandbox/windows/run-isolated.ps1 -Smoke
