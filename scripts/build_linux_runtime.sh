@@ -5,6 +5,10 @@ umask 077
 out=${1:?provide a new build directory}
 mkdir -- "$out"
 export EMOON_BUILD_ROOT=$(realpath "$out")
+export EMOON_RELR=${EMOON_RELR:-1}
+export EMOON_STRIP_RDYNAMIC=${EMOON_STRIP_RDYNAMIC:-0}
+export EMOON_NO_PIE=${EMOON_NO_PIE:-0}
+export EMOON_DYNAMIC_LIST=${EMOON_DYNAMIC_LIST:-}
 BUILD="$EMOON_BUILD_ROOT/shim"
 STAGE=${EMOON_LIBNODE_DIR:-"$PWD/third_party/libnode-v24.22.3-linux-x64"}
 test -f "$STAGE/lib/libnode.a"
@@ -15,13 +19,30 @@ cat >"$wrapper" <<'WRAPPER'
 #!/usr/bin/env bash
 set -eu
 args=()
+is_link=1
 for arg; do
   case "$arg" in
+    -c) is_link=0 ;;
     -L./native/libnode_shim/build) arg="-L$EMOON_BUILD_ROOT/shim" ;;
     @./native/libnode_shim/build/libnode.rsp) continue ;;
+    -rdynamic)
+      if [ "${EMOON_STRIP_RDYNAMIC:-0}" = "1" ] || [ -n "${EMOON_DYNAMIC_LIST:-}" ]; then
+        continue
+      fi
+      ;;
   esac
   args+=("$arg")
 done
+if [ "$is_link" = "1" ]; then
+  if [ -n "${EMOON_DYNAMIC_LIST:-}" ]; then
+    args+=("-Wl,--dynamic-list=$EMOON_DYNAMIC_LIST")
+  fi
+  if [ "${EMOON_NO_PIE:-0}" = "1" ]; then
+    args+=("-no-pie")
+  elif [ "${EMOON_RELR:-1}" = "1" ]; then
+    args+=("-Wl,-z,pack-relative-relocs")
+  fi
+fi
 exec "$EMOON_REAL_CC" "${args[@]}"
 WRAPPER
 chmod +x "$wrapper"
