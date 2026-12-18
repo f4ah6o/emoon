@@ -1,6 +1,6 @@
 # emoon packed v2 design
 
-Status: proposed design only. Tests have not been run.
+Status: builder phases 1-3 are implemented and locally verified on Linux x86_64; see [`emoon-pack-linux-x64-verification.md`](emoon-pack-linux-x64-verification.md). Extractor/cache, carrier probing, Mach-O relink, and DSH integration are separate work and are not covered by that Linux verification.
 
 ## Scope
 
@@ -147,7 +147,7 @@ Probe result values are exactly `bare=0`, `invalid=-1`, and `valid=1`; `valid` m
 - Phase 2: streaming codecs and hash pipeline.
 - Phase 3: builder CLI and deterministic filesystem scan.
 - Phase 4: secure extractor and cache.
-- Phase 5: Linux and v1 differential testing; Linux results are unverified in this macOS-only environment.
+- Phase 5: Linux and v1 differential testing; Linux x64 builder results and the current push-gate status are recorded in [`emoon-pack-linux-x64-verification.md`](emoon-pack-linux-x64-verification.md).
 - Phase 6: Mach-O relink, strict signing verification, and minimal application integration.
 - Phase 7: DSH single-file integration.
 - Phase 8: isolated mock UI integration.
@@ -159,5 +159,5 @@ Probe result values are exactly `bare=0`, `invalid=-1`, and `valid=1`; `valid` m
 - Exact ELF logical-EOF behavior may vary across linker, strip, and object-layout combinations.
 - zstd availability, deterministic output, memory use, and the acceptable C backend boundary are not yet proven.
 - Real emoon Mach-O relink size, link time, signing behavior, and runtime performance remain unverified.
-- Linux `openat2` behavior, v1 compatibility, and regression results cannot be confirmed from this macOS workspace.
+- Linux `openat2` behavior, v1 differential results, and builder regressions are recorded in [`emoon-pack-linux-x64-verification.md`](emoon-pack-linux-x64-verification.md); extractor/cache and Mach-O integration remain unverified on Linux.
 - Multi-user or shared-home cache ownership semantics may require stricter policy or explicit disablement.
