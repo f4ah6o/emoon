@@ -40,6 +40,29 @@ fn classify_inflate_error(error : @flate.InflateError) -> CompressionError {
 }
 
 ///|
+/// Map the thin zstd boundary error to the public compression error,
+/// preserving strictness classes (truncation, trailing/concatenated data,
+/// dictionary, checksum, malformed, output limit) and never downgrading a
+/// backend failure to another codec.
+fn map_zstd_error(error : @zstd.ZstdError) -> CompressionError {
+  match error {
+    ZstdUnavailable => ZstdBackendUnavailable
+    ZstdInvalidArgument(_) => ZstdFrameMalformed
+    ZstdPlaintextTooLarge => PlaintextTooLarge
+    ZstdStoredTooLarge => StoredChunkTooLarge
+    ZstdOutputTooLarge => OutputTooLarge
+    ZstdFrameMalformed => ZstdFrameMalformed
+    ZstdTruncated => ZstdTruncated
+    ZstdTrailingData => ZstdTrailingData
+    ZstdDictionaryRequired => ZstdDictionaryRequired
+    ZstdChecksumMismatch => ZstdChecksumMismatch
+    ZstdCompressFailed(message) => ZstdCompressionFailed(message)
+    ZstdDecompressFailed(message) => ZstdDecompressionFailed(message)
+    ZstdIoFailed(message) => ZstdDecompressionFailed(message)
+  }
+}
+
+///|
 /// Compress exactly one nonempty plaintext chunk (at most 4 MiB) with the
 /// selected v2 codec.
 ///
@@ -48,8 +71,9 @@ fn classify_inflate_error(error : @flate.InflateError) -> CompressionError {
 ///   gzip wrapper) using `moonbitlang/core/compress/flate`; `level` must be
 ///   0-9 or `InvalidCompressionLevel(level)` is raised. Only this bounded
 ///   chunk (<=4 MiB) is held in memory; callers stream files chunk by chunk.
-/// - `Zstd`: validates level 1-19 then raises `ZstdBackendUnavailable` because
-///   no zstd backend is linked; it is never mapped to another codec.
+/// - `Zstd`: validates level 1-19 and encodes one regular zstd frame with the
+///   native backend; non-native builds without a backend raise
+///   `ZstdBackendUnavailable` and never map to another codec.
 ///
 /// Empty input raises `EmptyChunk`, input larger than 4 MiB raises
 /// `PlaintextTooLarge`, and a stored result larger than 8 MiB raises
@@ -84,7 +108,16 @@ pub fn compress_chunk(
     if level < 1 || level > 19 {
       raise InvalidCompressionLevel(level)
     }
-    raise ZstdBackendUnavailable
+    if !@zstd.backend_available() {
+      raise ZstdBackendUnavailable
+    }
+    let compressed = @zstd.compress_exact(plaintext, level.to_int()) catch {
+      error => raise map_zstd_error(error)
+    }
+    if compressed.length() > max_chunk_stored {
+      raise StoredChunkTooLarge
+    }
+    compressed
   } else {
     raise ZstdBackendUnavailable
   }
@@ -136,7 +169,8 @@ pub fn compress_chunk_best(
 ///   `max_output_bytes`, and shorter output are rejected as `InflateTruncated`,
 ///   `InflateCorrupt`, `InflateTrailingData`, `OutputTooLarge`, or
 ///   `PlaintextLengthMismatch`; no partial output is ever returned.
-/// - `Zstd`: raises `ZstdBackendUnavailable` (no fallback codec).
+/// - `Zstd`: strictly decodes one bounded zstd frame with the native backend;
+///   non-native builds raise `ZstdBackendUnavailable` (no fallback codec).
 ///
 /// Both expected length and `max_output_bytes` are enforced; if the expected
 /// length already exceeds `max_output_bytes`, `OutputTooLarge` is raised
@@ -177,7 +211,19 @@ pub fn decode_stored(
     }
     decoded
   } else if codec == @format.Codec::Zstd {
-    raise ZstdBackendUnavailable
+    if !@zstd.backend_available() {
+      raise ZstdBackendUnavailable
+    }
+    let decoded = @zstd.decompress_exact(
+      stored,
+      expected_plaintext_length,
+    ) catch {
+      error => raise map_zstd_error(error)
+    }
+    if decoded.length() != expected_plaintext_length {
+      raise PlaintextLengthMismatch
+    }
+    decoded
   } else {
     raise ZstdBackendUnavailable
   }
@@ -256,7 +302,8 @@ fn encode_chunk_from_stored(
 /// files or payloads are never required in memory.
 ///
 /// Raises the same compression/input errors as `compress_chunk` (including
-/// `ZstdBackendUnavailable` for zstd, never a fallback). `stored_offset` is
+/// `ZstdBackendUnavailable` when the target has no zstd backend, never a
+/// fallback). `stored_offset` is
 /// recorded verbatim for the builder to assign contiguous payload offsets.
 pub fn encode_chunk(
   codec : @format.Codec,
@@ -334,7 +381,8 @@ fn validate_chunk_metadata(
 /// discarded on failure. The stored and plaintext views are bounded to one
 /// chunk (<=8 MiB stored, <=4 MiB plaintext); callers stream files, payloads,
 /// and images chunk by chunk. For zstd chunks stored integrity is checked
-/// first and decode then fails with `ZstdBackendUnavailable`.
+/// first, then the frame is decoded with the backend (or fails with
+/// `ZstdBackendUnavailable` on non-native targets).
 pub fn decode_chunk_verified(
   chunk : @format.Chunk,
   stored_bytes : BytesView,

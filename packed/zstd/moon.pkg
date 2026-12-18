@@ -1,0 +1,18 @@
+import {
+  "moonbitlang/core/encoding/utf8",
+}
+
+options(
+  "native-stub": [ "emoon_packed_zstd.c" ],
+  link: {
+    "native": {
+      "stub-cc-flags": "-O2 -std=c11 -Wall -Wextra -Werror -I./packed/zstd/vendor",
+      "cc-link-flags": "./_build/zstd-stage/lib/libzstd.a",
+      "stub-cc-link-flags": "./_build/zstd-stage/lib/libzstd.a",
+    },
+  },
+  targets: {
+    "native_impl.mbt": [ "native", "llvm" ],
+    "fallback_impl.mbt": [ "js", "wasm", "wasm-gc" ],
+  },
+)

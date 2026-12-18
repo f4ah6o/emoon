@@ -140,6 +140,21 @@ pub fn image_open(path : String) -> ImageHandle raise FsError {
 }
 
 ///|
+extern "C" fn c_image_fd(handle : UInt64) -> Int = "emoon_pack_image_fd"
+
+///|
+/// Borrow the host descriptor of an open regular-file image handle for
+/// bounded read-only streaming decoders. The handle keeps ownership; callers
+/// must not close or reposition this descriptor.
+pub fn image_fd(handle : UInt64) -> Int {
+  if handle == 0UL {
+    -1
+  } else {
+    c_image_fd(handle)
+  }
+}
+
+///|
 pub fn ImageHandle::size(self : ImageHandle) -> UInt64 {
   if self.handle == 0UL {
     0UL

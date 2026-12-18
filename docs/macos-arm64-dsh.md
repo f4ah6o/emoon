@@ -207,8 +207,15 @@ plan):
 EMOON_LIBNODE_DIR=/path/to/darwin-node24-stage \
 MOON_HOME=/path/to/moon-home EMOON_NODE=/path/to/node \
   bash scripts/build_macos_runtime.sh _build/check/phase7-macos-dsh-runtime
+EMOON_LIBNODE_DIR=/path/to/darwin-node24-stage \
+  bash scripts/stage_moonbit_zstd.sh
 moon build --target native --release cmd/emoon_pack cmd/emoon_unpack_probe
 ```
+
+`build_macos_runtime.sh` stages libzstd automatically. The explicit staging
+line above is only for the manual `moon build`; `build_macos_dsh.sh` also
+stages automatically before it builds the runtime or the missing
+packer/probe binaries.
 
 The runtime build used here is `_build/check/phase7-macos-dsh-runtime`
 (`emoon.exe` 105,004,296 bytes, helper 54,912 bytes, `relink/plan.json`).

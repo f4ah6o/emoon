@@ -167,6 +167,10 @@ if [ ! -x "$PACKER" ] || [ ! -x "$PROBE" ]; then
   MOON_BIN="$(command -v moon 2>/dev/null || true)"
   if [ -z "$MOON_BIN" ] && [ -x "${HOME:-}/.moon/bin/moon" ]; then MOON_BIN="$HOME/.moon/bin/moon"; fi
   [ -n "$MOON_BIN" ] || die "emoon-pack/emoon-unpack-probe are missing and moon is not available to build them"
+  # The packer/probe MoonBit link needs _build/zstd-stage/lib/libzstd.a.
+  # Stage from EMOON_LIBNODE_DIR when set, otherwise reuse a valid existing
+  # staging link; fail clearly when neither is available.
+  bash "$REPO_ROOT/scripts/stage_moonbit_zstd.sh" >&2
   printf 'build_macos_dsh: building emoon-pack and emoon-unpack-probe\n' >&2
   (cd "$REPO_ROOT" && "$MOON_BIN" build --target native --release cmd/emoon_pack cmd/emoon_unpack_probe >&2)
 fi

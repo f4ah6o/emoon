@@ -1,8 +1,18 @@
+options(
+  link: {
+    "native": {
+      "cc-link-flags": "./_build/zstd-stage/lib/libzstd.a",
+    },
+  },
+)
+
 import {
   "f4ah6o/emoon/packed/format",
   "f4ah6o/emoon/packed/compression",
   "f4ah6o/emoon/packed/executable",
   "f4ah6o/emoon/packed/platform",
+  "f4ah6o/emoon/packed/legacy",
+  "f4ah6o/emoon/packed/zstd",
   "moonbitlang/core/encoding/utf8",
   "moonbitlang/core/env",
   "moonbitlang/core/debug",

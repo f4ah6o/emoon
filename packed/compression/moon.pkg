@@ -1,9 +1,15 @@
 options(
   "allow-experimental-packages": [ "moonbitlang/core/compress/flate" ],
+  link: {
+    "native": {
+      "cc-link-flags": "./_build/zstd-stage/lib/libzstd.a",
+    },
+  },
 )
 
 import {
   "f4ah6o/emoon/packed/format",
+  "f4ah6o/emoon/packed/zstd",
   "moonbitlang/core/compress/flate",
   "moonbitlang/x/crypto",
 }

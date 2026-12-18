@@ -1,0 +1,42 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "f4ah6o/emoon/packed/zstd"
+
+import {
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub fn backend_available() -> Bool
+
+pub fn backend_version() -> Int32
+
+pub fn compress_exact(BytesView, Int32) -> Bytes raise ZstdError
+
+pub fn decode_fd_exact(Int32, UInt64, UInt64, Int32, UInt64) -> Unit raise ZstdError
+
+pub fn decompress_exact(BytesView, Int32) -> Bytes raise ZstdError
+
+// Errors
+#derive(Eq, @debug.Debug)
+pub(all) suberror ZstdError {
+  ZstdUnavailable
+  ZstdInvalidArgument(String)
+  ZstdPlaintextTooLarge
+  ZstdStoredTooLarge
+  ZstdOutputTooLarge
+  ZstdFrameMalformed
+  ZstdTruncated
+  ZstdTrailingData
+  ZstdDictionaryRequired
+  ZstdChecksumMismatch
+  ZstdCompressFailed(String)
+  ZstdDecompressFailed(String)
+  ZstdIoFailed(String)
+}
+pub fn ZstdError::message(Self) -> String
+
+// Types and methods
+
+// Type aliases
+
+// Traits

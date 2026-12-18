@@ -101,6 +101,10 @@ exe="$EMOON_BUILD_ROOT/moon/native/release/build/cmd/emoon/emoon.exe"
 export EMOON_FINAL_EXE="$exe"
 export EMOON_LINK_CAPTURE_DIR="$EMOON_BUILD_ROOT/.relink-capture"
 mkdir -p "$EMOON_LINK_CAPTURE_DIR"
+# The MoonBit packed/zstd native stub links _build/zstd-stage/lib/libzstd.a.
+# Stage it from EMOON_LIBNODE_DIR (already exported above) before moon build;
+# the staging script is idempotent and validates the arm64 archive.
+bash scripts/stage_moonbit_zstd.sh >&2
 PATH="$EMOON_BUILD_ROOT/bin:$PATH" moon build --frozen --jobs 2 --target native --release \
   --target-dir "$EMOON_BUILD_ROOT/moon" cmd/emoon
 test -x "$exe"

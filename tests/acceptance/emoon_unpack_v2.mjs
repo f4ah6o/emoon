@@ -640,6 +640,34 @@ try {
     ok('store-only payload extraction, warm hit, and corrupt store payload rejected even with a valid cache')
   }
 
+  // Zstd-packed fixture exercises Codec::Zstd extraction through the native
+  // libzstd backend, its warm-cache path, and corrupt payload rejection.
+  {
+    const smallDistDir = tempPath('dist-zstd')
+    const smallFiles = makeSmallDistribution(smallDistDir)
+    const zstdPacked = packFixture('zstd', smallDistDir, runtimePath, ['--compression', 'zstd'])
+    const zstdFooter = parseFooter(zstdPacked, runtimeSize)
+    const zstdBase = tempPath('cache-zstd')
+    const zstdRoot = join(zstdBase, 'emoon', 'packed-v2', zstdFooter.key)
+    const zstdProbe = runProbe(['--probe', zstdPacked])
+    assert.equal(zstdProbe.status, 0, zstdProbe.stderr)
+    const zstdResult = runProbe([zstdPacked, zstdBase])
+    assert.equal(zstdResult.status, 0, zstdResult.stderr)
+    assert.equal(zstdResult.stdout.trim(), zstdRoot)
+    verifyExtractedTree(zstdRoot, smallFiles, 'zstd extraction')
+    const zstdWarm = runProbe([zstdPacked, zstdBase])
+    assert.equal(zstdWarm.status, 0, zstdWarm.stderr)
+    assert.equal(zstdWarm.stdout.trim(), zstdRoot)
+    const badZstd = writeVariant(zstdFooter.buf, 'corrupt-zstd-payload.packed', (b) => {
+      b[zstdFooter.payloadStart + 1] ^= 0x01
+    })
+    const zstdFailed = runProbe([badZstd, zstdBase])
+    assert.equal(zstdFailed.status, 1, zstdFailed.stderr)
+    assert.match(zstdFailed.stderr, /invalid packed image/)
+    verifyExtractedTree(zstdRoot, smallFiles, 'zstd cache after corrupt carrier')
+    ok('zstd codec extraction (native libzstd backend), warm hit, and corrupt payload rejected')
+  }
+
   // -------------------------------------------------------------------------
   // 3. Warm hit: same root, no re-extraction, inode/mtime unchanged.
   // -------------------------------------------------------------------------

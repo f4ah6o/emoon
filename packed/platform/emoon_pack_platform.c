@@ -1659,6 +1659,17 @@ uint64_t emoon_pack_image_size(uint64_t handle) {
   return image->size;
 }
 
+// Raw descriptor owned by an open image handle. Used only by the packed/zstd
+// fd-streaming decoder for legacy v1 extents; the descriptor remains owned by
+// the handle and must not be closed by the caller.
+int32_t emoon_pack_image_fd(uint64_t handle) {
+  const EmoonImage *image = (const EmoonImage *)(uintptr_t)handle;
+  if (image == NULL || image->fd < 0) {
+    return -1;
+  }
+  return image->fd;
+}
+
 moonbit_bytes_t emoon_pack_image_read(uint64_t handle, uint64_t offset,
                                       int32_t length) {
   clear_fs_error();

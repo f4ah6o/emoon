@@ -62,6 +62,13 @@ pub(all) suberror CompressionError {
   DigestLengthInvalid
   UnknownCodec(Int32)
   ZstdBackendUnavailable
+  ZstdCompressionFailed(String)
+  ZstdDecompressionFailed(String)
+  ZstdFrameMalformed
+  ZstdTruncated
+  ZstdTrailingData
+  ZstdDictionaryRequired
+  ZstdChecksumMismatch
   HashAlreadyFinalized
 }
 

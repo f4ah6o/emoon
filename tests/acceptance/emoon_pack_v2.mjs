@@ -23,7 +23,7 @@ assert.ok(existsSync(packer), `emoon-pack binary not found: ${packer}`)
 assert.equal(spawnSync('python3', ['--version']).status, 0, 'python3 is required for independent verification')
 
 const PY_VERIFY = String.raw`
-import sys, struct, hashlib, zlib, json
+import sys, struct, hashlib, zlib, json, subprocess
 
 def require(cond, msg):
     if not cond:
@@ -102,7 +102,7 @@ for _ in range(ccount):
     ssha = manifest[pos:pos + 32]
     pos += 32
     require(cflags == 0 and reserved == 0 and reserved2 == 0, 'chunk reserved fields nonzero')
-    require(codec in (1, 2), 'unsupported codec %d in packed output' % codec)
+    require(codec in (1, 2, 3), 'unsupported codec %d in packed output' % codec)
     require(1 <= stored_length <= 8388608, 'stored_length out of range')
     require(1 <= plaintext_length <= 4194304, 'plaintext_length out of range')
     chunks.append({
@@ -130,12 +130,26 @@ for index, chunk in enumerate(chunks):
         require(chunk['stored_length'] == chunk['plaintext_length'], 'store length mismatch')
         require(chunk['stored_sha256'] == chunk['plain_sha256'], 'store hash mismatch')
         plain = stored
-    else:
+    elif chunk['codec'] == 2:
         inflater = zlib.decompressobj(-15)
         plain = inflater.decompress(stored) + inflater.flush()
         require(inflater.eof, 'deflate stream truncated at %d' % index)
         require(inflater.unused_data == b'' and inflater.unconsumed_tail == b'',
                 'deflate trailing data at %d' % index)
+    else:
+        # Independent zstd reference: Node v26 builtin zlib (bundled libzstd
+        # 1.6.x), a different implementation/version from the libzstd 1.5.7
+        # archive linked into emoon-pack. Decode exactly one frame.
+        node_decoder = (
+            'const z=require("zlib");const c=[];'
+            'process.stdin.on("data",d=>c.push(d)).on("end",()=>{try{'
+            'const out=z.zstdDecompressSync(Buffer.concat(c));'
+            'process.stdout.write(out)}catch(e){process.stderr.write(String(e));process.exit(1)}})'
+        )
+        proc = subprocess.run(['node', '-e', node_decoder], input=stored,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        require(proc.returncode == 0, 'independent Node zstd decode failed at %d: %s' % (index, proc.stderr.decode('utf-8', 'replace')))
+        plain = proc.stdout
     require(len(plain) == chunk['plaintext_length'], 'plaintext length mismatch at %d' % index)
     require(hashlib.sha256(plain).digest() == chunk['plain_sha256'],
             'plaintext hash mismatch at %d' % index)
@@ -911,23 +925,49 @@ try {
   assert.ok(!existsSync(missingOut), 'usage errors must not create an output')
   ok('argument errors (missing/unknown flags, invalid codec/levels) exit 2 before scanning and create no output')
 
-  for (const extra of [[], ['--level', '1'], ['--level', '19']]) {
-    const zstdOut = join(root, `zstd-out-${extra.length ? extra[1] : 'default'}`)
+  // -------------------------------------------------------------------------
+  // 6b. Native zstd backend: real frames, independent Node/libzstd 1.6
+  //     decompression through the Python verifier, levels, determinism, and
+  //     >4 MiB chunk splitting.
+  // -------------------------------------------------------------------------
+  const zstdExpected = { ...normalExpected, all_codec: 3 }
+  for (const [label, extra] of [['default', []], ['level-1', ['--level', '1']], ['level-19', ['--level', '19']]]) {
+    const zstdOut = join(root, `zstd-out-${label}`)
     const result = runPacker(['--runtime', runtime, '--dir', dist, '--out', zstdOut, '--compression', 'zstd', ...extra])
-    assert.equal(result.status, 1, `zstd ${extra.join(' ')}: stdout=${result.stdout} stderr=${result.stderr}`)
-    assert.match(result.stderr, /^emoon-pack: /)
-    assert.match(result.stderr, /zstd/i)
-    assert.match(result.stderr, /unavailable/i)
-    assert.ok(!existsSync(zstdOut), 'zstd unavailable must not create output')
+    assert.equal(result.status, 0, `zstd ${label}: stdout=${result.stdout} stderr=${result.stderr}`)
+    assert.equal(result.stderr, '')
+    const verified = verifyPacked(zstdOut, runtime, zstdExpected, `zstd ${label}`)
+    const summary = parseSummary(result.stdout)
+    assert.equal(summary.payload, verified.payload_size)
+    assert.ok(verified.payload_size > 0)
+    assert.deepEqual(tempSiblings(normalDir), [])
+    // The first payload chunk (at the start of the v2 image) must begin
+    // with the regular zstd frame magic 28 b5 2f fd.
+    const packedBytes = readFileSync(zstdOut)
+    const payloadStart = Buffer.byteLength(readFileSync(runtime))
+    assert.deepEqual(packedBytes.subarray(payloadStart, payloadStart + 4), Buffer.from([0x28, 0xb5, 0x2f, 0xfd]))
   }
-  // zstd backend check happens before scanning: nonexistent inputs still
-  // report the unavailable backend (valid level) with exit 1.
-  const zstdMissing = runPacker(['--runtime', '/nonexistent/r', '--dir', '/nonexistent/d', '--out', join(root, 'zstd-none'), '--compression', 'zstd'])
-  assert.equal(zstdMissing.status, 1, zstdMissing.stderr)
-  assert.match(zstdMissing.stderr, /zstd/i)
-  assert.match(zstdMissing.stderr, /unavailable/i)
-  assert.deepEqual(tempSiblings(root), [])
-  ok('zstd with valid level (default, 1, 19) exits 1 with explicit backend-unavailable error, never falls back, and creates no output')
+  const zstdDetA = join(root, 'zstd-det-a')
+  const zstdDetB = join(root, 'zstd-det-b')
+  assert.equal(runPacker(['--runtime', runtime, '--dir', dist, '--out', zstdDetA, '--compression', 'zstd', '--level', '19']).status, 0)
+  assert.equal(runPacker(['--runtime', runtime, '--dir', dist, '--out', zstdDetB, '--compression', 'zstd', '--level', '19']).status, 0)
+  assert.deepEqual(readFileSync(zstdDetA), readFileSync(zstdDetB), 'zstd output must be deterministic for same inputs/level')
+  ok('--compression zstd default/1/19: real zstd frames decode with independent Node zlib zstd, all chunks codec 3, deterministic')
+
+  const zstdBigDir = join(root, 'zstd-big')
+  mkdirSync(join(zstdBigDir, 'dist'), { recursive: true })
+  const zstdBigRuntime = makeRuntime(zstdBigDir)
+  const bigContent = Buffer.alloc(5 * 1024 * 1024 + 123)
+  for (let i = 0; i < bigContent.length; i++) bigContent[i] = (i * 31 + (i >> 11)) & 0xff
+  writeFileSync(join(zstdBigDir, 'dist', 'big.bin'), bigContent)
+  writeFileSync(join(zstdBigDir, 'dist', 'small.txt'), 'small zstd chunk\n')
+  const zstdBigExpected = { files: collectExpected(join(zstdBigDir, 'dist')) }
+  for (const entry of zstdBigExpected.files) if (entry.path === 'big.bin') entry.chunk_count = 2
+  const zstdBigOut = join(zstdBigDir, 'out-zstd')
+  const zstdBigRun = runPacker(['--runtime', zstdBigRuntime, '--dir', join(zstdBigDir, 'dist'), '--out', zstdBigOut, '--compression', 'zstd', '--level', '1'])
+  assert.equal(zstdBigRun.status, 0, `zstd big: ${zstdBigRun.stderr}`)
+  verifyPacked(zstdBigOut, zstdBigRuntime, { ...zstdBigExpected, all_codec: 3 }, 'zstd big')
+  ok('--compression zstd splits a >4 MiB file into bounded 4 MiB chunks, each an independent decodable zstd frame')
 
   console.log(`PASS emoon-pack v2 acceptance: ${passed} passed, 0 failed, ${skipped.length} skipped`)
   for (const line of skipped) console.log(`  skipped: ${line}`)

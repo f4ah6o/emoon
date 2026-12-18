@@ -25,9 +25,11 @@ pub struct StreamBuilder {
 
 ///|
 /// Create a streaming builder for a validated, bytewise-sorted plan.
-/// `level` is the raw DEFLATE level (0-9, default 6) used for per-chunk
-/// best-of selection; chunks that do not shrink are stored. `codec` selects
-/// Deflate best-of selection (the default) or forced Store; zstd is rejected.
+/// `level` is the codec level: for Deflate (the default codec) 0-9 is used
+/// for per-chunk best-of selection, where chunks that do not shrink are
+/// stored; for Zstd 1-19 is used and every chunk is emitted as a regular zstd
+/// frame; Store ignores the level. An unavailable zstd backend is rejected
+/// explicitly and never falls back to another codec.
 pub fn StreamBuilder::new(
   plan : Array[PlannedEntry],
   level? : Int = 6,
@@ -36,13 +38,22 @@ pub fn StreamBuilder::new(
   let is_store = match codec {
     @format.Codec::Store => true
     @format.Codec::Deflate => false
+    @format.Codec::Zstd => {
+      if !@compression.supports_codec(@format.Codec::Zstd) {
+        raise BuildError("zstd compression backend is unavailable")
+      }
+      false
+    }
     _ =>
       raise BuildError(
-        "unsupported stream builder codec: only store and deflate are available",
+        "unsupported stream builder codec: only store, deflate, and zstd are available",
       )
   }
-  if !is_store && (level < 0 || level > 9) {
+  if codec == @format.Codec::Deflate && (level < 0 || level > 9) {
     raise BuildError("invalid deflate level \{level}: expected 0-9")
+  }
+  if codec == @format.Codec::Zstd && (level < 1 || level > 19) {
+    raise BuildError("invalid zstd level \{level}: expected 1-19")
   }
   validate_planned(plan)
   let own_plan : Array[PlannedEntry] = []
@@ -139,6 +150,15 @@ pub fn StreamBuilder::feed_chunk(
   }
   let encoded = if self.codec == @format.Codec::Store {
     @compression.encode_chunk(@format.Codec::Store, plaintext, self.payload_size) catch {
+      error => raise BuildError("chunk compression failed: \{@debug.to_string(error)}")
+    }
+  } else if self.codec == @format.Codec::Zstd {
+    @compression.encode_chunk(
+      @format.Codec::Zstd,
+      plaintext,
+      self.payload_size,
+      level=self.level,
+    ) catch {
       error => raise BuildError("chunk compression failed: \{@debug.to_string(error)}")
     }
   } else {

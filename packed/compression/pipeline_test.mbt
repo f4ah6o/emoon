@@ -144,11 +144,22 @@ test "@compression.encode_chunk_best records deflate for shrinking payloads and 
     catch_encode_chunk_best(text, 0UL, 10),
     Some(@compression.CompressionError::InvalidCompressionLevel(10)),
   )
-  // Zstd is never selected and never degrades to store/deflate.
-  assert_eq(
-    catch_encode_chunk(@format.Codec::Zstd, text, 0UL, 6),
-    Some(@compression.CompressionError::ZstdBackendUnavailable),
-  )
+  // Best-of is never selected for zstd. Explicit zstd encoding is either a
+  // real zstd frame (native backend) or an explicit unavailable error (non-
+  // native fallback); it never degrades to store/deflate.
+  if @compression.zstd_backend_available() {
+    let explicit = @compression.encode_chunk(@format.Codec::Zstd, text, 0UL, level=6)
+    assert_eq(explicit.codec, @format.Codec::Zstd)
+    assert_eq(
+      @compression.decode_chunk_verified(explicit.chunk, explicit.stored_bytes),
+      text,
+    )
+  } else {
+    assert_eq(
+      catch_encode_chunk(@format.Codec::Zstd, text, 0UL, 6),
+      Some(@compression.CompressionError::ZstdBackendUnavailable),
+    )
+  }
 }
 
 ///|
@@ -489,68 +500,147 @@ test "@compression.decode_chunk_verified enforces store length/hash metadata rul
 }
 
 ///|
-test "optional zstd backend is unavailable and never silently replaced by another codec" {
-  assert_false(@compression.zstd_backend_available())
+test "optional zstd backend availability matches target and never silently falls back" {
   assert_true(@compression.supports_codec(@format.Codec::Store))
   assert_true(@compression.supports_codec(@format.Codec::Deflate))
-  assert_false(@compression.supports_codec(@format.Codec::Zstd))
   let payload = interop_text()
-  // Valid design levels pass validation, then fail closed because no backend exists.
-  for level in [1, 6, 19] {
+  if @compression.zstd_backend_available() {
+    assert_true(@compression.supports_codec(@format.Codec::Zstd))
+    // Invalid zstd levels 1-19 are rejected before the backend is called.
+    for level in [-1, 0, 20, 100] {
+      assert_eq(
+        catch_compress_chunk(@format.Codec::Zstd, payload, level),
+        Some(@compression.CompressionError::InvalidCompressionLevel(level)),
+      )
+      assert_eq(
+        catch_encode_chunk(@format.Codec::Zstd, payload, 0UL, level),
+        Some(@compression.CompressionError::InvalidCompressionLevel(level)),
+      )
+    }
+    // Valid levels produce real zstd frames that round-trip and never map to
+    // another codec; the magic is the regular zstd frame magic.
+    for level in [1, 6, 19] {
+      let compressed = @compression.compress_chunk(
+        @format.Codec::Zstd,
+        payload,
+        level~,
+      )
+      assert_true(compressed.length() > 4)
+      assert_eq(
+        compressed[:4].to_owned(),
+        b"\x28\xb5\x2f\xfd",
+      )
+      assert_eq(
+        @compression.decode_stored(
+          @format.Codec::Zstd,
+          compressed,
+          payload.length(),
+        ),
+        payload,
+      )
+    }
+    let encoded = @compression.encode_chunk(
+      @format.Codec::Zstd,
+      payload,
+      0UL,
+      level=6,
+    )
+    assert_eq(encoded.chunk.codec, @format.Codec::Zstd)
     assert_eq(
-      catch_compress_chunk(@format.Codec::Zstd, payload, level),
+      encoded.chunk.plaintext_sha256,
+      @format.sha256_bytes(payload),
+    )
+    assert_eq(
+      @compression.decode_chunk_verified(encoded.chunk, encoded.stored_bytes),
+      payload,
+    )
+    // Best-of still only ever returns Store or Deflate.
+    let best = @compression.compress_chunk_best(payload)
+    assert_eq(best.codec, @format.Codec::Deflate)
+    let best_small = @compression.compress_chunk_best(b"x")
+    assert_eq(best_small.codec, @format.Codec::Store)
+    assert_eq(best_small.stored_bytes, b"x")
+    // Store/deflate bytes are not accepted as zstd frames.
+    let valid_deflate = @compression.compress_chunk(
+      @format.Codec::Deflate,
+      payload,
+    )
+    assert_eq(
+      catch_decode_stored_default(
+        @format.Codec::Zstd,
+        valid_deflate,
+        payload.length(),
+      ),
+      Some(@compression.CompressionError::ZstdFrameMalformed),
+    )
+    assert_eq(
+      catch_decode_stored(@format.Codec::Zstd, b"abc", 3, 3),
+      Some(@compression.CompressionError::ZstdFrameMalformed),
+    )
+  } else {
+    assert_false(@compression.supports_codec(@format.Codec::Zstd))
+    // Valid design levels pass validation, then fail closed because no backend exists.
+    for level in [1, 6, 19] {
+      assert_eq(
+        catch_compress_chunk(@format.Codec::Zstd, payload, level),
+        Some(@compression.CompressionError::ZstdBackendUnavailable),
+      )
+    }
+    assert_eq(
+      catch_compress_chunk_default(@format.Codec::Zstd, payload),
+      Some(@compression.CompressionError::ZstdBackendUnavailable),
+    )
+    assert_eq(
+      catch_encode_chunk(@format.Codec::Zstd, payload, 0UL, 6),
+      Some(@compression.CompressionError::ZstdBackendUnavailable),
+    )
+    for level in [-1, 0, 20, 100] {
+      assert_eq(
+        catch_compress_chunk(@format.Codec::Zstd, payload, level),
+        Some(@compression.CompressionError::InvalidCompressionLevel(level)),
+      )
+      assert_eq(
+        catch_encode_chunk(@format.Codec::Zstd, payload, 0UL, level),
+        Some(@compression.CompressionError::InvalidCompressionLevel(level)),
+      )
+    }
+    let valid_deflate = @compression.compress_chunk(
+      @format.Codec::Deflate,
+      payload,
+    )
+    assert_eq(
+      catch_decode_stored_default(
+        @format.Codec::Zstd,
+        valid_deflate,
+        payload.length(),
+      ),
+      Some(@compression.CompressionError::ZstdBackendUnavailable),
+    )
+    assert_eq(
+      catch_decode_stored(@format.Codec::Zstd, b"abc", 3, 3),
+      Some(@compression.CompressionError::ZstdBackendUnavailable),
+    )
+    assert_eq(
+      catch_decode_stored_byte(3U.to_byte(), valid_deflate, payload.length()),
+      Some(@compression.CompressionError::ZstdBackendUnavailable),
+    )
+    let stored = valid_deflate
+    let chunk = @format.Chunk::new(
+      codec=@format.Codec::Zstd,
+      stored_offset=0UL,
+      stored_length=stored.length().to_uint64(),
+      plaintext_length=payload.length().to_uint64().to_uint(),
+      plaintext_sha256=@format.sha256_bytes(payload),
+      stored_sha256=@format.sha256_bytes(stored),
+    )
+    assert_eq(
+      catch_decode_chunk_verified_default(chunk, stored),
       Some(@compression.CompressionError::ZstdBackendUnavailable),
     )
   }
-  assert_eq(
-    catch_compress_chunk_default(@format.Codec::Zstd, payload),
-    Some(@compression.CompressionError::ZstdBackendUnavailable),
-  )
-  assert_eq(
-    catch_encode_chunk(@format.Codec::Zstd, payload, 0UL, 6),
-    Some(@compression.CompressionError::ZstdBackendUnavailable),
-  )
-  // Invalid zstd levels 1-19 are rejected before the backend check.
-  for level in [-1, 0, 20, 100] {
-    assert_eq(
-      catch_compress_chunk(@format.Codec::Zstd, payload, level),
-      Some(@compression.CompressionError::InvalidCompressionLevel(level)),
-    )
-    assert_eq(
-      catch_encode_chunk(@format.Codec::Zstd, payload, 0UL, level),
-      Some(@compression.CompressionError::InvalidCompressionLevel(level)),
-    )
-  }
-  // Best-of only ever returns Store or Deflate.
-  let best = @compression.compress_chunk_best(payload)
-  assert_eq(best.codec, @format.Codec::Deflate)
-  let best_small = @compression.compress_chunk_best(b"x")
-  assert_eq(best_small.codec, @format.Codec::Store)
-  assert_eq(best_small.stored_bytes, b"x")
-  // Decode never falls back even when stored bytes are valid raw deflate/store.
-  let valid_deflate = @compression.compress_chunk(
-    @format.Codec::Deflate,
-    payload,
-  )
-  assert_eq(
-    catch_decode_stored_default(
-      @format.Codec::Zstd,
-      valid_deflate,
-      payload.length(),
-    ),
-    Some(@compression.CompressionError::ZstdBackendUnavailable),
-  )
-  assert_eq(
-    catch_decode_stored(@format.Codec::Zstd, b"abc", 3, 3),
-    Some(@compression.CompressionError::ZstdBackendUnavailable),
-  )
-  assert_eq(
-    catch_decode_stored_byte(3U.to_byte(), valid_deflate, payload.length()),
-    Some(@compression.CompressionError::ZstdBackendUnavailable),
-  )
-  // A zstd chunk with matching stored metadata/rehash passes stored verification
-  // and then fails explicitly at decode.
-  let stored = valid_deflate
+  // Metadata/stored-integrity checks happen before any backend call on both
+  // target kinds.
+  let stored = @compression.compress_chunk(@format.Codec::Deflate, payload)
   let chunk = @format.Chunk::new(
     codec=@format.Codec::Zstd,
     stored_offset=0UL,
@@ -559,17 +649,11 @@ test "optional zstd backend is unavailable and never silently replaced by anothe
     plaintext_sha256=@format.sha256_bytes(payload),
     stored_sha256=@format.sha256_bytes(stored),
   )
-  assert_eq(
-    catch_decode_chunk_verified_default(chunk, stored),
-    Some(@compression.CompressionError::ZstdBackendUnavailable),
-  )
-  // Stored integrity is checked before the backend error.
   let tampered = patch_byte(stored, 0, stored[0].to_int() ^ 0xFF)
   assert_eq(
     catch_decode_chunk_verified_default(chunk, tampered),
     Some(@compression.CompressionError::StoredHashMismatch),
   )
-  // Invalid declared plaintext length is rejected before reaching the backend.
   let bad_length = @format.Chunk::new(
     codec=@format.Codec::Zstd,
     stored_offset=0UL,

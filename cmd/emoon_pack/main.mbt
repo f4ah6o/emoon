@@ -47,7 +47,7 @@ fn usage_text() -> String {
     "  --image-only           Write only the v2 image for Mach-O relinking; cannot be combined with --runtime",
     "  --dir <directory>      Distribution root directory to scan (symlinks are rejected)",
     "  --out <file>           Output file; must be outside the distribution root and not alias the runtime (in tail-append mode)",
-    "  --compression <codec>  store, deflate (default), or zstd (validated but unavailable in this build)",
+    "  --compression <codec>  store, deflate (default), or zstd (native libzstd backend; unavailable on non-native builds)",
     "  --level <n>            deflate: 0-9 (default 6); zstd: 1-19; store ignores the level",
     "  -h, --help             Show this help and exit",
     "",

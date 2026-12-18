@@ -38,7 +38,12 @@ let elf_sht_strtab : UInt32 = 3U
 let elf_sht_nobits : UInt32 = 8U
 
 ///|
-fn probe_elf64_inner(source : &ByteSource) -> CarrierProbe raise CarrierParseError {
+/// Structural ELF64 runtime parser shared by the v2 carrier probe and the
+/// read-only legacy v1 probe. Returns the ELF logical EOF (largest file
+/// extent claimed by the header, tables, segments, and file-backed sections)
+/// for a structurally valid, supported ELF64 runtime, regardless of whether
+/// bytes are appended after it.
+fn elf64_logical_eof(source : &ByteSource) -> UInt64 raise CarrierParseError {
   let file_size = source.byte_size()
   if file_size < elf_header_size.to_uint64() {
     raise CarrierParseError("file is shorter than the ELF64 header")
@@ -323,6 +328,13 @@ fn probe_elf64_inner(source : &ByteSource) -> CarrierProbe raise CarrierParseErr
   if logical_eof > file_size {
     raise CarrierParseError("ELF logical EOF exceeds the file")
   }
+  logical_eof
+}
+
+///|
+fn probe_elf64_inner(source : &ByteSource) -> CarrierProbe raise CarrierParseError {
+  let file_size = source.byte_size()
+  let logical_eof = elf64_logical_eof(source)
   if file_size == logical_eof {
     // A structurally valid ELF with exact file geometry and no trailing
     // overlay is a bare runtime.
@@ -367,6 +379,17 @@ fn probe_elf64_inner(source : &ByteSource) -> CarrierProbe raise CarrierParseErr
     image_size: footer.image_size,
     logical_eof,
   })
+}
+
+///|
+/// Strict structural ELF64 runtime location for carriers other than v2.
+/// Returns `Some(logical_eof)` only for a structurally valid supported ELF64
+/// runtime; it performs no overlay/footer classification. A `None` result
+/// means the image is not a supported structurally valid ELF64 runtime.
+pub fn locate_elf64_runtime(source : &ByteSource) -> UInt64? {
+  Some(elf64_logical_eof(source)) catch {
+    CarrierParseError(_) => None
+  }
 }
 
 ///|

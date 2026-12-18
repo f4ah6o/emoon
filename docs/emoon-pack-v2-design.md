@@ -1,6 +1,6 @@
 # emoon packed v2 design
 
-Status: proposed design only. Tests have not been run.
+Status: design implemented in `packed/**` and verified on macOS arm64 as recorded in `docs/macos-arm64-packed.md` and `docs/emoon-pack-v1-compat.md`. The native `Codec::Zstd` backend is now implemented behind `packed/zstd` (libzstd C FFI, fail-closed wasm-gc fallback); legacy v1 read compatibility and cache are documented in `docs/emoon-pack-v1-compat.md`. Linux differential execution remains unverified.
 
 ## Scope
 

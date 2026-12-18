@@ -47,5 +47,12 @@ pub(all) suberror CompressionError {
   // Codec parsing, optional zstd backend, and hasher lifecycle.
   UnknownCodec(Int32)
   ZstdBackendUnavailable
+  ZstdCompressionFailed(String)
+  ZstdDecompressionFailed(String)
+  ZstdFrameMalformed
+  ZstdTruncated
+  ZstdTrailingData
+  ZstdDictionaryRequired
+  ZstdChecksumMismatch
   HashAlreadyFinalized
 }

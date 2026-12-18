@@ -1,3 +1,11 @@
+options(
+  link: {
+    "native": {
+      "cc-link-flags": "./_build/zstd-stage/lib/libzstd.a",
+    },
+  },
+)
+
 import {
   "f4ah6o/emoon/packed/builder",
   "f4ah6o/emoon/packed/compression",

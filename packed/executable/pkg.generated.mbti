@@ -8,6 +8,8 @@ import {
 // Values
 pub fn locate_carrier(&ByteSource) -> CarrierProbe
 
+pub fn locate_elf64_runtime(&ByteSource) -> UInt64?
+
 pub fn probe_carrier(&ByteSource) -> CarrierProbe
 
 pub fn probe_elf64(&ByteSource) -> CarrierProbe

@@ -1,5 +1,13 @@
 # emoon packed-v1 fixture ledger (Phase 0 scaffolding)
 
+> **Phase 5 appendix (not part of ledger version 1.0.0):** `tools/generate_golden.mjs`
+> and `PHASE5_EVIDENCE.md` were added later for the read-only MoonBit v1
+> reader and native zstd backend. The Phase 0 ledger below (`cases.json`,
+> `schema.json`, and its 28 existing / 17 spec-only / 9 planned status) is
+> intentionally preserved and was not re-run or rewritten by Phase 5. See
+> `docs/emoon-pack-v1-compat.md` for the Phase 5 report and
+> `PHASE5_EVIDENCE.md` for the added-test mapping.
+
 **Status: scaffolding only. Nothing in this directory is a generated binary fixture or an execution result.**
 
 | Field | Value |

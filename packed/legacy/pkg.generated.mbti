@@ -1,0 +1,137 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "f4ah6o/emoon/packed/legacy"
+
+import {
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub fn decode_legacy_footer(BytesView) -> LegacyFooter raise LegacyError
+
+pub fn decode_legacy_manifest(BytesView, UInt64, UInt64) -> LegacyManifest raise LegacyError
+
+pub fn decode_legacy_metadata(BytesView, BytesView) -> LegacyMetadata raise LegacyError
+
+pub fn has_legacy_footer_magic(BytesView) -> Bool
+
+pub let legacy_entry_fixed_size : Int32
+
+pub fn legacy_extent_has_zstd_magic(BytesView) -> Bool
+
+pub let legacy_footer_hashed_size : Int32
+
+pub let legacy_footer_magic : Bytes
+
+pub let legacy_footer_size : Int32
+
+pub let legacy_manifest_header_size : Int32
+
+pub let legacy_manifest_magic : Bytes
+
+pub let legacy_max_component_length : Int32
+
+pub let legacy_max_entry_count : UInt64
+
+pub let legacy_max_manifest_length : UInt64
+
+pub let legacy_max_path_depth : Int32
+
+pub let legacy_max_path_length : Int32
+
+pub fn legacy_path_less_bytewise(BytesView, BytesView) -> Bool
+
+pub let legacy_zstd_frame_magic : Bytes
+
+pub fn split_legacy_path(Bytes) -> Array[Bytes] raise LegacyError
+
+pub fn validate_legacy_footer_geometry(LegacyFooter, UInt64) -> Unit raise LegacyError
+
+pub fn validate_legacy_manifest_entries(Array[LegacyEntry], UInt64) -> Unit raise LegacyError
+
+pub fn validate_legacy_relative_path(BytesView) -> Unit raise LegacyError
+
+// Errors
+#derive(Eq, @debug.Debug)
+pub(all) suberror LegacyError {
+  FooterSizeInvalid
+  FooterMagicMismatch
+  FooterChecksumMismatch
+  FooterVersionMismatch
+  FooterLengthMismatch
+  FooterFlagsNonZero
+  FooterEntryCountExceedsLimit
+  FileShorterThanFooter
+  PayloadOffsetZero
+  ManifestLengthInvalid
+  IntegerOverflow
+  ManifestDoesNotFollowPayload
+  FooterNotAtEndOfFile
+  PayloadBoundsInvalid
+  ManifestHashMismatch
+  ManifestTooShort
+  ManifestTooLong
+  ManifestMagicMismatch
+  ManifestVersionMismatch
+  ManifestFlagsNonZero
+  ManifestCountMismatch
+  ManifestEntryCountExceedsLimit
+  ManifestEntryTruncated
+  ManifestPathLengthInvalid
+  ManifestExecutableNotBoolean
+  ManifestPathTruncated
+  ManifestTrailingBytes
+  ManifestDuplicatePath
+  ManifestEntriesNotSorted
+  PathEmpty
+  PathTooLong
+  PathAbsolute
+  PathTrailingSlash
+  PathNulByte
+  PathEmptyComponent
+  PathTooLongComponent
+  PathTraversalComponent
+  PathTooDeep
+  EntryCompressedLengthTooShort
+  EntryExtentsNotContiguous
+  EntryExtentOverflow
+  PayloadNotExactlyCovered
+}
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) struct LegacyEntry {
+  path : Bytes
+  executable : Bool
+  size : UInt64
+  compressed_offset : UInt64
+  compressed_length : UInt64
+  plaintext_sha256 : Bytes
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct LegacyFooter {
+  payload_offset : UInt64
+  payload_length : UInt64
+  manifest_offset : UInt64
+  manifest_length : UInt64
+  payload_sha256 : Bytes
+  manifest_sha256 : Bytes
+  entry_count : UInt64
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct LegacyManifest {
+  entries : Array[LegacyEntry]
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct LegacyMetadata {
+  footer : LegacyFooter
+  manifest : LegacyManifest
+  footer_bytes : Bytes
+  manifest_bytes : Bytes
+}
+
+// Type aliases
+
+// Traits
