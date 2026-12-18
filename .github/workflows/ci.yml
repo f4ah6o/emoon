@@ -45,7 +45,7 @@ jobs:
           cargo test --manifest-path native/gpui_ffi/Cargo.toml
           cargo build --release --manifest-path native/gpui_ffi/Cargo.toml
 
-      - name: MoonBit check & unit tests (all 14 packages)
+      - name: MoonBit check & unit tests (all 15 packages)
         run: |
           moon update
           moon check --target native
@@ -59,6 +59,7 @@ jobs:
             -p f4ah6o/emoon/libnode_ffi \
             -p f4ah6o/emoon/gpui_rs \
             -p f4ah6o/emoon/display_list \
+            -p f4ah6o/emoon/display_list_gpui \
             -p f4ah6o/emoon/electron_v2 \
             -p f4ah6o/emoon/nodecute_libnode \
             -p f4ah6o/emoon/packed/format \
