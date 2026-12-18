@@ -7,23 +7,8 @@ set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
 set(EMOON_LIBNODE_DIR "" CACHE PATH "Path to prebuilt static libnode directory (include/ and lib/)")
 
-set(_EMOON_SHIM_SRC "${CMAKE_CURRENT_SOURCE_DIR}/src/emoon_node_shim.cpp")
-if(EMOON_LIBNODE_DIR AND EXISTS "${EMOON_LIBNODE_DIR}/include/node/node_version.h")
-  file(READ "${EMOON_LIBNODE_DIR}/include/node/node_version.h" _NODE_VER_H)
-  string(REGEX MATCH "#define[ \t]+NODE_MAJOR_VERSION[ \t]+([0-9]+)" _NODE_MAJOR_MATCH "${_NODE_VER_H}")
-  if(CMAKE_MATCH_1 AND CMAKE_MATCH_1 GREATER_EQUAL 26)
-    message(STATUS "Adapting emoon_node_shim.cpp for Node.js v${CMAKE_MATCH_1} (V8 15+ removed Context/Promise::GetIsolate)")
-    file(READ "${_EMOON_SHIM_SRC}" _SHIM_CONTENT)
-    string(REPLACE "promise->GetIsolate()" "v8::Isolate::GetCurrent()" _SHIM_CONTENT "${_SHIM_CONTENT}")
-    string(REPLACE "ctx->GetIsolate()" "v8::Isolate::GetCurrent()" _SHIM_CONTENT "${_SHIM_CONTENT}")
-    string(REPLACE "context->GetIsolate()" "v8::Isolate::GetCurrent()" _SHIM_CONTENT "${_SHIM_CONTENT}")
-    set(_EMOON_SHIM_SRC "${CMAKE_CURRENT_BINARY_DIR}/emoon_node_shim_v26.cpp")
-    file(WRITE "${_EMOON_SHIM_SRC}" "${_SHIM_CONTENT}")
-  endif()
-endif()
-
 add_library(emoon_node_shim STATIC
-  "${_EMOON_SHIM_SRC}"
+  src/emoon_node_shim.cpp
 )
 
 target_include_directories(emoon_node_shim PUBLIC

@@ -5,9 +5,10 @@
 /// and Section 4 ("未対応 API はモジュール名とスタックを添えて明示的に失敗させる。秘密値は記録しない").
 pub fn electron_virtual_module_js() -> String {
   let s =
+    #|import { execFile } from 'node:child_process';
     #|import { EventEmitter } from 'node:events';
     #|import { homedir, tmpdir } from 'node:os';
-    #|import { join } from 'node:path';
+    #|import { dirname, join, resolve } from 'node:path';
     #|
     #|function makeUnimplementedProxy(modName, base = {}) {
     #|  return new Proxy(base, {
@@ -1382,6 +1383,10 @@ pub fn electron_virtual_module_js() -> String {
     #|      this._visible = show;
     #|      this._minimized = false;
     #|      this._maximized = false;
+    #|      this._fullscreen = Boolean(opts.fullscreen);
+    #|      this._vibrancy = opts.vibrancy == null ? null : String(opts.vibrancy);
+    #|      this._vibrancyOptions = null;
+    #|      this._backgroundColor = opts.backgroundColor === undefined ? undefined : String(opts.backgroundColor);
     #|      this._menu = null;
     #|      this.contentView = new View();
     #|      this.webContents = createWebContents(this);
@@ -1414,6 +1419,21 @@ pub fn electron_virtual_module_js() -> String {
     #|    isMinimized() { return this._minimized; }
     #|    isMaximized() { return this._maximized; }
     #|    isVisible() { return this._visible; }
+    #|    // Compatibility state/events only: these three setters do not change the native window.
+    #|    isFullScreen() { return this._fullscreen; }
+    #|    setFullScreen(flag) {
+    #|      const fullscreen = Boolean(flag);
+    #|      if (this._fullscreen === fullscreen) return;
+    #|      this._fullscreen = fullscreen;
+    #|      this.emit(fullscreen ? 'enter-full-screen' : 'leave-full-screen');
+    #|    }
+    #|    setVibrancy(material, options) {
+    #|      this._vibrancy = material === null ? null : String(material);
+    #|      this._vibrancyOptions = material !== null && options && typeof options === 'object'
+    #|        ? { ...options }
+    #|        : null;
+    #|    }
+    #|    setBackgroundColor(color) { this._backgroundColor = String(color); }
     #|    setMinimumSize() {}
     #|    setMenu(m) { this._menu = m; }
     #|    setContentView(v) { this.contentView = v; }
@@ -1457,11 +1477,81 @@ pub fn electron_virtual_module_js() -> String {
     #|    off: (...a) => themeEmitter.off(...a),
     #|  });
     #|
+    #|  function normalizeOpenDialogOptions(input) {
+    #|    const source = input && typeof input === 'object' ? input : {};
+    #|    const out = {};
+    #|    if (Array.isArray(source.properties)) {
+    #|      out.properties = source.properties.filter((property) => typeof property === 'string');
+    #|    }
+    #|    for (const key of ['defaultPath', 'title', 'buttonLabel']) {
+    #|      if (typeof source[key] === 'string') out[key] = source[key];
+    #|    }
+    #|    if (Array.isArray(source.filters)) {
+    #|      out.filters = source.filters.map((filter) => {
+    #|        const item = filter && typeof filter === 'object' ? filter : {};
+    #|        return {
+    #|          name: typeof item.name === 'string' ? item.name : '',
+    #|          extensions: Array.isArray(item.extensions)
+    #|            ? item.extensions.filter((extension) => typeof extension === 'string')
+    #|            : [],
+    #|        };
+    #|      });
+    #|    }
+    #|    return out;
+    #|  }
+    #|  function validateOpenDialogResult(value) {
+    #|    if (!value || typeof value !== 'object' || typeof value.canceled !== 'boolean' ||
+    #|        !Array.isArray(value.filePaths) ||
+    #|        value.filePaths.some((path) => typeof path !== 'string') ||
+    #|        (value.canceled && value.filePaths.length !== 0) ||
+    #|        (!value.canceled && value.filePaths.length === 0)) {
+    #|      throw new Error('emoon: invalid open dialog result');
+    #|    }
+    #|    return { canceled: value.canceled, filePaths: [...value.filePaths] };
+    #|  }
+    #|  function parseOpenDialogOutput(stdout) {
+    #|    let value;
+    #|    try {
+    #|      value = JSON.parse(stdout);
+    #|    } catch {
+    #|      throw new Error('emoon: invalid open dialog output');
+    #|    }
+    #|    return validateOpenDialogResult(value);
+    #|  }
+    #|  function runOpenDialogHelper(options) {
+    #|    return new Promise((resolvePromise, rejectPromise) => {
+    #|      const payload = JSON.stringify(normalizeOpenDialogOptions(options));
+    #|      const helper = resolve(dirname(process.execPath), 'emoon-open-dialog');
+    #|      const child = execFile(helper, [], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 }, (error, stdout, stderr) => {
+    #|        if (error) {
+    #|          const detail = typeof stderr === 'string' && stderr.trim()
+    #|            ? `: ${stderr.trim().split('\n')[0]}`
+    #|            : '';
+    #|          const failure = new Error(`emoon: open dialog helper failed${detail}`);
+    #|          failure.code = 'EMOON_OPEN_DIALOG_FAILED';
+    #|          failure.cause = error;
+    #|          rejectPromise(failure);
+    #|          return;
+    #|        }
+    #|        try {
+    #|          resolvePromise(parseOpenDialogOutput(stdout));
+    #|        } catch (parseError) {
+    #|          rejectPromise(parseError);
+    #|        }
+    #|      });
+    #|      // A failed spawn/early exit may close stdin first; execFile reports
+    #|      // the process failure and bounds/validates its output above.
+    #|      child.stdin.on('error', () => {});
+    #|      child.stdin.end(payload, 'utf8');
+    #|    });
+    #|  }
+    #|
     #|  const dialog = makeUnimplementedProxy('dialog', {
     #|    async showOpenDialog(winOrOpts, maybeOpts) {
-    #|      const opts = maybeOpts || winOrOpts || {};
+    #|      const opts = (winOrOpts instanceof BrowserWindow ? maybeOpts : winOrOpts) ?? {};
     #|      if (typeof hostBridge.showOpenDialog === 'function') return hostBridge.showOpenDialog(opts);
-    #|      return { canceled: true, filePaths: [] };
+    #|      if (process.platform !== 'darwin') return { canceled: true, filePaths: [] };
+    #|      return runOpenDialogHelper(opts);
     #|    },
     #|    async showSaveDialog(winOrOpts, maybeOpts) {
     #|      const opts = maybeOpts || winOrOpts || {};
@@ -1592,8 +1682,24 @@ pub fn electron_virtual_module_js() -> String {
     #|    getCursorScreenPoint: () => ({ x: 0, y: 0 }),
     #|  });
     #|
+    #|  const autoUpdater = makeUnimplementedProxy('autoUpdater', new EventEmitter());
+    #|  let autoUpdaterFeedUrl = '';
+    #|  autoUpdater.setFeedURL = (options) => {
+    #|    const url = typeof options === 'string' ? options : options?.url;
+    #|    autoUpdaterFeedUrl = typeof url === 'string' ? url : '';
+    #|  };
+    #|  autoUpdater.getFeedURL = () => autoUpdaterFeedUrl;
+    #|  autoUpdater.checkForUpdates = () => {
+    #|    queueMicrotask(() => {
+    #|      autoUpdater.emit('checking-for-update');
+    #|      autoUpdater.emit('update-not-available');
+    #|    });
+    #|  };
+    #|  autoUpdater.quitAndInstall = () => {};
+    #|
     #|  return {
     #|    app,
+    #|    autoUpdater,
     #|    BrowserWindow,
     #|    ipcMain,
     #|    protocol,

@@ -99,3 +99,39 @@ jobs:
         run: |
           npm ci --prefix scripts/vrt --ignore-scripts
           node --test scripts/vrt/compare.test.mjs scripts/vrt/static.test.mjs env/dsh-sandbox/dummy-proxy.test.mjs
+
+  macos-appkit:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '26.15.0'
+
+      - name: Build and test Apple Silicon AppKit crate
+        run: |
+          test "$(uname -m)" = arm64
+          cargo test --locked --manifest-path native/gpui_ffi/Cargo.toml --target-dir _build/macos-ci/gpui -- --test-threads=1
+          cargo build --locked --manifest-path native/gpui_ffi/Cargo.toml --target-dir _build/macos-ci/gpui
+
+      - name: Verify AppKit lifecycle, sRGB and open-dialog helper
+        run: |
+          xcrun --sdk macosx clang -fobjc-arc -I native/gpui_ffi/include -framework AppKit \
+            native/gpui_ffi/tests/appkit_smoke.m _build/macos-ci/gpui/debug/libemoon_gpui_ffi.a -o _build/macos-ci/appkit_smoke
+          _build/macos-ci/appkit_smoke
+          xcrun --sdk macosx clang -fobjc-arc -Werror=deprecated-declarations -framework AppKit -framework UniformTypeIdentifiers \
+            native/gpui_ffi/tests/open_dialog_options.m -o _build/macos-ci/open_dialog_options
+          _build/macos-ci/open_dialog_options
+          xcrun --sdk macosx clang -fobjc-arc -Werror=deprecated-declarations -framework AppKit -framework UniformTypeIdentifiers \
+            native/gpui_ffi/src/open_dialog.m -o _build/macos-ci/emoon-open-dialog
+          if printf 'not JSON' | _build/macos-ci/emoon-open-dialog; then
+            echo 'Expected malformed stdin to be rejected' >&2
+            exit 1
+          fi
+
+      - name: Verify concurrent scalar archives and Electron APIs
+        run: |
+          bash tests/acceptance/macos_scalar_link_wrapper.sh
+          node tests/acceptance/electron_virtual_module.mjs

@@ -84,7 +84,7 @@ fn state() -> &'static Mutex<GpuiState> {
             windows: HashMap::new(),
             images: HashMap::new(),
             clipboard: Vec::new(),
-            backend: window_backend::default_backend(NATIVE_ENABLED.load(Ordering::SeqCst)),
+            backend: window_backend::default_backend(false),
         })
     })
 }
@@ -278,8 +278,11 @@ fn point_in_rounded_rect(
 #[no_mangle]
 pub extern "C" fn emoon_gpui_init() -> i32 {
     guard_i32(|| {
-        INITIALIZED.store(true, Ordering::SeqCst);
-        let _ = state();
+        let Ok(mut s) = state().lock() else { return -1 };
+        if !INITIALIZED.load(Ordering::SeqCst) {
+            s.backend = window_backend::default_backend(NATIVE_ENABLED.load(Ordering::SeqCst));
+            INITIALIZED.store(true, Ordering::SeqCst);
+        }
         0
     })
 }
@@ -293,11 +296,18 @@ pub extern "C" fn emoon_gpui_init_native(native: i32) -> i32 {
 #[no_mangle]
 pub extern "C" fn emoon_gpui_shutdown() -> i32 {
     guard_i32(|| {
-        if let Ok(mut s) = state().lock() {
-            s.windows.clear();
-            s.images.clear();
+        let Ok(mut s) = state().lock() else { return -1 };
+        if !s.backend.can_shutdown() {
+            return -1;
         }
         INITIALIZED.store(false, Ordering::SeqCst);
+        s.backend = window_backend::default_backend(false);
+        s.windows.clear();
+        s.images.clear();
+        s.clipboard.clear();
+        if let Ok(mut event) = LAST_EVENT.lock() {
+            *event = None;
+        }
         0
     })
 }
@@ -758,11 +768,13 @@ pub extern "C" fn emoon_gpui_window_set_visible(win: u64, visible: i32) -> i32 {
 #[no_mangle]
 pub extern "C" fn emoon_gpui_poll_event() -> i32 {
     guard_i32(|| {
-        let event = match state().lock() {
-            Ok(s) => s.backend.poll_event(),
-            Err(_) => return -1,
-        };
-        match event {
+        let Ok(s) = state().lock() else { return -1 };
+        if !INITIALIZED.load(Ordering::SeqCst) {
+            return 0;
+        }
+        // Keep event publication ordered with shutdown, which takes the same
+        // locks in the same order before clearing the last event.
+        match s.backend.poll_event() {
             Some(event) => {
                 if let Ok(mut slot) = LAST_EVENT.lock() {
                     *slot = Some(event);
