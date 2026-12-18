@@ -63,13 +63,36 @@ pub fn ManagedWindow::ipc_pending_count(self : ManagedWindow) -> Int {
 }
 
 ///|
-/// Generic Electron-compatible runtime built on libnode + Crater + Rust GPUI.
-/// App-agnostic: boots any Electron app from its VFS `package.json` and registers
-/// custom schemes / scoped sessions on demand via standard Electron APIs.
-/// Does NOT link dowdiness/js_engine or gpui.mbt.
+/// Native owner-loop event shared by the default and optional presenters.
+pub(all) struct NativeUiEvent {
+  window_id : UInt64
+  kind : Int
+  x : Double
+  y : Double
+  button : Int
+}
+
+///|
+/// Optional native presenter. The caller owns it on the emoon UI thread.
+/// Rust retains the headless framebuffer and existing host services.
+pub(all) struct WindowPresenter {
+  name : String
+  open : (UInt64, String, Double, Double, Bool) -> Result[Unit, String]
+  visibility : (UInt64, Bool) -> Result[Unit, String]
+  render : (UInt64, @display_list.DisplayList) -> Result[Unit, String]
+  close : (UInt64) -> Result[Unit, String]
+  poll : () -> Result[NativeUiEvent?, String]
+  stop : () -> Result[Unit, String]
+}
+
+///|
+/// Generic Electron-compatible runtime built on libnode + Crater.
+/// Rust GPUI is the default presenter. An injected presenter does not change
+/// V8 realms, IPC, or the headless Rust capture and host services.
 pub struct ElectronV2Runtime {
   vfs : @assets.Vfs
   app_dir : String?
+  priv presenter : WindowPresenter?
   windows : Map[UInt64, ManagedWindow]
   registered_schemes : Array[String]
   mut next_window_id : UInt64
@@ -84,12 +107,13 @@ pub fn ElectronV2Runtime::start(
   worker_threads? : Int = 4,
   app_dir? : String? = None,
   native_window? : Bool = false,
+  presenter? : WindowPresenter? = None,
 ) -> Result[ElectronV2Runtime, String] {
   match @libnode_ffi.platform_init(threads=worker_threads) {
     Ok(_) => ()
     Err(e) => return Err(e)
   }
-  match @gpui_rs.gpui_init_native(native_window) {
+  match @gpui_rs.gpui_init_native(native_window && presenter is None) {
     Ok(_) => ()
     Err(e) => {
       let _ = @libnode_ffi.platform_shutdown()
@@ -99,6 +123,7 @@ pub fn ElectronV2Runtime::start(
   Ok({
     vfs,
     app_dir,
+    presenter,
     windows: Map([]),
     registered_schemes: [],
     next_window_id: 1UL,
@@ -248,6 +273,18 @@ pub fn ElectronV2Runtime::create_window(
     }
   }
   let id = self.next_window_id
+  if self.presenter is Some(presenter) {
+    match (presenter.open)(id, title, width, height, visible) {
+      Ok(_) => ()
+      Err(e) => {
+        let _ = renderer_ctx.destroy()
+        let _ = preload_ctx.destroy()
+        let _ = isolate.destroy()
+        let _ = gpui_window.destroy()
+        return Err(e)
+      }
+    }
+  }
   self.next_window_id = id + 1UL
   self.windows.set(id, {
     id,
@@ -278,7 +315,11 @@ pub fn ElectronV2Runtime::window_set_visible(
   match self.windows.get(window_id) {
     None => Err("unknown BrowserWindow id")
     Some(win) => {
-      match win.gpui_window.set_visible(visible) {
+      let changed = match self.presenter {
+        Some(presenter) => (presenter.visibility)(window_id, visible)
+        None => win.gpui_window.set_visible(visible)
+      }
+      match changed {
         Ok(_) => {
           win.visible = visible
           Ok(())
@@ -342,7 +383,19 @@ pub fn ElectronV2Runtime::window_render_to_gpui(
 ) -> Result[Int, String] {
   match self.windows.get(window_id) {
     None => Err("unknown BrowserWindow id")
-    Some(win) => win.layout.ensure_layout().submit_to_gpui(win.gpui_window)
+    Some(win) => {
+      let display_list = win.layout.ensure_layout()
+      match display_list.submit_to_gpui(win.gpui_window) {
+        Ok(count) => match self.presenter {
+          Some(presenter) => match (presenter.render)(window_id, display_list) {
+            Ok(_) => Ok(count)
+            Err(e) => Err(e)
+          }
+          None => Ok(count)
+        }
+        Err(e) => Err(e)
+      }
+    }
   }
 }
 
@@ -495,7 +548,10 @@ pub fn ElectronV2Runtime::destroy_window(
       let _ = win.discard_document()
       let _ = win.gpui_window.destroy()
       self.windows.remove(id)
-      Ok(())
+      match self.presenter {
+        Some(presenter) => (presenter.close)(id)
+        None => Ok(())
+      }
     }
     None => Ok(())
   }
@@ -506,8 +562,27 @@ pub fn ElectronV2Runtime::destroy_window(
 pub fn ElectronV2Runtime::gpui_backend_name(
   self : ElectronV2Runtime,
 ) -> Result[String, String] {
-  ignore(self)
-  @gpui_rs.backend_name()
+  match self.presenter {
+    Some(presenter) => Ok(presenter.name)
+    None => @gpui_rs.backend_name()
+  }
+}
+
+///|
+pub fn ElectronV2Runtime::poll_native_ui(self : ElectronV2Runtime) -> Result[NativeUiEvent?, String] {
+  match self.presenter {
+    Some(presenter) => (presenter.poll)()
+    None => Ok(match @gpui_rs.poll_event() {
+      Some(event) => Some({
+        window_id: event.window_id,
+        kind: event.kind,
+        x: event.x,
+        y: event.y,
+        button: event.button,
+      })
+      None => None
+    })
+  }
 }
 
 ///|
@@ -545,6 +620,14 @@ pub fn ElectronV2Runtime::shutdown(self : ElectronV2Runtime) -> Result[Unit, Str
     }
   }
   self.windows.clear()
+  let presented = match self.presenter {
+    Some(presenter) => (presenter.stop)()
+    None => Ok(())
+  }
   let _ = @gpui_rs.shutdown()
-  @libnode_ffi.platform_shutdown()
+  let runtime = @libnode_ffi.platform_shutdown()
+  match presented {
+    Err(e) => Err(e)
+    Ok(_) => runtime
+  }
 }

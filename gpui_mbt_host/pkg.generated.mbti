@@ -1,0 +1,23 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "f4ah6o/emoon/gpui_mbt_host"
+
+import {
+  "f4ah6o/emoon/electron_v2",
+}
+
+// Values
+
+// Errors
+
+// Types and methods
+pub struct MacosPresenter {
+  // private fields
+}
+pub fn MacosPresenter::presenter(Self) -> @electron_v2.WindowPresenter
+pub fn MacosPresenter::smoke_readback(Self, UInt64, Int32, Int32, Bool) -> Result[FixedArray[Byte], String]
+pub fn MacosPresenter::start(background~ : Bool) -> Result[Self, String]
+pub fn MacosPresenter::stop(Self) -> Result[Unit, String]
+
+// Type aliases
+
+// Traits

@@ -1134,7 +1134,13 @@ fn pump_ui(rt : @electron_v2.ElectronV2Runtime) -> Unit {
   let mut batch_size = 0
   let mut running = true
   while running {
-    let next = @gpui_rs.poll_event()
+    let next = match rt.poll_native_ui() {
+      Ok(event) => event
+      Err(e) => {
+        println("emoon: native event error: " + e)
+        return
+      }
+    }
     if pending is Some(id) {
       let continues = match next {
         Some(e) => e.kind == 3 && e.window_id == id && batch_size < 32

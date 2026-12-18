@@ -50,7 +50,7 @@ fn parent_directory(path : String) -> String {
 ///    (`build_embedded_vfs()`) and resolves `package.json.main` (B01, B04).
 /// 3. Fails fast with non-zero exit code on any manifest, startup, render, or
 ///    execution error (M03).
-/// 4. Does NOT double-link legacy `dowdiness/js_engine` or `f4ah6o/gpui`.
+/// 4. Keeps libnode/V8 for every presenter; the legacy JS engine is not linked.
 fn main {
   let args = @env.args()
   if @libnode_ffi.should_run_as_node() {
@@ -59,6 +59,7 @@ fn main {
   }
 
   let mut self_test = false
+  let mut window_backend = "rust"
   let mut dump_rgba_path = ""
   let mut dump_layout_path = ""
   let mut html_file_path = ""
@@ -71,6 +72,13 @@ fn main {
   while i < args.length() {
     if args[i] == "--self-test" {
       self_test = true
+    } else if args[i] == "--window-backend" {
+      if i + 1 >= args.length() {
+        println("emoon: --window-backend expects rust or gpui-mbt")
+        c_exit(1)
+      }
+      window_backend = args[i + 1]
+      i = i + 1
     } else if args[i] == "--dump-rgba" && i + 1 < args.length() {
       dump_rgba_path = args[i + 1]
       i = i + 1
@@ -182,15 +190,42 @@ fn main {
   let native_window = !self_test &&
     dump_rgba_path == "" &&
     @env.get_env_var("EMOON_DISABLE_WINDOW_HOST") != Some("1")
+  if window_backend != "rust" && window_backend != "gpui-mbt" {
+    println("emoon: --window-backend expects rust or gpui-mbt")
+    c_exit(1)
+  }
+  let gpui_mbt = if window_backend == "gpui-mbt" {
+    if @env.get_env_var("EMOON_DISABLE_WINDOW_HOST") == Some("1") ||
+      (!self_test && dump_rgba_path != "") {
+      println("emoon: gpui-mbt needs a window host; use --self-test for a native readback smoke")
+      c_exit(1)
+    }
+    let background = self_test ||
+      @env.get_env_var("EMOON_GPUI_MBT_BACKGROUND") == Some("1")
+    match @gpui_mbt_host.MacosPresenter::start(background~) {
+      Ok(host) => Some(host)
+      Err(e) => {
+        println("emoon: gpui-mbt startup error: " + e)
+        c_exit(1)
+        None
+      }
+    }
+  } else {
+    None
+  }
   let rt = match
     @electron_v2.ElectronV2Runtime::start(
       vfs,
       worker_threads=2,
       app_dir=if app_dir != "" { Some(app_dir) } else { None },
       native_window~,
+      presenter=gpui_mbt.map(host => host.presenter()),
     ) {
     Ok(r) => r
     Err(e) => {
+      if gpui_mbt is Some(host) {
+        let _ = host.stop()
+      }
       println("emoon: startup error: " + e)
       c_exit(1)
       abort("unreachable")
@@ -281,7 +316,11 @@ fn main {
       Ok(n) => n
       Err(_) => -1
     }
-    match rt.window_capture_rgba(win_id, w, h) {
+    let pixels = match gpui_mbt {
+      Some(host) => host.smoke_readback(win_id, w, h, !is_custom_html)
+      None => rt.window_capture_rgba(win_id, w, h)
+    }
+    match pixels {
       Ok(rgba) => {
         if dump_rgba_path != "" {
           try {
@@ -305,7 +344,7 @@ fn main {
             }
           }
         }
-        let bg_ok = if is_custom_html {
+        let bg_ok = if is_custom_html || gpui_mbt is Some(_) {
           true
         } else {
           let idx = (80 * w + 150) * 4
@@ -352,6 +391,9 @@ fn main {
     return
   }
 
+  if gpui_mbt is Some(_) {
+    println("emoon: window backend=gpui-mbt-appkit-metal")
+  }
   // B01: Normal application launch — execute resolved package.json.main in embedded libnode
   let raw_exec_path = if args.length() > 0 { args[0] } else { "emoon" }
   let exec_path = match @libnode_ffi.real_path(raw_exec_path) {

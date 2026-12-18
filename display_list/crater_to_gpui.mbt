@@ -38,6 +38,22 @@ pub struct DisplayList {
 }
 
 ///|
+pub fn DisplayList::commands(self : DisplayList) -> ArrayView[DrawCmd] {
+  self.cmds[:]
+}
+
+///|
+pub fn DisplayList::command_text(self : DisplayList, cmd : DrawCmd) -> String {
+  let start = cmd.text_offset.to_int()
+  let length = cmd.text_len.to_int()
+  if start < 0 || length < 0 || start > self.text_pool.length() ||
+    length > self.text_pool.length() - start {
+    return ""
+  }
+  @utf8.decode_lossy(self.text_pool[start:start + length])
+}
+
+///|
 /// Dirty-flag synchronous layout controller bridging V8 DOM mutations to Crater.
 /// Re-runs Crater layout synchronously ONLY when `dirty` is true (e.g. when
 /// React's `useLayoutEffect` calls `element.getBoundingClientRect()`).

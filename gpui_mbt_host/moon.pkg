@@ -1,0 +1,11 @@
+import {
+  "f4ah6o/emoon/display_list",
+  "f4ah6o/emoon/electron_v2",
+  "f4ah6o/gpui/diagnostics",
+  "f4ah6o/gpui/platform" @gpui_platform,
+  "f4ah6o/gpui/platform/macos" @gpui_macos,
+  "f4ah6o/gpui/primitives",
+  "f4ah6o/gpui/scene",
+}
+
+supported_targets = "native"

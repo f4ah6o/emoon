@@ -7,6 +7,8 @@ Instead of bundling Chromium (~120–150+ MB uncompressed / ~80–100 MB zipped)
 1. **Generic Electron Runtime (`cmd/emoon`, v0.2 stack)** — An app-agnostic single-binary runtime combining statically linked **`libnode`** (Node.js `v24.22.3` or selective **`f4ah6o/nodecute`** `cute-emoon` Node.js `v26.15.0`), **`mizchi/crater-renderer`** (`css_prepare` + `display_list`), panic-safe Rust **`gpui_ffi`** (`native/gpui_ffi`), and optional Linux self-extracting packed distributions (`native/packed`), verified against unmodified Electron applications including DeepSeek Harness Desktop (`@deepseek-ai/dsh-desktop@0.3.0-rc.2`).
 2. **Pure MoonBit Stack (`assets/`, `electron/`, `paint_bridge/`, `host/`, `cmd/demo*`, `cmd/bench`, `cmd/snapshot`)** — A zero-C++/Rust single-binary PoC composing `dowdiness/js_engine` (three isolated JS realms: `main`, `preload`, `page`), `mizchi/crater-renderer`, and `f4ah6o/gpui` (`gpui.mbt`) across macOS, Linux (Wayland/X11), and Windows.
 
+The libnode runtime can also opt into a prototype [gpui.mbt Metal presenter](docs/gpui-mbt-presenter.md) on Apple Silicon; the Rust-backed runtime remains the default.
+
 ## Architecture & Package Layout
 
 ### Generic Electron Runtime (v0.2)

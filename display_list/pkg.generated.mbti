@@ -20,6 +20,8 @@ pub struct DisplayList {
   // private fields
 }
 pub fn DisplayList::bounding_rect_by_id(Self, String) -> LayoutBox?
+pub fn DisplayList::command_text(Self, DrawCmd) -> String
+pub fn DisplayList::commands(Self) -> ArrayView[DrawCmd]
 pub fn DisplayList::hit_test_id(Self, Double, Double) -> String?
 pub fn DisplayList::submit_to_gpui(Self, @gpui_rs.GpuiWindow) -> Result[Int32, String]
 
