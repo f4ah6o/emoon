@@ -1,0 +1,16 @@
+import {
+  "f4ah6o/emoon/display_list",
+  "f4ah6o/gpui/primitives",
+  "f4ah6o/gpui/scene",
+  "moonbitlang/core/encoding/utf8",
+}
+
+supported_targets = "native"
+
+options(
+  link: {
+    "native": {
+      "cc-link-flags": "-L./native/gpui_ffi/target/release -lemoon_gpui_ffi -lX11 -lpthread -ldl -lm",
+    },
+  },
+)
