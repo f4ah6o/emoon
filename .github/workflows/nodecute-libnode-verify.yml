@@ -17,10 +17,14 @@ on:
         required: false
         default: "cute-emoon"
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build-and-verify-dsh:
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 240
     env:
       NODECUTE_PROFILE: ${{ github.event.inputs.profile || 'cute-emoon' }}
       LIBNODE_STAGE_DIR: third_party/libnode-v26.15.0-nodecute-${{ github.event.inputs.profile || 'cute-emoon' }}-linux-x64
