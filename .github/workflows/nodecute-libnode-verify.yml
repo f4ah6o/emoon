@@ -13,17 +13,22 @@ on:
   workflow_dispatch:
     inputs:
       profile:
-        description: "nodecute profile name"
+        description: "nodecute profile name (e.g. cute-moonbit-libnode, cute-emoon)"
         required: false
-        default: "cute-emoon"
+        default: "cute-moonbit-libnode"
+      nodecute_ref:
+        description: "Optional f4ah6o/nodecute git ref/branch"
+        required: false
+        default: ""
 
 jobs:
   build-and-verify-dsh:
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     env:
-      NODECUTE_PROFILE: ${{ github.event.inputs.profile || 'cute-emoon' }}
-      LIBNODE_STAGE_DIR: third_party/libnode-v26.15.0-nodecute-${{ github.event.inputs.profile || 'cute-emoon' }}-linux-x64
+      NODECUTE_PROFILE: ${{ github.event.inputs.profile || 'cute-moonbit-libnode' }}
+      NODECUTE_REF: ${{ github.event.inputs.nodecute_ref || '' }}
+      LIBNODE_STAGE_DIR: third_party/libnode-v26.15.0-nodecute-${{ github.event.inputs.profile || 'cute-moonbit-libnode' }}-linux-x64
       CCACHE_DIR: /home/runner/.ccache
     steps:
       - uses: actions/checkout@v4
@@ -33,10 +38,10 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y cmake ninja-build pkg-config ccache libx11-dev libssl-dev libzstd-dev libegl1-mesa-dev libgles2-mesa-dev libxkbcommon-dev libpango1.0-dev libfontconfig1-dev fontconfig fonts-dejavu-core fonts-noto-cjk
 
-      - name: Setup Node.js 22
+      - name: Setup Node.js 26
         uses: actions/setup-node@v4
         with:
-          node-version: "22"
+          node-version: "26.15.0"
 
       - name: Install MoonBit CLI
         run: |
@@ -45,7 +50,16 @@ jobs:
 
       - name: Checkout f4ah6o/nodecute & resolve build plan
         run: |
-          git clone --depth 1 https://github.com/f4ah6o/nodecute.git /tmp/nodecute
+          if [ -n "$NODECUTE_REF" ]; then
+            git clone --depth 1 --branch "$NODECUTE_REF" https://github.com/f4ah6o/nodecute.git /tmp/nodecute
+          else
+            git clone --depth 1 https://github.com/f4ah6o/nodecute.git /tmp/nodecute
+            if [ ! -f "/tmp/nodecute/profiles/${NODECUTE_PROFILE}.toml" ]; then
+              echo "Profile ${NODECUTE_PROFILE} not yet on nodecute@main; checking out gemini/moonbit-module-replace"
+              git -C /tmp/nodecute fetch --depth 1 origin gemini/moonbit-module-replace
+              git -C /tmp/nodecute checkout FETCH_HEAD
+            fi
+          fi
           cd /tmp/nodecute
           git rev-parse HEAD
           moon update
@@ -79,6 +93,9 @@ jobs:
       - name: Prepare MoonBit workspace
         run: |
           moon update
+          rm -rf .mooncakes/f4ah6o/gpui
+          git clone --depth 1 https://github.com/gpui-mbt/gpui.mbt.git .mooncakes/f4ah6o/gpui
+          sed -i 's/^version = ".*"/version = "0.10.9"/' .mooncakes/f4ah6o/gpui/moon.mod
           moon check --target native || true
           moon run scripts/patch_gpui_mbtx.mbtx --target native
           moon test --target native -p f4ah6o/emoon/nodecute_libnode

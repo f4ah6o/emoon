@@ -8,6 +8,14 @@ import {
 ----
 
 ///|
+struct MoonBitReplacement {
+  module_id : String
+  upstream_path : String
+  moonbit_package : String
+  artifact_path : String
+}
+
+///|
 #borrow(cmd)
 extern "C" fn c_system(cmd : Bytes) -> Int = "system"
 
@@ -89,10 +97,54 @@ fn json_opt_str_list(obj : Map[String, Json], key : String) -> Array[String] {
 }
 
 ///|
+fn json_opt_moonbit_replacements(
+  obj : Map[String, Json],
+  key : String,
+) -> Array[MoonBitReplacement] {
+  match obj.get(key) {
+    Some(Array(items)) => {
+      let out : Array[MoonBitReplacement] = []
+      for item in items {
+        match item {
+          Object(entry) => {
+            let module_id = json_str(entry, "module")
+            let upstream_path = json_str(entry, "upstream_path")
+            let moonbit_package = json_str(entry, "moonbit_package")
+            let artifact_path = json_str(entry, "artifact_path")
+            out.push({ module_id, upstream_path, moonbit_package, artifact_path })
+          }
+          _ => {
+            println("ERROR: invalid entry in '" + key + "' (expected object)")
+            c_exit(1)
+          }
+        }
+      }
+      out
+    }
+    _ => []
+  }
+}
+
+///|
 fn to_json_str_array(items : Array[String]) -> Json {
   let arr : Array[Json] = []
   for item in items {
     arr.push(Json::string(item))
+  }
+  Json::array(arr)
+}
+
+///|
+fn to_json_moonbit_replacements_array(items : Array[MoonBitReplacement]) -> Json {
+  let arr : Array[Json] = []
+  for item in items {
+    let entry : Map[String, Json] = {
+      "module": Json::string(item.module_id),
+      "upstream_path": Json::string(item.upstream_path),
+      "moonbit_package": Json::string(item.moonbit_package),
+      "artifact_path": Json::string(item.artifact_path),
+    }
+    arr.push(Json::object(entry))
   }
   Json::array(arr)
 }
@@ -160,6 +212,7 @@ fn build_nodecute_libnode(
   profile_arg : String,
   plan_path_arg : String,
   patches_dir_arg : String,
+  js2c_override_file_arg : String,
   out_dir_arg : String,
   build_dir_arg : String,
   jobs : String,
@@ -215,9 +268,22 @@ fn build_nodecute_libnode(
   let raw_flags = json_str_list(obj, "configure_flags")
   let patches = json_str_list(obj, "patches")
   let js2c_excludes = json_opt_str_list(obj, "js2c_excludes")
+  let moonbit_replacements = json_opt_moonbit_replacements(
+    obj,
+    "moonbit_replacements",
+  )
   let included_caps = json_str_list(obj, "included_capabilities")
   let excluded_caps = json_str_list(obj, "excluded_capabilities")
   let strip_binary = json_bool(obj, "strip_binary", true)
+
+  for repl in moonbit_replacements {
+    if js2c_excludes.contains(repl.upstream_path) {
+      println(
+        "ERROR: moonbit replacement '" + repl.module_id + "' (" + repl.upstream_path + ") collides with js2c_excludes",
+      )
+      c_exit(1)
+    }
+  }
 
   if !skip_dsh_check {
     let required_dsh = [
@@ -302,6 +368,9 @@ fn build_nodecute_libnode(
     "effective_configure_flags": to_json_str_array(flags),
     "applied_patches": to_json_str_array(patches),
     "js2c_excludes": to_json_str_array(js2c_excludes),
+    "moonbit_replacements": to_json_moonbit_replacements_array(
+      moonbit_replacements,
+    ),
     "included_capabilities": to_json_str_array(included_caps),
     "excluded_capabilities": to_json_str_array(excluded_caps),
     "expected_absent_symbols": to_json_str_array(absent_syms),
@@ -327,6 +396,15 @@ fn build_nodecute_libnode(
     nodecute_dir
   }
   let flags_joined = flags.join(" ")
+  let repl_names : Array[String] = []
+  for repl in moonbit_replacements {
+    repl_names.push(repl.module_id)
+  }
+  let repl_summary = if repl_names.is_empty() {
+    "none"
+  } else {
+    repl_names.join(", ") + " (" + repl_names.length().to_string() + " modules)"
+  }
 
   println("=== nodecute Selective Static libnode Build ===")
   println("  profile:         " + profile)
@@ -335,6 +413,7 @@ fn build_nodecute_libnode(
   println("  configure_flags: " + flags_joined)
   println("  patches:         " + patches.join(", "))
   println("  js2c_excludes:   " + js2c_excludes.length().to_string() + " entries")
+  println("  moonbit_modules: " + repl_summary)
   println("  excluded_caps:   " + excluded_caps.join(", "))
 
   if plan_only {
@@ -390,7 +469,40 @@ fn build_nodecute_libnode(
         c_exit(1)
       }
     }
-    extra_js2c_flag = " --js2c-exclude-file=\"$(realpath '" + exclude_list_path + "')\""
+    extra_js2c_flag = extra_js2c_flag + " --js2c-exclude-file=\"$(realpath '" + exclude_list_path + "')\""
+  }
+
+  if js2c_override_file_arg != "" {
+    extra_js2c_flag = extra_js2c_flag + " --js2c-override-file=\"$(realpath '" + js2c_override_file_arg + "')\""
+  } else if moonbit_replacements.length() > 0 {
+    if patches_dir == "" {
+      println("ERROR: moonbit_replacements require --nodecute-dir or --patches-dir (or explicit --js2c-override-file)")
+      c_exit(1)
+    }
+    let mb_out_dir = build_dir + "/moonbit-modules"
+    println("Building Pure MoonBit replacement modules into " + mb_out_dir + "...")
+    run_or_die(
+      "cd '" + patches_dir + "' && moon run scripts/build_moonbit_modules.mbtx --target native -- --out '" + mb_out_dir + "' --verify",
+    )
+    let override_lines : Array[String] = []
+    for repl in moonbit_replacements {
+      let built_js = mb_out_dir + "/" + repl.module_id + ".js"
+      if !@fs.path_exists(built_js) {
+        println("ERROR: expected MoonBit module artifact not found: " + built_js)
+        c_exit(1)
+      }
+      override_lines.push(repl.upstream_path + "=" + built_js)
+    }
+    let override_list_path = build_dir + "/nodecute-js2c-overrides.txt"
+    try {
+      @fs.write_string_to_file(override_list_path, override_lines.join("\n") + "\n")
+    } catch {
+      _ => {
+        println("ERROR: failed to write " + override_list_path)
+        c_exit(1)
+      }
+    }
+    extra_js2c_flag = extra_js2c_flag + " --js2c-override-file=\"$(realpath '" + override_list_path + "')\""
   }
 
   println("Configuring & building selective static libnode...")
@@ -414,8 +526,9 @@ fn build_nodecute_libnode(
 ///|
 /// Reproducible static libnode builder supporting both:
 /// 1) Stock upstream build (default, pinned to Electron 44.11.5 Node.js 24.22.3)
-/// 2) `f4ah6o/nodecute` selective static build (default profile: `cute-emoon`):
-///    `moon run scripts/build_libnode.mbtx --target native -- --nodecute-dir /path/to/nodecute --profile cute-emoon`
+/// 2) `f4ah6o/nodecute` selective static build (default profile: `cute-emoon`,
+///    or `cute-moonbit-libnode` for per-module Pure MoonBit replacement):
+///    `moon run scripts/build_libnode.mbtx --target native -- --nodecute-dir /path/to/nodecute --profile cute-moonbit-libnode`
 ///    `moon run scripts/build_libnode.mbtx --target native -- --plan plan.json --patches-dir /path/to/nodecute`
 fn main {
   let args = @env.args()
@@ -423,6 +536,7 @@ fn main {
   let mut profile = env_or("NODECUTE_PROFILE", "")
   let mut plan_path = env_or("NODECUTE_PLAN", "")
   let mut patches_dir = env_or("NODECUTE_PATCHES_DIR", "")
+  let mut js2c_override_file = env_or("NODECUTE_JS2C_OVERRIDE_FILE", "")
   let mut out_dir = env_or("OUT_DIR", "")
   let mut build_dir = env_or("BUILD_DIR", "")
   let jobs = env_or("JOBS", "$(nproc)")
@@ -449,6 +563,10 @@ fn main {
         patches_dir = args[i + 1]
         i = i + 1
       }
+      "--js2c-override-file" if i + 1 < args.length() => {
+        js2c_override_file = args[i + 1]
+        i = i + 1
+      }
       "--out" if i + 1 < args.length() => {
         out_dir = args[i + 1]
         i = i + 1
@@ -473,6 +591,7 @@ fn main {
       eff_profile,
       plan_path,
       patches_dir,
+      js2c_override_file,
       out_dir,
       build_dir,
       jobs,
