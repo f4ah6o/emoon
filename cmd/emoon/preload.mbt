@@ -59,13 +59,7 @@ fn run_preload(
   ).stringify()
   let platform_json = Json::string(platform).stringify()
   let preload_location_json = Json::string(location_data_json).stringify()
-  let setup = "const __emoonPreloadArgs = " +
-    args_json +
-    ";\nconst __emoonPreloadPlatform = " +
-    platform_json +
-    ";\nconst __emoonPreloadLocationJson = " +
-    preload_location_json +
-    ";\n" +
+  let preload_script =
     #|const __emoonPreload = ((preloadArgs, preloadPlatform, preloadLocationJson) => {
     #|  'use strict';
     #|  if (typeof require !== 'undefined' || typeof module !== 'undefined' ||
@@ -286,6 +280,14 @@ fn run_preload(
     #|  }
     #|  return Object.freeze({require: sandboxRequire, names: () => keys(apis), get: key => apis[key]});
     #|})(__emoonPreloadArgs, __emoonPreloadPlatform, __emoonPreloadLocationJson)
+  let setup = "const __emoonPreloadArgs = " +
+    args_json +
+    ";\nconst __emoonPreloadPlatform = " +
+    platform_json +
+    ";\nconst __emoonPreloadLocationJson = " +
+    preload_location_json +
+    ";\n" +
+    preload_script
   // Compile CommonJS separately in the isolated preload document realm.
   guard win.preload_ctx.eval_script(
     renderer_dom_bootstrap() + ";" + @electron_v2.web_primitives_js() +

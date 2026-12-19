@@ -5,7 +5,7 @@ fn ipc_diagnostics_enabled() -> Bool {
 
 ///|
 fn ipc_embedded_json_array(json : String?) -> Array[Json]? {
-  guard json is Some(text)
+  guard json is Some(text) else { return None }
   let inner = match (try { @json.parse(text) } catch { _ => return None }) {
     String(value) => value
     _ => return None
@@ -83,7 +83,7 @@ fn ipc_settle_preload(
   channel : String,
   sync_dom : Bool,
 ) -> Unit {
-  guard rt.windows.get(id) is Some(win)
+  guard rt.windows.get(id) is Some(win) else { return }
   let success_literal = if success { "true" } else { "false" }
   let code = "__emoonSettleIpc(" +
     js_id.to_string() +
@@ -153,7 +153,7 @@ fn ipc_stage_outbox(
   id : UInt64,
   during_load : Bool,
 ) -> Unit {
-  guard rt.windows.get(id) is Some(win)
+  guard rt.windows.get(id) is Some(win) else { return }
   let current_doc = if during_load {
     @libnode_ffi.current_document()
   } else {
@@ -245,7 +245,7 @@ fn ipc_handle_reply(
     return
   }
   let id = reply.window.to_uint64()
-  guard rt.windows.get(id) is Some(win)
+  guard rt.windows.get(id) is Some(win) else { return }
   if win.ipc_document_token() == 0UL ||
     win.ipc_document_token() != reply.document {
     if ipc_diagnostics_enabled() {

@@ -1,4 +1,16 @@
 ///|
+fn renderer_path(page : String, source : String) -> String? {
+  match collect_scripts(page, source) {
+    Ok(scripts) =>
+      match scripts {
+        [{ reference: Some(reference), .. }] => resolve_relative(page, reference)
+        _ => None
+      }
+    Err(_) => None
+  }
+}
+
+///|
 test "embedded SVG resolution uses the document directory and rejects escapes" {
   let vfs = @assets.Vfs::new().add_utf8("assets/test.svg", "<svg></svg>")
   let reader = icon_reader("pages/test.html", AppResources, None, vfs)
