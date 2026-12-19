@@ -1,9 +1,0 @@
-import {
-  "f4ah6o/emoon/host",
-  "f4ah6o/emoon/host/macos",
-  "moonbitlang/core/env",
-}
-
-supported_targets = "native"
-
-pkgtype(kind: "executable")
