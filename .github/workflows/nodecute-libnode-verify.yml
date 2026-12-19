@@ -21,10 +21,14 @@ on:
         required: false
         default: ""
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build-and-verify-dsh:
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 240
     env:
       NODECUTE_PROFILE: ${{ github.event.inputs.profile || 'cute-moonbit-libnode' }}
       NODECUTE_REF: ${{ github.event.inputs.nodecute_ref || '' }}
@@ -54,11 +58,6 @@ jobs:
             git clone --depth 1 --branch "$NODECUTE_REF" https://github.com/f4ah6o/nodecute.git /tmp/nodecute
           else
             git clone --depth 1 https://github.com/f4ah6o/nodecute.git /tmp/nodecute
-            if [ ! -f "/tmp/nodecute/profiles/${NODECUTE_PROFILE}.toml" ]; then
-              echo "Profile ${NODECUTE_PROFILE} not yet on nodecute@main; checking out gemini/moonbit-module-replace"
-              git -C /tmp/nodecute fetch --depth 1 origin gemini/moonbit-module-replace
-              git -C /tmp/nodecute checkout FETCH_HEAD
-            fi
           fi
           cd /tmp/nodecute
           git rev-parse HEAD
@@ -71,7 +70,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ${{ env.LIBNODE_STAGE_DIR }}
-          key: nodecute-libnode-p1-ubuntu2404-${{ env.NODECUTE_PROFILE }}-${{ hashFiles('/tmp/nodecute-plan.json') }}
+          key: nodecute-libnode-p2-ubuntu2404-${{ env.NODECUTE_PROFILE }}-${{ hashFiles('/tmp/nodecute-plan.json') }}
 
       - name: Build selective static libnode via nodecute
         if: steps.cache-libnode.outputs.cache-hit != 'true'
@@ -88,7 +87,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: ${{ env.LIBNODE_STAGE_DIR }}
-          key: nodecute-libnode-p1-ubuntu2404-${{ env.NODECUTE_PROFILE }}-${{ hashFiles('/tmp/nodecute-plan.json') }}
+          key: nodecute-libnode-p2-ubuntu2404-${{ env.NODECUTE_PROFILE }}-${{ hashFiles('/tmp/nodecute-plan.json') }}
 
       - name: Prepare MoonBit workspace
         run: |
