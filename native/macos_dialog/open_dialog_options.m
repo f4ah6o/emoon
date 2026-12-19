@@ -1,5 +1,5 @@
 #define main emoon_open_dialog_helper_main
-#include "../src/open_dialog.m"
+#include "open_dialog.m"
 #undef main
 #include <assert.h>
 #include <stdio.h>
