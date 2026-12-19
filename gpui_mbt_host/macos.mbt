@@ -133,7 +133,28 @@ fn MacosPresenter::render(
     Ok(frame) => frame
     Err(e) => return Err(e)
   }
-  checked(self.host.present(handle, frame))
+  let uploaded : Array[UInt64] = []
+  defer (for id in uploaded {
+    ignore(self.host.release_image(id))
+  })
+  for image in frame.images {
+    match
+      checked(
+        self.host.upload_image(
+          image.id,
+          0,
+          image.width,
+          image.height,
+          image.rgba,
+        ),
+      ) {
+      Err(e) => return Err(e)
+      Ok(_) => uploaded.push(image.id)
+    }
+  }
+  // Metal presentation is synchronous. Releasing staging after the completed
+  // frame bounds retained resources even when the renderer navigates.
+  checked(self.host.present(handle, frame.snapshot))
 }
 
 ///|

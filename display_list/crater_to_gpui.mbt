@@ -43,14 +43,32 @@ pub fn DisplayList::commands(self : DisplayList) -> ArrayView[DrawCmd] {
 }
 
 ///|
-pub fn DisplayList::command_text(self : DisplayList, cmd : DrawCmd) -> String {
+/// Copy the bounded op payload: UTF-8 for text, straight-alpha RGBA for images.
+pub fn DisplayList::command_payload(self : DisplayList, cmd : DrawCmd) -> Bytes {
   let start = cmd.text_offset.to_int()
   let length = cmd.text_len.to_int()
   if start < 0 || length < 0 || start > self.text_pool.length() ||
     length > self.text_pool.length() - start {
+    return b""
+  }
+  self.text_pool[start:start + length].to_owned()
+}
+
+///|
+pub fn DisplayList::command_text(self : DisplayList, cmd : DrawCmd) -> String {
+  @utf8.decode_lossy(self.command_payload(cmd)[:])
+}
+
+///|
+/// Text commands encode the CSS font-family stack immediately before the run.
+pub fn DisplayList::command_font_family(self : DisplayList, cmd : DrawCmd) -> String {
+  let start = cmd.text_offset.to_int()
+  let length = cmd.image_id.to_int()
+  if cmd.op != 5 || start < 0 || length < 0 || length > start ||
+    start > self.text_pool.length() {
     return ""
   }
-  @utf8.decode_lossy(self.text_pool[start:start + length])
+  @utf8.decode_lossy(self.text_pool[start - length:start])
 }
 
 ///|
