@@ -40,9 +40,6 @@ jobs:
       - name: MoonBit check & unit tests (all 12 packages)
         run: |
           moon update
-          rm -rf .mooncakes/f4ah6o/gpui
-          git clone --depth 1 https://github.com/gpui-mbt/gpui.mbt.git .mooncakes/f4ah6o/gpui
-          sed -i 's/^version = ".*"/version = "0.10.9"/' .mooncakes/f4ah6o/gpui/moon.mod
           moon check --target native
           moon run scripts/patch_gpui_mbtx.mbtx --target native
           moon test --target native \
