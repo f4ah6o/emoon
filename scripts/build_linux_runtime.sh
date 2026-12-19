@@ -74,7 +74,6 @@ ld -r --force-group-allocation -o "$BUILD/emoon_node_bundled.o" "$BUILD/emoon_no
   --start-group "$STAGE"/lib/*.a --end-group
 objcopy -w -L '*simdutf*' "$BUILD/emoon_node_bundled.o"
 ar rcs "$BUILD/libemoon_node_shim.a" "$BUILD/emoon_node_bundled.o"
-cargo build --release --locked --manifest-path native/gpui_ffi/Cargo.toml
 make -C native/packed all
 PATH="$EMOON_BUILD_ROOT/bin:$PATH" moon build --target native --release --target-dir "$EMOON_BUILD_ROOT/moon" cmd/emoon
 exe="$EMOON_BUILD_ROOT/moon/native/release/build/cmd/emoon/emoon.exe"

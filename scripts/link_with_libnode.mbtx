@@ -89,7 +89,6 @@ fn main {
     "SHIM_OBJ=\"$(find '" + build_dir + "/CMakeFiles/emoon_node_shim.dir' -name 'emoon_node_shim*.o' | head -n 1)\" && test -n \"$SHIM_OBJ\" && ld -r --force-group-allocation -o '" + build_dir + "/emoon_node_bundled.o' \"$SHIM_OBJ\" --start-group '" + libnode_dir + "'/lib/*.a --end-group && objcopy -w -L '*simdutf*' '" + build_dir + "/emoon_node_bundled.o' && rm -f '" + build_dir + "/libemoon_node_shim.a' && ar rcs '" + build_dir + "/libemoon_node_shim.a' '" + build_dir + "/emoon_node_bundled.o' && echo '' > '" + build_dir + "/libnode.rsp'",
   )
   run_or_die("rm -f _build/native/release/build/cmd/emoon/emoon.exe")
-  run_or_die("cargo build --locked --release --manifest-path native/gpui_ffi/Cargo.toml")
   run_or_die("make -C native/packed all")
   run_or_die("moon build --target native --release cmd/emoon")
   run_or_die("_build/native/release/build/cmd/emoon/emoon.exe --verify-manifest tests/fixtures/minimal-electron-app-vfs.manifest.json --self-test")

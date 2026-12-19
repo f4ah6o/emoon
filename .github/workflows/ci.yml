@@ -17,9 +17,6 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y cmake ninja-build pkg-config libx11-dev libzstd-dev libssl-dev libegl1-mesa-dev libgles2-mesa-dev libxkbcommon-dev libpango1.0-dev libfontconfig1-dev fontconfig fonts-dejavu-core fonts-noto-cjk
 
-      - name: Setup Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-
       - name: Setup Node.js 22
         uses: actions/setup-node@v4
         with:
@@ -40,12 +37,7 @@ jobs:
         run: |
           make -C native/packed all test
 
-      - name: Test & build native Rust gpui_ffi staticlib
-        run: |
-          cargo test --manifest-path native/gpui_ffi/Cargo.toml
-          cargo build --release --manifest-path native/gpui_ffi/Cargo.toml
-
-      - name: MoonBit check & unit tests (all 15 packages)
+      - name: MoonBit check & unit tests (all 14 packages)
         run: |
           moon update
           moon check --target native
@@ -57,7 +49,6 @@ jobs:
             -p f4ah6o/emoon/electron \
             -p f4ah6o/emoon/host \
             -p f4ah6o/emoon/libnode_ffi \
-            -p f4ah6o/emoon/gpui_rs \
             -p f4ah6o/emoon/display_list \
             -p f4ah6o/emoon/display_list_gpui \
             -p f4ah6o/emoon/electron_v2 \
@@ -111,22 +102,15 @@ jobs:
         with:
           node-version: '26.15.0'
 
-      - name: Build and test Apple Silicon AppKit crate
+      - name: Verify macOS open-dialog helper
         run: |
           test "$(uname -m)" = arm64
-          cargo test --locked --manifest-path native/gpui_ffi/Cargo.toml --target-dir _build/macos-ci/gpui -- --test-threads=1
-          cargo build --locked --manifest-path native/gpui_ffi/Cargo.toml --target-dir _build/macos-ci/gpui
-
-      - name: Verify AppKit lifecycle, sRGB and open-dialog helper
-        run: |
-          xcrun --sdk macosx clang -fobjc-arc -I native/gpui_ffi/include -framework AppKit \
-            native/gpui_ffi/tests/appkit_smoke.m _build/macos-ci/gpui/debug/libemoon_gpui_ffi.a -o _build/macos-ci/appkit_smoke
-          _build/macos-ci/appkit_smoke
+          mkdir -p _build/macos-ci
           xcrun --sdk macosx clang -fobjc-arc -Werror=deprecated-declarations -framework AppKit -framework UniformTypeIdentifiers \
-            native/gpui_ffi/tests/open_dialog_options.m -o _build/macos-ci/open_dialog_options
+            native/macos_dialog/open_dialog_options.m -o _build/macos-ci/open_dialog_options
           _build/macos-ci/open_dialog_options
           xcrun --sdk macosx clang -fobjc-arc -Werror=deprecated-declarations -framework AppKit -framework UniformTypeIdentifiers \
-            native/gpui_ffi/src/open_dialog.m -o _build/macos-ci/emoon-open-dialog
+            native/macos_dialog/open_dialog.m -o _build/macos-ci/emoon-open-dialog
           if printf 'not JSON' | _build/macos-ci/emoon-open-dialog; then
             echo 'Expected malformed stdin to be rejected' >&2
             exit 1

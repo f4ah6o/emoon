@@ -26,8 +26,6 @@ mkdir "$EMOON_BUILD_ROOT/shim" "$EMOON_BUILD_ROOT/bin"
   -I"$stage/include/node" -I"$stage/include" -c native/libnode_shim/src/emoon_node_shim.cpp \
   -o "$EMOON_BUILD_ROOT/shim/emoon_node_shim.o"
 /usr/bin/ar rcs "$EMOON_BUILD_ROOT/shim/libemoon_node_shim.a" "$EMOON_BUILD_ROOT/shim/emoon_node_shim.o"
-cargo build --offline --locked --release --manifest-path native/gpui_ffi/Cargo.toml \
-  --target-dir "$EMOON_BUILD_ROOT/gpui"
 cp scripts/macos_runtime_cc.sh "$EMOON_BUILD_ROOT/bin/cc"
 chmod +x "$EMOON_BUILD_ROOT/bin/cc"
 ln -s /usr/bin/ar "$EMOON_BUILD_ROOT/bin/ar"
@@ -37,7 +35,7 @@ exe="$EMOON_BUILD_ROOT/moon/native/release/build/cmd/emoon/emoon.exe"
 test -x "$exe"
 dialog_helper="$(dirname "$exe")/emoon-open-dialog"
 "$EMOON_REAL_CC" -isysroot "$EMOON_SDKROOT" -arch arm64 -O2 -fobjc-arc \
-  -framework AppKit -framework UniformTypeIdentifiers native/gpui_ffi/src/open_dialog.m -o "$dialog_helper"
+  -framework AppKit -framework UniformTypeIdentifiers native/macos_dialog/open_dialog.m -o "$dialog_helper"
 /usr/bin/lipo "$exe" -verify_arch arm64
 /usr/bin/lipo "$dialog_helper" -verify_arch arm64
 ELECTRON_RUN_AS_NODE=1 "$exe" -e 'require("node:assert/strict").equal(process.arch,"arm64")'

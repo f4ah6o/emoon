@@ -29,18 +29,14 @@ fn main {
   run_or_die("cmake --build native/libnode_shim/build")
   run_or_die("./native/libnode_shim/build/emoon_node_smoke")
 
-  println("=== 2. Rust gpui_ffi unit tests & release staticlib ===")
-  run_or_die("cargo check --manifest-path native/gpui_ffi/Cargo.toml --features real-gpui")
-  run_or_die("cargo test --manifest-path native/gpui_ffi/Cargo.toml")
-  run_or_die("cargo build --release --manifest-path native/gpui_ffi/Cargo.toml")
-
-  println("=== 3. MoonBit check & unit tests (all 8 packages) ===")
+  println("=== 2. MoonBit check & unit tests ===")
   run_or_die("moon check --target native")
+  run_or_die("moon run scripts/patch_gpui_mbtx.mbtx --target native")
   run_or_die(
-    "moon test --target native -p f4ah6o/emoon/assets -p f4ah6o/emoon/paint_bridge -p f4ah6o/emoon/electron -p f4ah6o/emoon/host -p f4ah6o/emoon/libnode_ffi -p f4ah6o/emoon/gpui_rs -p f4ah6o/emoon/display_list -p f4ah6o/emoon/electron_v2",
+    "moon test --target native -p f4ah6o/emoon/assets -p f4ah6o/emoon/paint_bridge -p f4ah6o/emoon/electron -p f4ah6o/emoon/host -p f4ah6o/emoon/libnode_ffi -p f4ah6o/emoon/display_list -p f4ah6o/emoon/display_list_gpui -p f4ah6o/emoon/electron_v2",
   )
 
-  println("=== 4. V8 isolation, virtual electron, React 19, E2E, A02, API audit, VRT & size suites ===")
+  println("=== 3. V8 isolation, virtual electron, React 19, E2E, A02, API audit, VRT & size suites ===")
   run_or_die("node tests/acceptance/preload_sandbox_isolation.mjs")
   run_or_die("node tests/acceptance/electron_virtual_module.mjs")
   run_or_die("node tests/acceptance/react19_v8_vertical_slice.mjs")
