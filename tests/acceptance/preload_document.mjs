@@ -40,7 +40,7 @@ function preloadFactoryJs(src) {
 }
 
 assert.match(preloadSrc, /location_json\?\s*:\s*String/)
-const bootstrapCall = preloadSrc.indexOf('@electron_v2.react19_dom_bootstrap_js()')
+const bootstrapCall = preloadSrc.indexOf('renderer_dom_bootstrap()')
 const setupEval = preloadSrc.indexOf('win.preload_ctx.eval_script(setup, path)')
 assert.ok(bootstrapCall >= 0, 'preload document bootstrap is missing')
 assert.ok(setupEval > bootstrapCall, 'preload setup must be evaluated after the document bootstrap')

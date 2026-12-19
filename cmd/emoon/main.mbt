@@ -20,6 +20,82 @@ fn parse_positive_int(s : String, fallback : Int) -> Int {
 }
 
 ///|
+fn fnv1a_64_hex(s : String) -> String {
+  let bytes = @utf8.encode(s)
+  let mut h : UInt64 = 14695981039346656037UL
+  for b in bytes {
+    h = (h ^ b.to_uint64()) * 1099511628211UL
+  }
+  let digits = "0123456789abcdef"
+  let buf = StringBuilder::new()
+  let mut shift = 60
+  while shift >= 0 {
+    let nibble = ((h >> shift) & 0xFUL).to_int()
+    match digits.get_char(nibble) {
+      Some(c) => buf.write_char(c)
+      None => ()
+    }
+    shift = shift - 4
+  }
+  buf.to_string()
+}
+
+///|
+fn sanitize_app_dir_name(name : String) -> String {
+  let buf = StringBuilder::new()
+  for ch in name {
+    if (ch >= 'a' && ch <= 'z') ||
+      (ch >= 'A' && ch <= 'Z') ||
+      (ch >= '0' && ch <= '9') ||
+      ch == '-' ||
+      ch == '_' ||
+      ch == '.' {
+      buf.write_char(ch)
+    } else {
+      buf.write_char('-')
+    }
+  }
+  let sanitized = buf.to_string()
+  let prefix = if sanitized == "" || sanitized == "." || sanitized == ".." {
+    "app"
+  } else {
+    sanitized
+  }
+  prefix + "-" + fnv1a_64_hex(name)
+}
+
+///|
+fn default_user_data_dir(app_name : String) -> String {
+  let slug = sanitize_app_dir_name(app_name)
+  match @env.get_env_var("XDG_CONFIG_HOME") {
+    Some(xdg) =>
+      if xdg != "" {
+        xdg + "/emoon/" + slug
+      } else {
+        match @env.get_env_var("HOME") {
+          Some(home) =>
+            if home != "" {
+              home + "/.config/emoon/" + slug
+            } else {
+              "/tmp/emoon-userdata-" + slug
+            }
+          None => "/tmp/emoon-userdata-" + slug
+        }
+      }
+    None =>
+      match @env.get_env_var("HOME") {
+        Some(home) =>
+          if home != "" {
+            home + "/.config/emoon/" + slug
+          } else {
+            "/tmp/emoon-userdata-" + slug
+          }
+        None => "/tmp/emoon-userdata-" + slug
+      }
+  }
+}
+
+///|
 fn parent_directory(path : String) -> String {
   let end = if path.has_suffix("/") && path.length() > 1 {
     path.length() - 1
@@ -359,8 +435,8 @@ fn main {
     None => raw_exec_path
   }
   let user_data_dir = match @env.get_env_var("EMOON_USER_DATA_DIR") {
-    Some(d) => if d != "" { d } else { "/tmp/emoon-userdata" }
-    None => "/tmp/emoon-userdata"
+    Some(d) => if d != "" { d } else { default_user_data_dir(app_manifest.name) }
+    None => default_user_data_dir(app_manifest.name)
   }
   if app_dir == "" && !app_manifest.is_esm {
     println("emoon: only embedded ESM entries are supported")

@@ -111,10 +111,14 @@ fn main_bootstrap(
     #|  function allowedBuiltin(id) {
     #|    return id === 'node:path' || id === 'node:events' || id === 'node:os';
     #|  }
+    #|  function allowedElectronBuiltin(id) {
+    #|    return allowedBuiltin(id) || id === 'node:child_process';
+    #|  }
     #|  function resolveEmbedded(id, parent) {
     #|    if (id === 'electron') return electronURL;
     #|    if (id === 'node:module') return moduleURL;
     #|    if (allowedBuiltin(id)) return id;
+    #|    if (parent === electronURL && allowedElectronBuiltin(id)) return id;
     #|    const local = parent?.startsWith(root) && modules.has(parent);
     #|    if (local && typeof id === 'string' && /^\.\.?\//.test(id)) {
     #|      const url = URL.parse(id, parent)?.href;
@@ -146,7 +150,7 @@ fn main_bootstrap(
     #|      return { url, format: 'module', shortCircuit: true };
     #|    },
     #|    load(url, ctx, next) {
-    #|      if (allowedBuiltin(url)) return next(url, ctx);
+    #|      if (allowedElectronBuiltin(url)) return next(url, ctx);
     #|      if (!modules.has(url)) throw Error('Unknown embedded module URL');
     #|      return { format: 'module', source: modules.get(url), shortCircuit: true };
     #|    }

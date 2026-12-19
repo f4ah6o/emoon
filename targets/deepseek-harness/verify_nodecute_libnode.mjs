@@ -51,6 +51,9 @@ function checkSymbols(binPath, label) {
   if (patterns.length === 0) {
     return { binary: binPath, skipped: true, counts: {} }
   }
+  if (!existsSync(binPath)) {
+    throw new Error(`${label}: binary not found for symbol check: ${binPath}`)
+  }
   let nmOut = ''
   try {
     nmOut = execFileSync('nm', ['-C', binPath], {
@@ -58,8 +61,12 @@ function checkSymbols(binPath, label) {
       maxBuffer: 128 * 1024 * 1024,
       stdio: ['ignore', 'pipe', 'pipe'],
     })
-  } catch {
-    nmOut = ''
+  } catch (err) {
+    const detail = err?.stderr?.toString('utf8').trim() || err?.message || String(err)
+    throw new Error(`${label}: nm failed while verifying absent symbols on ${binPath}: ${detail}`)
+  }
+  if (!nmOut.trim()) {
+    throw new Error(`${label}: nm returned empty symbol table for ${binPath}`)
   }
   const counts = {}
   for (const pat of patterns) {

@@ -71,7 +71,9 @@ jobs:
           node scripts/rgba_to_png.mjs --in /tmp/emoon-ci.rgba --width 200 --height 100 --out /tmp/emoon-ci.png
           node tests/acceptance/run_suite.mjs
           node tests/acceptance/preload_sandbox_isolation.mjs
+          node tests/acceptance/preload_document.mjs
           node tests/acceptance/electron_virtual_module.mjs
+          node tests/acceptance/web_request.mjs
           node tests/acceptance/react19_v8_vertical_slice.mjs
           node tests/acceptance/v8_crater_gpui_e2e.mjs
           node tests/acceptance/host_crash_recovery.mjs
@@ -88,6 +90,10 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '26.15.0'
+      - name: Verify main loader authority and IPC boundaries
+        run: |
+          node tests/acceptance/main_loader_authority.mjs
+          node tests/acceptance/main_loader_ipc.mjs
       - name: Compare known PNGs and verify native layout diagnostics
         run: |
           npm ci --prefix scripts/vrt --ignore-scripts
