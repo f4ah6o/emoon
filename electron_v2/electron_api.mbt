@@ -31,17 +31,58 @@ fn GpuiBackendHost::create_window(
   width : Int,
   height : Int,
   title : String,
+  visible~ : Bool = true,
 ) -> Result[@platform.WindowId, String] {
   match self {
     Headless(h) =>
-      match h.create_window(width, height, title) {
+      match h.create_window(width, height, title, visible~) {
         Ok(id) => Ok(id)
         Err(_) => Err("gpui headless_egl create_window failed")
       }
     X11(h) =>
-      match h.create_window(width, height, title) {
+      match h.create_window(width, height, title, visible~) {
         Ok(id) => Ok(id)
         Err(_) => Err("gpui x11 create_window failed")
+      }
+  }
+}
+
+///|
+fn GpuiBackendHost::set_visible(
+  self : GpuiBackendHost,
+  wid : @platform.WindowId,
+  visible : Bool,
+) -> Result[Unit, String] {
+  match self {
+    Headless(h) =>
+      match h.set_visible(wid, visible) {
+        Ok(_) => Ok(())
+        Err(_) => Err("gpui headless_egl set_visible failed")
+      }
+    X11(h) =>
+      match h.set_visible(wid, visible) {
+        Ok(_) => Ok(())
+        Err(_) => Err("gpui x11 set_visible failed")
+      }
+  }
+}
+
+///|
+fn GpuiBackendHost::set_title(
+  self : GpuiBackendHost,
+  wid : @platform.WindowId,
+  title : String,
+) -> Result[Unit, String] {
+  match self {
+    Headless(h) =>
+      match h.set_title(wid, title) {
+        Ok(_) => Ok(())
+        Err(_) => Err("gpui headless_egl set_title failed")
+      }
+    X11(h) =>
+      match h.set_title(wid, title) {
+        Ok(_) => Ok(())
+        Err(_) => Err("gpui x11 set_title failed")
       }
   }
 }
@@ -537,7 +578,8 @@ pub fn ElectronV2Runtime::create_window(
   }
   let surface_w = clamp_surface_dim(width)
   let surface_h = clamp_surface_dim(height)
-  let gpui_window = match self.gpui_host.create_window(surface_w, surface_h, title) {
+  let gpui_window = match
+    self.gpui_host.create_window(surface_w, surface_h, title, visible~) {
     Ok(w) => w
     Err(e) => return Err(e)
   }
@@ -576,7 +618,7 @@ pub fn ElectronV2Runtime::create_window(
 }
 
 ///|
-/// Show or hide a BrowserWindow's visibility state.
+/// Show or hide a BrowserWindow's native visibility state.
 pub fn ElectronV2Runtime::window_set_visible(
   self : ElectronV2Runtime,
   window_id : UInt64,
@@ -584,10 +626,27 @@ pub fn ElectronV2Runtime::window_set_visible(
 ) -> Result[Unit, String] {
   match self.windows.get(window_id) {
     None => Err("unknown BrowserWindow id")
-    Some(win) => {
-      win.visible = visible
-      Ok(())
-    }
+    Some(win) =>
+      match self.gpui_host.set_visible(win.gpui_window, visible) {
+        Ok(_) => {
+          win.visible = visible
+          Ok(())
+        }
+        Err(e) => Err(e)
+      }
+  }
+}
+
+///|
+/// Update a BrowserWindow's native window title.
+pub fn ElectronV2Runtime::window_set_title(
+  self : ElectronV2Runtime,
+  window_id : UInt64,
+  title : String,
+) -> Result[Unit, String] {
+  match self.windows.get(window_id) {
+    None => Err("unknown BrowserWindow id")
+    Some(win) => self.gpui_host.set_title(win.gpui_window, title)
   }
 }
 
@@ -767,7 +826,19 @@ pub fn ElectronV2Runtime::poll_event(self : ElectronV2Runtime) -> NativeEvent? {
               y: position.y(),
               button: mouse_button_to_int(button),
             })
-          Input(KeyPressed(key~, ..)) => {
+          Input(KeyPressed(key~, modifiers~, ..)) => {
+            if modifiers.control() &&
+              !modifiers.alt() &&
+              !modifiers.meta() &&
+              (key == @primitives.Character("q") || key == @primitives.Character("Q")) {
+              return Some({
+                window_id: win_id,
+                kind: 7,
+                x: 0.0,
+                y: 0.0,
+                button: 0,
+              })
+            }
             let sym = key_to_x11_keysym(key)
             if sym != 0 {
               return Some({
