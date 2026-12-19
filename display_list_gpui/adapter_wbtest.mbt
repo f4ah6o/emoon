@@ -136,3 +136,50 @@ test "display_list_to_scene preserves nested clip chains" {
   let c = make_cmd(1, 0.0, 0.0, 10.0, 10.0, 0xFFFFFFFFU)
   assert_eq(c.op, 1)
 }
+
+///|
+test "display_list_to_scene renders real RGBA pixels through gpui.mbt headless_egl" {
+  let dl = @display_list.render_html_to_display_list(
+    "<div id=\"root\" style=\"width:200px;height:100px;background:#0d1117\"><button id=\"send\" style=\"width:80px;height:30px;background:#238636;color:#ffffff\">Send</button></div>",
+    [],
+    200.0,
+    100.0,
+  )
+  let converted = match display_list_to_scene(dl, 200.0, 100.0) {
+    Ok(v) => v
+    Err(e) => fail("unexpected error: " + e)
+  }
+  let host = match @headless_egl.Host::start() {
+    Ok(h) => h
+    Err(_) => fail("headless_egl start failed")
+  }
+  let win = match host.create_window(200, 100, "Test") {
+    Ok(w) => w
+    Err(_) => fail("headless_egl create_window failed")
+  }
+  for img in converted.images {
+    assert_true(
+      host.upload_image(
+        img.resource_id,
+        img.frame_index,
+        img.width,
+        img.height,
+        img.rgba,
+      )
+      is Ok(_),
+    )
+  }
+  let (w, h, rgba) = match host.present_and_capture(win, converted.snapshot) {
+    Ok(cap) => cap
+    Err(_) => fail("headless_egl present_and_capture failed")
+  }
+  assert_eq(w, 200)
+  assert_eq(h, 100)
+  let idx = (80 * 200 + 150) * 4
+  assert_eq(rgba[idx], b'\x0d')
+  assert_eq(rgba[idx + 1], b'\x11')
+  assert_eq(rgba[idx + 2], b'\x17')
+  assert_eq(rgba[idx + 3], b'\xff')
+  assert_true(host.destroy_window(win) is Ok(_))
+  assert_true(host.stop() is Ok(_))
+}

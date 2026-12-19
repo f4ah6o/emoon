@@ -15,7 +15,7 @@ jobs:
       - name: Install native build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y cmake ninja-build pkg-config libx11-dev libzstd-dev libssl-dev
+          sudo apt-get install -y cmake ninja-build pkg-config libx11-dev libzstd-dev libssl-dev libegl1-mesa-dev libgles2-mesa-dev libxkbcommon-dev libpango1.0-dev libfontconfig1-dev fontconfig fonts-dejavu-core fonts-noto-cjk
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable

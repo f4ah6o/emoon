@@ -5,12 +5,16 @@ import {
   "moonbitlang/core/encoding/utf8",
 }
 
+import {
+  "f4ah6o/gpui/headless_egl",
+} for "wbtest"
+
 supported_targets = "native"
 
 options(
   link: {
     "native": {
-      "cc-link-flags": "-L./native/gpui_ffi/target/release -lemoon_gpui_ffi -lX11 -lpthread -ldl -lm",
+      "cc-link-flags": "-lEGL -lGLESv2 -lpangoft2-1.0 -lpango-1.0 -lgobject-2.0 -lglib-2.0 -lfontconfig -lfreetype -lpthread -ldl -lm",
     },
   },
 )

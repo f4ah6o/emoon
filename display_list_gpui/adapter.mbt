@@ -343,8 +343,8 @@ pub fn display_list_to_scene(
           c.font_size.is_inf() ||
           c.font_size <= 0.0 {
           16.0
-        } else if c.font_size > 1024.0 {
-          1024.0
+        } else if c.font_size > 512.0 {
+          512.0
         } else {
           c.font_size
         }

@@ -1,13 +1,20 @@
 ///|
+let clipboard_store : Ref[String] = { val: "" }
+
+///|
 /// P1 Electron API surface (Spec Section 4 & 6 A04: dialog, shell, Menu,
 /// clipboard, nativeTheme, powerMonitor, Tray).
 pub fn clipboard_write_text(text : String) -> Result[Unit, String] {
-  @gpui_rs.clipboard_write(text)
+  clipboard_store.val = text
+  match active_gpui_host.val {
+    Some(host) => host.write_clipboard(text)
+    None => Ok(())
+  }
 }
 
 ///|
 pub fn native_theme_should_use_dark_colors() -> Bool {
-  @gpui_rs.native_theme_is_dark()
+  @display_list.native_theme_is_dark()
 }
 
 ///|

@@ -1,9 +1,17 @@
 ///|
-/// Non-blocking cross-thread command queue between the OS Main Thread (Rust GPUI)
+let ui_wakeup_count : Ref[UInt64] = { val: 0UL }
+
+///|
+pub fn wakeup_count() -> UInt64 {
+  ui_wakeup_count.val
+}
+
+///|
+/// Non-blocking cross-thread command queue between the OS Main Thread (`gpui.mbt`)
 /// and the dedicated Main Node/libuv Thread (Spec Section 2.4).
 ///
 /// Enforces:
-/// - Communication is strictly asynchronous via queues + wakeup (`@gpui_rs.wakeup()`
+/// - Communication is strictly asynchronous via queues + wakeup (`gpui_host.wake()`
 ///   for Node -> UI, `uv_async_send` for UI -> Node).
 /// - Mutual synchronous waiting between UI and Node threads is explicitly forbidden.
 #derive(Eq, Debug)
@@ -47,7 +55,7 @@ pub fn CrossThreadQueue::post_to_node(
 
 ///|
 /// Post a non-blocking command from Main Node/libuv thread to UI thread and
-/// trigger `@gpui_rs.wakeup()` so the OS main loop processes it promptly.
+/// trigger `gpui_host.wake()` so the OS main loop processes it promptly.
 pub fn CrossThreadQueue::post_to_ui(
   self : CrossThreadQueue,
   channel : String,
@@ -57,7 +65,11 @@ pub fn CrossThreadQueue::post_to_ui(
     return Err("cross-thread queue closed during shutdown")
   }
   self.node_to_ui.push({ channel, payload })
-  let _ = @gpui_rs.wakeup()
+  ui_wakeup_count.val = ui_wakeup_count.val + 1UL
+  match active_gpui_host.val {
+    Some(host) => ignore(host.wake())
+    None => ()
+  }
   Ok(())
 }
 

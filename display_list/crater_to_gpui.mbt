@@ -163,8 +163,16 @@ pub fn LiveDomLayout::layout_pass_count(self : LiveDomLayout) -> Int {
 }
 
 ///|
+pub fn native_theme_is_dark() -> Bool {
+  match @env.get_env_var("EMOON_COLOR_SCHEME") {
+    Some("light") => false
+    Some("dark") => true
+    _ => true
+  }
+}
+
+///|
 /// Render HTML + external CSS via Crater into a backend-agnostic DisplayList + hit boxes + UTF-8 text pool.
-/// Does NOT depend on `f4ah6o/gpui` (`gpui.mbt`).
 pub fn render_html_to_display_list(
   html : String,
   external_css : Array[String],
@@ -186,7 +194,7 @@ pub fn render_html_to_display_list_scrolled(
   scroll_y : Double,
   icon_reader? : (String) -> String? = fn(_) { None },
 ) -> DisplayList {
-  let dark = @gpui_rs.native_theme_is_dark()
+  let dark = native_theme_is_dark()
   let prepared = @css_prepare.prepare_external_css(
     external_css, viewport_width, viewport_height, scoped=true, dark~, document_html=html,
   )
@@ -892,50 +900,4 @@ pub fn DisplayList::bounding_rect_by_id(
     }
   }
   None
-}
-
-///|
-fn write_u32_le(out : FixedArray[Byte], off : Int, v : UInt) -> Unit {
-  out[off] = (v & 0xFFU).to_byte()
-  out[off + 1] = ((v >> 8) & 0xFFU).to_byte()
-  out[off + 2] = ((v >> 16) & 0xFFU).to_byte()
-  out[off + 3] = ((v >> 24) & 0xFFU).to_byte()
-}
-
-///|
-fn write_f32_le(out : FixedArray[Byte], off : Int, v : Double) -> Unit {
-  let f = Float::from_double(v)
-  write_u32_le(out, off, f.reinterpret_as_uint())
-}
-
-///|
-/// Serialize DisplayList into packed 48-byte little-endian `EmoonDrawCmd` records
-/// and submit along with the UTF-8 text pool to the native Rust GPUI window.
-pub fn DisplayList::submit_to_gpui(
-  self : DisplayList,
-  win : @gpui_rs.GpuiWindow,
-) -> Result[Int, String] {
-  let count = self.cmds.length()
-  let raw = FixedArray::make(count * 48, b'\x00')
-  for i = 0; i < count; i = i + 1 {
-    let c = self.cmds[i]
-    let base = i * 48
-    write_u32_le(raw, base + 0, c.op.reinterpret_as_uint())
-    write_f32_le(raw, base + 4, c.x)
-    write_f32_le(raw, base + 8, c.y)
-    write_f32_le(raw, base + 12, c.w)
-    write_f32_le(raw, base + 16, c.h)
-    write_u32_le(raw, base + 20, c.rgba)
-    write_f32_le(raw, base + 24, c.radius)
-    write_f32_le(raw, base + 28, c.border_width)
-    write_u32_le(raw, base + 32, c.text_offset)
-    write_u32_le(raw, base + 36, c.text_len)
-    write_f32_le(raw, base + 40, c.font_size)
-    write_u32_le(raw, base + 44, c.image_id)
-  }
-  let buf = Bytes::from_array(raw)
-  match win.submit_display_list_bytes(buf, count, self.text_pool) {
-    Ok(_) => Ok(count)
-    Err(e) => Err(e)
-  }
 }

@@ -1,6 +1,81 @@
 ///|
-#borrow(text, family)
-extern "C" fn measure_run(text : Bytes, len : Int, family : Bytes, family_len : Int, size : Double, weight : Double, width : Double) -> Int = "emoon_measure_run"
+/// Measure a UTF-8 text run using `f4ah6o/gpui/platform/linux_text::measure_styled_run`:
+/// - `width == -2.0`: returns natural single-line height in px
+/// - `width < 0.0`: returns unwrapped logical width in px
+/// - `width == 0.0`: returns min-content logical width in px
+/// - `width > 0.0`: returns wrapped line count at `width`
+fn measure_run(
+  text : Bytes,
+  len : Int,
+  family : Bytes,
+  family_len : Int,
+  size : Double,
+  weight : Double,
+  width : Double,
+) -> Int {
+  if len <= 0 ||
+    len > text.length() ||
+    size.is_nan() ||
+    size.is_inf() ||
+    size <= 0.0 {
+    return -1
+  }
+  let text_str = try {
+    @utf8.decode(text[:len])
+  } catch {
+    _ => return -1
+  }
+  let doc = match @text.TextDocument::new(text_str) {
+    Ok(d) => d
+    Err(_) => return -1
+  }
+  let family_str = if family_len > 0 && family_len <= family.length() {
+    let raw = try {
+      @utf8.decode(family[:family_len]).trim().to_owned()
+    } catch {
+      _ => ""
+    }
+    if raw.length() > 0 && raw.length() <= 256 {
+      raw
+    } else {
+      "sans-serif"
+    }
+  } else {
+    "sans-serif"
+  }
+  let clamped_size = if size > @linux_text.max_font_size_px {
+    @linux_text.max_font_size_px
+  } else {
+    size
+  }
+  let clamped_weight = if weight.is_nan() ||
+    weight.is_inf() ||
+    weight < 1.0 ||
+    weight > 1000.0 {
+    400
+  } else {
+    weight.to_int()
+  }
+  let wrap = if width < 0.0 { -1.0 } else { width }
+  match
+    @linux_text.measure_styled_run(
+      doc,
+      family_str,
+      clamped_size,
+      clamped_weight,
+      wrap_width_px=wrap,
+    ) {
+    Err(_) => -1
+    Ok(m) =>
+      if width == -2.0 {
+        m.natural_line_height.ceil().to_int()
+      } else if width <= 0.0 {
+        m.logical_width.ceil().to_int()
+      } else {
+        m.line_count
+      }
+  }
+}
 
 ///|
 // A line of mixed text gets its strut from surrounding text. A single-line

@@ -1,5 +1,5 @@
 ///|
-test "LiveDomLayout sync getBoundingClientRect caches layout and renders real RGBA pixels via Rust GPUI" {
+test "LiveDomLayout sync getBoundingClientRect caches layout and emits DisplayList commands" {
   let layout = LiveDomLayout::new(200.0, 100.0)
   let html = "<div id=\"root\" style=\"width:200px;height:100px;background:#0d1117\"><button id=\"send\" style=\"width:80px;height:30px;background:#238636;color:#ffffff\">Send</button></div>"
   layout.set_document(html)
@@ -19,29 +19,18 @@ test "LiveDomLayout sync getBoundingClientRect caches layout and renders real RG
     dl.hit_test_id(send_box.x + 10.0, send_box.y + 10.0),
     Some("send"),
   )
-
-  assert_true(@gpui_rs.gpui_init() is Ok(_))
-  let win = match @gpui_rs.window_create("Test", 200.0, 100.0) {
-    Ok(w) => w
-    Err(e) => fail(e)
+  let mut saw_bg = false
+  let mut saw_btn = false
+  for cmd in dl.cmds {
+    if cmd.op == 1 && cmd.rgba == 0x0d1117ffU {
+      saw_bg = true
+    }
+    if cmd.op == 1 && cmd.rgba == 0x238636ffU {
+      saw_btn = true
+    }
   }
-  assert_true(dl.submit_to_gpui(win) is Ok(_))
-  assert_true(win.set_ime_state(true, 20.0, 40.0, 18.0) is Ok(_))
-
-  // Verify Rust GPUI offscreen RGBA capture actually rasterized the #0d1117 background pixel
-  let rgba = match win.capture_rgba(200, 100) {
-    Ok(buf) => buf
-    Err(e) => fail(e)
-  }
-  // Pixel (150, 80) is inside #root (#0d1117) and outside #send
-  let idx = (80 * 200 + 150) * 4
-  assert_eq(rgba[idx], b'\x0d')
-  assert_eq(rgba[idx + 1], b'\x11')
-  assert_eq(rgba[idx + 2], b'\x17')
-  assert_eq(rgba[idx + 3], b'\xff')
-
-  assert_true(win.destroy() is Ok(_))
-  assert_true(@gpui_rs.shutdown() is Ok(_))
+  assert_true(saw_bg)
+  assert_true(saw_btn)
 }
 
 ///|
