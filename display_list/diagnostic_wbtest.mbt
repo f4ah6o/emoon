@@ -1,9 +1,11 @@
 ///|
 test "scroll and resize clip clicks but preserve bounding client rectangles" {
   let layout = LiveDomLayout::new(200, 80)
-  layout.set_document(
+  let html =
     #|<main><div id="target"></div></main>
-    , css=["body{margin:0;padding-top:20px}main{width:50%;height:40px;overflow:hidden}div{width:220px;height:90px;background:red}"],
+  layout.set_document(
+    html,
+    css=["body{margin:0;padding-top:20px}main{width:50%;height:40px;overflow:hidden}div{width:220px;height:90px;background:red}"],
   )
   let first = layout.ensure_layout()
   assert_eq(first.hit_test_id(99, 59), Some("target"))
@@ -28,10 +30,9 @@ test "inline flex min cap uses parent content width when shrinking the middle la
     #|body{margin:0}main{display:flex;padding:0 10px}
     #|button{display:inline-flex;box-sizing:border-box;max-width:min(100%,180px);padding:0 8px;gap:4px;border:none}
     #|i{width:16px;height:16px;flex:none}span{min-width:0;overflow:hidden;white-space:nowrap}b{display:block;width:160px;height:20px}
-  layout.set_document(
+  let html =
     #|<main><button id="action"><i></i><span id="label"><b></b></span><i></i></button></main>
-    , css=[sheet],
-  )
+  layout.set_document(html, css=[sheet])
   for w in [360.0, 160.0] {
     layout.set_viewport(w, 200)
     guard layout.get_bounding_client_rect("action") is Some(action) else { fail("action") }
@@ -48,11 +49,10 @@ test "single growing item uses the final content width of a nested flex row" {
     #|body{margin:0}main{display:flex;align-items:center}
     #|button,section{box-sizing:border-box;display:flex;padding:8px 12px;border:1px solid;min-width:0;height:38px;flex:auto;justify-content:center;align-items:center;position:relative;overflow:hidden;container-type:inline-size}
     #|span{flex:1;min-width:0}b{display:flex;width:100cqw;justify-content:center;gap:6px}i{width:98px;height:22px}
-  layout.set_document(
+  let html =
     #|<main><button><span id="mask"><b><i id="label"></i></b></span></button></main>
     #|<main><section><span id="plain"><b><i></i></b></span></section></main>
-    , css=[sheet],
-  )
+  layout.set_document(html, css=[sheet])
   for w in [256.0, 320.0] {
     layout.set_viewport(w, 200)
     for id in ["mask", "plain"] {
@@ -83,10 +83,9 @@ test "explicit button padding reset overrides UA defaults but not a more specifi
   let layout = LiveDomLayout::new(400, 240)
   let sheet =
     #|#inset{padding:2px}button{padding:0;display:flex;border:none;max-width:100%}i{width:60px;height:20px}
-  layout.set_document(
+  let html =
     #|<div><button id="flat"><i></i></button><button id="inset"><i></i></button></div>
-    , css=[sheet],
-  )
+  layout.set_document(html, css=[sheet])
   guard layout.get_bounding_client_rect("flat") is Some(flat) else { fail("flat") }
   guard layout.get_bounding_client_rect("inset") is Some(inset) else { fail("inset") }
   assert_eq(flat.width, 60.0)
@@ -103,10 +102,9 @@ test "capped block passes its used width to flex children and button fits its im
     #|section{box-sizing:border-box;width:calc(100% - 64px);max-width:340px;margin:0 auto}
     #|#inner{display:flex;flex-direction:column}button{display:flex;max-width:100%;padding:2px;border:none}
     #|span{display:inline-grid;width:max-content}b{display:flex}i{width:100px;height:15px}
-  layout.set_document(
+  let html =
     #|<main><section><div id="inner"><div style="height:20px"></div></div></section></main><div><button id="action"><span><b><i></i></b></span></button></div>
-    , css=[sheet],
-  )
+  layout.set_document(html, css=[sheet])
   for width in [600.0, 320.0] {
     layout.set_viewport(width, 300.0)
     guard layout.get_bounding_client_rect("inner") is Some(inner) else { fail("inner") }
@@ -122,10 +120,9 @@ test "centered grid item uses flex column natural height including gap" {
   let sheet =
     #|body{margin:0}main{height:500px;display:grid;grid-template-rows:40px minmax(0,1fr) 100px;align-items:center;justify-items:center}
     #|#item{grid-row:2;display:flex;flex-direction:column;gap:40px;width:300px}
-  layout.set_document(
+  let html =
     #|<main><div id="item"><div style="height:60px"></div><div id="field" style="height:48px"></div></div></main>
-    , css=[sheet],
-  )
+  layout.set_document(html, css=[sheet])
   guard layout.get_bounding_client_rect("item") is Some(item) else { fail("item") }
   guard layout.get_bounding_client_rect("field") is Some(field) else { fail("field") }
   assert_eq(item.height, 148.0)
@@ -139,10 +136,9 @@ test "fixed flex alignment and a scrollable zero-minimum grid row resize togethe
     #|body{margin:0}.cover{position:fixed;inset:0;display:flex;align-items:center}
     #|#panel{display:grid;width:260px;height:200px;grid-template-rows:auto minmax(0,1fr)}
     #|header{height:40px}#scroll{min-height:0;overflow:auto}section{height:600px}
-  layout.set_document(
+  let html =
     #|<div class="cover"><div id="panel"><header></header><div id="scroll"><section></section></div></div></div>
-    , css=[sheet],
-  )
+  layout.set_document(html, css=[sheet])
   for height in [300.0, 480.0] {
     layout.set_viewport(320.0, height)
     guard layout.get_bounding_client_rect("panel") is Some(panel) else { fail("panel") }
@@ -156,10 +152,10 @@ test "fixed flex alignment and a scrollable zero-minimum grid row resize togethe
 ///|
 test "diagnostics retain author IDs, tag anonymous nodes and reuse the measured paint" {
   let layout = LiveDomLayout::new(320.0, 200.0)
-  layout.set_document(
+  let html =
     #|<style>#panel { width: 137px; height: 44px }</style>
     #|<div id="panel" data-vrt-id="outer"><div data-vrt-id="inner">Hello</div></div>
-  )
+  layout.set_document(html)
   let json = layout.prepare_diagnostic_layout()
   assert_true(json.contains("\"id\":\"outer\""))
   assert_true(json.contains("\"id\":\"inner\""))
@@ -180,10 +176,9 @@ test "scoped column width respects percentage and pixel cap with scroll minimum"
       #|.outer{--cap:360px;align-items:center}.unused{--cap:120px}
       #|.card{width:min(var(--cap),100%)}.scroll{max-height:200px;overflow-y:auto}
       #|#input{min-height:48px}
-    layout.set_document(
+    let html =
       #|<div class="outer"><div class="card"><div class="scroll"><div id="input"></div></div></div></div>
-      , css=[sheet],
-    )
+    layout.set_document(html, css=[sheet])
     guard layout.get_bounding_client_rect("input") is Some(rect) else { fail("input clipped") }
     assert_eq(rect.height, 48.0)
     assert_eq(rect.width, if width < 360 { width } else { 360.0 })
@@ -196,10 +191,9 @@ test "percentage height only fills a definite column" {
     let layout = LiveDomLayout::new(320.0, 240.0)
     let height = if definite { "120px" } else { "auto" }
     let sheet = "body{margin:0}section{display:flex;flex-direction:column;height:\{height}}#row{display:flex;height:100%;flex-shrink:0}#child{height:34px}footer{height:28px;flex-shrink:0}"
-    layout.set_document(
+    let html =
       #|<section><div id="row"><div id="child"></div></div><footer id="next"></footer></section>
-      , css=[sheet],
-    )
+    layout.set_document(html, css=[sheet])
     guard layout.get_bounding_client_rect("next") is Some(rect) else { fail("missing footer") }
     assert_eq(rect.y, if definite { 120.0 } else { 34.0 })
   }
@@ -211,10 +205,9 @@ test "nested zero percent bases preserve content in auto-height scrollers" {
     let layout = LiveDomLayout::new(320.0, 240.0)
     let height = if definite { "180px" } else { "auto" }
     let sheet = "body{margin:0}section,main{display:flex;flex-direction:column}section{height:\{height}}header{height:36px;flex:none}main,article{min-height:0;flex:1 1 0%}main{overflow-y:auto}article{padding-bottom:16px}p{margin:0;height:32px}"
-    layout.set_document(
+    let html =
       #|<section><header></header><main id="scroll"><article><p></p><p id="second"></p></article></main></section>
-      , css=[sheet],
-    )
+    layout.set_document(html, css=[sheet])
     guard layout.get_bounding_client_rect("scroll") is Some(scroll) else { fail("missing scroll") }
     assert_eq(scroll.height, if definite { 144.0 } else { 80.0 })
     guard layout.get_bounding_client_rect("second") is Some(row) else { fail("row clipped") }
@@ -229,10 +222,9 @@ test "block contents contribute height and empty selectors respect text and chil
     #|body{margin:0}section{display:flex;flex-direction:column}
     #|.slot{display:contents}.item:is(:empty,:has(>.slot:empty)){height:0}
     #|article{height:48px}.note{height:32px}.note:empty{height:12px}
-  layout.set_document(
+  let html =
     #|<section><div class="item" id="item"><div class="slot"><article></article></div></div><div id="text" class="note">Hi</div><div id="blank" class="note"></div></section>
-    , css=[sheet],
-  )
+  layout.set_document(html, css=[sheet])
   guard layout.get_bounding_client_rect("item") is Some(item) else { fail("missing item") }
   assert_eq(item.height, 48.0)
   guard layout.get_bounding_client_rect("text") is Some(text) else { fail("missing text") }
@@ -246,10 +238,9 @@ test "zero floor fractional grid column takes remaining space" {
   for width in [360.0, 640.0] {
     let layout = LiveDomLayout::new(width, 180.0)
     let css = "body{margin:0}header{display:grid;grid-template-columns:auto minmax(0,1fr);padding:0 20px}nav{grid-column:2;display:flex;height:30px}"
-    layout.set_document(
+    let html =
       #|<header><nav id="title"><span>Title</span></nav></header>
-      , css=[css],
-    )
+    layout.set_document(html, css=[css])
     guard layout.get_bounding_client_rect("title") is Some(title) else { fail("missing title") }
     assert_eq(title.width, width - 40.0)
   }
@@ -259,11 +250,10 @@ test "zero floor fractional grid column takes remaining space" {
 test "variable pre fonts retain line height through nested code" {
   let layout = LiveDomLayout::new(480.0, 300.0)
   let css = "body{--delta:calc(11px - 11px);--mono:11px / calc(19px + var(--delta)) monospace}section{--code:var(--mono)}pre{font:var(--code);padding:6px 22px 20px}code{font:inherit}.other{--code:12px/21px monospace}"
-  layout.set_document(
+  let html =
     #|<section><pre id="first"><code><span>one</span>
     #|<span>two</span></code></pre></section><section class="other"><pre id="second"><code>one<br>two</code></pre></section>
-    , css=[css],
-  )
+  layout.set_document(html, css=[css])
   guard layout.get_bounding_client_rect("first") is Some(first) else { fail("missing first pre") }
   guard layout.get_bounding_client_rect("second") is Some(second) else { fail("missing second pre") }
   assert_eq(first.height, 64.0)
@@ -274,10 +264,9 @@ test "variable pre fonts retain line height through nested code" {
 test "display variable is inherited locally and respects fallback and inline overrides" {
   let layout = LiveDomLayout::new(480.0, 300.0)
   let css = "body{margin:0}.compact{--label:none}.label{display:var(--label,block);height:24px}"
-  layout.set_document(
+  let html =
     #|<div class="compact"><div><span class="label">hidden</span></div><span style="display:block" class="label" id="inline">visible</span></div><span id="default" class="label">fallback</span>
-    , css=[css],
-  )
+  layout.set_document(html, css=[css])
   guard layout.get_bounding_client_rect("inline") is Some(a) else { fail("inline override lost") }
   guard layout.get_bounding_client_rect("default") is Some(b) else { fail("fallback lost") }
   assert_eq(a.y, 0.0)
@@ -289,10 +278,9 @@ test "display variable is inherited locally and respects fallback and inline ove
 test "a clipped 0fr track shrinks within a flex row" {
   let layout = LiveDomLayout::new(480.0, 300.0)
   let css = "body{margin:0}header{display:flex}.collapsed{display:grid;grid-template-columns:0fr;overflow:clip}.collapsed>span{min-width:0;white-space:nowrap}"
-  layout.set_document(
+  let html =
     #|<header><div class="collapsed"><span>collapsed</span></div><span id="after">visible</span></header>
-    , css=[css],
-  )
+  layout.set_document(html, css=[css])
   guard layout.get_bounding_client_rect("after") is Some(a) else { fail("missing sibling") }
   assert_eq(a.x, 0.0)
 }
@@ -300,9 +288,11 @@ test "a clipped 0fr track shrinks within a flex row" {
 ///|
 test "following sibling has ignores empty wrappers and text nodes" {
   let layout = LiveDomLayout::new(400.0, 300.0)
-  layout.set_document(
+  let html =
     #|<section><div data-item><div id="a"></div></div> <div data-item><div id="b"></div></div><div data-item>text</div></section>
-    , css=["[data-item]>div{height:20px;border-bottom:.5px solid red}[data-item]:where(:not(:has(~[data-error],~[data-item]>*)))>div{border-bottom:none}"],
+  layout.set_document(
+    html,
+    css=["[data-item]>div{height:20px;border-bottom:.5px solid red}[data-item]:where(:not(:has(~[data-error],~[data-item]>*)))>div{border-bottom:none}"],
   )
   guard layout.get_bounding_client_rect("a") is Some(a) else { fail("missing a") }
   guard layout.get_bounding_client_rect("b") is Some(b) else { fail("missing b") }
@@ -313,9 +303,11 @@ test "following sibling has ignores empty wrappers and text nodes" {
 ///|
 test "where negating a single descendant observes nested content" {
   let layout = LiveDomLayout::new(400.0, 300.0)
-  layout.set_document(
+  let html =
     #|<section id="full"><div><i class="child"></i></div></section><section id="empty"></section>
-    , css=["section{height:36px}section:where(:not(:has(.child))){height:12px}"],
+  layout.set_document(
+    html,
+    css=["section{height:36px}section:where(:not(:has(.child))){height:12px}"],
   )
   guard layout.get_bounding_client_rect("full") is Some(a) else { fail("missing full") }
   guard layout.get_bounding_client_rect("empty") is Some(b) else { fail("missing empty") }
@@ -326,9 +318,11 @@ test "where negating a single descendant observes nested content" {
 ///|
 test "negated has list checks descendants, not the subject itself" {
   let layout = LiveDomLayout::new(400.0, 300.0)
-  layout.set_document(
+  let html =
     #|<section class="pill"></section><section><b data-slot></b></section><section id="deep"><div><i class="pill"></i></div></section><section id="slot"><b data-slot>label</b></section>
-    , css=["body{margin:0}section{height:36px}section:not(:has(.anchor,.pill,[data-slot]:not(:empty))){display:none}"],
+  layout.set_document(
+    html,
+    css=["body{margin:0}section{height:36px}section:not(:has(.anchor,.pill,[data-slot]:not(:empty))){display:none}"],
   )
   guard layout.get_bounding_client_rect("deep") is Some(a) else { fail("hidden nested class") }
   guard layout.get_bounding_client_rect("slot") is Some(b) else { fail("hidden filled slot") }
@@ -340,9 +334,11 @@ test "negated has list checks descendants, not the subject itself" {
 test "stretch row distributes auto margin after sizing at each width" {
   for w in [340.0, 600.0] {
     let layout = LiveDomLayout::new(w, 200.0)
-    layout.set_document(
+    let html =
       #|<main><div><span>start</span><span id="end">end</span></div></main>
-      , css=["body{margin:0}main{display:flex;flex-direction:column}div{display:flex;box-sizing:border-box;padding:4px 8px;gap:12px;justify-content:space-between;flex-wrap:wrap}#end{margin-left:auto;width:52px}"],
+    layout.set_document(
+      html,
+      css=["body{margin:0}main{display:flex;flex-direction:column}div{display:flex;box-sizing:border-box;padding:4px 8px;gap:12px;justify-content:space-between;flex-wrap:wrap}#end{margin-left:auto;width:52px}"],
     )
     guard layout.get_bounding_client_rect("end") is Some(a) else { fail("missing end") }
     assert_eq(a.x,w-60.0)
@@ -352,9 +348,11 @@ test "stretch row distributes auto margin after sizing at each width" {
 ///|
 test "absolute font variables and adjoining margins contribute once to block height" {
   let layout = LiveDomLayout::new(420.0,300.0)
-  layout.set_document(
+  let html =
     #|<main><article id="body"><p>one</p><div class="wrap"><div class="card"></div></div></article><div id="tail">two</div></main>
-    , css=["body{margin:0;--text:14px / calc(20px + 4px) sans-serif}main{display:flex;flex-direction:column}article{font:var(--text)}article>:first-child{margin-top:0!important}article>:last-child{margin-bottom:0!important}article .wrap .card{margin-block:0}p,.wrap,.card{margin:16px 0}.card{height:106px}"],
+  layout.set_document(
+    html,
+    css=["body{margin:0;--text:14px / calc(20px + 4px) sans-serif}main{display:flex;flex-direction:column}article{font:var(--text)}article>:first-child{margin-top:0!important}article>:last-child{margin-bottom:0!important}article .wrap .card{margin-block:0}p,.wrap,.card{margin:16px 0}.card{height:106px}"],
   )
   guard layout.get_bounding_client_rect("body") is Some(a) else { fail("missing article") }
   guard layout.get_bounding_client_rect("tail") is Some(b) else { fail("missing tail") }
@@ -367,9 +365,11 @@ test "absolute font variables and adjoining margins contribute once to block hei
 ///|
 test "live diagnostic suffixes preserve selectors and exclude ancestor text" {
   let layout = LiveDomLayout::new(300.0,200.0)
-  layout.set_document(
+  let html =
     #|<main id="app" class="hash_region extra"><p id="original" data-vrt-probe="target">label</p></main>
-    , css=["#app{width:180px}#original{width:70px}"],
+  layout.set_document(
+    html,
+    css=["#app{width:180px}#original{width:70px}"],
   )
   let rows = layout.prepare_diagnostic_layout(live=true,suffixes=["_region"])
   assert_true(rows.contains("@class:_region"))
@@ -382,9 +382,11 @@ test "live diagnostic suffixes preserve selectors and exclude ancestor text" {
 ///|
 test "class probes optionally report text without swallowing ancestor clicks" {
   let layout = LiveDomLayout::new(300.0, 200.0)
-  layout.set_document(
+  let html =
     #|<div id="control"><div class="hash_label">click</div></div>
-    , css=["body{margin:0}div{height:30px}"],
+  layout.set_document(
+    html,
+    css=["body{margin:0}div{height:30px}"],
   )
   let rows = layout.prepare_diagnostic_layout(live=true, suffixes=["_label"], class_text=true)
   assert_true(rows.contains("@class:_label"))
@@ -395,9 +397,11 @@ test "class probes optionally report text without swallowing ancestor clicks" {
 ///|
 test "an overlay with pointer-events none passes clicks through its descendants" {
   let layout = LiveDomLayout::new(300.0, 200.0)
-  layout.set_document(
+  let html =
     #|<div id="editor"><div id="overlay"><div id="label">hint</div></div></div>
-    , css=["body{margin:0}div{height:30px}#overlay{pointer-events:none}"],
+  layout.set_document(
+    html,
+    css=["body{margin:0}div{height:30px}#overlay{pointer-events:none}"],
   )
   assert_eq(layout.ensure_layout().hit_test_id(10.0, 10.0), Some("editor"))
 }
