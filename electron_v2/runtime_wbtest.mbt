@@ -102,3 +102,43 @@ test "ElectronV2Runtime multi-window lifecycle, dynamic schemes, contextBridge, 
   // Creating a window after shutdown must be rejected
   assert_true(rt.create_window("Late", 400.0, 300.0) is Err(_))
 }
+
+///|
+test "ElectronV2Runtime hidden window creation, visibility toggle, title update, and secondary window teardown" {
+  let vfs = @assets.Vfs::new().add_utf8("lib/main.js", "export {}\n")
+  let rt = match ElectronV2Runtime::start(vfs, worker_threads=2) {
+    Ok(r) => r
+    Err(e) => fail(e)
+  }
+  let w_main = match rt.create_window("Main", 640.0, 400.0, visible=false) {
+    Ok(id) => id
+    Err(e) => fail(e)
+  }
+  let w_welcome = match rt.create_window("Welcome", 400.0, 300.0, visible=true) {
+    Ok(id) => id
+    Err(e) => fail(e)
+  }
+  assert_eq(rt.window_count(), 2)
+  assert_true(rt.window_set_visible(w_main, true) is Ok(_))
+  assert_true(rt.window_set_title(w_main, "Main - Ready") is Ok(_))
+  assert_true(rt.destroy_window(w_welcome) is Ok(_))
+  assert_eq(rt.window_count(), 1)
+  assert_true(
+    rt.window_set_html(
+      w_main,
+      "<div style=\"width:640px;height:400px;background:#203040\"></div>",
+    )
+    is Ok(_),
+  )
+  assert_true(rt.window_render_to_gpui(w_main) is Ok(_))
+  let rgba = match rt.window_capture_rgba(w_main, 640, 400) {
+    Ok(buf) => buf
+    Err(e) => fail(e)
+  }
+  let idx = (200 * 640 + 320) * 4
+  assert_eq(rgba[idx], b'\x20')
+  assert_eq(rgba[idx + 1], b'\x30')
+  assert_eq(rgba[idx + 2], b'\x40')
+  assert_eq(rgba[idx + 3], b'\xff')
+  assert_true(rt.shutdown() is Ok(_))
+}
