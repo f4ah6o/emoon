@@ -33,7 +33,7 @@ fn main {
   run_or_die("moon check --target native")
   run_or_die("moon run scripts/patch_gpui_mbtx.mbtx --target native")
   run_or_die(
-    "moon test --target native -p f4ah6o/emoon/assets -p f4ah6o/emoon/paint_bridge -p f4ah6o/emoon/electron -p f4ah6o/emoon/host -p f4ah6o/emoon/libnode_ffi -p f4ah6o/emoon/display_list -p f4ah6o/emoon/display_list_gpui -p f4ah6o/emoon/electron_v2",
+    "moon test --target native -p f4ah6o/emoon/assets -p f4ah6o/emoon/css_prepare -p f4ah6o/emoon/paint_bridge -p f4ah6o/emoon/libnode_ffi -p f4ah6o/emoon/display_list -p f4ah6o/emoon/display_list_gpui -p f4ah6o/emoon/electron_v2 -p f4ah6o/emoon/nodecute_libnode",
   )
 
   println("=== 3. V8 isolation, virtual electron, React 19, E2E, A02, API audit, VRT & size suites ===")
