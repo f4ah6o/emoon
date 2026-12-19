@@ -11,7 +11,7 @@ fn is_svg_path(src : String) -> Bool {
 ///| Resolve only a single local use referencing a flat shape symbol. Never
 /// follow another use (including cycles), external documents or stylesheets.
 fn resolve_sprite_icons(root : @html.Element) -> Unit {
-  let symbols : Map[String, @html.Element] = {}
+  let symbols : Map[String, @html.Element] = Map([])
   let icons : Array[@html.Element] = []
   fn walk(el : @html.Element) -> Unit {
     if el.tag == "symbol" {

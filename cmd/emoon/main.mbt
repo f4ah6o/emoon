@@ -108,7 +108,7 @@ fn parent_directory(path : String) -> String {
       if i == 0 {
         return "/"
       }
-      return path.substring(start=0, end=i)
+      return path[:i].to_owned()
     }
     i = i - 1
   }
@@ -308,7 +308,7 @@ fn main {
         }
       }
     }
-    let css_buf = StringBuilder::new()
+    let css_buf = StringBuilder()
     if html_file_path != "" && raw_html.contains("<link") {
       append_local_stylesheets(css_buf, raw_html, html_file_path)
     }

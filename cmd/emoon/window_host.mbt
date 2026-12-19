@@ -485,6 +485,7 @@ fn dispatch_load_url(
     return -1
   }
   guard parse_navigation_bundle(bundle_json) is Some(bundle) else { return -9 }
+  ignore((bundle.status, bundle.headers))
   let n = window_number.to_int()
   let id = n.to_uint64()
   let input : DocumentInput = {
@@ -883,18 +884,6 @@ fn collect_scripts(
 }
 
 ///|
-fn renderer_path(page : String, source : String) -> String? {
-  match collect_scripts(page, source) {
-    Ok(scripts) =>
-      match scripts {
-        [{ reference: Some(reference), .. }] => resolve_relative(page, reference)
-        _ => None
-      }
-    Err(_) => None
-  }
-}
-
-///|
 fn register_navigation_modules(
   win : @electron_v2.ManagedWindow,
   resources : DocumentResources,
@@ -903,6 +892,7 @@ fn register_navigation_modules(
     AppResources => 0
     UrlResources(bundle) => {
       for _, resource in bundle.resources {
+        ignore((resource.status, resource.headers, resource.imports))
         let source = @utf8.decode_lossy(resource.body[:])
         guard win.renderer_ctx.register_module(
           resource.parent,

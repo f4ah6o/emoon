@@ -189,7 +189,7 @@ fn measure_system_text(node : @node.Node, single_height? : Double) -> @node.Node
   let nowrap = s.white_space == Nowrap || s.white_space == Pre
   let longest = if nowrap { advance } else { metric(0.0) }
   let minimum = single_height.unwrap_or((original.func)(0.0, 0.0).min_height)
-  let cache : Map[Double, Double] = {}
+  let cache : Map[Double, Double] = Map([])
   let measured = @node.Node::with_uid_and_measure(node.id, node.uid, s, node.children, Some({
     func: fn(width, _) {
       let height = if nowrap || width <= 0 || width >= advance { minimum } else {

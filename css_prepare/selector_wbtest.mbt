@@ -29,7 +29,7 @@ test "normalize pseudo classes in selectors only" {
 
 ///|
 test "missing length defaults do not replace scoped or inline variables" {
-  let names = Map::new()
+  let names = Map([])
   index_custom_names("<div style=\"--inline : 23px\"></div>", names)
   index_custom_names("[data-theme=dark]{--dark:7px}", names)
   let source =

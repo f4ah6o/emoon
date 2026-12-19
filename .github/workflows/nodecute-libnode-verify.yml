@@ -17,10 +17,14 @@ on:
         required: false
         default: "cute-emoon"
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build-and-verify-dsh:
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 240
     env:
       NODECUTE_PROFILE: ${{ github.event.inputs.profile || 'cute-emoon' }}
       LIBNODE_STAGE_DIR: third_party/libnode-v26.15.0-nodecute-${{ github.event.inputs.profile || 'cute-emoon' }}-linux-x64
@@ -44,12 +48,18 @@ jobs:
           echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
 
       - name: Checkout f4ah6o/nodecute & resolve build plan
+        id: nodecute-meta
         run: |
           git clone --depth 1 https://github.com/f4ah6o/nodecute.git /tmp/nodecute
-          cd /tmp/nodecute
-          git rev-parse HEAD
-          moon update
-          moon run --target native cmd/cute -- plan "$NODECUTE_PROFILE" > /tmp/nodecute-plan.json
+          NODECUTE_SHA="$(git -C /tmp/nodecute rev-parse HEAD)"
+          echo "nodecute HEAD: $NODECUTE_SHA"
+          (cd /tmp/nodecute && moon update && moon run --target native cmd/cute -- plan "$NODECUTE_PROFILE" > /tmp/nodecute-plan.json)
+          PLAN_SHA="$(sha256sum /tmp/nodecute-plan.json | awk '{print $1}')"
+          BUILD_SCRIPT_SHA="$(sha256sum scripts/build_libnode.mbtx | awk '{print $1}')"
+          echo "nodecute_sha=$NODECUTE_SHA" >> "$GITHUB_OUTPUT"
+          echo "plan_sha=$PLAN_SHA" >> "$GITHUB_OUTPUT"
+          echo "build_script_sha=$BUILD_SCRIPT_SHA" >> "$GITHUB_OUTPUT"
+          echo "cache inputs: nodecute_sha=$NODECUTE_SHA plan_sha=$PLAN_SHA build_script_sha=$BUILD_SCRIPT_SHA"
           cat /tmp/nodecute-plan.json
 
       - name: Restore staged nodecute static libnode cache
@@ -57,7 +67,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ${{ env.LIBNODE_STAGE_DIR }}
-          key: nodecute-libnode-p1-ubuntu2404-${{ env.NODECUTE_PROFILE }}-${{ hashFiles('/tmp/nodecute-plan.json') }}
+          key: nodecute-libnode-p3-ubuntu2404-${{ env.NODECUTE_PROFILE }}-${{ steps.nodecute-meta.outputs.nodecute_sha }}-${{ steps.nodecute-meta.outputs.plan_sha }}-${{ steps.nodecute-meta.outputs.build_script_sha }}
 
       - name: Build selective static libnode via nodecute
         if: steps.cache-libnode.outputs.cache-hit != 'true'
@@ -74,7 +84,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: ${{ env.LIBNODE_STAGE_DIR }}
-          key: nodecute-libnode-p1-ubuntu2404-${{ env.NODECUTE_PROFILE }}-${{ hashFiles('/tmp/nodecute-plan.json') }}
+          key: nodecute-libnode-p3-ubuntu2404-${{ env.NODECUTE_PROFILE }}-${{ steps.nodecute-meta.outputs.nodecute_sha }}-${{ steps.nodecute-meta.outputs.plan_sha }}-${{ steps.nodecute-meta.outputs.build_script_sha }}
 
       - name: Prepare MoonBit workspace
         run: |

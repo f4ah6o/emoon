@@ -84,7 +84,7 @@ fn diagnostic_boxes(
 ///|
 /// Prime the normal GPUI submission cache from the exact tree being measured.
 pub fn LiveDomLayout::prepare_diagnostic_layout(self : LiveDomLayout, live? : Bool = false, suffixes? : Array[String] = [], class_text? : Bool = false) -> String {
-  let ids : Map[String, String] = Map::new()
+  let ids : Map[String, String] = Map([])
   let mut prefix = "__emoon_vrt_"
   while self.html.contains(prefix) {
     prefix += "_"
@@ -99,9 +99,9 @@ pub fn LiveDomLayout::prepare_diagnostic_layout(self : LiveDomLayout, live? : Bo
     viewport_height: self.viewport_h,
   }
   let css = @css_prepare.prepare_external_css(self.css, self.viewport_w, self.viewport_h, scoped=true, dark~, document_html=self.html)
-  let masks = {}
-  let insets = Map::new()
-  let inert = Map::new()
+  let masks = Map([])
+  let insets = Map([])
+  let inert = Map([])
   let root = paint_document(doc, ctx, css, self.scroll_x, self.scroll_y, masks, insets, inert)
   let list = display_list_from_paint(
     root, self.viewport_w, self.viewport_h, self.scroll_x, self.scroll_y, self.icon_reader, masks, insets, inert,

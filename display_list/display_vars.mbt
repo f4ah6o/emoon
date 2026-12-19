@@ -3,7 +3,7 @@
 // Use a small index of formatting declarations and their custom properties
 // rather than running a second full cascade over every element.
 fn resolve_display_vars(root : @html.Element, prepared : @renderer.PreparedRenderDocument, ctx : @renderer.RenderContext, masks : Map[String,(String,Bool)], gutters : Map[Int,ScrollbarGutter], inert : Map[String,Bool]) -> Unit {
-  let names : Map[String,Bool] = {}
+  let names : Map[String,Bool] = Map([])
   let mut scrollbar = false
   let mut pointer = false
   let mut typography = false
@@ -75,7 +75,7 @@ fn resolve_display_vars(root : @html.Element, prepared : @renderer.PreparedRende
   }
   // PaintNode retains tag#id only. Reserve existing IDs before temporarily
   // tagging anonymous masks; these keys must not enter the hit-test map.
-  let reserved : Map[String,Bool] = {}
+  let reserved : Map[String,Bool] = Map([])
   fn reserve(el : @html.Element) -> Unit {
     if scrollbar {
       el.attributes.remove("data-emoon-scrollbar")
@@ -224,14 +224,14 @@ fn resolve_display_vars(root : @html.Element, prepared : @renderer.PreparedRende
     }
     if style == inline { element } else { { ..element, style: Some(style) } }
   }
-  ignore(visit(root, None, {}, None, false, None, false))
+  ignore(visit(root, None, Map([]), None, false, None, false))
 }
 
 ///|
 // A selector used during the top-down cascade has no descendants yet.
 // Evaluate lists of local compound selectors bottom-up on the parsed DOM.
 fn mark_descendant_lists(root : @html.Element, css : Array[String]) -> Array[String] {
-  let markers : Map[String,String] = {}
+  let markers : Map[String,String] = Map([])
   fn resolve(args : String) -> String? {
     if markers.get(args) is Some(marker) { return Some(marker) }
     if markers.length() >= 64 { return None }
