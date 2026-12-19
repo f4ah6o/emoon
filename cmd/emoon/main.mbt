@@ -32,7 +32,7 @@ fn parent_directory(path : String) -> String {
       if i == 0 {
         return "/"
       }
-      return path[:i].to_string()
+      return path[:i].to_owned()
     }
     i = i - 1
   }

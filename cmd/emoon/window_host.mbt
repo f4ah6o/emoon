@@ -130,7 +130,10 @@ struct NavigationResource {
   parent : String
   reference : String
   url : String
+  status : Int
+  headers : Map[String, String]
   body : Bytes
+  imports : Array[String]
 }
 
 ///|
@@ -144,6 +147,8 @@ struct NavigationBundle {
   pathname : String
   search : String
   hash : String
+  status : Int
+  headers : Map[String, String]
   body : Bytes
   resources : Map[String, NavigationResource]
 }
@@ -303,8 +308,8 @@ fn parse_navigation_resource(value : Json) -> NavigationResource? {
   }
   guard obj.get("headers") is Some(headers_json) else { return None }
   guard parse_header_map(headers_json) is Some(raw_headers) else { return None }
-  ignore(@electron_v2.sanitize_response_headers(raw_headers, false))
   guard parse_response_body(obj) is Some(body) else { return None }
+  let imports : Array[String] = []
   match obj.get("imports") {
     Some(Array(items)) =>
       for item in items {
@@ -312,6 +317,7 @@ fn parse_navigation_resource(value : Json) -> NavigationResource? {
         if specifier.length() > 4096 {
           return None
         }
+        imports.push(specifier)
       }
     Some(_) => return None
     None => ()
@@ -320,7 +326,10 @@ fn parse_navigation_resource(value : Json) -> NavigationResource? {
     parent,
     reference,
     url,
+    status,
+    headers: @electron_v2.sanitize_response_headers(raw_headers, false),
     body,
+    imports,
   })
 }
 
@@ -354,7 +363,6 @@ fn parse_navigation_bundle(value : Json) -> NavigationBundle? {
   }
   guard obj.get("headers") is Some(headers_json) else { return None }
   guard parse_header_map(headers_json) is Some(raw_headers) else { return None }
-  ignore(@electron_v2.sanitize_response_headers(raw_headers, false))
   guard parse_response_body(obj) is Some(body) else { return None }
   let resources : Map[String, NavigationResource] = Map([])
   let mut total = body.length()
@@ -388,6 +396,8 @@ fn parse_navigation_bundle(value : Json) -> NavigationBundle? {
     pathname,
     search,
     hash,
+    status,
+    headers: @electron_v2.sanitize_response_headers(raw_headers, false),
     body,
     resources,
   })
@@ -475,6 +485,7 @@ fn dispatch_load_url(
     return -1
   }
   guard parse_navigation_bundle(bundle_json) is Some(bundle) else { return -9 }
+  ignore((bundle.status, bundle.headers))
   let n = window_number.to_int()
   let id = n.to_uint64()
   let input : DocumentInput = {
@@ -881,6 +892,7 @@ fn register_navigation_modules(
     AppResources => 0
     UrlResources(bundle) => {
       for _, resource in bundle.resources {
+        ignore((resource.status, resource.headers, resource.imports))
         let source = @utf8.decode_lossy(resource.body[:])
         guard win.renderer_ctx.register_module(
           resource.parent,
