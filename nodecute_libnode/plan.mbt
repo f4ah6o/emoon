@@ -1,6 +1,16 @@
 ///|
 /// Pure MoonBit integration for consuming `f4ah6o/nodecute` Lockfile v1
-/// selective-build plans and staging static `libnode.a` archives for `emoon`.
+/// selective-build plans (including per-module MoonBit replacements) and
+/// staging static `libnode.a` archives for `emoon`.
+
+///|
+#derive(Eq, Debug)
+pub(all) struct MoonBitReplacement {
+  module_id : String
+  upstream_path : String
+  moonbit_package : String
+  artifact_path : String
+}
 
 ///|
 #derive(Eq, Debug)
@@ -13,6 +23,7 @@ pub(all) struct NodecutePlan {
   configure_flags : Array[String]
   patches : Array[String]
   js2c_excludes : Array[String]
+  moonbit_replacements : Array[MoonBitReplacement]
   included_capabilities : Array[String]
   excluded_capabilities : Array[String]
   strip_binary : Bool
@@ -27,6 +38,7 @@ pub(all) struct StaticLibnodeSpec {
   effective_configure_flags : Array[String]
   patches : Array[String]
   js2c_excludes : Array[String]
+  moonbit_replacements : Array[MoonBitReplacement]
   included_capabilities : Array[String]
   excluded_capabilities : Array[String]
   expected_absent_symbols : Array[String]
@@ -126,6 +138,44 @@ fn json_opt_string_array_field(
 }
 
 ///|
+fn json_opt_moonbit_replacements_field(
+  obj : Map[String, Json],
+  key : String,
+) -> Result[Array[MoonBitReplacement], String] {
+  match obj.get(key) {
+    None => Ok([])
+    Some(Array(items)) => {
+      let out : Array[MoonBitReplacement] = []
+      for item in items {
+        let entry = match item {
+          Object(m) => m
+          _ => return Err("field '" + key + "' must contain only JSON objects")
+        }
+        let module_id = match json_string_field(entry, "module") {
+          Ok(v) => v
+          Err(e) => return Err(e)
+        }
+        let upstream_path = match json_string_field(entry, "upstream_path") {
+          Ok(v) => v
+          Err(e) => return Err(e)
+        }
+        let moonbit_package = match json_string_field(entry, "moonbit_package") {
+          Ok(v) => v
+          Err(e) => return Err(e)
+        }
+        let artifact_path = match json_string_field(entry, "artifact_path") {
+          Ok(v) => v
+          Err(e) => return Err(e)
+        }
+        out.push({ module_id, upstream_path, moonbit_package, artifact_path })
+      }
+      Ok(out)
+    }
+    Some(_) => Err("field '" + key + "' must be a JSON array")
+  }
+}
+
+///|
 /// Parse the JSON output of `cute plan <profile>` / `cute plan-toml` (from `f4ah6o/nodecute`).
 pub fn parse_nodecute_plan_json(
   raw : String,
@@ -171,6 +221,11 @@ pub fn parse_nodecute_plan_json(
     Ok(v) => v
     Err(e) => return Err(e)
   }
+  let moonbit_replacements = match
+    json_opt_moonbit_replacements_field(obj, "moonbit_replacements") {
+    Ok(v) => v
+    Err(e) => return Err(e)
+  }
   let included_capabilities = match
     json_string_array_field(obj, "included_capabilities") {
     Ok(v) => v
@@ -194,6 +249,7 @@ pub fn parse_nodecute_plan_json(
     configure_flags,
     patches,
     js2c_excludes,
+    moonbit_replacements,
     included_capabilities,
     excluded_capabilities,
     strip_binary,
@@ -238,6 +294,24 @@ pub fn validate_for_deepseek_harness(
 }
 
 ///|
+/// Verify that no MoonBit replacement module collides with `js2c_excludes`.
+pub fn validate_moonbit_replacements(
+  plan : NodecutePlan,
+) -> Result[Unit, Array[String]] {
+  let conflicts : Array[String] = []
+  for repl in plan.moonbit_replacements {
+    if plan.js2c_excludes.contains(repl.upstream_path) {
+      push_unique(conflicts, repl.upstream_path)
+    }
+  }
+  if conflicts.is_empty() {
+    Ok(())
+  } else {
+    Err(conflicts)
+  }
+}
+
+///|
 fn derive_elimination_expectations(
   excluded_capabilities : Array[String],
 ) -> (Array[String], Array[String]) {
@@ -269,7 +343,7 @@ fn derive_elimination_expectations(
 
 ///|
 /// Adapt a `nodecute` BuildPlan for `emoon`'s static `libnode.a` embedding pipeline.
-/// - Preserves `--enable-static` and `--with-intl=small-icu` from `cute-emoon` (`libnode-static`)
+/// - Preserves `--enable-static` and `--with-intl=small-icu` from `cute-emoon` / `cute-moonbit-libnode`
 /// - Converts `--shared` -> `--enable-static` if a shared profile (e.g. `cute-desktop`) is passed
 /// - Drops `--enable-lto` unless `enable_lto=true` (`ld -r --force-group-allocation` compatibility)
 /// - Ensures `--without-npm` and `--without-node-snapshot`
@@ -315,6 +389,7 @@ pub fn adapt_for_static_libnode(
     effective_configure_flags: flags,
     patches: plan.patches.copy(),
     js2c_excludes: plan.js2c_excludes.copy(),
+    moonbit_replacements: plan.moonbit_replacements.copy(),
     included_capabilities: plan.included_capabilities.copy(),
     excluded_capabilities: plan.excluded_capabilities.copy(),
     expected_absent_symbols,
@@ -333,6 +408,21 @@ fn json_str_array(items : Array[String]) -> Json {
 }
 
 ///|
+fn json_moonbit_replacements_array(items : Array[MoonBitReplacement]) -> Json {
+  let arr : Array[Json] = []
+  for item in items {
+    let entry : Map[String, Json] = {
+      "module": Json::string(item.module_id),
+      "upstream_path": Json::string(item.upstream_path),
+      "moonbit_package": Json::string(item.moonbit_package),
+      "artifact_path": Json::string(item.artifact_path),
+    }
+    arr.push(Json::object(entry))
+  }
+  Json::array(arr)
+}
+
+///|
 /// Serialize a `StaticLibnodeSpec` to `nodecute-manifest.json` staged alongside `lib/libnode.a`.
 pub fn StaticLibnodeSpec::to_manifest_json(self : StaticLibnodeSpec) -> String {
   let obj : Map[String, Json] = {
@@ -344,6 +434,9 @@ pub fn StaticLibnodeSpec::to_manifest_json(self : StaticLibnodeSpec) -> String {
     "effective_configure_flags": json_str_array(self.effective_configure_flags),
     "applied_patches": json_str_array(self.patches),
     "js2c_excludes": json_str_array(self.js2c_excludes),
+    "moonbit_replacements": json_moonbit_replacements_array(
+      self.moonbit_replacements,
+    ),
     "included_capabilities": json_str_array(self.included_capabilities),
     "excluded_capabilities": json_str_array(self.excluded_capabilities),
     "expected_absent_symbols": json_str_array(self.expected_absent_symbols),
