@@ -76,7 +76,7 @@ test "ElectronV2Runtime multi-window lifecycle, dynamic schemes, contextBridge, 
   assert_eq(rgba[idx + 2], b'\x22')
   assert_eq(rgba[idx + 3], b'\xff')
 
-  // Scroll & Japanese IME sync through ElectronV2Runtime -> LiveDomLayout + Rust GPUI
+  // Scroll & Japanese IME sync through ElectronV2Runtime -> LiveDomLayout + gpui.mbt
   assert_true(rt.window_set_scroll(w1, 0.0, 20.0) is Ok(_))
   let scrolled_rect = match rt.window_get_bounding_client_rect(w1, "ok") {
     Ok(Some(b)) => b
@@ -86,7 +86,7 @@ test "ElectronV2Runtime multi-window lifecycle, dynamic schemes, contextBridge, 
   assert_true(rt.window_ime_update(w1, "にほんご", 10.0, 20.0, 18.0) is Ok(_))
   assert_eq(rt.window_ime_commit(w1, "日本語"), Ok("日本語"))
 
-  assert_eq(rt.gpui_backend_name(), Ok("headless-rgba8"))
+  assert_eq(rt.gpui_backend_name(), Ok("gpui-headless-egl"))
   let px = Bytes::from_array([b'\x00', b'\xFF', b'\x00', b'\xFF'])
   assert_true(rt.register_image(px, 1, 1) is Ok(_))
   match rt.expose_in_main_world(w1, "electronApi", "{\"api\":1}") {

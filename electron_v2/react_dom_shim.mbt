@@ -1726,7 +1726,7 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|  };
     #|})();
     #|
-  if @gpui_rs.native_theme_is_dark() { s } else {
+  if @display_list.native_theme_is_dark() { s } else {
     s.replace_all(old="const preferredScheme = 'dark'", new="const preferredScheme = 'light'")
   }
 }

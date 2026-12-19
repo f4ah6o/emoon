@@ -91,7 +91,7 @@ pub fn LiveDomLayout::prepare_diagnostic_layout(self : LiveDomLayout, live? : Bo
   }
   let doc = parse_layout_document(self.html)
   let doc = { ..doc, root: diagnostic_element(doc.root, ids, prefix, live, suffixes) }
-  let dark = @gpui_rs.native_theme_is_dark()
+  let dark = native_theme_is_dark()
   let ctx = {
     ..@renderer.RenderContext::default(),
     color_scheme: if dark { Dark } else { Light },
