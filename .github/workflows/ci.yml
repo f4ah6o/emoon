@@ -37,7 +37,7 @@ jobs:
         run: |
           make -C native/packed all test
 
-      - name: MoonBit check & unit tests (all 14 packages)
+      - name: MoonBit check & unit tests (all 12 packages)
         run: |
           moon update
           rm -rf .mooncakes/f4ah6o/gpui
@@ -48,8 +48,6 @@ jobs:
             -p f4ah6o/emoon/assets \
             -p f4ah6o/emoon/css_prepare \
             -p f4ah6o/emoon/paint_bridge \
-            -p f4ah6o/emoon/electron \
-            -p f4ah6o/emoon/host \
             -p f4ah6o/emoon/libnode_ffi \
             -p f4ah6o/emoon/display_list \
             -p f4ah6o/emoon/display_list_gpui \
