@@ -1,5 +1,5 @@
 {
-  description = "emoon — single-binary Electron-compatible runtime (libnode + Crater + Rust GPUI) for unmodified DeepSeek Harness Desktop";
+  description = "emoon — single-binary Electron-compatible runtime (libnode + Crater + gpui.mbt) for unmodified DeepSeek Harness Desktop";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
@@ -102,12 +102,6 @@
             pkgs.python3
             pkgs.binutils
             pkgs.lld
-
-            # Rust gpui_ffi toolchain
-            pkgs.rustc
-            pkgs.cargo
-            pkgs.rustfmt
-            pkgs.clippy
 
             # Upstream DeepSeek Harness baseline build & acceptance scripts
             pkgs.nodejs_22
