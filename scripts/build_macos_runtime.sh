@@ -34,6 +34,10 @@ ln -s /usr/bin/ar "$EMOON_BUILD_ROOT/bin/ar"
 PATH="$EMOON_BUILD_ROOT/bin:$PATH" moon build --frozen --jobs 2 --target native --release \
   --target-dir "$EMOON_BUILD_ROOT/moon" cmd/emoon
 exe="$EMOON_BUILD_ROOT/moon/native/release/build/cmd/emoon/emoon.exe"
+if [ ! -x "$exe" ]; then
+  # A Moon workspace adds the module name to the native artifact path.
+  exe="$EMOON_BUILD_ROOT/moon/native/release/build/f4ah6o/emoon/cmd/emoon/emoon.exe"
+fi
 test -x "$exe"
 dialog_helper="$(dirname "$exe")/emoon-open-dialog"
 "$EMOON_REAL_CC" -isysroot "$EMOON_SDKROOT" -arch arm64 -O2 -fobjc-arc \

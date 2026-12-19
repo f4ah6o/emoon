@@ -6,6 +6,7 @@ import {
   "f4ah6o/gpui/platform/macos" @gpui_macos,
   "f4ah6o/gpui/primitives",
   "f4ah6o/gpui/scene",
+  "moonbitlang/x/crypto",
 }
 
 supported_targets = "native"
