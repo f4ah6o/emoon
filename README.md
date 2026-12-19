@@ -4,7 +4,7 @@ Lightweight, single-binary Electron-compatible runtime written in MoonBit.
 
 Instead of bundling Chromium (~120–150+ MB uncompressed / ~80–100 MB zipped) or relying on OS WebViews (which cannot implement synchronous `contextBridge` with isolated JS realms), `emoon` provides two complementary stacks in one repository:
 
-1. **Generic Electron Runtime (`cmd/emoon`, v0.2 stack)** — An app-agnostic single-binary runtime combining statically linked **`libnode`** (Node.js `v24.22.3` or selective **`f4ah6o/nodecute`** `cute-emoon` Node.js `v26.15.0`), **`mizchi/crater-renderer`** (`css_prepare` + `display_list`), panic-safe Rust **`gpui_ffi`** (`native/gpui_ffi`), and optional Linux self-extracting packed distributions (`native/packed`), verified against unmodified Electron applications including DeepSeek Harness Desktop (`@deepseek-ai/dsh-desktop@0.3.0-rc.2`).
+1. **Generic Electron Runtime (`cmd/emoon`, v0.2 stack)** — An app-agnostic single-binary runtime combining statically linked **`libnode`** (Node.js `v24.22.3` or selective **`f4ah6o/nodecute`** `cute-emoon` Node.js `v26.15.0`), **`mizchi/crater-renderer`** (`css_prepare` + `display_list`), **`f4ah6o/gpui`** (`gpui.mbt` via `display_list_gpui`, `headless_egl`, `x11`, and `linux_text`), and optional Linux self-extracting packed distributions (`native/packed`), verified against unmodified Electron applications including DeepSeek Harness Desktop (`@deepseek-ai/dsh-desktop@0.3.0-rc.2`).
 2. **Pure MoonBit Stack (`assets/`, `electron/`, `paint_bridge/`, `host/`, `cmd/demo*`, `cmd/bench`, `cmd/snapshot`)** — A zero-C++/Rust single-binary PoC composing `dowdiness/js_engine` (three isolated JS realms: `main`, `preload`, `page`), `mizchi/crater-renderer`, and `f4ah6o/gpui` (`gpui.mbt`) across macOS, Linux (Wayland/X11), and Windows.
 
 ## Architecture & Package Layout
@@ -14,8 +14,9 @@ Instead of bundling Chromium (~120–150+ MB uncompressed / ~80–100 MB zipped)
 - `native/libnode_shim/` & `libnode_ffi/` — C ABI shim for statically linked `libnode` (`v24.22.3` or `nodecute` `cute-emoon` `v26.15.0` with automatic V8 15+ compatibility), supporting pre-GUI `ELECTRON_RUN_AS_NODE=1` CLI dispatch, a dedicated Main Node thread, and per-window V8 Isolates (`Preload` / `Renderer` contexts + `contextBridge`).
 - `nodecute_libnode/` — Pure MoonBit Lockfile v1 plan parser, DeepSeek Harness capability contract validator, static `libnode.a` flag adapter, and `nodecute-manifest.json` generator for [`f4ah6o/nodecute`](https://github.com/f4ah6o/nodecute).
 - `css_prepare/` — CSS Color 4/5 preparation (`light-dark()`, `color-mix()`, `#RRGGBBAA`, space-separated `rgb()`), custom property resolution, and inactive dark-theme/media filtering for Crater.
-- `display_list/` — Backend-agnostic Crater → Rust GPUI 48-byte `DisplayList` encoder, SVG/icon rendering, text metrics, and dirty-flag synchronous `LiveDomLayout::get_bounding_client_rect` (zero `gpui.mbt` dependency).
-- `native/gpui_ffi/` & `gpui_rs/` — Panic-safe Rust C ABI staticlib for native windowing (X11 backend), Porter-Duff alpha compositing, rounded corners, PangoCairo/system text rendering, IME state, clipboard, `nativeTheme`, and headless RGBA8 capture.
+- `display_list/` — Crater → `DisplayList` encoder, SVG/icon rendering, `f4ah6o/gpui/platform/linux_text` styled text measurement, and dirty-flag synchronous `LiveDomLayout::get_bounding_client_rect`.
+- `display_list_gpui/` — Bridges `display_list` into `f4ah6o/gpui` (`headless_egl` headless RGBA8 capture, `x11` native windowing, and `platform/linux_text` text rendering).
+- `native/macos_dialog/` — Standalone Objective-C AppKit open-dialog helper (`open_dialog.m`, `open_dialog_options.m`) for macOS.
 - `electron_v2/` — Generic Electron runtime (`resolve_app_manifest`, `verify_manifest_json`, `ScopedSessionAuth`, `IpcRouter`, `protocol_router`, `network_guard`, `ws_owner`/`ws_wire`, virtual `electron` ESM/CJS module, sandboxed Preload CJS runtime, and React 19 DOM shim).
 - `native/packed/` — Self-contained Linux C++20 packed-distribution builder (`emoon-pack`) and runtime self-extractor (`libemoon_unpack.a`) with zstd compression, SHA-256 verification, and atomic cache publication.
 - `packed/` — Pure MoonBit packed v2 builder stack (`format`, `compression`, `builder`, `platform`, `cmd/emoon_pack`) with SHA-256, store/raw-DEFLATE chunking, strict path policy, and atomic output publication. Linux x64 builder verification is recorded in [`docs/emoon-pack-linux-x64-verification.md`](docs/emoon-pack-linux-x64-verification.md).
@@ -46,7 +47,7 @@ Instead of bundling Chromium (~120–150+ MB uncompressed / ~80–100 MB zipped)
 
 ### 1. Native Components, MoonBit Packages & Acceptance Suites (CI Flow)
 
-On Linux, install `cmake`, `ninja-build`, `pkg-config`, `libx11-dev`, `libzstd-dev`, `libssl-dev`, Rust (`cargo`), Node.js, and MoonBit (`moon`):
+On Linux, install `cmake`, `ninja-build`, `pkg-config`, `libx11-dev`, `libzstd-dev`, `libssl-dev`, `libegl1-mesa-dev`, `libgles2-mesa-dev`, `libxkbcommon-dev`, `libpango1.0-dev`, `libfontconfig1-dev`, `fontconfig`, `fonts-dejavu-core`, `fonts-noto-cjk`, Node.js, and MoonBit (`moon`):
 
 ```sh
 # Build native C++ libnode_shim (stub mode) & run smoke test
@@ -56,10 +57,6 @@ cmake --build native/libnode_shim/build
 
 # Build & test native C++ packed-distribution extractor (libemoon_unpack.a)
 make -C native/packed all test
-
-# Test & build native Rust gpui_ffi staticlib
-cargo test --manifest-path native/gpui_ffi/Cargo.toml
-cargo build --release --manifest-path native/gpui_ffi/Cargo.toml
 
 # Type-check & test all 14 MoonBit packages
 moon update
@@ -72,8 +69,8 @@ moon test --target native \
   -p f4ah6o/emoon/electron \
   -p f4ah6o/emoon/host \
   -p f4ah6o/emoon/libnode_ffi \
-  -p f4ah6o/emoon/gpui_rs \
   -p f4ah6o/emoon/display_list \
+  -p f4ah6o/emoon/display_list_gpui \
   -p f4ah6o/emoon/electron_v2 \
   -p f4ah6o/emoon/nodecute_libnode \
   -p f4ah6o/emoon/packed/format \
@@ -142,15 +139,15 @@ moon run --target native cmd/demo_windows  # Windows (Win32 + D3D11)
 
 ## Verified Baselines
 
-- **CI (`emoon CI` on `ubuntu-24.04`)**: Builds and verifies native C++ `libnode_shim` + smoke test, `libemoon_unpack.a`, Rust `gpui_ffi`, all 14 MoonBit packages, release `cmd/emoon` RGBA capture, Pure MoonBit `emoon-pack` v2 acceptance and real-runtime v1 differential, acceptance & isolation suites, DeepSeek Harness Host IPC / API audits, `vlmkit_diff.mbtx`, and VRT unit tests.
+- **CI (`emoon CI` on `ubuntu-24.04` & `macos-15`)**: Builds and verifies native C++ `libnode_shim` + smoke test, `libemoon_unpack.a`, all 14 MoonBit packages on `f4ah6o/gpui@0.10.9`, release `cmd/emoon` RGBA capture, Pure MoonBit `emoon-pack` v2 acceptance and real-runtime v1 differential, acceptance & isolation suites, DeepSeek Harness Host IPC / API audits, `vlmkit_diff.mbtx`, VRT unit tests, and the macOS `native/macos_dialog/` open-dialog helper.
 - **emoon-pack v2 builder (Linux x86_64, local verification)**: 86 MoonBit unit tests and 32 acceptance cases passed with 0 skips; a real 164,359,658-byte Intel Linux `cmd/emoon` + five-file app image passed independent parsing and matched v1 manifest entries. The official actrun CI replay and the GitHub push gate were not satisfied, so these builder commits were not pushed. See [`docs/emoon-pack-linux-x64-verification.md`](docs/emoon-pack-linux-x64-verification.md).
 - **Pure MoonBit single-binary footprint (`cmd/bench`, unmodified Stretchly v1.22.1 `miniBreak`, `x86_64-linux`)**: **8.96 MiB** unstripped / **7.44 MiB** stripped / **2.88 MiB** `gzip -9` (`ldd`: `libc.so.6` and `libm.so.6` only).
 - **Performance & Memory (`--release --once`)**: **80.34 ms** cold startup to first frame (`73 ms` boot + `2 ms` render), **0.60 ms/frame** steady-state Crater+GPUI render, **15.42 MiB** single-instance peak RSS. See [`docs/benchmark-vs-electron.md`](docs/benchmark-vs-electron.md).
 - **Visual Comparison vs. Chromium 156**: Stretchly v1.22.1 `5.98%` diff (`5.99/255` MAE, exact `#478484` BG, all controls + `<progress>` bar in-viewport); Gitify v8.3.0 compat `7.34%` diff (`3.07/255` MAE, exact `#0d1117` BG, 1–4 px alignment); Gitify real ESM `9.70%` diff (`4.76/255` MAE). See [`docs/visual-comparison.md`](docs/visual-comparison.md).
 
-> **Upstream `f4ah6o/gpui@0.10.6` notes**:
+> **Upstream `f4ah6o/gpui@0.10.9` notes**:
 > 1. Run `moon run scripts/patch_gpui_mbtx.mbtx --target native` before native tests/builds to patch `f4ah6o/gpui`'s prebuild script frontmatter on recent `moon` toolchains.
-> 2. Building the legacy `cmd/demo_linux` / `cmd/demo_x11` binaries links `f4ah6o/gpui/platform/linux_text`, which expects `pangoft2 >= 1.50`, `fontconfig`, `wayland`/`x11`, `EGL`/`GLESv2`/`xkbcommon` dev libraries, and `gpui`'s `script/linux_text_cc.sh` wrapper.
+> 2. Building `cmd/emoon`, `display_list_gpui`, `cmd/demo_linux`, or `cmd/demo_x11` links `f4ah6o/gpui` (`platform/linux_text`, `headless_egl`, `x11`), which expects `pangoft2 >= 1.50`, `fontconfig`, `wayland`/`x11`, `EGL`/`GLESv2`/`xkbcommon` dev libraries, and uses the repository's `script/linux_text_cc.sh` and `script/ar` wrappers.
 
 ## Documentation
 
