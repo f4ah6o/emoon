@@ -1,11 +1,11 @@
 ///|
 test "CrossThreadQueue posts asynchronously with GPUI wakeup, blocks sync wait, and rejects after close (Spec 2.4)" {
   let q = CrossThreadQueue::new()
-  let wake_before = @gpui_rs.wakeup_count()
+  let wake_before = wakeup_count()
 
   assert_true(q.post_to_node("ipc:invoke", "{\"id\":1}") is Ok(_))
   assert_true(q.post_to_ui("window:set-title", "Ready") is Ok(_))
-  assert_eq(@gpui_rs.wakeup_count(), wake_before + 1UL)
+  assert_eq(wakeup_count(), wake_before + 1UL)
 
   let node_msgs = q.drain_for_node()
   assert_eq(node_msgs.length(), 1)

@@ -15,6 +15,9 @@ enum GpuiBackendHost {
 }
 
 ///|
+let active_gpui_host : Ref[GpuiBackendHost?] = { val: None }
+
+///|
 fn GpuiBackendHost::backend_name(self : GpuiBackendHost) -> String {
   match self {
     Headless(_) => "gpui-headless-egl"
@@ -158,6 +161,21 @@ fn GpuiBackendHost::set_candidate_rect(
       match h.set_candidate_rect(wid, rect) {
         Ok(_) => Ok(())
         Err(_) => Err("gpui x11 set_candidate_rect failed")
+      }
+  }
+}
+
+///|
+fn GpuiBackendHost::write_clipboard(
+  self : GpuiBackendHost,
+  text : String,
+) -> Result[Unit, String] {
+  match self {
+    Headless(_) => Ok(())
+    X11(h) =>
+      match h.write_clipboard(text) {
+        Ok(_) => Ok(())
+        Err(_) => Err("gpui x11 write_clipboard failed")
       }
   }
 }
@@ -380,6 +398,7 @@ pub fn ElectronV2Runtime::start(
       return Err(e)
     }
   }
+  active_gpui_host.val = Some(gpui_host)
   Ok({
     vfs,
     app_dir,
@@ -988,6 +1007,7 @@ pub fn ElectronV2Runtime::shutdown(self : ElectronV2Runtime) -> Result[Unit, Str
   }
   self.windows.clear()
   self.gpui_to_window_id.clear()
+  active_gpui_host.val = None
   let _ = self.gpui_host.stop()
   @libnode_ffi.platform_shutdown()
 }

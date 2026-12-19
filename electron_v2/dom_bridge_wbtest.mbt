@@ -30,12 +30,10 @@ test "DomImeState isolates localStorage per origin (A06)" {
 
 ///|
 test "P1 APIs delegate clipboard/nativeTheme and fail explicitly on unimplemented hooks" {
-  assert_true(@gpui_rs.gpui_init() is Ok(_))
   assert_true(clipboard_write_text("copied") is Ok(_))
   assert_true(native_theme_should_use_dark_colors())
   assert_true(dialog_show_open_dialog() is Err(_))
   assert_true(shell_open_external("file:///etc/passwd") is Err(_))
   assert_true(shell_open_external("https://example.com") is Err(_))
   assert_true(tray_create() is Err(_))
-  assert_true(@gpui_rs.shutdown() is Ok(_))
 }
