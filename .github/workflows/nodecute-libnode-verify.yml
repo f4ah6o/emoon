@@ -31,10 +31,7 @@ jobs:
       - name: Install native build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y cmake ninja-build pkg-config ccache libx11-dev libssl-dev libzstd-dev
-
-      - name: Setup Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+          sudo apt-get install -y cmake ninja-build pkg-config ccache libx11-dev libssl-dev libzstd-dev libegl1-mesa-dev libgles2-mesa-dev libxkbcommon-dev libpango1.0-dev libfontconfig1-dev fontconfig fonts-dejavu-core fonts-noto-cjk
 
       - name: Setup Node.js 22
         uses: actions/setup-node@v4

@@ -2,7 +2,6 @@
 set -euo pipefail
 args=()
 node_link=0
-window_link=0
 scratch=
 cleanup() {
   if [ -n "$scratch" ]; then
@@ -30,18 +29,13 @@ for arg; do
       /usr/bin/ranlib "$runtime_archive"
       arg="$runtime_archive" ;;
     -L./native/libnode_shim/build) arg="-L$EMOON_BUILD_ROOT/shim" ;;
-    -L./native/gpui_ffi/target/release) arg="-L$EMOON_BUILD_ROOT/gpui/release" ;;
     @./native/libnode_shim/build/libnode.rsp) node_link=1; continue ;;
-    -lemoon_gpui_ffi) window_link=1 ;;
-    -lX11|-rdynamic|-lpthread|-ldl|-lm|./native/packed/build/libemoon_unpack.a|-Wl,-Bstatic|-Wl,-Bdynamic|-lzstd|-lcrypto) continue ;;
+    -lX11|-lEGL|-lGLESv2|-lxkbcommon|-lpangoft2-1.0|-lpango-1.0|-lgobject-2.0|-lglib-2.0|-lfontconfig|-lfreetype|-rdynamic|-lpthread|-ldl|-lm|./native/packed/build/libemoon_unpack.a|-Wl,-Bstatic|-Wl,-Bdynamic|-lzstd|-lcrypto) continue ;;
     -lstdc++) arg=-lc++ ;;
   esac
   args+=("$arg")
 done
 if [ "$node_link" = 1 ]; then
   args+=("$EMOON_LIBNODE_DIR"/lib/*.a -lc++ -lresolv -framework Security -framework CoreFoundation)
-fi
-if [ "$window_link" = 1 ]; then
-  args+=(-framework AppKit -framework Security -liconv)
 fi
 "$EMOON_REAL_CC" -isysroot "$EMOON_SDKROOT" "${args[@]}"
