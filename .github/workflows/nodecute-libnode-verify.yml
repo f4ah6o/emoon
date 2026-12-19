@@ -57,7 +57,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ${{ env.LIBNODE_STAGE_DIR }}
-          key: nodecute-libnode-p1-ubuntu2404-${{ env.NODECUTE_PROFILE }}-${{ hashFiles('/tmp/nodecute-plan.json') }}
+          key: nodecute-libnode-p2-ubuntu2404-${{ env.NODECUTE_PROFILE }}-${{ hashFiles('/tmp/nodecute-plan.json') }}
 
       - name: Build selective static libnode via nodecute
         if: steps.cache-libnode.outputs.cache-hit != 'true'
@@ -74,7 +74,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: ${{ env.LIBNODE_STAGE_DIR }}
-          key: nodecute-libnode-p1-ubuntu2404-${{ env.NODECUTE_PROFILE }}-${{ hashFiles('/tmp/nodecute-plan.json') }}
+          key: nodecute-libnode-p2-ubuntu2404-${{ env.NODECUTE_PROFILE }}-${{ hashFiles('/tmp/nodecute-plan.json') }}
 
       - name: Prepare MoonBit workspace
         run: |
