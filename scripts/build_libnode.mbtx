@@ -100,7 +100,7 @@ fn to_json_str_array(items : Array[String]) -> Json {
 ///|
 fn strip_v_prefix(tag : String) -> String {
   if tag.has_prefix("v") && tag.length() > 1 {
-    tag.unsafe_substring(start=1, end=tag.length())
+    tag[1:].to_string()
   } else {
     tag
   }
@@ -110,6 +110,8 @@ fn strip_v_prefix(tag : String) -> String {
 fn stage_libnode_artifacts(src_dir : String, out_dir : String) -> Unit {
   // Materialize GNU thin archives (!<thin>) produced by Node.js GYP into self-contained
   // static archives (!<arch>) so the staged directory works standalone and across CI caches.
+  // Scan all of out/Release (excluding obj.host and gtest/gmock) plus deps/crates so
+  // Rust staticlibs such as temporal_rs/temporal_capi in Node.js v26+ are also staged.
   let materialize_cmd =
     "bash -euo pipefail -c '" +
     "src=\"$1\"; out=\"$(realpath \"$2\")\"; " +
@@ -121,7 +123,8 @@ fn stage_libnode_artifacts(src_dir : String, out_dir : String) -> Unit {
     "      || (cd \"$(dirname \"$a\")\" && printf \"CREATE %s\\nADDLIB %s\\nSAVE\\nEND\\n\" \"$dst\" \"$base\" | ar -M); " +
     "  else cp -f \"$a\" \"$dst\"; fi; " +
     "}; " +
-    "while IFS= read -r a; do copy_archive \"$a\"; done < <(find \"$src/out/Release/obj.target\" -name \"*.a\" | sort); " +
+    "while IFS= read -r a; do copy_archive \"$a\"; done < <(find \"$src/out/Release\" -name \"*.a\" ! -path \"*/obj.host/*\" ! -path \"*/target/*/deps/*\" ! -name \"libgtest*.a\" ! -name \"libgmock*.a\" | sort); " +
+    "if [ -d \"$src/deps/crates\" ]; then while IFS= read -r a; do copy_archive \"$a\"; done < <(find \"$src/deps/crates\" -name \"*.a\" ! -path \"*/deps/*\" | sort); fi; " +
     "if [ -f \"$src/out/Release/libnode.a\" ]; then copy_archive \"$src/out/Release/libnode.a\"; fi" +
     "' _ '" + src_dir + "' '" + out_dir + "'"
   run_or_die(materialize_cmd)
@@ -151,7 +154,7 @@ fn build_stock_libnode(jobs : String) -> Unit {
   )
   stage_libnode_artifacts(src_dir, out_dir)
   println("Static libnode v" + node_ver + " staged in " + out_dir)
-  run_or_die("ls -lh '" + out_dir + "/lib/' | head -n 20")
+  run_or_die("ls -lh '" + out_dir + "/lib/' | head -n 60")
 }
 
 ///|
@@ -205,7 +208,7 @@ fn build_nodecute_libnode(
     _ => {
       println("ERROR: nodecute plan must be a JSON object")
       c_exit(1)
-      {}
+      Map([])
     }
   }
 
@@ -408,7 +411,7 @@ fn build_nodecute_libnode(
   }
   println("nodecute selective static libnode staged in " + out_dir)
   println("Manifest written to " + manifest_path)
-  run_or_die("ls -lh '" + out_dir + "/lib/' | head -n 25")
+  run_or_die("ls -lh '" + out_dir + "/lib/' | head -n 60")
 }
 
 ///|

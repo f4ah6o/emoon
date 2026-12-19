@@ -199,9 +199,9 @@ pub fn render_html_to_display_list_scrolled(
     external_css, viewport_width, viewport_height, scoped=true, dark~, document_html=html,
   )
   let ctx = { ..@renderer.RenderContext::default(), viewport_width, viewport_height, color_scheme: if dark { Dark } else { Light } }
-  let masks = {}
-  let insets = Map::new()
-  let inert = Map::new()
+  let masks = Map([])
+  let insets = Map([])
+  let inert = Map([])
   let root = paint_document(parse_layout_document(html), ctx, prepared, scroll_x, scroll_y, masks, insets, inert)
   display_list_from_paint(root, viewport_width, viewport_height, scroll_x, scroll_y, icon_reader, masks, insets, inert)
 }
@@ -498,7 +498,7 @@ fn paint_document(doc : @html.Document, ctx : @renderer.RenderContext, css : Arr
   let doc = { ..doc, root: resolve_cyclic_vars(doc.root, prepared, ctx) }
   normalize_box_edges(prepared)
   expand_box_rules(prepared)
-  let gutters = Map::new()
+  let gutters = Map([])
   resolve_display_vars(doc.root, prepared, ctx, masks, gutters, inert)
   resolve_pre_fonts(doc.root, prepared, ctx)
   resolve_sprite_icons(doc.root)
@@ -548,7 +548,7 @@ fn display_list_from_paint(
   })
   let hit_boxes = []
   let viewport : LayoutBox = { id: "", tag: "", x: 0, y: 0, width: viewport_width, height: viewport_height }
-  let cache : Map[String, String] = {}
+  let cache : Map[String, String] = Map([])
   fn local_icon(src : String) -> String {
     if cache.get(src) is Some(hit) { return hit }
     if cache.length() >= 64 { return "" }

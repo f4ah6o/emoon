@@ -26,10 +26,10 @@ fn variable_edges(value : String) -> Array[String] {
 
 ///|
 fn cyclic_names(graph : Map[String, Array[String]]) -> Map[String, Bool] {
-  let invalid : Map[String, Bool] = {}
-  let seen : Map[String, Int] = {}
-  let low : Map[String, Int] = {}
-  let active : Map[String, Bool] = {}
+  let invalid : Map[String, Bool] = Map([])
+  let seen : Map[String, Int] = Map([])
+  let low : Map[String, Int] = Map([])
+  let active : Map[String, Bool] = Map([])
   let path : Array[String] = []
   // A strongly connected component can include multiple overlapping loops.
   fn walk(key : String, depth : Int) -> Unit {
@@ -88,7 +88,7 @@ fn cycle_fallback(raw : String, invalid : Map[String,Bool]) -> String? {
 // Inherited values are already computed; overriding a name on a child
 // must not revive an invalid variable inherited from its parent.
 fn resolve_cyclic_vars(root : @html.Element, prepared : @renderer.PreparedRenderDocument, ctx : @renderer.RenderContext) -> @html.Element {
-  let graph : Map[String, Array[String]] = {}
+  let graph : Map[String, Array[String]] = Map([])
   fn collect(sheet : @css.Stylesheet) -> Unit {
     for rule in sheet.rules {
       for d in rule.declarations {
@@ -121,15 +121,15 @@ fn resolve_cyclic_vars(root : @html.Element, prepared : @renderer.PreparedRender
       if sheet.rules is [rule] { rule.declarations } else { [] }
     }
     let rules = @css.cascade_element_indexed(sel, prepared.indexed_stylesheets, inline, media)
-    let local : Map[String, Array[String]] = {}
+    let local_graph : Map[String, Array[String]] = Map([])
     let invalid = inherited.copy()
     for key in rules.properties() {
       if key.has_prefix("--") && rules.get_value(key) is Some(v) && v != "inherit" && v != "unset" {
         invalid.remove(key)
-        if v.contains("var(") { local[key] = variable_edges(v) }
+        if v.contains("var(") { local_graph[key] = variable_edges(v) }
       }
     }
-    cyclic_names(local).each(fn(k,_) { invalid[k] = true })
+    cyclic_names(local_graph).each(fn(k,_) { invalid[k] = true })
     if !invalid.is_empty() {
       for key in rules.properties() {
         if !invalid.contains(key) && rules.get_value(key) is Some(raw) && cycle_fallback(raw, invalid) is Some(value) {
@@ -142,5 +142,5 @@ fn resolve_cyclic_vars(root : @html.Element, prepared : @renderer.PreparedRender
     }
     if style == el.style.unwrap_or("") { el } else { { ..el, style: Some(style) } }
   }
-  visit(root, None, {})
+  visit(root, None, Map([]))
 }

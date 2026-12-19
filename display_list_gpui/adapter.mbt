@@ -145,7 +145,7 @@ fn image_content_identity(
     h2 = (h2 ^ ((b << 8) | (i.to_uint64() & 0xFFUL))) * prime
     h3 = (h3 ^ (b * 31UL + 17UL)) * prime
   }
-  let buf = StringBuilder::new()
+  let buf = StringBuilder()
   push_u64_hex(buf, h0)
   push_u64_hex(buf, h1)
   push_u64_hex(buf, h2)

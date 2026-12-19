@@ -19,7 +19,7 @@ fn builder_new_error(
   }
 }
 
-fn stream_error(builder : @builder.StreamBuilder, action : () -> Unit raise @builder.BuildError) -> String {
+fn stream_error(_builder : @builder.StreamBuilder, action : () -> Unit raise @builder.BuildError) -> String {
   try {
     action()
     "NO_ERROR"
@@ -155,28 +155,28 @@ test "StreamBuilder enforces streaming state and chunk rules" {
   let builder = @builder.StreamBuilder::new(plan)
   let small = @utf8.encode("small")
   assert_true(
-    stream_error(builder, fn() { ignore(builder.feed_chunk(small[:])) })
+    stream_error(builder, () => { ignore(builder.feed_chunk(small[:])) })
       .contains("no file is open"),
   )
   assert_true(
-    stream_error(builder, fn() { builder.end_file() }).contains("no file is open"),
+    stream_error(builder, () => { builder.end_file() }).contains("no file is open"),
   )
   assert_true(
-    stream_error(builder, fn() { ignore(builder.finish()) }).contains("not all planned files"),
+    stream_error(builder, () => { ignore(builder.finish()) }).contains("not all planned files"),
   )
   builder.begin_file() catch {
     @builder.BuildError(message) => fail("begin_file failed: \{message}")
   }
   assert_true(
-    stream_error(builder, fn() { builder.begin_file() }).contains("already open"),
+    stream_error(builder, () => { builder.begin_file() }).contains("already open"),
   )
   assert_true(
-    stream_error(builder, fn() { ignore(builder.feed_chunk(Bytes::make(0, b'\x00')[:])) })
+    stream_error(builder, () => { ignore(builder.feed_chunk(Bytes::make(0, b'\x00')[:])) })
       .contains("must not be empty"),
   )
   let oversized = Bytes::make(@compression.max_chunk_plaintext + 1, b'x')
   assert_true(
-    stream_error(builder, fn() { ignore(builder.feed_chunk(oversized[:])) })
+    stream_error(builder, () => { ignore(builder.feed_chunk(oversized[:])) })
       .contains("exceeds the 4 MiB limit"),
   )
   ignore(
@@ -187,11 +187,11 @@ test "StreamBuilder enforces streaming state and chunk rules" {
   // A second chunk after a short chunk would make the first non-final chunk
   // shorter than 4 MiB.
   assert_true(
-    stream_error(builder, fn() { ignore(builder.feed_chunk(small[:])) })
+    stream_error(builder, () => { ignore(builder.feed_chunk(small[:])) })
       .contains("non-final chunk is shorter than 4 MiB"),
   )
   assert_true(
-    stream_error(builder, fn() { ignore(builder.finish()) }).contains("still open"),
+    stream_error(builder, () => { ignore(builder.finish()) }).contains("still open"),
   )
 }
 
@@ -318,8 +318,8 @@ test "streaming pack produces verified metadata, chunk mapping, and empty files"
       assert_eq(entry.first_chunk, global_chunk.to_uint64())
       assert_eq(entry.chunk_count, expected_chunks.length().to_uint64())
       let mut sum : UInt64 = 0UL
-      let mut local = 0
-      while local < entry.chunk_count.to_int() {
+      let mut local_idx = 0
+      while local_idx < entry.chunk_count.to_int() {
         let chunk = manifest.chunks[global_chunk]
         assert_eq(chunk.stored_offset, expected_offset)
         expected_offset += chunk.stored_length
@@ -330,7 +330,7 @@ test "streaming pack produces verified metadata, chunk mapping, and empty files"
         assert_eq(plain, plaintext_parts[part_index])
         part_index += 1
         global_chunk += 1
-        local += 1
+        local_idx += 1
       }
       assert_eq(sum, entry.plaintext_size)
     }

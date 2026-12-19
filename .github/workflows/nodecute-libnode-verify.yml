@@ -17,10 +17,14 @@ on:
         required: false
         default: "cute-emoon"
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build-and-verify-dsh:
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 240
     env:
       NODECUTE_PROFILE: ${{ github.event.inputs.profile || 'cute-emoon' }}
       LIBNODE_STAGE_DIR: third_party/libnode-v26.15.0-nodecute-${{ github.event.inputs.profile || 'cute-emoon' }}-linux-x64
@@ -57,7 +61,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ${{ env.LIBNODE_STAGE_DIR }}
-          key: nodecute-libnode-p1-ubuntu2404-${{ env.NODECUTE_PROFILE }}-${{ hashFiles('/tmp/nodecute-plan.json') }}
+          key: nodecute-libnode-p2-ubuntu2404-${{ env.NODECUTE_PROFILE }}-${{ hashFiles('/tmp/nodecute-plan.json') }}
 
       - name: Build selective static libnode via nodecute
         if: steps.cache-libnode.outputs.cache-hit != 'true'
@@ -74,7 +78,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: ${{ env.LIBNODE_STAGE_DIR }}
-          key: nodecute-libnode-p1-ubuntu2404-${{ env.NODECUTE_PROFILE }}-${{ hashFiles('/tmp/nodecute-plan.json') }}
+          key: nodecute-libnode-p2-ubuntu2404-${{ env.NODECUTE_PROFILE }}-${{ hashFiles('/tmp/nodecute-plan.json') }}
 
       - name: Prepare MoonBit workspace
         run: |
