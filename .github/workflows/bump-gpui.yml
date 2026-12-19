@@ -1,0 +1,108 @@
+name: Auto-bump f4ah6o/gpui
+
+on:
+  schedule:
+    - cron: '0 */3 * * *'
+  repository_dispatch:
+    types: [gpui-published]
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: Target branch to update
+        required: false
+        default: main
+        type: string
+
+concurrency:
+  group: bump-gpui-${{ inputs.branch || 'main' }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  bump-gpui:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      TARGET_BRANCH: ${{ inputs.branch || 'main' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TARGET_BRANCH }}
+          fetch-depth: 0
+
+      - name: Check latest f4ah6o/gpui version
+        id: version
+        run: |
+          set -euo pipefail
+          current=$(sed -nE 's/.*"f4ah6o\/gpui@([0-9]+\.[0-9]+\.[0-9]+)".*/\1/p' moon.mod | head -n 1)
+          latest=$(curl -fsSL https://raw.githubusercontent.com/gpui-mbt/gpui.mbt/main/moon.mod \
+            | sed -nE 's/^version = "([0-9]+\.[0-9]+\.[0-9]+)"/\1/p' | head -n 1)
+
+          if [ -z "$current" ] || [ -z "$latest" ]; then
+            echo "Failed to resolve versions (current='$current', latest='$latest')" >&2
+            exit 1
+          fi
+
+          echo "current=$current" >> "$GITHUB_OUTPUT"
+          echo "latest=$latest" >> "$GITHUB_OUTPUT"
+          if [ "$current" = "$latest" ]; then
+            echo "Already at latest f4ah6o/gpui@$latest"
+            echo "needs_bump=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "Bump available: f4ah6o/gpui $current -> $latest"
+            echo "needs_bump=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install native build dependencies
+        if: steps.version.outputs.needs_bump == 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libx11-dev libzstd-dev libssl-dev libegl1-mesa-dev libgles2-mesa-dev libxkbcommon-dev libpango1.0-dev libfontconfig1-dev fontconfig fonts-dejavu-core
+
+      - name: Install MoonBit CLI
+        if: steps.version.outputs.needs_bump == 'true'
+        run: |
+          curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
+          echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
+
+      - name: Bump moon.mod and verify build
+        if: steps.version.outputs.needs_bump == 'true'
+        env:
+          CURRENT_VER: ${{ steps.version.outputs.current }}
+          LATEST_VER: ${{ steps.version.outputs.latest }}
+        run: |
+          set -euo pipefail
+          sed -i "s|\"f4ah6o/gpui@${CURRENT_VER}\"|\"f4ah6o/gpui@${LATEST_VER}\"|g" moon.mod
+          git diff -- moon.mod
+
+          # Confirm the new version is published on Mooncakes and passes native check
+          moon update
+          moon check --target native
+          if [ -f scripts/patch_gpui_mbtx.mbtx ]; then
+            moon run scripts/patch_gpui_mbtx.mbtx --target native
+          fi
+
+          test_pkgs=(-p f4ah6o/emoon/display_list)
+          if [ -d display_list_gpui ]; then
+            test_pkgs+=(-p f4ah6o/emoon/display_list_gpui)
+          fi
+          moon test --target native "${test_pkgs[@]}"
+
+      - name: Commit and push verified bump
+        if: steps.version.outputs.needs_bump == 'true'
+        env:
+          LATEST_VER: ${{ steps.version.outputs.latest }}
+        run: |
+          set -euo pipefail
+          if git diff --quiet -- moon.mod; then
+            echo "No changes to commit."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add moon.mod
+          git commit -m "chore(deps): bump f4ah6o/gpui to ${LATEST_VER}"
+          git pull --rebase origin "${TARGET_BRANCH}"
+          git push origin "HEAD:${TARGET_BRANCH}"
