@@ -130,10 +130,7 @@ struct NavigationResource {
   parent : String
   reference : String
   url : String
-  status : Int
-  headers : Map[String, String]
   body : Bytes
-  imports : Array[String]
 }
 
 ///|
@@ -147,8 +144,6 @@ struct NavigationBundle {
   pathname : String
   search : String
   hash : String
-  status : Int
-  headers : Map[String, String]
   body : Bytes
   resources : Map[String, NavigationResource]
 }
@@ -308,8 +303,8 @@ fn parse_navigation_resource(value : Json) -> NavigationResource? {
   }
   guard obj.get("headers") is Some(headers_json) else { return None }
   guard parse_header_map(headers_json) is Some(raw_headers) else { return None }
+  ignore(@electron_v2.sanitize_response_headers(raw_headers, false))
   guard parse_response_body(obj) is Some(body) else { return None }
-  let imports : Array[String] = []
   match obj.get("imports") {
     Some(Array(items)) =>
       for item in items {
@@ -317,7 +312,6 @@ fn parse_navigation_resource(value : Json) -> NavigationResource? {
         if specifier.length() > 4096 {
           return None
         }
-        imports.push(specifier)
       }
     Some(_) => return None
     None => ()
@@ -326,10 +320,7 @@ fn parse_navigation_resource(value : Json) -> NavigationResource? {
     parent,
     reference,
     url,
-    status,
-    headers: @electron_v2.sanitize_response_headers(raw_headers, false),
     body,
-    imports,
   })
 }
 
@@ -363,6 +354,7 @@ fn parse_navigation_bundle(value : Json) -> NavigationBundle? {
   }
   guard obj.get("headers") is Some(headers_json) else { return None }
   guard parse_header_map(headers_json) is Some(raw_headers) else { return None }
+  ignore(@electron_v2.sanitize_response_headers(raw_headers, false))
   guard parse_response_body(obj) is Some(body) else { return None }
   let resources : Map[String, NavigationResource] = Map([])
   let mut total = body.length()
@@ -396,8 +388,6 @@ fn parse_navigation_bundle(value : Json) -> NavigationBundle? {
     pathname,
     search,
     hash,
-    status,
-    headers: @electron_v2.sanitize_response_headers(raw_headers, false),
     body,
     resources,
   })
@@ -879,18 +869,6 @@ fn collect_scripts(
   match error {
     Some(message) => Err(message)
     None => Ok(scripts)
-  }
-}
-
-///|
-fn renderer_path(page : String, source : String) -> String? {
-  match collect_scripts(page, source) {
-    Ok(scripts) =>
-      match scripts {
-        [{ reference: Some(reference), .. }] => resolve_relative(page, reference)
-        _ => None
-      }
-    Err(_) => None
   }
 }
 

@@ -37,7 +37,7 @@ fn renderer_body_size(value : Double) -> Int? {
 
 ///|
 fn parse_renderer_header_entries(value : Json) -> Array[(String, String)]? {
-  guard value is Array(items)
+  guard value is Array(items) else { return None }
   if items.length() > 32 {
     return None
   }
@@ -65,14 +65,14 @@ fn parse_renderer_header_entries(value : Json) -> Array[(String, String)]? {
 fn renderer_resource_transport_valid(
   kind : String,
   reference : String,
-  method : String,
+  http_method : String,
   body_base64 : String,
   body_byte_length : Int,
   has_body : Bool,
 ) -> Bool {
   let reference_limit = if kind == "ws" { 24000 } else { 4096 }
-  if reference == "" || reference.length() > reference_limit || method == "" ||
-    method.length() > 32 ||
+  if reference == "" || reference.length() > reference_limit || http_method == "" ||
+    http_method.length() > 32 ||
     body_base64.length() > renderer_fetch_body_base64_limit() {
     return false
   }
@@ -82,11 +82,11 @@ fn renderer_resource_transport_valid(
   if body_byte_length == 0 && body_base64 != "" {
     return false
   }
-  if (method == "GET" || method == "HEAD") && has_body {
+  if (http_method == "GET" || http_method == "HEAD") && has_body {
     return false
   }
   if kind == "script" || kind == "ws" {
-    method == "GET" && !has_body && body_byte_length == 0 && body_base64 == ""
+    http_method == "GET" && !has_body && body_byte_length == 0 && body_base64 == ""
   } else {
     kind == "fetch"
   }
@@ -120,7 +120,7 @@ fn renderer_resource_args(
   resource_id : UInt64,
   kind : String,
   reference : String,
-  method : String,
+  http_method : String,
   base_url : String,
   headers : Array[(String, String)],
   body_base64 : String,
@@ -146,7 +146,7 @@ fn renderer_resource_args(
   ",\"reference\":" +
   Json::string(reference).stringify() +
   ",\"method\":" +
-  Json::string(method).stringify() +
+  Json::string(http_method).stringify() +
   ",\"baseUrl\":" +
   Json::string(base_url).stringify() +
   ",\"headers\":[" +
@@ -172,7 +172,7 @@ fn stage_renderer_resource_request(
   resource_id : UInt64,
   kind : String,
   reference : String,
-  method : String,
+  http_method : String,
   headers : Array[(String, String)],
   body_base64 : String,
   body_byte_length : Int,
@@ -184,7 +184,7 @@ fn stage_renderer_resource_request(
     return
   }
   let args = renderer_resource_args(
-    window_id, document, resource_id, kind, reference, method, base_url, headers,
+    window_id, document, resource_id, kind, reference, http_method, base_url, headers,
     body_base64, body_byte_length, has_body,
   )
   let request = @libnode_ffi.stage_live_invoke(
@@ -212,7 +212,7 @@ fn stage_renderer_resource_outbox(
   rt : @electron_v2.ElectronV2Runtime,
   id : UInt64,
 ) -> Unit {
-  guard rt.windows.get(id) is Some(win)
+  guard rt.windows.get(id) is Some(win) else { return }
   let document = win.ipc_document_token()
   if document == 0UL {
     return
@@ -230,15 +230,15 @@ fn stage_renderer_resource_outbox(
                 Number(resource_num, ..),
                 String(kind),
                 String(reference),
-                String(method),
+                String(http_method),
               ] =>
                 match json_u64(resource_num) {
                   Some(resource_id) =>
                     if renderer_resource_transport_valid(
-                      kind, reference, method, "", 0, false,
+                      kind, reference, http_method, "", 0, false,
                     ) {
                       stage_renderer_resource_request(
-                        win, id, document, resource_id, kind, reference, method, [],
+                        win, id, document, resource_id, kind, reference, http_method, [],
                         "", 0, false,
                       )
                     } else {
@@ -250,7 +250,7 @@ fn stage_renderer_resource_outbox(
                 Number(resource_num, ..),
                 String(kind),
                 String(reference),
-                String(method),
+                String(http_method),
                 headers_json,
                 String(body_base64),
                 Number(body_num, ..),
@@ -265,12 +265,12 @@ fn stage_renderer_resource_outbox(
                             match json_bool(has_body_json) {
                               Some(has_body) =>
                                 if renderer_resource_transport_valid(
-                                  kind, reference, method, body_base64,
+                                  kind, reference, http_method, body_base64,
                                   body_byte_length, has_body,
                                 ) {
                                   stage_renderer_resource_request(
                                     win, id, document, resource_id, kind, reference,
-                                    method, headers, body_base64, body_byte_length,
+                                    http_method, headers, body_base64, body_byte_length,
                                     has_body,
                                   )
                                 } else {
@@ -303,7 +303,7 @@ fn renderer_resource_settle(
   success : Bool,
   payload : String,
 ) -> Unit {
-  guard rt.windows.get(id) is Some(win)
+  guard rt.windows.get(id) is Some(win) else { return }
   let success_literal = if success { "true" } else { "false" }
   let code = "__emoonSettleRendererResource(" +
     resource_id.to_string() +
