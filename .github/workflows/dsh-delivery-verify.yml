@@ -5,6 +5,7 @@ on:
     paths:
       - ".github/workflows/dsh-delivery-verify.yml"
       - "targets/deepseek-harness/*.mjs"
+      - "targets/deepseek-harness/dsh_profile.py"
       - "scripts/vrt/d05*.mjs"
       - "cmd/emoon/**"
       - "electron_v2/**"
@@ -16,8 +17,10 @@ on:
         required: false
         default: "5cbf6b8d614020bb10f4c1343b0f26c61a40767f"
       nodecute_profile:
-        description: "nodecute static libnode profile (cute-emoon or cute-moonbit-libnode)"
+        description: "Base profile for DSH (adds Zstd)"
         required: false
+        type: choice
+        options: [cute-emoon, cute-moonbit-libnode]
         default: "cute-emoon"
       run_d05:
         description: "Run isolated D05 live conversation checks under Xvfb"
@@ -36,7 +39,7 @@ jobs:
     env:
       DSH_REF: ${{ github.event.inputs.dsh_ref || '5cbf6b8d614020bb10f4c1343b0f26c61a40767f' }}
       NODECUTE_PROFILE: ${{ github.event.inputs.nodecute_profile || 'cute-emoon' }}
-      LIBNODE_STAGE_DIR: third_party/libnode-v26.15.0-nodecute-${{ github.event.inputs.nodecute_profile || 'cute-emoon' }}-linux-x64
+      LIBNODE_STAGE_DIR: third_party/libnode-v26.15.0-nodecute-${{ github.event.inputs.nodecute_profile || 'cute-emoon' }}-dsh-linux-x64
       CCACHE_DIR: /home/runner/.ccache
       DSH_WORK_DIR: ${{ github.workspace }}/.dsh-work
       DSH_UPSTREAM_DIR: ${{ github.workspace }}/.dsh-work/dsh-upstream
@@ -79,7 +82,12 @@ jobs:
           mkdir -p "$REPORT_DIR"
           git clone --depth 1 https://github.com/f4ah6o/nodecute.git /tmp/nodecute
           NODECUTE_SHA="$(git -C /tmp/nodecute rev-parse HEAD)"
-          (cd /tmp/nodecute && moon update && moon run --target native cmd/cute -- plan "$NODECUTE_PROFILE" > /tmp/nodecute-plan.json)
+          python3 targets/deepseek-harness/dsh_profile.py /tmp/nodecute/profiles "$NODECUTE_PROFILE" > "$REPORT_DIR/dsh.toml"
+          (cd /tmp/nodecute && moon update && moon run --target native cmd/cute -- plan-toml "$(cat "$REPORT_DIR/dsh.toml")" > /tmp/nodecute-plan.json)
+          jq -e '(.included_capabilities | index("zstd") != null) and
+            (.excluded_capabilities | index("zstd") == null) and
+            (.configure_flags | index("--without-zstd") == null)' /tmp/nodecute-plan.json
+          cp /tmp/nodecute-plan.json "$REPORT_DIR/"
           PLAN_SHA="$(sha256sum /tmp/nodecute-plan.json | awk '{print $1}')"
           BUILD_SCRIPT_SHA="$(sha256sum scripts/build_libnode.mbtx | awk '{print $1}')"
           echo "nodecute_sha=$NODECUTE_SHA" >> "$GITHUB_OUTPUT"

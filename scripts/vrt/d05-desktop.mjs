@@ -40,7 +40,16 @@ async function reference({ env }, step) {
   const window = await electron.browserWindow(page)
   await window.evaluate((win, size) => win.setContentSize(...size), [width, height])
   const editor = page.locator('[contenteditable=true]').first()
-  await editor.waitFor()
+  // A fresh Desktop may present a workspace picker in place of an editable composer.
+  const picker = page.locator('[data-input-scroll] [aria-haspopup="menu"]').first()
+  await step('composer or workspace picker', () => editor.or(picker).first().waitFor())
+  if (!await editor.isVisible() && await picker.isVisible()) {
+    await step('select default workspace', async () => {
+      await picker.click()
+      await page.getByText(/^(デフォルトワークスペース|Default workspace|默认工作区|default-workspace)$/).last().click()
+    })
+  }
+  await step('editable composer', () => editor.waitFor())
   const panel = page.locator('[class*=_mainPanel]').first()
   return { proc,
     project: () => page.locator('[class*=_projectRow]').first().innerText({ timeout: 3000 }),

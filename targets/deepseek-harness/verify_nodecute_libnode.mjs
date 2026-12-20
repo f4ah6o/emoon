@@ -188,6 +188,13 @@ if (excludedCaps.includes('brotli')) {
 if (excludedCaps.includes('zstd')) {
   assert.equal('zstd' in process.versions, false, 'zstd must not appear in process.versions')
   assert.throws(() => zlib.zstdCompressSync(Buffer.from('x')), { code: 'ERR_ZSTD_DISABLED' })
+} else {
+  const { promisify } = await import('node:util')
+  const row = Buffer.from(JSON.stringify({ session: 'dsh' }) + String.fromCharCode(10))
+  const compressed = await promisify(zlib.zstdCompress)(row, {
+    params: { [zlib.constants.ZSTD_c_checksumFlag]: 1 },
+  })
+  assert.deepEqual(await promisify(zlib.zstdDecompress)(compressed), row)
 }
 const absentVerified = []
 for (const mod of excludedMods) {
