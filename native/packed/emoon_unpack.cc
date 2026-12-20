@@ -1284,6 +1284,139 @@ int unpack_self_impl(char* root, std::size_t capacity) {
   return 1;
 }
 
+bool decompress_entry_to_buffer(int executable_fd,
+                                const Footer& footer,
+                                const ManifestEntry& entry,
+                                unsigned char* out_buf,
+                                std::size_t capacity,
+                                std::size_t* out_len,
+                                std::string* error) {
+  if (entry.size > static_cast<std::uint64_t>(capacity)) {
+    return fail(error, "packed entry exceeds output buffer capacity: " + entry.path);
+  }
+  ZstdDecompressionContext decompression;
+  if (decompression.context == nullptr) {
+    return fail(error, "failed to allocate zstd decompression context");
+  }
+  Sha256Stream plain_hash;
+  if (!plain_hash.valid()) {
+    return fail(error, "failed to initialize file SHA-256 context");
+  }
+  std::vector<unsigned char> compressed(64 * 1024);
+  std::vector<unsigned char> plain(ZSTD_DStreamOutSize());
+  std::uint64_t input_position = footer.payload_offset + entry.compressed_offset;
+  if (entry.compressed_length < 4) {
+    return fail(error, "compressed zstd frame is shorter than its magic: " + entry.path);
+  }
+  std::array<unsigned char, 4> frame_magic{};
+  if (!pread_all(executable_fd, frame_magic.data(), frame_magic.size(), input_position,
+                 "read zstd frame magic", error)) {
+    return false;
+  }
+  constexpr std::array<unsigned char, 4> kZstdMagic{0x28, 0xb5, 0x2f, 0xfd};
+  if (frame_magic != kZstdMagic) {
+    return fail(error, "compressed extent is not a regular zstd frame: " + entry.path);
+  }
+  std::uint64_t remaining = entry.compressed_length;
+  std::uint64_t produced = 0;
+  bool frame_finished = false;
+
+  while (remaining > 0) {
+    if (frame_finished) {
+      return fail(error, "zstd frame ends before the recorded compressed extent");
+    }
+    const std::size_t wanted = static_cast<std::size_t>(
+        std::min<std::uint64_t>(remaining, compressed.size()));
+    if (!pread_all(executable_fd, compressed.data(), wanted, input_position,
+                   "read compressed payload", error)) {
+      return false;
+    }
+    input_position += wanted;
+    remaining -= wanted;
+
+    ZSTD_inBuffer in{compressed.data(), wanted, 0};
+    for (;;) {
+      ZSTD_outBuffer out{plain.data(), plain.size(), 0};
+      const std::size_t input_before = in.pos;
+      const std::size_t code = ZSTD_decompressStream(decompression.context, &out, &in);
+      if (zstd_failed(code)) {
+        return fail(error, zstd_error("zstd decompress", code));
+      }
+      if (out.pos > entry.size - produced) {
+        return fail(error, "decompressed file exceeds manifest size: " + entry.path);
+      }
+      if (out.pos != 0) {
+        std::memcpy(out_buf + produced, plain.data(), out.pos);
+        if (!plain_hash.update(plain.data(), out.pos)) {
+          return fail(error, "file SHA-256 update failed");
+        }
+        produced += out.pos;
+      }
+      if (code == 0) {
+        frame_finished = true;
+        if (in.pos != in.size || remaining != 0) {
+          return fail(error, "compressed extent contains bytes after the zstd frame");
+        }
+        break;
+      }
+      if (input_before < in.size && in.pos == input_before && out.pos == 0) {
+        return fail(error, "zstd decompression made no progress");
+      }
+      if (in.pos == in.size && out.pos == 0) {
+        break;
+      }
+    }
+  }
+
+  if (!frame_finished || produced != entry.size) {
+    return fail(error, "decompressed file size mismatch: " + entry.path);
+  }
+  Sha256Digest actual{};
+  if (!plain_hash.finish(&actual) || !digest_equal(actual, entry.sha256)) {
+    return fail(error, "decompressed file SHA-256 mismatch: " + entry.path);
+  }
+  *out_len = static_cast<std::size_t>(produced);
+  return true;
+}
+
+int read_packed_entry_impl(const char* rel_path,
+                           unsigned char* out,
+                           std::size_t capacity,
+                           std::size_t* out_len) {
+  if (rel_path == nullptr || rel_path[0] == '\0' || out == nullptr || out_len == nullptr) {
+    return -1;
+  }
+  *out_len = 0;
+
+  Fd executable(open("/proc/self/exe", O_RDONLY | O_CLOEXEC));
+  if (!executable) {
+    return -1;
+  }
+
+  Container container;
+  std::string error;
+  const LoadResult load_result = load_container(executable.get(), &container, &error);
+  if (load_result == LoadResult::absent) {
+    return 0;
+  }
+  if (load_result == LoadResult::invalid) {
+    return -1;
+  }
+
+  const std::string target(rel_path);
+  for (const ManifestEntry& entry : container.entries) {
+    if (entry.path == target) {
+      if (!decompress_entry_to_buffer(executable.get(), container.footer, entry,
+                                      out, capacity, out_len, &error)) {
+        *out_len = 0;
+        return -1;
+      }
+      return 1;
+    }
+  }
+  return 0;
+}
+
 }  // namespace
 }  // namespace emoon::packed
 
@@ -1293,6 +1426,20 @@ extern "C" int emoon_unpack_self(char* root, size_t capacity) {
   } catch (...) {
     if (root != nullptr && capacity != 0) {
       root[0] = '\0';
+    }
+    return -1;
+  }
+}
+
+extern "C" int emoon_packed_read_entry(const char* rel_path,
+                                       unsigned char* out,
+                                       size_t capacity,
+                                       size_t* out_len) {
+  try {
+    return emoon::packed::read_packed_entry_impl(rel_path, out, capacity, out_len);
+  } catch (...) {
+    if (out_len != nullptr) {
+      *out_len = 0;
     }
     return -1;
   }

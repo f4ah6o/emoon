@@ -8,10 +8,12 @@ on:
       - "targets/deepseek-harness/dsh_profile.py"
       - "scripts/vrt/d05*.mjs"
       - "cmd/emoon/**"
+      - "native/packed/**"
       - "electron_v2/**"
       - "display_list/**"
       - "display_list_gpui/**"
       - "tests/acceptance/child_runtime_handoff.mjs"
+      - "tests/acceptance/packed_child_runtime_negative.mjs"
   workflow_dispatch:
     inputs:
       dsh_ref:
@@ -131,7 +133,7 @@ jobs:
           if [ -n "$NODECUTE_REF_INPUT" ]; then
             PINNED_NODECUTE="$NODECUTE_REF_INPUT"
           elif [ "$NODECUTE_PROFILE" = "cute-moonbit-libnode" ]; then
-            PINNED_NODECUTE="ef3808e45c0611e4d3b8893b345643d6010ddba2"
+            PINNED_NODECUTE="3620eea43196078369c2c5f9e7702356254858dd"
           else
             PINNED_NODECUTE="31bfd4ae1d1eb532ad4ada7bce733aae856c8c45"
           fi
@@ -308,6 +310,14 @@ jobs:
             --mode verify-packed \
             --binary "$MOVED_DIR/dsh" \
             --report-out "$REPORT_DIR/dsh-moved-report.json"
+
+          NEG_MODE="optional"
+          if [ "$HOST_RUNTIME" = "node-mbt" ]; then
+            NEG_MODE="required"
+          fi
+          node tests/acceptance/packed_child_runtime_negative.mjs \
+            --binary "$MOVED_DIR/dsh" \
+            --mode "$NEG_MODE" | tee "$REPORT_DIR/dsh-moved-child-runtime-negative.json"
 
       - name: Measure cold and warm launch of the verified executable
         run: |

@@ -21,6 +21,9 @@
 ///   `libnode`.
 
 ///|
+extern "C" fn c_packed_child_runtime_config() -> Bytes = "emoon_packed_child_runtime_config"
+
+///|
 #borrow(path)
 extern "C" fn c_sha256_executable(path : Bytes) -> Bytes = "emoon_sha256_executable"
 
@@ -276,13 +279,60 @@ fn locate_child_runtime_config() -> String? {
 }
 
 ///|
+fn parse_packed_policy_bytes(raw : Bytes) -> Result[ChildRuntimeConfig?, String] {
+  if raw.length() == 0 {
+    return Ok(None)
+  }
+  if raw.length() == 1 && raw[0] == b'\x00' {
+    return Err("corrupt or unreadable embedded child-runtime policy")
+  }
+  let text = @utf8.decode_lossy(raw[:])
+  if @utf8.encode(text) != raw {
+    return Err("embedded child-runtime policy is not valid UTF-8")
+  }
+  match parse_child_runtime_config(text) {
+    Ok(cfg) => Ok(Some(cfg))
+    Err(e) => Err(e)
+  }
+}
+
+///|
+fn config_matches_packed_policy(
+  cfg : ChildRuntimeConfig,
+  policy : ChildRuntimeConfig,
+) -> Bool {
+  cfg.helper == policy.helper &&
+  cfg.helper_sha256 == policy.helper_sha256 &&
+  cfg.prepend_args == policy.prepend_args
+}
+
+///|
 fn maybe_handoff_child_runtime(args : Array[String]) -> Unit {
   let entry = match find_node_script_entry(args) {
     Some(e) => e
     None => return
   }
+  let packed_policy = match
+    parse_packed_policy_bytes(c_packed_child_runtime_config()) {
+    Ok(p) => p
+    Err(e) => {
+      println(
+        "emoon: child runtime handoff failed (fail-closed): invalid embedded policy (" +
+        e +
+        ")",
+      )
+      c_exit(127)
+      None
+    }
+  }
   let resolved_entry = @libnode_ffi.real_path(entry)
-  let required = is_handoff_required_for_entry(entry, resolved_entry)
+  let packed_required = match packed_policy {
+    Some(p) =>
+      entry_matches_suffixes(entry, resolved_entry, p.match_entry_suffixes)
+    None => false
+  }
+  let required = packed_required ||
+    is_handoff_required_for_entry(entry, resolved_entry)
   let cfg_path = match locate_child_runtime_config() {
     Some(p) => p
     None => {
@@ -331,6 +381,18 @@ fn maybe_handoff_child_runtime(args : Array[String]) -> Unit {
       c_exit(127)
     }
     return
+  }
+  if packed_required {
+    match packed_policy {
+      Some(p) =>
+        if !config_matches_packed_policy(cfg, p) {
+          println(
+            "emoon: child runtime handoff failed (fail-closed): config does not match embedded executable policy",
+          )
+          c_exit(127)
+        }
+      None => ()
+    }
   }
 
   let helper_abs = parent_directory(cfg_path) + "/" + cfg.helper

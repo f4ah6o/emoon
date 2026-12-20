@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { performance } from 'node:perf_hooks'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fixture, listen } from './d05-model.mjs'
-import { diffPixels } from './d05-diag.mjs'
+import { diffPixels, hasDisplayDelta } from './d05-diag.mjs'
 import { verifyIsolation } from './d05-isolation.mjs'
 import { frame, prepare, until, withDisplay } from './desktop.mjs'
 
@@ -86,7 +86,7 @@ function inspectHostChild(phase, engine) {
   throw Error(`No live Desktop Host child process found matching desktop-host/lib/index.js at ${phase}`)
 }
 
-async function reference({ env }, step) {
+async function reference({ env, run }, step) {
   const electron = await _electron.launch({ executablePath: electronBin, chromiumSandbox: true, env, cwd: env.HOME,
     args: ['--disable-gpu', '--force-device-scale-factor=1', '--ozone-platform=x11', app], timeout: 45000 })
   const proc = electron.process()
@@ -101,6 +101,8 @@ async function reference({ env }, step) {
     }
     return windows.find(w => w.url().startsWith('dsh-app://app/'))
   }))
+  const pageErrors = []
+  page.on('pageerror', err => { pageErrors.push(String(err?.message ?? err).slice(0, 200)) })
   const window = await electron.browserWindow(page)
   await window.evaluate((win, size) => win.setContentSize(...size), [width, height])
   const editor = page.locator('[contenteditable=true]').first()
@@ -157,48 +159,116 @@ async function reference({ env }, step) {
   const panel = page.locator('[class*=_mainPanel]').first()
   await page.evaluate(() => {
     globalThis.__d05EscLog = []
-    globalThis.addEventListener('keydown', (e) => {
+    const recordEsc = (phase, e) => {
       if (e.code === 'Escape' || e.key === 'Escape') {
         const el = e.target instanceof Element ? e.target : document.activeElement
         const occ = el?.closest?.('[data-conversation-session]')
         const reg = el?.closest?.('[data-conversation-region]')
         globalThis.__d05EscLog.push({
+          phase,
           t: Math.round(performance.now()),
           code: e.code,
           key: e.key,
+          keyCode: e.keyCode,
           repeat: e.repeat,
+          isComposing: e.isComposing,
+          isTrusted: e.isTrusted,
+          ctrl: e.ctrlKey,
+          alt: e.altKey,
+          shift: e.shiftKey,
+          meta: e.metaKey,
+          altGraph: e.getModifierState?.('AltGraph') ?? false,
           defaultPrevented: e.defaultPrevented,
           targetTag: el?.tagName ?? null,
           occContainsReg: Boolean(occ && reg && occ.contains(reg)),
+          sessionId: occ?.dataset?.conversationSession ?? null,
+          region: reg?.dataset?.conversationRegion ?? null,
+          blockedAncestor: Boolean(el?.closest?.('[data-approval-key], iframe, .xterm, [inert]')),
         })
       }
-    }, false)
+    }
+    globalThis.addEventListener('keydown', e => recordEsc('capture', e), true)
+    globalThis.addEventListener('keydown', e => recordEsc('bubble', e), false)
   }).catch(() => {})
   return { proc,
-    diagnostics: async () => page.evaluate(() => {
+    diagnostics: async () => page.evaluate((errs) => {
       const el = document.activeElement
       const occ = el?.closest?.('[data-conversation-session]')
       const reg = el?.closest?.('[data-conversation-region]')
       const mainPanel = document.querySelector('[class*=_mainPanel]')
       const sessionRows = [...document.querySelectorAll('[class*=_sessionRow]')].map(n => (n.textContent ?? '').trim().slice(0, 80))
+      const modalNodes = [...document.querySelectorAll('[role="dialog"][aria-modal="true"], [data-menu-popup], [role="menu"]')]
+      const buttons = [...document.querySelectorAll('button')].map(b => ({
+        text: (b.textContent ?? '').trim().slice(0, 40),
+        ariaLabel: b.getAttribute('aria-label') ?? null,
+        title: b.getAttribute('title') ?? null,
+        disabled: b.disabled,
+      })).filter(b => /停止|Stop|Cancel|中断|Esc/i.test(`${b.text} ${b.ariaLabel ?? ''} ${b.title ?? ''}`)).slice(0, 8)
       return {
+        platform: document.documentElement.dataset.platform ?? null,
+        hasFocus: document.hasFocus(),
+        visibilityState: document.visibilityState,
+        hasDesktopKeyboard: Boolean(globalThis.dshDesktop?.keyboard),
+        desktopKeyboardKeys: globalThis.dshDesktop?.keyboard ? Object.keys(globalThis.dshDesktop.keyboard) : [],
         activeTag: el?.tagName ?? null,
         activeEditable: Boolean(el?.isContentEditable),
         inSession: Boolean(occ),
         inRegion: Boolean(reg),
         occContainsReg: Boolean(occ && reg && occ.contains(reg)),
-        modals: document.querySelectorAll('[role="dialog"], [aria-modal="true"], [data-menu-popup]').length,
+        sessionDataset: occ ? { ...occ.dataset } : null,
+        regionDataset: reg ? { ...reg.dataset } : null,
+        sessionId: occ?.dataset?.conversationSession ?? null,
+        region: reg?.dataset?.conversationRegion ?? null,
+        blockedAncestor: Boolean(el?.closest?.('[data-approval-key], iframe, .xterm, [inert]')),
+        modals: modalNodes.length,
+        modalSamples: modalNodes.slice(0, 4).map(n => n.outerHTML.slice(0, 120)),
+        stopButtons: buttons,
         escLog: globalThis.__d05EscLog ?? [],
+        pageErrors: errs.slice(-10),
         sessionRows,
         panelTail: (mainPanel?.innerText ?? '').slice(-512),
       }
-    }).catch(() => null),
+    }, pageErrors).catch(() => null),
     project: () => page.locator('[class*=_projectRow]').first().innerText({ timeout: 3000 }),
     text: () => panel.innerText({ timeout: 3000 }),
     draft: () => editor.innerText({ timeout: 3000 }),
     async type(text) { await editor.click(); await page.keyboard.type(text) },
     key: key => page.keyboard.press(key),
-    async doubleEscape() { await editor.click(); await page.keyboard.press('Escape'); await delay(120); await page.keyboard.press('Escape') },
+    async doubleEscape(attempt = 1, onKey = null) {
+      await window.evaluate(win => win.focus()).catch(() => {})
+      if (attempt === 1) {
+        await editor.click()
+        onKey?.(1)
+        await page.keyboard.press('Escape')
+        await delay(120)
+        onKey?.(2)
+        await page.keyboard.press('Escape')
+      } else if (attempt === 2) {
+        await editor.focus()
+        onKey?.(1)
+        await page.keyboard.press('Escape')
+        await delay(120)
+        onKey?.(2)
+        await page.keyboard.press('Escape')
+      } else {
+        await editor.focus()
+        const wins = run('xdotool', 'search', '--onlyvisible', '--pid', String(proc.pid)).toString().trim().split('\n').filter(Boolean)
+        const winId = wins.at(-1)
+        if (winId) {
+          onKey?.(1)
+          run('xdotool', 'windowfocus', winId, 'key', 'Escape')
+          await delay(120)
+          onKey?.(2)
+          run('xdotool', 'windowfocus', winId, 'key', 'Escape')
+        } else {
+          onKey?.(1)
+          await page.keyboard.press('Escape')
+          await delay(120)
+          onKey?.(2)
+          await page.keyboard.press('Escape')
+        }
+      }
+    },
     async reopen(hint) {
       const rows = page.locator('[class*=_sessionRow]')
       await rows.first().waitFor({ state: 'visible', timeout: 15000 })
@@ -282,7 +352,13 @@ async function candidate({ env, run, start }, step) {
     draft: () => find('@editor')?.text ?? '',
     type(text) { click(main, find('@editor')); x('type','--delay','30',text) },
     key: k => x('windowfocus',main,'key',k === 'Enter' ? 'Return' : k.replace('Control+', 'ctrl+')),
-    doubleEscape: () => x('windowfocus', main, 'key', '--delay', '120', 'Escape', 'Escape'),
+    async doubleEscape(_attempt = 1, onKey = null) {
+      onKey?.(1)
+      x('windowfocus', main, 'key', 'Escape')
+      await delay(120)
+      onKey?.(2)
+      x('windowfocus', main, 'key', 'Escape')
+    },
     async reopen(hint) {
       const row = await until('saved session row', () => {
         const all = findAll('@class:_sessionRow')
@@ -336,7 +412,7 @@ async function exercise(ctx, engine, step, model, workspace) {
         if (!(await ui.text()).includes(marker)) return false
         if (!ui.paint) return true
         const image = ui.paint()
-        return image && !image.equals(before)
+        return Boolean(image && hasDisplayDelta(image, before, width, height, ui.panelBox?.()))
       })
     } catch (error) {
       const currentText = await Promise.resolve().then(() => ui.text()).catch(() => '<error>')
@@ -391,24 +467,36 @@ async function exercise(ctx, engine, step, model, workspace) {
   const completed = ui.paint?.()
   await send(2, model.second)
   await display('held response visible', model.held, completed)
-  model.stopping = true
+  // Keep model.stopping=false during pre-Escape dwell so any natural disconnect fails.
   await delay(250)
-  await step('stop via Esc Esc', async () => {
-    for (let attempt = 1; attempt <= 3; attempt++) {
-      await ui.doubleEscape()
-      const waitUntil = Date.now() + 3000
-      while (Date.now() < waitUntil) {
-        if (model.disconnected || model.failed || ui.proc.exitCode !== null || ui.proc.signalCode) return
-        await delay(100)
-      }
-      if (attempt < 3) console.log(engine, `stop via Esc Esc retry ${attempt + 1}`)
-    }
-  })
+  if (model.failed || model.disconnected) {
+    throw Error('Premature turn-2 disconnect during pre-Escape dwell')
+  }
+  await step('stop via Esc Esc', () => ui.doubleEscape(1, seq => model.recordEscape(seq)))
   try {
     await wait('mock disconnected', () => model.disconnected)
   } catch (error) {
+    // Diagnostic-only retries: never convert a failed primary abort into a pass.
+    const retryDiag = []
+    for (let attempt = 2; attempt <= 3; attempt++) {
+      try {
+        await ui.doubleEscape(attempt, seq => model.recordEscape(seq))
+        const waitUntil = Date.now() + 3000
+        while (Date.now() < waitUntil) {
+          if (model.disconnected || model.failed || ui.proc.exitCode !== null || ui.proc.signalCode) break
+          await delay(100)
+        }
+        retryDiag.push({ attempt, disconnected: model.disconnected, failed: model.failed })
+        if (model.disconnected) break
+      } catch (retryErr) {
+        retryDiag.push({ attempt, error: String(retryErr?.message ?? retryErr) })
+      }
+    }
     console.error('D05_DIAG', engine, JSON.stringify({
       stage: 'mock disconnected',
+      abortKeys: model.abortKeys,
+      abortRequestedAt: model.abortRequestedAt,
+      retryDiag,
       model: { turns: model.turns, requests: model.requests, failed: model.failed, disconnected: model.disconnected, sseTrace: model.trace },
       uiDiag: await ui.diagnostics?.() ?? null,
     }))

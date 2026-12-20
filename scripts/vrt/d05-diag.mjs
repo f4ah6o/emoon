@@ -27,3 +27,14 @@ export function diffPixels(a, b, width, height, box = null) {
   }
   return { comparable: true, fullDiffPixels, regionDiffPixels }
 }
+
+// Require pixel change inside the response panel region when panelBox is known,
+// so an unrelated 1px change outside the response area never satisfies display().
+export function hasDisplayDelta(a, b, width, height, box = null) {
+  const diff = diffPixels(a, b, width, height, box)
+  if (!diff.comparable) return false
+  if (box && box.width > 0 && box.height > 0) {
+    return diff.regionDiffPixels > 0
+  }
+  return diff.fullDiffPixels > 0
+}

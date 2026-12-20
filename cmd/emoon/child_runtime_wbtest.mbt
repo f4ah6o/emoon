@@ -77,3 +77,33 @@ test "entry_matches_suffixes matches raw or resolved paths" {
     ),
   )
 }
+
+///|
+test "parse_packed_policy_bytes handles absent, corrupt, and valid embedded policy" {
+  match parse_packed_policy_bytes(Bytes::from_array([])) {
+    Ok(None) => ()
+    _ => fail("expected Ok(None) for empty bytes")
+  }
+  assert_true(parse_packed_policy_bytes(Bytes::from_array([b'\x00'])) is Err(_))
+  let valid =
+    #|{
+    #|  "schema": 1,
+    #|  "helper": "runtime/node-mbt",
+    #|  "helperSha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    #|  "prependArgs": ["--node-mbt-compat=dsh"],
+    #|  "matchEntrySuffixes": ["/dsh-desktop-host/lib/index.js"]
+    #|}
+  match parse_packed_policy_bytes(@utf8.encode(valid)) {
+    Ok(Some(policy)) => {
+      assert_true(config_matches_packed_policy(policy, policy))
+      let mismatched : ChildRuntimeConfig = {
+        helper: policy.helper,
+        helper_sha256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        prepend_args: policy.prepend_args,
+        match_entry_suffixes: policy.match_entry_suffixes,
+      }
+      assert_false(config_matches_packed_policy(mismatched, policy))
+    }
+    _ => fail("expected Ok(Some(policy)) for valid embedded JSON")
+  }
+}

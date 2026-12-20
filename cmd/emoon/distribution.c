@@ -73,6 +73,27 @@ moonbit_bytes_t emoon_distribution_root(void) {
 #endif
 }
 
+// Read the authenticated packed child-runtime policy directly from /proc/self/exe.
+// Returns:
+// - empty bytes: bare runtime or packed archive without resources/emoon-child-runtime.json (A/C)
+// - single NUL byte: corrupt/unreadable packed container or policy entry (fail-closed)
+// - non-empty JSON bytes: authenticated packed policy embedded in /proc/self/exe (B/D)
+moonbit_bytes_t emoon_packed_child_runtime_config(void) {
+#if defined(__APPLE__)
+  return moonbit_make_bytes(0, 0);
+#else
+  unsigned char buf[65536];
+  size_t out_len = 0;
+  int rc = emoon_packed_read_entry(
+      "resources/emoon-child-runtime.json", buf, sizeof buf, &out_len);
+  if (rc == 0) return moonbit_make_bytes(0, 0);
+  if (rc != 1 || out_len == 0) return moonbit_make_bytes(1, 0);
+  moonbit_bytes_t result = moonbit_make_bytes(out_len, 0);
+  memcpy(result, buf, out_len);
+  return result;
+#endif
+}
+
 // Compute lowercase hex SHA-256 of a regular executable file (refusing symlinks).
 // Returns 64 ASCII hex bytes on success, or empty bytes on any error.
 moonbit_bytes_t emoon_sha256_executable(moonbit_bytes_t path) {
