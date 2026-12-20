@@ -13,9 +13,9 @@ on:
         required: false
         default: "5cbf6b8d614020bb10f4c1343b0f26c61a40767f"
       nodecute_profile:
-        description: "nodecute static libnode profile (cute-moonbit-libnode or cute-emoon)"
+        description: "nodecute static libnode profile (cute-emoon or cute-moonbit-libnode)"
         required: false
-        default: "cute-moonbit-libnode"
+        default: "cute-emoon"
       run_d05:
         description: "Run isolated D05 live conversation checks under Xvfb"
         required: false
@@ -32,9 +32,14 @@ jobs:
     timeout-minutes: 240
     env:
       DSH_REF: ${{ github.event.inputs.dsh_ref || '5cbf6b8d614020bb10f4c1343b0f26c61a40767f' }}
-      NODECUTE_PROFILE: ${{ github.event.inputs.nodecute_profile || 'cute-moonbit-libnode' }}
-      LIBNODE_STAGE_DIR: third_party/libnode-v26.15.0-nodecute-${{ github.event.inputs.nodecute_profile || 'cute-moonbit-libnode' }}-linux-x64
+      NODECUTE_PROFILE: ${{ github.event.inputs.nodecute_profile || 'cute-emoon' }}
+      LIBNODE_STAGE_DIR: third_party/libnode-v26.15.0-nodecute-${{ github.event.inputs.nodecute_profile || 'cute-emoon' }}-linux-x64
       CCACHE_DIR: /home/runner/.ccache
+      DSH_WORK_DIR: ${{ github.workspace }}/.dsh-work
+      DSH_UPSTREAM_DIR: ${{ github.workspace }}/.dsh-work/dsh-upstream
+      DSH_STAGED_RAW_DIR: ${{ github.workspace }}/.dsh-work/dsh-staged-raw
+      DSH_STAGED_DIR: ${{ github.workspace }}/.dsh-work/dsh-staged
+      REPORT_DIR: ${{ github.workspace }}/.dsh-work/reports
     steps:
       - uses: actions/checkout@v4
 
@@ -64,6 +69,7 @@ jobs:
       - name: Checkout f4ah6o/nodecute & resolve build plan
         id: nodecute-meta
         run: |
+          mkdir -p "$REPORT_DIR"
           git clone --depth 1 https://github.com/f4ah6o/nodecute.git /tmp/nodecute
           NODECUTE_SHA="$(git -C /tmp/nodecute rev-parse HEAD)"
           (cd /tmp/nodecute && moon update && moon run --target native cmd/cute -- plan "$NODECUTE_PROFILE" > /tmp/nodecute-plan.json)
@@ -108,19 +114,20 @@ jobs:
 
       - name: Checkout & build unmodified DeepSeek Harness Desktop
         run: |
-          mkdir -p /tmp/dsh-upstream
-          git -C /tmp/dsh-upstream init
-          git -C /tmp/dsh-upstream remote add origin https://github.com/deepseek-ai/deepseek-harness.git
-          git -C /tmp/dsh-upstream fetch --depth 1 origin "$DSH_REF"
-          git -C /tmp/dsh-upstream checkout --force FETCH_HEAD
-          DSH_HEAD="$(git -C /tmp/dsh-upstream rev-parse HEAD)"
-          LOCK_SHA="$(sha256sum /tmp/dsh-upstream/pnpm-lock.yaml | awk '{print $1}')"
+          rm -rf "$DSH_UPSTREAM_DIR"
+          mkdir -p "$DSH_UPSTREAM_DIR" "$REPORT_DIR"
+          git -C "$DSH_UPSTREAM_DIR" init
+          git -C "$DSH_UPSTREAM_DIR" remote add origin https://github.com/deepseek-ai/deepseek-harness.git
+          git -C "$DSH_UPSTREAM_DIR" fetch --depth 1 origin "$DSH_REF"
+          git -C "$DSH_UPSTREAM_DIR" checkout --force FETCH_HEAD
+          DSH_HEAD="$(git -C "$DSH_UPSTREAM_DIR" rev-parse HEAD)"
+          LOCK_SHA="$(sha256sum "$DSH_UPSTREAM_DIR/pnpm-lock.yaml" | awk '{print $1}')"
           echo "DSH_HEAD=$DSH_HEAD"
           echo "LOCK_SHA=$LOCK_SHA"
-          test -z "$(git -C /tmp/dsh-upstream status --porcelain)"
-          (cd /tmp/dsh-upstream && pnpm install --frozen-lockfile && pnpm --filter @deepseek-ai/dsh-desktop build)
-          test -z "$(git -C /tmp/dsh-upstream status --porcelain)"
-          cat <<EOF > /tmp/dsh-env-summary.json
+          test -z "$(git -C "$DSH_UPSTREAM_DIR" status --porcelain)"
+          (cd "$DSH_UPSTREAM_DIR" && pnpm install --frozen-lockfile && pnpm --filter @deepseek-ai/dsh-desktop build)
+          test -z "$(git -C "$DSH_UPSTREAM_DIR" status --porcelain)"
+          cat <<EOF > "$REPORT_DIR/dsh-env-summary.json"
           {
             "emoonCommit": "$(git rev-parse HEAD)",
             "nodecuteCommit": "${{ steps.nodecute-meta.outputs.nodecute_sha }}",
@@ -131,32 +138,51 @@ jobs:
           }
           EOF
 
-      - name: Stage unmodified DSH Desktop & pack dist/dsh
+      - name: Stage unmodified DSH Desktop, inspect/dereference symlinks & pack dist/dsh
         run: |
-          rm -rf /tmp/dsh-staged dist/dsh
-          mkdir -p /tmp/dsh-staged/resources/app dist
-          (cd /tmp/dsh-upstream && pnpm --filter @deepseek-ai/dsh-desktop deploy --prod --legacy /tmp/dsh-staged/resources/app)
-          cp -a /tmp/dsh-upstream/apps/desktop/lib /tmp/dsh-staged/resources/app/
-          if [ -d /tmp/dsh-upstream/apps/desktop/dist ]; then
-            cp -a /tmp/dsh-upstream/apps/desktop/dist /tmp/dsh-staged/resources/app/
+          rm -rf "$DSH_STAGED_RAW_DIR" "$DSH_STAGED_DIR" dist/dsh
+          mkdir -p "$DSH_STAGED_RAW_DIR/resources/app" dist
+          (cd "$DSH_UPSTREAM_DIR" && pnpm --filter @deepseek-ai/dsh-desktop deploy --prod --legacy "$DSH_STAGED_RAW_DIR/resources/app")
+          cp -a "$DSH_UPSTREAM_DIR/apps/desktop/lib" "$DSH_STAGED_RAW_DIR/resources/app/"
+          if [ -d "$DSH_UPSTREAM_DIR/apps/desktop/dist" ]; then
+            cp -a "$DSH_UPSTREAM_DIR/apps/desktop/dist" "$DSH_STAGED_RAW_DIR/resources/app/"
           fi
-          test -f /tmp/dsh-staged/resources/app/package.json
-          test -f /tmp/dsh-staged/resources/app/lib/main.js
+          test -f "$DSH_STAGED_RAW_DIR/resources/app/package.json"
+          test -f "$DSH_STAGED_RAW_DIR/resources/app/lib/main.js"
+
+          SYMLINK_COUNT="$(find "$DSH_STAGED_RAW_DIR" -type l | wc -l)"
+          BROKEN_SYMLINKS="$(find "$DSH_STAGED_RAW_DIR" -xtype l)"
+          echo "staged_raw_symlinks=$SYMLINK_COUNT" | tee "$REPORT_DIR/dsh-staging-symlinks.txt"
+          if [ -n "$BROKEN_SYMLINKS" ]; then
+            echo "ERROR: broken symlinks in staged DSH tree:" >&2
+            echo "$BROKEN_SYMLINKS" >&2
+            exit 1
+          fi
+          if [ "$SYMLINK_COUNT" -gt 0 ]; then
+            echo "Dereferencing $SYMLINK_COUNT symlinks for emoon_pack (which rejects symlinks)"
+            cp -aL "$DSH_STAGED_RAW_DIR" "$DSH_STAGED_DIR"
+          else
+            cp -a "$DSH_STAGED_RAW_DIR" "$DSH_STAGED_DIR"
+          fi
+          REMAINING_SYMLINKS="$(find "$DSH_STAGED_DIR" -type l | wc -l)"
+          echo "staged_final_symlinks=$REMAINING_SYMLINKS" | tee -a "$REPORT_DIR/dsh-staging-symlinks.txt"
+          test "$REMAINING_SYMLINKS" -eq 0
+
           _build/native/release/build/cmd/emoon_pack/emoon_pack.exe \
             --runtime _build/native/release/build/cmd/emoon/emoon.exe \
-            --dir /tmp/dsh-staged \
+            --dir "$DSH_STAGED_DIR" \
             --out dist/dsh
           chmod +x dist/dsh
           ls -lh dist/dsh
 
-      - name: Verify dist/dsh structure, SHA-256, OS deps, and moved path (cold/warm)
+      - name: Verify dist/dsh structure, SHA-256, OS deps, and moved path (cold/warm packed launch)
         run: |
           node targets/deepseek-harness/delivery.mjs \
             --mode all \
             --binary dist/dsh \
-            --report-out /tmp/dsh-delivery-report.json
+            --report-out "$REPORT_DIR/dsh-delivery-report.json"
 
-          MOVED_DIR="/tmp/検証 スペース dir"
+          MOVED_DIR="$DSH_WORK_DIR/検証 スペース dir"
           rm -rf "$MOVED_DIR"
           mkdir -p "$MOVED_DIR"
           cp dist/dsh "$MOVED_DIR/dsh"
@@ -164,17 +190,49 @@ jobs:
           node targets/deepseek-harness/delivery.mjs \
             --mode verify-packed \
             --binary "$MOVED_DIR/dsh" \
-            --report-out /tmp/dsh-moved-report.json
+            --report-out "$REPORT_DIR/dsh-moved-report.json"
 
           COLD_HOME="$(mktemp -d)"
-          T0="$(date +%s%3N)"
-          HOME="$COLD_HOME" XDG_CACHE_HOME="$COLD_HOME/.cache" ELECTRON_RUN_AS_NODE=1 \
-            "$MOVED_DIR/dsh" -e "console.log('cold-ok', process.version)"
-          T1="$(date +%s%3N)"
-          HOME="$COLD_HOME" XDG_CACHE_HOME="$COLD_HOME/.cache" ELECTRON_RUN_AS_NODE=1 \
-            "$MOVED_DIR/dsh" -e "console.log('warm-ok', process.version)"
-          T2="$(date +%s%3N)"
-          echo "moved_path_cold_ms=$((T1 - T0)) moved_path_warm_ms=$((T2 - T1))" | tee /tmp/dsh-cold-warm.txt
+          measure_packed_launch() {
+            local phase="$1"
+            local display=":98"
+            Xvfb "$display" -screen 0 1280x800x24 -nolisten tcp >/dev/null 2>&1 &
+            local xvfb_pid=$!
+            sleep 0.5
+
+            local t0 t1 mapped=0 extracted=0 pid
+            t0="$(date +%s%3N)"
+            DISPLAY="$display" HOME="$COLD_HOME" XDG_CACHE_HOME="$COLD_HOME/.cache" \
+              "$MOVED_DIR/dsh" > "$REPORT_DIR/dsh-moved-${phase}.log" 2>&1 &
+            pid=$!
+
+            for _ in $(seq 1 300); do
+              if ! kill -0 "$pid" 2>/dev/null; then
+                break
+              fi
+              if DISPLAY="$display" xdotool search --onlyvisible --name . >/dev/null 2>&1; then
+                mapped=1
+                break
+              fi
+              sleep 0.1
+            done
+            t1="$(date +%s%3N)"
+
+            if find "$COLD_HOME/.cache" -path '*/resources/app/lib/main.js' -type f 2>/dev/null | grep -q .; then
+              extracted=1
+            fi
+            kill -TERM "$pid" 2>/dev/null || true
+            wait "$pid" 2>/dev/null || true
+            kill -TERM "$xvfb_pid" 2>/dev/null || true
+            wait "$xvfb_pid" 2>/dev/null || true
+
+            echo "moved_path_${phase}_ms=$((t1 - t0)) window_mapped=$mapped extracted_app=$extracted" | tee -a "$REPORT_DIR/dsh-cold-warm.txt"
+            test "$extracted" -eq 1
+          }
+
+          : > "$REPORT_DIR/dsh-cold-warm.txt"
+          measure_packed_launch cold
+          measure_packed_launch warm
           rm -rf "$COLD_HOME"
 
       - name: Run isolated D05 live conversation checks (Stages C-D)
@@ -188,34 +246,33 @@ jobs:
           EMOON_PACKED_MODE=1 \
             EMOON_BIN="$PWD/dist/dsh" \
             VRT_XVFB_BIN="$(command -v Xvfb)" \
-            node scripts/vrt/d05.mjs 2>&1 | tee /tmp/dsh-d05-packed.log
+            node scripts/vrt/d05.mjs 2>&1 | tee "$REPORT_DIR/dsh-d05-packed.log"
           PACKED_RC=${PIPESTATUS[0]}
-          echo "d05_packed_rc=$PACKED_RC" | tee /tmp/dsh-d05-status.txt
+          echo "d05_packed_rc=$PACKED_RC" | tee "$REPORT_DIR/dsh-d05-status.txt"
 
-          ELECTRON_BIN="$(find /tmp/dsh-upstream/node_modules -path '*/electron/dist/electron' -type f | head -n 1 || true)"
+          ELECTRON_BIN="$(find "$DSH_UPSTREAM_DIR/node_modules" -path '*/electron/dist/electron' -type f | head -n 1 || true)"
           if [ -n "$ELECTRON_BIN" ]; then
-            DSH_ROOT="/tmp/dsh-upstream" \
+            DSH_ROOT="$DSH_UPSTREAM_DIR" \
               EMOON_BIN="$PWD/_build/native/release/build/cmd/emoon/emoon.exe" \
               VRT_ELECTRON_BIN="$ELECTRON_BIN" \
               VRT_XVFB_BIN="$(command -v Xvfb)" \
-              node scripts/vrt/d05.mjs 2>&1 | tee /tmp/dsh-d05-unpacked.log
+              node scripts/vrt/d05.mjs 2>&1 | tee "$REPORT_DIR/dsh-d05-unpacked.log"
             UNPACKED_RC=${PIPESTATUS[0]}
-            echo "d05_unpacked_rc=$UNPACKED_RC" | tee -a /tmp/dsh-d05-status.txt
+            echo "d05_unpacked_rc=$UNPACKED_RC" | tee -a "$REPORT_DIR/dsh-d05-status.txt"
           else
-            echo "d05_unpacked_rc=SKIP_NO_ELECTRON_BIN" | tee -a /tmp/dsh-d05-status.txt
+            echo "ERROR: Electron binary not found under $DSH_UPSTREAM_DIR/node_modules" >&2
+            echo "d05_unpacked_rc=MISSING_ELECTRON_BIN" | tee -a "$REPORT_DIR/dsh-d05-status.txt"
+            UNPACKED_RC=1
           fi
-          exit "$PACKED_RC"
+
+          if [ "$PACKED_RC" -ne 0 ] || [ "$UNPACKED_RC" -ne 0 ]; then
+            echo "D05 verification failed (packed_rc=$PACKED_RC, unpacked_rc=$UNPACKED_RC)" >&2
+            exit 1
+          fi
 
       - name: Upload Stage B-E verification reports and logs
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: dsh-delivery-verification-${{ env.NODECUTE_PROFILE }}
-          path: |
-            /tmp/dsh-env-summary.json
-            /tmp/dsh-delivery-report.json
-            /tmp/dsh-moved-report.json
-            /tmp/dsh-cold-warm.txt
-            /tmp/dsh-d05-status.txt
-            /tmp/dsh-d05-packed.log
-            /tmp/dsh-d05-unpacked.log
+          path: ${{ env.REPORT_DIR }}
