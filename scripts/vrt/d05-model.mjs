@@ -1,4 +1,5 @@
 import { createServer } from 'node:http'
+import { performance } from 'node:perf_hooks'
 
 const event = data => `data: ${JSON.stringify(data)}\n\n`
 function begin(res, text) {
@@ -14,31 +15,50 @@ function finish(res) {
 
 // Only tool-bearing turns count. Title generation also uses the provider.
 export function fixture(id) {
+  const t0 = performance.now()
+  const mark = (name, extra = {}) => {
+    state.trace.push({ tMs: Number((performance.now() - t0).toFixed(1)), event: name, ...extra })
+  }
   const state = { first: `hello${id}`, second: `pause${id}`, folder: `folder${id}`,
     partial: `partial${id}`, final: `finished${id}`, held: `holding${id}`,
-    turns: 0, requests: 0, disconnected: false, stopping: false, failed: false }
+    turns: 0, requests: 0, disconnected: false, stopping: false, failed: false,
+    trace: [], mark }
   state.respond = (body, res) => {
     state.requests++
-    if (!body.tools?.length) { begin(res, `title${id}`); finish(res); return }
+    if (!body.tools?.length) {
+      mark('sse_title_write', { request: state.requests })
+      begin(res, `title${id}`); finish(res); return
+    }
     const users = JSON.stringify(body.messages.filter(m => m.role === 'user'))
     const n = ++state.turns
     if (n > 2 || !users.includes(n === 1 ? state.first : state.second) ||
         (n === 2 && !body.messages.some(m => m.role === 'assistant' && JSON.stringify(m.content).includes(state.final))) ||
         (n === 1 && (!users.includes(state.folder) || users.includes(state.second)))) {
-      state.failed = true; res.writeHead(400); res.end(); return
+      state.failed = true
+      mark('sse_rejected', { turn: n, request: state.requests })
+      res.writeHead(400); res.end(); return
     }
     if (n === 1) {
       begin(res, state.partial)
-      res.once('close', () => { if (!res.writableEnded) state.failed = true })
+      mark('sse_turn1_partial_written', { turn: 1 })
+      res.once('finish', () => mark('sse_turn1_finish', { turn: 1, writableEnded: Boolean(res.writableEnded) }))
+      res.once('close', () => {
+        mark('sse_turn1_close', { turn: 1, writableEnded: Boolean(res.writableEnded) })
+        if (!res.writableEnded) state.failed = true
+      })
       // No final delta until the GUI has actually shown the prefix.
       state.release = () => {
+        mark('sse_turn1_release_called', { turn: 1 })
         res.write(event({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: ' ' + state.final } }))
         finish(res)
+        mark('sse_turn1_final_written', { turn: 1, writableEnded: Boolean(res.writableEnded) })
       }
     } else {
       begin(res, state.held)
+      mark('sse_turn2_held_written', { turn: 2 })
       res.once('close', () => {
         state.disconnected = state.stopping && !res.writableEnded
+        mark('sse_turn2_close', { turn: 2, stopping: state.stopping, writableEnded: Boolean(res.writableEnded), disconnected: state.disconnected })
         if (!state.disconnected) state.failed = true
       })
     }
