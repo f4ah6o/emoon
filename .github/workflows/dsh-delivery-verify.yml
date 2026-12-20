@@ -143,7 +143,7 @@ jobs:
           rm -rf "$DSH_STAGED_RAW_DIR" "$DSH_STAGED_DIR" dist/dsh
           mkdir -p "$DSH_STAGED_RAW_DIR/resources/app" dist
           (cd "$DSH_UPSTREAM_DIR" && \
-            pnpm --config.node-linker=hoisted --config.symlink=false \
+            pnpm --config.node-linker=hoisted --config.symlink=false --config.allow-unused-patches=true \
               --filter @deepseek-ai/dsh-desktop deploy --prod --legacy "$DSH_STAGED_RAW_DIR/resources/app")
           cp -a "$DSH_UPSTREAM_DIR/apps/desktop/lib" "$DSH_STAGED_RAW_DIR/resources/app/"
           if [ -d "$DSH_UPSTREAM_DIR/apps/desktop/dist" ]; then
