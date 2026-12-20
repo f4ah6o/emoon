@@ -6,6 +6,9 @@ on:
       - ".github/workflows/dsh-delivery-verify.yml"
       - "targets/deepseek-harness/*.mjs"
       - "scripts/vrt/d05*.mjs"
+      - "cmd/emoon/**"
+      - "electron_v2/**"
+      - "display_list_gpui/**"
   workflow_dispatch:
     inputs:
       dsh_ref:

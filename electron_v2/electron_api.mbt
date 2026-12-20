@@ -160,12 +160,12 @@ fn GpuiBackendHost::present(
     Headless(h) =>
       match h.present(wid, snapshot) {
         Ok(_) => Ok(())
-        Err(_) => Err("gpui headless_egl present failed")
+        Err(err) => Err("gpui headless_egl present failed: \{err}")
       }
     X11(h) =>
       match h.present(wid, snapshot) {
         Ok(_) => Ok(())
-        Err(_) => Err("gpui x11 present failed")
+        Err(err) => Err("gpui x11 present failed: \{err}")
       }
   }
 }
@@ -751,7 +751,10 @@ fn ElectronV2Runtime::render_window_scene(
         win.last_capture_rgba = None
         Ok(dl.cmds.length())
       }
-      Err(e) => Err(e)
+      Err(e) =>
+        Err(
+          "\{e} (cmds=\{dl.cmds.length()} items=\{converted.snapshot.items().length()} images=\{converted.images.length()} clips=\{converted.snapshot.clip_chains().length()} visible=\{win.visible})",
+        )
     }
   }
 }
