@@ -103,6 +103,42 @@ test "dispatch returns runtime IDs, propagates create failure and never invents 
 }
 
 ///|
+test "renderer DOM shim supports compareDocumentPosition, marginTop, and cancelable requestAnimationFrame" {
+  let page = "<html><body><div id=\"a\"></div><div id=\"b\"></div></body></html>"
+  let vfs = @assets.Vfs::new().add_utf8("motion.html", page)
+  let rt = match @electron_v2.ElectronV2Runtime::start(vfs, worker_threads=2) {
+    Ok(r) => r
+    Err(e) => fail(e)
+  }
+  assert_eq(dispatch_window(rt, "[\"create\",\"motion\",320,240]"), 1)
+  assert_eq(dispatch_window(rt, "[\"loadFile\",1,\"motion.html\",null]"), 1)
+  guard rt.windows.get(1UL) is Some(win) else { fail("missing window") }
+  let check =
+    #|(() => {
+    #|  const a = document.getElementById('a');
+    #|  const b = document.getElementById('b');
+    #|  const sorted = [b, a].sort((l, r) =>
+    #|    (l.compareDocumentPosition(r) & Node.DOCUMENT_POSITION_FOLLOWING) ? -1 : 1
+    #|  ).map(n => n.id);
+    #|  const containsMask = document.body.compareDocumentPosition(a);
+    #|  const contained = (containsMask & Node.DOCUMENT_POSITION_CONTAINED_BY) !== 0 &&
+    #|    (containsMask & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+    #|  const detached = document.createElement('div');
+    #|  const disconnected = (a.compareDocumentPosition(detached) & Node.DOCUMENT_POSITION_DISCONNECTED) !== 0;
+    #|  const marginTop = getComputedStyle(a).marginTop;
+    #|  let firedCanceled = false;
+    #|  const rafId = requestAnimationFrame(() => { firedCanceled = true; });
+    #|  cancelAnimationFrame(rafId);
+    #|  return { sorted, contained, disconnected, marginTop, rafIsNum: typeof rafId === 'number', firedCanceled };
+    #|})()
+  assert_eq(
+    win.renderer_ctx.eval_json(check, "motion-regression"),
+    Some("{\"sorted\":[\"a\",\"b\"],\"contained\":true,\"disconnected\":true,\"marginTop\":\"0px\",\"rafIsNum\":true,\"firedCanceled\":false}"),
+  )
+  assert_true(rt.shutdown() is Ok(_))
+}
+
+///|
 test "local resource paths resolve relative to document within the app root" {
   let page = "pages/index.html"
   assert_eq(

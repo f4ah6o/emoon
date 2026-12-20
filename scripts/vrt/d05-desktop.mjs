@@ -42,16 +42,14 @@ async function reference({ env }, step) {
   const window = await electron.browserWindow(page)
   await window.evaluate((win, size) => win.setContentSize(...size), [width, height])
   const editor = page.locator('[contenteditable=true]').first()
-  // A fresh Desktop may briefly render a workspace picker while bootstrapping the
-  // default workspace. Wait for the editable composer to mount before falling back
-  // to manual picker selection (clicking an empty picker triggers openDirectoryFlow).
+  // A fresh Desktop may render a workspace picker when no workspace is open yet.
   const picker = page.locator('[data-input-scroll] [aria-haspopup="menu"]').first()
   await step('composer or workspace picker', () => editor.or(picker).first().waitFor())
   if (!await editor.isVisible()) {
     try {
-      await editor.waitFor({ state: 'visible', timeout: 10000 })
+      await editor.waitFor({ state: 'visible', timeout: 5000 })
     } catch {
-      // Fall through to picker check only if composer did not auto-mount.
+      // Fall through to picker selection when composer did not auto-mount.
     }
   }
   if (!await editor.isVisible() && await picker.isVisible()) {
@@ -60,12 +58,36 @@ async function reference({ env }, step) {
       console.log('Electron workspace picker diag', JSON.stringify({ pickerText, url: page.url() }))
       await picker.click()
       const defaultItem = page.getByText(/^(デフォルトワークスペース|Default workspace|默认工作区|default-workspace)$/).last()
-      try {
+      const dialog = page.locator('[role="dialog"]').first()
+      await defaultItem.or(dialog).first().waitFor({ state: 'visible', timeout: 15000 })
+      if (await dialog.isVisible()) {
+        // Empty workspace list opens the in-app directory chooser rooted at $HOME.
+        // Navigate Documents -> deepseek-harness -> default-workspace and confirm.
+        const openDir = async (name, nextName) => {
+          const row = dialog.getByText(name, { exact: true }).first()
+          await row.waitFor({ state: 'visible', timeout: 10000 })
+          await row.click()
+          if (nextName) {
+            try {
+              await dialog.getByText(nextName, { exact: true }).first().waitFor({ state: 'visible', timeout: 1500 })
+            } catch {
+              await row.dblclick()
+              await dialog.getByText(nextName, { exact: true }).first().waitFor({ state: 'visible', timeout: 10000 })
+            }
+          }
+        }
+        await openDir('Documents', 'deepseek-harness')
+        await openDir('deepseek-harness', 'default-workspace')
+        const targetRow = dialog.getByText('default-workspace', { exact: true }).first()
+        await targetRow.waitFor({ state: 'visible', timeout: 10000 })
+        await targetRow.click()
+        const openBtn = dialog.getByRole('button', { name: /^(開く|Open|打开)$/ }).first()
+        if (await openBtn.isDisabled().catch(() => false)) {
+          await targetRow.dblclick()
+        }
+        await openBtn.click({ timeout: 10000 })
+      } else {
         await defaultItem.click({ timeout: 15000 })
-      } catch (err) {
-        const menuTexts = await page.locator('[role="menu"], [role="menuitem"], [role="dialog"]').allInnerTexts().catch(() => [])
-        console.error('Electron workspace picker failed diag', JSON.stringify({ pickerText, menuTexts }))
-        throw err
       }
     })
   }
