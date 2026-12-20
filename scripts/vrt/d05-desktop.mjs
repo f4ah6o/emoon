@@ -1,6 +1,7 @@
 import { _electron } from 'playwright'
+import { createHash } from 'node:crypto'
 import { createInterface } from 'node:readline'
-import { mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, readdirSync, readlinkSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { performance } from 'node:perf_hooks'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -9,7 +10,14 @@ import { diffPixels } from './d05-diag.mjs'
 import { verifyIsolation } from './d05-isolation.mjs'
 import { frame, prepare, until, withDisplay } from './desktop.mjs'
 
-const { DSH_ROOT: root, VRT_ELECTRON_BIN: electronBin, EMOON_BIN: bin, EMOON_PACKED_MODE } = process.env
+const {
+  DSH_ROOT: root,
+  VRT_ELECTRON_BIN: electronBin,
+  EMOON_BIN: bin,
+  EMOON_PACKED_MODE,
+  EMOON_EXPECT_HOST_HELPER_SHA256: expectHostSha,
+  EMOON_EXPECT_HOST_FLAG: expectHostFlag,
+} = process.env
 const packedMode = EMOON_PACKED_MODE === '1'
 const app = root ? join(root, 'apps/desktop') : ''
 const width = 1280, height = 820
@@ -22,6 +30,60 @@ function live() {
       return !/^State:\s+Z/m.test(readFileSync(`/proc/${pid}/status`, 'utf8'))
     } catch (e) { if (e.code !== 'ENOENT') throw e; return false }
   })
+}
+
+const shaCache = new Map()
+function sha256File(path) {
+  if (shaCache.has(path)) return shaCache.get(path)
+  const h = createHash('sha256').update(readFileSync(path)).digest('hex')
+  shaCache.set(path, h)
+  return h
+}
+
+function inspectHostChild(phase, engine) {
+  if (!expectHostSha || engine === 'Electron') return null
+  const pids = live()
+  for (const pid of pids) {
+    try {
+      const cmdline = readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0').filter(Boolean)
+      const entry = cmdline.find(a => a.endsWith('/dsh-desktop-host/lib/index.js') || a.endsWith('/desktop-host/lib/index.js'))
+      if (!entry) continue
+      const status = readFileSync(`/proc/${pid}/status`, 'utf8')
+      const ppidMatch = /^PPid:\s+(\d+)/m.exec(status)
+      const ppid = ppidMatch ? Number(ppidMatch[1]) : -1
+      const exe = readlinkSync(`/proc/${pid}/exe`)
+      const exeSha256 = sha256File(exe)
+      const parentExe = ppid > 0 ? readlinkSync(`/proc/${ppid}/exe`) : ''
+      const parentSha256 = parentExe ? sha256File(parentExe) : ''
+      const hasFlag = expectHostFlag ? cmdline.includes(expectHostFlag) : true
+      const proof = {
+        phase,
+        parentPid: ppid,
+        parentExe,
+        parentSha256,
+        hostPid: Number(pid),
+        hostExe: exe,
+        hostExeSha256: exeSha256,
+        hostEntry: entry,
+        hasCompatFlag: hasFlag,
+      }
+      if (exeSha256 !== expectHostSha) {
+        throw Error(`Host helper SHA-256 mismatch at ${phase}: got ${exeSha256}, expected ${expectHostSha}`)
+      }
+      if (parentSha256 === expectHostSha) {
+        throw Error(`Parent Main process unexpectedly running helper binary at ${phase}`)
+      }
+      if (!hasFlag) {
+        throw Error(`Host cmdline missing expected flag ${expectHostFlag} at ${phase}`)
+      }
+      console.log('D05_HOST_PROOF', engine, JSON.stringify(proof))
+      return proof
+    } catch (e) {
+      if (e.code === 'ENOENT' || e.code === 'ESRCH') continue
+      throw e
+    }
+  }
+  throw Error(`No live Desktop Host child process found matching desktop-host/lib/index.js at ${phase}`)
 }
 
 async function reference({ env }, step) {
@@ -248,11 +310,17 @@ async function exercise(ctx, engine, step, model, workspace) {
     }
   }
   ui = await step('startup', () => launch(ctx, step))
+  if (expectHostSha && engine !== 'Electron') {
+    await step('verify host runtime (startup)', () => inspectHostChild('startup', engine))
+  }
   const initial = ui.paint?.()
   await send(1, model.first)
   const project = await step('workspace label', () => ui.project())
   if (!project.trim()) throw Error()
   await display('partial rendered before release', model.partial, initial)
+  if (expectHostSha && engine !== 'Electron') {
+    await step('verify host runtime (conversation)', () => inspectHostChild('conversation', engine))
+  }
   const partial = ui.paint?.()
   if ((await ui.text()).includes(model.final)) throw Error()
   model.release()
@@ -295,6 +363,9 @@ async function exercise(ctx, engine, step, model, workspace) {
   await quit()
   const count = model.requests
   ui = await step('restart', () => launch(ctx, step))
+  if (expectHostSha && engine !== 'Electron') {
+    await step('verify host runtime (restart)', () => inspectHostChild('restart', engine))
+  }
   const restored = async () => {
     const text = await ui.text()
     return [model.first, model.partial, model.final, model.second].every(s => text.includes(s))

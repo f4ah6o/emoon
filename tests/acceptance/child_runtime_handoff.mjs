@@ -2,8 +2,10 @@
 // Acceptance test for generic opt-in child-runtime handoff:
 // 1. Non-selected entries (-e, -p, non-matching script) stay on embedded libnode.
 // 2. Selected entry matching matchEntrySuffixes execs the verified helper in-place,
-//    preserving prependArgs ordering, empty-string args, and IPC channel.
+//    preserving prependArgs ordering, empty-string args, IPC channel, and node.mbt runtime identity.
 // 3. Tampered SHA-256 or missing helper fails closed (exit 127) without libnode fallback.
+// 4. Out-of-config mandatory handoff expectation (EMOON_REQUIRE_CHILD_RUNTIME_HANDOFF)
+//    fails closed (exit 127) on missing config or mismatched target while keeping non-target on libnode.
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -54,6 +56,7 @@ try {
       argv: process.argv.slice(2),
       execArgv: process.execArgv,
       hasNodeMbt: Boolean(process.versions && process.versions.node_mbt),
+      nodeMbtVersion: process.versions ? process.versions.node_mbt || null : null,
       nodeVersion: process.version,
     };
     if (typeof process.send === 'function') {
@@ -90,9 +93,12 @@ try {
   assert.equal(otherInfo.hasNodeMbt, false);
   assert.equal(otherInfo.exe, emoonBin);
 
-  // 3. Selected script hands off via execv to verified helper, preserving empty arg + IPC
+  // 3. Selected script hands off via execv to verified helper, preserving empty arg + IPC + node.mbt identity
   const child = spawn(emoonBin, ['--expose-internals', selectedScript, 'first', '', 'third'], {
-    env: baseEnv,
+    env: {
+      ...baseEnv,
+      EMOON_REQUIRE_CHILD_RUNTIME_HANDOFF: '/desktop-host/lib/index.js',
+    },
     stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
     timeout: 15000,
   });
@@ -111,6 +117,7 @@ try {
   assert.ok(probeMsg, 'missing IPC probe message from handed-off child');
   assert.equal(probeMsg.pid, child.pid, 'handoff must execv in-place (same PID)');
   assert.equal(probeMsg.exe, helperDst, '/proc/self/exe must be the verified helper');
+  assert.equal(probeMsg.hasNodeMbt, true, 'handed-off child must identify as node.mbt');
   assert.deepEqual(probeMsg.argv, ['first', '', 'third'], 'empty-string args must be preserved');
 
   // 4. Fail-closed on SHA-256 mismatch (never falls back to libnode)
@@ -129,9 +136,41 @@ try {
   assert.equal(missingRes.status, 127, `expected fail-closed exit 127, got ${missingRes.status}`);
   assert.match(missingRes.stdout + missingRes.stderr, /fail-closed/i);
 
+  // 6. Out-of-config mandatory handoff: missing config fails closed (exit 127) for required target,
+  //    while non-target script still runs on embedded libnode.
+  const noCfgEnv = {
+    PATH: '/nonexistent',
+    ELECTRON_RUN_AS_NODE: '1',
+    EMOON_REQUIRE_CHILD_RUNTIME_HANDOFF: '/desktop-host/lib/index.js',
+  };
+  const missingCfgRes = spawnSync(emoonBin, ['--expose-internals', selectedScript], {
+    env: noCfgEnv, encoding: 'utf8', timeout: 10000,
+  });
+  assert.equal(missingCfgRes.status, 127, `expected fail-closed exit 127 on missing config, got ${missingCfgRes.status}`);
+  assert.match(missingCfgRes.stdout + missingCfgRes.stderr, /fail-closed/i);
+
+  const nonTargetRes = spawnSync(emoonBin, [otherScript, 'ok'], {
+    env: noCfgEnv, encoding: 'utf8', timeout: 10000,
+  });
+  assert.equal(nonTargetRes.status, 0, nonTargetRes.stderr);
+  assert.equal(JSON.parse(nonTargetRes.stdout).hasNodeMbt, false);
+
+  // 7. Out-of-config mandatory handoff: config target mismatch fails closed (exit 127).
+  writeCfg({ matchEntrySuffixes: ['/unrelated/entry.js'] });
+  const mismatchRes = spawnSync(emoonBin, ['--expose-internals', selectedScript], {
+    env: {
+      ...baseEnv,
+      EMOON_REQUIRE_CHILD_RUNTIME_HANDOFF: '/desktop-host/lib/index.js',
+    },
+    encoding: 'utf8', timeout: 10000,
+  });
+  assert.equal(mismatchRes.status, 127, `expected fail-closed exit 127 on target mismatch, got ${mismatchRes.status}`);
+  assert.match(mismatchRes.stdout + mismatchRes.stderr, /fail-closed/i);
+
   console.log('Child runtime handoff acceptance PASS:', JSON.stringify({
     helperExe: probeMsg.exe,
     hasNodeMbt: probeMsg.hasNodeMbt,
+    nodeMbtVersion: probeMsg.nodeMbtVersion,
     argvPreserved: probeMsg.argv,
   }));
 } finally {

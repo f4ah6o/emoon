@@ -9,6 +9,7 @@ on:
       - "scripts/vrt/d05*.mjs"
       - "cmd/emoon/**"
       - "electron_v2/**"
+      - "display_list/**"
       - "display_list_gpui/**"
       - "tests/acceptance/child_runtime_handoff.mjs"
   workflow_dispatch:
@@ -23,12 +24,20 @@ on:
         type: choice
         options: [cute-emoon, cute-moonbit-libnode]
         default: "cute-emoon"
+      nodecute_ref:
+        description: "Pinned full commit SHA for f4ah6o/nodecute (empty = profile default)"
+        required: false
+        default: ""
       host_runtime:
         description: "Desktop Host child runtime (libnode = Config A/C, node-mbt = Config B/D)"
         required: false
         type: choice
         options: [libnode, node-mbt]
         default: "node-mbt"
+      node_mbt_ref:
+        description: "Pinned full commit SHA for f4ah6o/node.mbt (Config B/D)"
+        required: false
+        default: "de6df78b9ed6fa335a5add875044981c4e09bed6"
       run_d05:
         description: "Run isolated D05 live conversation checks under Xvfb"
         required: false
@@ -46,7 +55,9 @@ jobs:
     env:
       DSH_REF: ${{ github.event.inputs.dsh_ref || '5cbf6b8d614020bb10f4c1343b0f26c61a40767f' }}
       NODECUTE_PROFILE: ${{ github.event.inputs.nodecute_profile || 'cute-emoon' }}
+      NODECUTE_REF_INPUT: ${{ github.event.inputs.nodecute_ref || '' }}
       HOST_RUNTIME: ${{ github.event.inputs.host_runtime || 'node-mbt' }}
+      NODE_MBT_REF: ${{ github.event.inputs.node_mbt_ref || 'de6df78b9ed6fa335a5add875044981c4e09bed6' }}
       LIBNODE_STAGE_DIR: third_party/libnode-v26.15.0-nodecute-${{ github.event.inputs.nodecute_profile || 'cute-emoon' }}-dsh-linux-x64
       CCACHE_DIR: /home/runner/.ccache
       DSH_WORK_DIR: ${{ github.workspace }}/.dsh-work
@@ -56,6 +67,7 @@ jobs:
       DSH_STAGED_DIR: ${{ github.workspace }}/.dsh-work/dsh-staged
       NODE_MBT_DIR: ${{ github.workspace }}/.dsh-work/node-mbt
       REPORT_DIR: ${{ github.workspace }}/.dsh-work/reports
+      PR_HEAD_SHA: ${{ github.event.pull_request.head.sha || '' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -90,22 +102,50 @@ jobs:
       - name: Build pinned f4ah6o/node.mbt helper (Config B/D)
         if: env.HOST_RUNTIME == 'node-mbt'
         run: |
-          mkdir -p "$REPORT_DIR"
+          set -euo pipefail
+          mkdir -p "$REPORT_DIR" "$NODE_MBT_DIR"
           rm -rf "$NODE_MBT_DIR"
-          git clone --depth 1 https://github.com/f4ah6o/node.mbt.git "$NODE_MBT_DIR"
+          mkdir -p "$NODE_MBT_DIR"
+          git -C "$NODE_MBT_DIR" init
+          git -C "$NODE_MBT_DIR" remote add origin https://github.com/f4ah6o/node.mbt.git
+          git -C "$NODE_MBT_DIR" fetch --depth 1 origin "$NODE_MBT_REF"
+          git -C "$NODE_MBT_DIR" checkout --force FETCH_HEAD
           NODE_MBT_SHA="$(git -C "$NODE_MBT_DIR" rev-parse HEAD)"
+          if [ "$NODE_MBT_SHA" != "$NODE_MBT_REF" ]; then
+            echo "ERROR: node.mbt HEAD ($NODE_MBT_SHA) != pinned ($NODE_MBT_REF)" >&2
+            exit 1
+          fi
           echo "NODE_MBT_SHA=$NODE_MBT_SHA" >> "$GITHUB_ENV"
           make -C "$NODE_MBT_DIR" -j"$(nproc)" all
           env -i PATH=/nonexistent LANG=C.UTF-8 TZ=UTC "$NODE_MBT_DIR/dist/node-mbt" -p '2 ** 10' | grep -qx '1024'
+          NODE_MBT_HELPER_SHA256="$(sha256sum "$NODE_MBT_DIR/dist/node-mbt" | awk '{print $1}')"
+          echo "NODE_MBT_HELPER_SHA256=$NODE_MBT_HELPER_SHA256" >> "$GITHUB_ENV"
           sha256sum "$NODE_MBT_DIR/dist/node-mbt" | tee "$REPORT_DIR/node-mbt.sha256"
           ldd "$NODE_MBT_DIR/dist/node-mbt" | tee "$REPORT_DIR/node-mbt.ldd.txt"
 
-      - name: Checkout f4ah6o/nodecute & resolve build plan
+      - name: Checkout pinned f4ah6o/nodecute & resolve build plan
         id: nodecute-meta
         run: |
+          set -euo pipefail
           mkdir -p "$REPORT_DIR"
-          git clone --depth 1 https://github.com/f4ah6o/nodecute.git /tmp/nodecute
+          if [ -n "$NODECUTE_REF_INPUT" ]; then
+            PINNED_NODECUTE="$NODECUTE_REF_INPUT"
+          elif [ "$NODECUTE_PROFILE" = "cute-moonbit-libnode" ]; then
+            PINNED_NODECUTE="ef3808e45c0611e4d3b8893b345643d6010ddba2"
+          else
+            PINNED_NODECUTE="31bfd4ae1d1eb532ad4ada7bce733aae856c8c45"
+          fi
+          rm -rf /tmp/nodecute
+          mkdir -p /tmp/nodecute
+          git -C /tmp/nodecute init
+          git -C /tmp/nodecute remote add origin https://github.com/f4ah6o/nodecute.git
+          git -C /tmp/nodecute fetch --depth 1 origin "$PINNED_NODECUTE"
+          git -C /tmp/nodecute checkout --force FETCH_HEAD
           NODECUTE_SHA="$(git -C /tmp/nodecute rev-parse HEAD)"
+          if [ "$NODECUTE_SHA" != "$PINNED_NODECUTE" ]; then
+            echo "ERROR: nodecute HEAD ($NODECUTE_SHA) != pinned ($PINNED_NODECUTE)" >&2
+            exit 1
+          fi
           python3 targets/deepseek-harness/dsh_profile.py /tmp/nodecute/profiles "$NODECUTE_PROFILE" > "$REPORT_DIR/dsh.toml"
           (cd /tmp/nodecute && moon update && moon run --target native cmd/cute -- plan-toml "$(cat "$REPORT_DIR/dsh.toml")" > /tmp/nodecute-plan.json)
           jq -e '(.included_capabilities | index("zstd") != null) and
@@ -153,6 +193,7 @@ jobs:
 
       - name: Verify node_mode_reentry and child-runtime handoff acceptance
         run: |
+          set -euo pipefail
           node tests/acceptance/node_mode_reentry.mjs _build/native/release/build/cmd/emoon/emoon.exe
           if [ "$HOST_RUNTIME" = "node-mbt" ]; then
             node tests/acceptance/child_runtime_handoff.mjs \
@@ -163,6 +204,7 @@ jobs:
 
       - name: Checkout & build unmodified DeepSeek Harness Desktop
         run: |
+          set -euo pipefail
           rm -rf "$DSH_UPSTREAM_DIR"
           mkdir -p "$DSH_UPSTREAM_DIR" "$REPORT_DIR"
           git -C "$DSH_UPSTREAM_DIR" init
@@ -181,11 +223,13 @@ jobs:
           test -z "$(git -C "$DSH_UPSTREAM_DIR" status --porcelain --untracked-files=no)"
           cat <<EOF > "$REPORT_DIR/dsh-env-summary.json"
           {
-            "emoonCommit": "$(git rev-parse HEAD)",
+            "emoonCiCommit": "$(git rev-parse HEAD)",
+            "emoonPrHeadCommit": "${PR_HEAD_SHA:-$(git rev-parse HEAD)}",
             "nodecuteCommit": "${{ steps.nodecute-meta.outputs.nodecute_sha }}",
             "nodecuteProfile": "$NODECUTE_PROFILE",
             "hostRuntime": "$HOST_RUNTIME",
             "nodeMbtCommit": "${NODE_MBT_SHA:-}",
+            "nodeMbtHelperSha256": "${NODE_MBT_HELPER_SHA256:-}",
             "dshCommit": "$DSH_HEAD",
             "pnpmLockSha256": "$LOCK_SHA",
             "dshDirty": false
@@ -194,6 +238,7 @@ jobs:
 
       - name: Stage unmodified DSH Desktop, materialize symlink-free tree & pack dist/dsh (v1 zstd)
         run: |
+          set -euo pipefail
           rm -rf "$DSH_STAGED_RAW_DIR" "$DSH_RUNTIME_RAW_DIR" "$DSH_STAGED_DIR" \
             "$DSH_WORK_DIR/dsh-host-raw" dist/dsh
           mkdir -p "$DSH_STAGED_RAW_DIR/resources/app" "$DSH_STAGED_DIR/resources" dist
@@ -246,6 +291,7 @@ jobs:
       - name: Verify dist/dsh structure, SHA-256, OS deps, and moved path
         id: verified
         run: |
+          set -euo pipefail
           node targets/deepseek-harness/delivery.mjs \
             --mode all \
             --binary dist/dsh \
@@ -347,6 +393,11 @@ jobs:
           node --test scripts/vrt/d05.test.mjs
 
           set +e
+          if [ "$HOST_RUNTIME" = "node-mbt" ]; then
+            export EMOON_REQUIRE_CHILD_RUNTIME_HANDOFF="/dsh-desktop-host/lib/index.js,/desktop-host/lib/index.js"
+            export EMOON_EXPECT_HOST_HELPER_SHA256="$NODE_MBT_HELPER_SHA256"
+            export EMOON_EXPECT_HOST_FLAG="--node-mbt-compat=dsh"
+          fi
           EMOON_PACKED_MODE=1 \
             EMOON_BIN="$PWD/dist/dsh" \
             VRT_XVFB_BIN="$(command -v Xvfb)" \

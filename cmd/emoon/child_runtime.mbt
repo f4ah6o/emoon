@@ -12,6 +12,10 @@
 /// - Non-script flags (`-e`, `-p`, `-v`, `-h`, `-c`) bypass disk checks and
 ///   stay on embedded `libnode` (preserving `node_mode_reentry.mjs`).
 /// - Unselected scripts stay on embedded `libnode`.
+/// - When `EMOON_REQUIRE_CHILD_RUNTIME_HANDOFF` is set (`"1"` or a
+///   comma-separated list of entry suffixes), matching entries MUST hand off
+///   and fail closed (exit 127) if the config is missing, invalid, or does not
+///   match the entry — never falling back silently to `libnode`.
 /// - Matched entries fail closed (exit 127) if the config or helper is missing,
 ///   unsafe, non-executable, or fails SHA-256 verification; never falls back to
 ///   `libnode`.
@@ -149,6 +153,28 @@ fn entry_matches_suffixes(
 }
 
 ///|
+fn is_handoff_required_for_entry(entry : String, resolved : String?) -> Bool {
+  let raw = match @env.get_env_var("EMOON_REQUIRE_CHILD_RUNTIME_HANDOFF") {
+    Some(v) => v.trim().to_owned()
+    None => return false
+  }
+  if raw == "" || raw == "0" || raw == "false" {
+    return false
+  }
+  if raw == "1" || raw == "true" {
+    return true
+  }
+  let suffixes : Array[String] = []
+  for part in raw.split(",") {
+    let s = part.trim().to_owned()
+    if s != "" {
+      suffixes.push(s)
+    }
+  }
+  entry_matches_suffixes(entry, resolved, suffixes)
+}
+
+///|
 fn parse_string_array(v : Json) -> Array[String]? {
   match v {
     Array(items) => {
@@ -255,9 +281,21 @@ fn maybe_handoff_child_runtime(args : Array[String]) -> Unit {
     Some(e) => e
     None => return
   }
+  let resolved_entry = @libnode_ffi.real_path(entry)
+  let required = is_handoff_required_for_entry(entry, resolved_entry)
   let cfg_path = match locate_child_runtime_config() {
     Some(p) => p
-    None => return
+    None => {
+      if required {
+        println(
+          "emoon: child runtime handoff failed (fail-closed): handoff required for " +
+          entry +
+          " but emoon-child-runtime.json is missing",
+        )
+        c_exit(127)
+      }
+      return
+    }
   }
   let cfg_text = try {
     @fs.read_file_to_string(cfg_path)
@@ -283,8 +321,15 @@ fn maybe_handoff_child_runtime(args : Array[String]) -> Unit {
       abort("unreachable")
     }
   }
-  let resolved_entry = @libnode_ffi.real_path(entry)
   if !entry_matches_suffixes(entry, resolved_entry, cfg.match_entry_suffixes) {
+    if required {
+      println(
+        "emoon: child runtime handoff failed (fail-closed): handoff required for " +
+        entry +
+        " but config matchEntrySuffixes did not match",
+      )
+      c_exit(127)
+    }
     return
   }
 
