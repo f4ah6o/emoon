@@ -18,7 +18,8 @@ function fixture(t) {
     writeFileSync(join(dir, 'package.json'), JSON.stringify({ name, version, dependencies }));
     writeFileSync(join(dir, 'lib', name.endsWith('/dsh') ? 'bin.js' : 'index.js'), '');
   }
-  pkg(raw, '@deepseek-ai/dsh-desktop-host');
+  pkg(raw, 'assembly');
+  pkg(join(modules, '@deepseek-ai/dsh-desktop-host'), '@deepseek-ai/dsh-desktop-host');
   pkg(join(modules, '@deepseek-ai/dsh'), '@deepseek-ai/dsh');
   return { raw, modules, pkg, output: join(root, 'out'), mat: join(root, 'mat') };
 }
@@ -47,4 +48,22 @@ test('mismatched CLI is rejected before moving the graph', t => {
   const { raw, modules, pkg, output } = fixture(t);
   pkg(join(modules, '@deepseek-ai/dsh'), '@deepseek-ai/dsh', '2.0.0');
   assert.throws(() => placeRuntime(raw, output, '1.0.0'), /dsh@1\.0\.0/);
+});
+
+test('workspace selection retains peer-only roots and excludes build tools', t => {
+  const { raw, modules, pkg, mat } = fixture(t);
+  const boot = join(modules, '@deepseek-ai/boot');
+  pkg(boot, '@deepseek-ai/boot');
+  writeFileSync(join(boot, 'package.json'), JSON.stringify({
+    name: '@deepseek-ai/boot', version: '1.0.0',
+    peerDependencies: { '@deepseek-ai/group': 'workspace:~' },
+    devDependencies: { electron: '*' },
+  }));
+  pkg(join(modules, '@deepseek-ai/group'), '@deepseek-ai/group');
+  pkg(join(boot, 'node_modules/electron'), 'electron');
+  execFileSync(process.execPath, [fileURLToPath(new URL('./materialize_staged_app.mjs', import.meta.url)),
+    '--workspace-roots', '--src', raw, '--dst', mat]);
+  const require = createRequire(join(mat, 'node_modules/@deepseek-ai/boot/lib/index.js'));
+  assert.equal(require('@deepseek-ai/group/package.json').version, '1.0.0');
+  assert.throws(() => require.resolve('electron/package.json'), { code: 'MODULE_NOT_FOUND' });
 });

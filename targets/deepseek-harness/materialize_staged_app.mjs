@@ -24,6 +24,7 @@ import {
   lstatSync,
   mkdirSync,
   readdirSync,
+  readFileSync,
   realpathSync,
   rmSync,
   statSync,
@@ -33,8 +34,11 @@ import { dirname, join, resolve } from 'node:path';
 function parseArgs(argv) {
   let src = '';
   let dst = '';
+  let workspaceRoots = false;
   for (let i = 0; i < argv.length; i += 1) {
-    if (argv[i] === '--src' && i + 1 < argv.length) {
+    if (argv[i] === '--workspace-roots') {
+      workspaceRoots = true;
+    } else if (argv[i] === '--src' && i + 1 < argv.length) {
       src = argv[++i];
     } else if (argv[i] === '--dst' && i + 1 < argv.length) {
       dst = argv[++i];
@@ -45,7 +49,7 @@ function parseArgs(argv) {
   if (!src || !dst) {
     throw new Error('Usage: materialize_staged_app.mjs --src <raw_app_dir> --dst <out_app_dir>');
   }
-  return { src: resolve(src), dst: resolve(dst) };
+  return { workspaceRoots, src: resolve(src), dst: resolve(dst) };
 }
 
 function scanNodeModules(nmDir) {
@@ -100,6 +104,26 @@ function resolvePackageDir(entryPath) {
 
 function collectDirectDeps(pkgName, realDir) {
   const deps = new Map();
+  if (workspaceRoots && topLevel.get(pkgName) === realDir && workspaceNames.has(pkgName)) {
+    // Workspace node_modules also contains build tools. Selected workspace
+    // peers already have a single root identity, including cyclic references.
+    const pkg = JSON.parse(readFileSync(join(realDir, 'package.json'), 'utf8'));
+    const optional = pkg.optionalDependencies ?? {};
+    for (const name of Object.keys({ ...pkg.dependencies, ...pkg.peerDependencies, ...optional })) {
+      if (workspaceNames.has(name)) continue;
+      const entry = join(realDir, 'node_modules', name);
+      if (!existsSync(entry)) {
+        if (name in optional || pkg.peerDependenciesMeta?.[name]?.optional) continue;
+        if (name in (pkg.peerDependencies ?? {})) {
+          requiredPeers.push({ pkgName, name });
+          continue;
+        }
+        throw new Error(`Missing production dependency ${name} of ${pkgName}`);
+      }
+      deps.set(name, realpathSync(entry));
+    }
+    return deps;
+  }
   const addFrom = (nmDir, skipSelf) => {
     for (const { pkgName: depName, entryPath } of scanNodeModules(nmDir)) {
       if (skipSelf && depName === pkgName) continue;
@@ -163,7 +187,7 @@ function copyTree(srcDir, dstDir, skipRootNodeModules, dirAncestors = new Set())
   }
 }
 
-const { src, dst } = parseArgs(process.argv.slice(2));
+const { workspaceRoots, src, dst } = parseArgs(process.argv.slice(2));
 if (!existsSync(join(src, 'package.json')) && !existsSync(join(src, 'desktop-runtime.json'))) {
   throw new Error(`Missing package.json or desktop-runtime.json in ${src}`);
 }
@@ -179,6 +203,8 @@ for (const { pkgName, entryPath } of scanNodeModules(join(src, 'node_modules')))
   queue.push({ pkgName, realDir });
 }
 
+const requiredPeers = [];
+const workspaceNames = new Set(topLevel.keys());
 while (queue.length > 0) {
   const { pkgName, realDir } = queue.shift();
   if (!topLevel.has(pkgName)) topLevel.set(pkgName, realDir);
@@ -191,6 +217,10 @@ while (queue.length > 0) {
       queue.push({ pkgName: depName, realDir: depReal });
     }
   }
+}
+
+for (const { pkgName, name } of requiredPeers) {
+  if (!topLevel.has(name)) throw new Error(`Missing peer ${name} of ${pkgName}`);
 }
 
 rmSync(dst, { recursive: true, force: true });

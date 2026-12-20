@@ -171,11 +171,8 @@ jobs:
             --src "$DSH_STAGED_RAW_DIR/resources/app" \
             --dst "$DSH_STAGED_DIR/resources/app" | tee "$REPORT_DIR/dsh-materialize-report.json"
 
-          # DesktopHost owns the CLI dependency. Keep both in one pnpm graph.
-          (cd "$DSH_UPSTREAM_DIR" && \
-            pnpm --config.allow-unused-patches=true \
-              --filter ./apps/desktop-host deploy --prod --legacy "$DSH_WORK_DIR/dsh-host-raw")
-          node targets/deepseek-harness/materialize_staged_app.mjs \
+          "$DSH_UPSTREAM_DIR/node_modules/.bin/tsx" targets/deepseek-harness/select_runtime.mjs
+          node targets/deepseek-harness/materialize_staged_app.mjs --workspace-roots \
             --src "$DSH_WORK_DIR/dsh-host-raw" \
             --dst "$DSH_RUNTIME_RAW_DIR" | tee "$REPORT_DIR/dsh-runtime-materialize-report.json"
           "$DSH_UPSTREAM_DIR/node_modules/.bin/tsx" targets/deepseek-harness/stage_runtime.mjs

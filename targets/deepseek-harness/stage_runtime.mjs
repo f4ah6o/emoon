@@ -1,4 +1,4 @@
-import { readFileSync, mkdirSync, renameSync, readdirSync, statSync } from 'node:fs';
+import { readFileSync, renameSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
@@ -10,7 +10,7 @@ export function placeRuntime(raw, output, version) {
   const modules = join(output, 'node_modules');
   const shared = [];
   for (const [name, dir, entry] of [
-    [host, raw, 'lib/index.js'],
+    [host, join(raw, 'node_modules', host), 'lib/index.js'],
     [cli, join(raw, 'node_modules', cli), 'lib/bin.js'],
   ]) {
     const pkg = manifest(dir);
@@ -20,10 +20,7 @@ export function placeRuntime(raw, output, version) {
   }
   // Moving the whole graph preserves pnpm's nested overrides. Merging two
   // independently hoisted trees would silently pick one version per name.
-  mkdirSync(output);
-  renameSync(join(raw, 'node_modules'), modules);
-  const hostDir = join(modules, host);
-  renameSync(raw, hostDir);
+  renameSync(raw, output);
   for (const name of readdirSync(join(modules, '@deepseek-ai'))) {
     shared.push(`@deepseek-ai/${name}`);
   }
