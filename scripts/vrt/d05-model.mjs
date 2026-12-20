@@ -17,12 +17,26 @@ function finish(res) {
 export function fixture(id) {
   const t0 = performance.now()
   const mark = (name, extra = {}) => {
-    state.trace.push({ tMs: Number((performance.now() - t0).toFixed(1)), event: name, ...extra })
+    const tMs = Number((performance.now() - t0).toFixed(1))
+    state.trace.push({ tMs, event: name, ...extra })
+    return tMs
   }
   const state = { first: `hello${id}`, second: `pause${id}`, folder: `folder${id}`,
     partial: `partial${id}`, final: `finished${id}`, held: `holding${id}`,
     turns: 0, requests: 0, disconnected: false, stopping: false, failed: false,
+    abortKeys: [], abortRequestedAt: null,
     trace: [], mark }
+  state.recordEscape = (seq) => {
+    const tMs = mark(`abort_key_${seq}`, { seq })
+    state.abortKeys.push({ seq, tMs })
+    if (state.abortKeys.length >= 2) {
+      state.stopping = true
+      if (state.abortRequestedAt === null) {
+        state.abortRequestedAt = mark('abort_requested', { abortKeyCount: state.abortKeys.length })
+      }
+    }
+    return tMs
+  }
   state.respond = (body, res) => {
     state.requests++
     if (!body.tools?.length) {
@@ -57,8 +71,16 @@ export function fixture(id) {
       begin(res, state.held)
       mark('sse_turn2_held_written', { turn: 2 })
       res.once('close', () => {
-        state.disconnected = state.stopping && !res.writableEnded
-        mark('sse_turn2_close', { turn: 2, stopping: state.stopping, writableEnded: Boolean(res.writableEnded), disconnected: state.disconnected })
+        const ordered = state.stopping && state.abortKeys.length >= 2 && state.abortRequestedAt !== null
+        state.disconnected = ordered && !res.writableEnded
+        mark('sse_turn2_close', {
+          turn: 2,
+          stopping: state.stopping,
+          abortKeyCount: state.abortKeys.length,
+          abortRequestedAt: state.abortRequestedAt,
+          writableEnded: Boolean(res.writableEnded),
+          disconnected: state.disconnected,
+        })
         if (!state.disconnected) state.failed = true
       })
     }
