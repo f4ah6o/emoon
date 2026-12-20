@@ -25,6 +25,7 @@ try {
   mkdirSync(runtimeDir, { recursive: true });
   mkdirSync(selectedDir, { recursive: true });
   mkdirSync(otherDir, { recursive: true });
+  writeFileSync(join(work, 'app/package.json'), JSON.stringify({ type: 'module' }));
 
   const helperDst = join(runtimeDir, 'helper-bin');
   copyFileSync(helperSrc, helperDst);
