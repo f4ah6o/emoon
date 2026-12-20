@@ -495,7 +495,28 @@ fn build_nodecute_libnode(
         println("ERROR: expected MoonBit module artifact not found: " + built_js)
         c_exit(1)
       }
-      override_lines.push(repl.upstream_path + "=" + built_js)
+      // internal/url loads querystring before Node installs Web globals.
+      // Keep nodecute's ordinary CommonJS artifact usable outside bootstrap.
+      let builtin = if repl.module_id == "querystring" {
+        let path = mb_out_dir + "/querystring.builtin.js"
+        try {
+          let source = @fs.read_file_to_string(built_js)
+          let bindings =
+            #|'use strict';
+            #|const { TextEncoder, TextDecoder } = require('internal/encoding');
+            #|const { Buffer } = require('buffer');
+          @fs.write_string_to_file(path, bindings + "\n" + source)
+        } catch {
+          _ => {
+            println("ERROR: could not stage bootstrap bindings for " + built_js)
+            c_exit(1)
+          }
+        }
+        path
+      } else {
+        built_js
+      }
+      override_lines.push(repl.upstream_path + "=" + builtin)
     }
     let override_list_path = build_dir + "/nodecute-js2c-overrides.txt"
     try {

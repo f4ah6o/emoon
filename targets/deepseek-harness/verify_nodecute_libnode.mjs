@@ -227,6 +227,7 @@ if (replacedModules.includes('punycode')) {
 }
 if (replacedModules.includes('querystring')) {
   const qsMod = req('node:querystring')
+  assert.equal(qsMod.unescapeBuffer(qsMod.escape('日本語')).toString(), '日本語')
   assert.equal(qsMod.stringify({ a: '1', b: 'hello world' }), 'a=1&b=hello%20world')
   const parsed = qsMod.parse('a=1&b=hello%20world')
   assert.equal(parsed.a, '1')

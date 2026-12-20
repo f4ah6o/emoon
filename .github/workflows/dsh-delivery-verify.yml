@@ -202,7 +202,8 @@ jobs:
           chmod +x dist/dsh
           ls -lh dist/dsh
 
-      - name: Verify dist/dsh structure, SHA-256, OS deps, and moved path (cold/warm packed launch)
+      - name: Verify dist/dsh structure, SHA-256, OS deps, and moved path
+        id: verified
         run: |
           node targets/deepseek-harness/delivery.mjs \
             --mode all \
@@ -219,6 +220,9 @@ jobs:
             --binary "$MOVED_DIR/dsh" \
             --report-out "$REPORT_DIR/dsh-moved-report.json"
 
+      - name: Measure cold and warm launch of the verified executable
+        run: |
+          MOVED_DIR="$DSH_WORK_DIR/検証 スペース dir"
           COLD_HOME="$(mktemp -d)"
           measure_packed_launch() {
             local phase="$1"
@@ -233,7 +237,11 @@ jobs:
               "$MOVED_DIR/dsh" > "$REPORT_DIR/dsh-moved-${phase}.log" 2>&1 &
             pid=$!
 
-            for _ in $(seq 1 300); do
+            # The unpacker fsyncs the tree and publishes it by atomic rename.
+            # A .tmp-* directory is never evidence of a completed extraction.
+            local cache="$COLD_HOME/.cache/emoon/packed-v1" published_ms=-1
+            local deadline=$((SECONDS + 120))
+            while (( SECONDS < deadline )); do
               if ! kill -0 "$pid" 2>/dev/null; then
                 early_exit=1
                 set +e
@@ -241,6 +249,17 @@ jobs:
                 early_rc=$?
                 set -e
                 break
+              fi
+              if (( ! extracted )); then
+                for entry in "$cache"/*/resources/app/lib/main.js; do
+                  if [[ -f "$entry" ]]; then
+                    extracted=1
+                    published_ms=$(( $(date +%s%3N) - t0 ))
+                    deadline=$((SECONDS + 60))
+                    break
+                  fi
+                done
+                if (( ! extracted )); then sleep 0.1; continue; fi
               fi
               win_id="$(DISPLAY="$display" xdotool search --onlyvisible --pid "$pid" 2>/dev/null | head -n 1 || true)"
               if [ -n "$win_id" ] && kill -0 "$pid" 2>/dev/null; then
@@ -259,15 +278,13 @@ jobs:
             kill -TERM "$xvfb_pid" 2>/dev/null || true
             wait "$xvfb_pid" 2>/dev/null || true
 
-            local extracted_count
-            extracted_count="$(find "$COLD_HOME/.cache" -path '*/resources/app/lib/main.js' -type f 2>/dev/null | wc -l)"
-            if [ "$extracted_count" -ge 1 ]; then
-              extracted=1
-            fi
+            local extracted_count=0
+            for entry in "$cache"/*/resources/app/lib/main.js; do
+              if [[ -f "$entry" ]]; then extracted_count=$((extracted_count + 1)); fi
+            done
+            echo "moved_path_${phase}_ms=$((t1 - t0)) cache_published_ms=$published_ms window_mapped=$mapped window_id=${win_id:-none} window_title=${win_title:-none} extracted_app=$extracted extracted_count=$extracted_count early_exit=$early_exit early_rc=$early_rc" | tee -a "$REPORT_DIR/dsh-cold-warm.txt"
 
-            echo "moved_path_${phase}_ms=$((t1 - t0)) window_mapped=$mapped window_id=${win_id:-none} window_title=${win_title:-none} extracted_app=$extracted extracted_count=$extracted_count early_exit=$early_exit early_rc=$early_rc" | tee -a "$REPORT_DIR/dsh-cold-warm.txt"
-
-            if [ "$early_exit" -ne 0 ] || [ "$extracted" -ne 1 ] || [ "$mapped" -ne 1 ]; then
+            if [ "$early_exit" -ne 0 ] || [ "$extracted" -ne 1 ] || [ "$extracted_count" -ne 1 ] || [ "$mapped" -ne 1 ]; then
               echo "ERROR: packed ${phase} launch failed (early_exit=$early_exit early_rc=$early_rc extracted=$extracted mapped=$mapped)" >&2
               tail -n 60 "$REPORT_DIR/dsh-moved-${phase}.log" >&2 || true
               return 1
@@ -276,15 +293,13 @@ jobs:
 
           : > "$REPORT_DIR/dsh-cold-warm.txt"
           measure_packed_launch cold
-          COLD_EXTRACTED_COUNT="$(find "$COLD_HOME/.cache" -path '*/resources/app/lib/main.js' -type f 2>/dev/null | wc -l)"
+          cold_identity="$(stat -c '%d:%i:%Z' "$COLD_HOME"/.cache/emoon/packed-v1/*/resources/app/lib/main.js)"
           measure_packed_launch warm
-          WARM_EXTRACTED_COUNT="$(find "$COLD_HOME/.cache" -path '*/resources/app/lib/main.js' -type f 2>/dev/null | wc -l)"
-          test "$COLD_EXTRACTED_COUNT" -eq 1
-          test "$WARM_EXTRACTED_COUNT" -eq "$COLD_EXTRACTED_COUNT"
+          test "$(stat -c '%d:%i:%Z' "$COLD_HOME"/.cache/emoon/packed-v1/*/resources/app/lib/main.js)" = "$cold_identity"
           rm -rf "$COLD_HOME"
 
       - name: Run isolated D05 live conversation checks (Stages C-D)
-        if: ${{ github.event_name == 'pull_request' || github.event.inputs.run_d05 != 'false' }}
+        if: ${{ !cancelled() && steps.verified.outcome == 'success' && (github.event_name == 'pull_request' || github.event.inputs.run_d05 != 'false') }}
         run: |
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
           npm ci --prefix scripts/vrt --ignore-scripts
