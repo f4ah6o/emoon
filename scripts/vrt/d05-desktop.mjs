@@ -94,6 +94,16 @@ async function reference({ env }, step) {
   await step('editable composer', () => editor.waitFor())
   const panel = page.locator('[class*=_mainPanel]').first()
   return { proc,
+    diagnostics: async () => page.evaluate(() => {
+      const el = document.activeElement
+      return {
+        activeTag: el?.tagName ?? null,
+        activeEditable: Boolean(el?.isContentEditable),
+        inSession: Boolean(el?.closest?.('[data-conversation-session]')),
+        inRegion: Boolean(el?.closest?.('[data-conversation-region]')),
+        modals: document.querySelectorAll('[role="dialog"], [aria-modal="true"], [data-menu-popup]').length,
+      }
+    }).catch(() => null),
     project: () => page.locator('[class*=_projectRow]').first().innerText({ timeout: 3000 }),
     text: () => panel.innerText({ timeout: 3000 }),
     draft: () => editor.innerText({ timeout: 3000 }),
@@ -153,6 +163,7 @@ async function candidate({ env, run, start }, step) {
         layoutCount,
         lastLayoutMs,
         lastLayoutLineLen,
+        draftRaw: JSON.stringify(find('@editor')?.text ?? ''),
         draftLength: find('@editor')?.text?.length ?? -1,
         panelBox: panelBox ? { x: panelBox.x, y: panelBox.y, width: panelBox.width, height: panelBox.height } : null,
         panelLength: panelBox?.text?.length ?? -1,
@@ -200,7 +211,7 @@ async function exercise(ctx, engine, step, model, workspace) {
       await wait(`provider turn ${n}`, () => model.turns === n)
     } catch (error) {
       console.error(engine, { requests: model.requests, turns: model.turns, rejected: model.failed,
-        exit: ui.proc.exitCode, sseTrace: model.trace, ...ui.diagnostics?.() })
+        exit: ui.proc.exitCode, sseTrace: model.trace, ...(await ui.diagnostics?.()) })
       throw error
     }
   }
@@ -231,7 +242,7 @@ async function exercise(ctx, engine, step, model, workspace) {
           sseTrace: model.trace,
         },
         proc: { exitCode: ui.proc.exitCode, signalCode: ui.proc.signalCode },
-        uiDiag: ui.diagnostics?.() ?? null,
+        uiDiag: await ui.diagnostics?.() ?? null,
       }))
       throw error
     }
@@ -246,13 +257,31 @@ async function exercise(ctx, engine, step, model, workspace) {
   if ((await ui.text()).includes(model.final)) throw Error()
   model.release()
   await display('final rendered', model.final, partial)
-  await wait('ready after final', async () => !(await ui.draft()).trim())
+  try {
+    await wait('ready after final', async () => !(await ui.draft()).trim())
+  } catch (error) {
+    console.error('D05_DIAG', engine, JSON.stringify({
+      stage: 'ready after final',
+      draft: await Promise.resolve().then(() => ui.draft()).catch(() => '<error>'),
+      uiDiag: await ui.diagnostics?.() ?? null,
+    }))
+    throw error
+  }
   const completed = ui.paint?.()
   await send(2, model.second)
   await display('held response visible', model.held, completed)
   model.stopping = true
-  await step('stop via Esc Esc', async () => { await ui.key('Escape'); await ui.key('Escape') })
-  await wait('mock disconnected', () => model.disconnected)
+  await step('stop via Esc Esc', async () => { await ui.key('Escape'); await delay(50); await ui.key('Escape') })
+  try {
+    await wait('mock disconnected', () => model.disconnected)
+  } catch (error) {
+    console.error('D05_DIAG', engine, JSON.stringify({
+      stage: 'mock disconnected',
+      model: { turns: model.turns, requests: model.requests, failed: model.failed, disconnected: model.disconnected, sseTrace: model.trace },
+      uiDiag: await ui.diagnostics?.() ?? null,
+    }))
+    throw error
+  }
   await step('response stable', async () => {
     await delay(500)
     const stopped = await ui.text()
