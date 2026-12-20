@@ -290,8 +290,21 @@ jobs:
           PACKED_RC=${PIPESTATUS[0]}
           echo "d05_packed_rc=$PACKED_RC" | tee "$REPORT_DIR/dsh-d05-status.txt"
 
-          ELECTRON_BIN="$(find "$DSH_UPSTREAM_DIR/node_modules" -path '*/electron/dist/electron' -type f | head -n 1 || true)"
-          if [ -n "$ELECTRON_BIN" ]; then
+          # pnpm need not run Electron's install script. Resolve the same
+          # locked distribution as upstream prepare-runtime before isolation.
+          ELECTRON_BIN="$DSH_WORK_DIR/electron/electron"
+          (cd "$DSH_UPSTREAM_DIR/apps/desktop" && node --input-type=module <<'JS'
+          import { downloadArtifact } from '@electron/get'
+          import extractZip from 'extract-zip'
+          import { createRequire } from 'node:module'
+          import { join } from 'node:path'
+          const require = createRequire(import.meta.url)
+          const { version } = require('electron/package.json')
+          const archive = await downloadArtifact({ version, platform: 'linux', arch: 'x64', artifactName: 'electron' })
+          await extractZip(archive, { dir: join(process.env.DSH_WORK_DIR, 'electron') })
+          JS
+          ) || exit 1
+          if [ -x "$ELECTRON_BIN" ]; then
             DSH_ROOT="$DSH_UPSTREAM_DIR" \
               EMOON_BIN="$PWD/_build/native/release/build/cmd/emoon/emoon.exe" \
               VRT_ELECTRON_BIN="$ELECTRON_BIN" \
@@ -300,7 +313,7 @@ jobs:
             UNPACKED_RC=${PIPESTATUS[0]}
             echo "d05_unpacked_rc=$UNPACKED_RC" | tee -a "$REPORT_DIR/dsh-d05-status.txt"
           else
-            echo "ERROR: Electron binary not found under $DSH_UPSTREAM_DIR/node_modules" >&2
+            echo "ERROR: Electron binary not executable at $ELECTRON_BIN" >&2
             echo "d05_unpacked_rc=MISSING_ELECTRON_BIN" | tee -a "$REPORT_DIR/dsh-d05-status.txt"
             UNPACKED_RC=1
           fi

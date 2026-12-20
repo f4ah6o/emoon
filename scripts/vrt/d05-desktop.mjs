@@ -57,7 +57,8 @@ async function candidate({ env, run, start }, step) {
     EMOON_TEST_CLASS_SUFFIXES: '_mainPanel,_sessionRow,_projectRow', EMOON_COLOR_SCHEME: 'light' })
   const cmdArgs = packedMode ? ['-oL', '-eL', bin] : ['-oL', '-eL', bin, '--app-dir', app]
   if (packedMode) delete env.DSH_ROOT
-  const proc = start('stdbuf', cmdArgs)
+  let errors = ''
+  const proc = start('stdbuf', cmdArgs, chunk => { errors = (errors + chunk).slice(-4096) })
   let rows = [], welcome = [], main
   const prefix = 'emoon: layout '
   createInterface({ input: proc.stdout }).on('line', line => {
@@ -87,6 +88,8 @@ async function candidate({ env, run, start }, step) {
     return main && find('@editor') && frame(run, main, width, height)
   }))
   return { proc,
+    diagnostics: () => ({ errors, draftLength: find('@editor')?.text?.length,
+      panel: find('@class:_mainPanel')?.text?.slice(-1024) }),
     project: () => find('@class:_projectRow')?.text ?? '',
     text: () => find('@class:_mainPanel')?.text ?? '',
     draft: () => find('@editor')?.text ?? '',
@@ -120,7 +123,13 @@ async function exercise(ctx, engine, step, model, workspace) {
     await step(`type ${n}`, () => ui.type(prompt))
     await wait(`draft ${n}`, async () => (await ui.draft()).trim() === prompt)
     await step(`Enter ${n}`, () => ui.key('Enter'))
-    await wait(`provider turn ${n}`, () => model.turns === n)
+    try {
+      await wait(`provider turn ${n}`, () => model.turns === n)
+    } catch (error) {
+      console.error(engine, { requests: model.requests, turns: model.turns, rejected: model.failed,
+        exit: ui.proc.exitCode, ...ui.diagnostics?.() })
+      throw error
+    }
   }
   async function display(name, marker, before) {
     await wait(name, async () => {
@@ -203,8 +212,8 @@ export async function smoke(engine, id) {
         await exercise(ctx, engine, step, model, workspace)
       } finally { mock.close() }
     })
-  } catch {
-    console.error(engine, 'FAILED at', stage)
+  } catch (error) {
+    console.error(engine, 'FAILED at', stage, error.message?.slice(0, 512))
     process.exitCode = 1
   }
 }
