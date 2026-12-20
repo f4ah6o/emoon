@@ -24,7 +24,7 @@ function live() {
   })
 }
 
-async function reference({ env }, step) {
+async function reference({ env, run }, step) {
   const electron = await _electron.launch({ executablePath: electronBin, chromiumSandbox: true, env, cwd: env.HOME,
     args: ['--disable-gpu', '--force-device-scale-factor=1', '--ozone-platform=x11', app], timeout: 45000 })
   const proc = electron.process()
@@ -39,6 +39,8 @@ async function reference({ env }, step) {
     }
     return windows.find(w => w.url().startsWith('dsh-app://app/'))
   }))
+  const pageErrors = []
+  page.on('pageerror', err => { pageErrors.push(String(err?.message ?? err).slice(0, 200)) })
   const window = await electron.browserWindow(page)
   await window.evaluate((win, size) => win.setContentSize(...size), [width, height])
   const editor = page.locator('[contenteditable=true]').first()
@@ -104,39 +106,82 @@ async function reference({ env }, step) {
           t: Math.round(performance.now()),
           code: e.code,
           key: e.key,
+          keyCode: e.keyCode,
           repeat: e.repeat,
+          isComposing: e.isComposing,
+          isTrusted: e.isTrusted,
+          ctrl: e.ctrlKey,
+          alt: e.altKey,
+          shift: e.shiftKey,
+          meta: e.metaKey,
+          altGraph: e.getModifierState?.('AltGraph') ?? false,
           defaultPrevented: e.defaultPrevented,
           targetTag: el?.tagName ?? null,
           occContainsReg: Boolean(occ && reg && occ.contains(reg)),
+          sessionId: occ?.dataset?.conversationSession ?? null,
+          region: reg?.dataset?.conversationRegion ?? null,
+          blockedAncestor: Boolean(el?.closest?.('[data-approval-key], iframe, .xterm, [inert]')),
         })
       }
     }, false)
   }).catch(() => {})
   return { proc,
-    diagnostics: async () => page.evaluate(() => {
+    diagnostics: async () => page.evaluate((errs) => {
       const el = document.activeElement
       const occ = el?.closest?.('[data-conversation-session]')
       const reg = el?.closest?.('[data-conversation-region]')
       const mainPanel = document.querySelector('[class*=_mainPanel]')
       const sessionRows = [...document.querySelectorAll('[class*=_sessionRow]')].map(n => (n.textContent ?? '').trim().slice(0, 80))
+      const modalNodes = [...document.querySelectorAll('[role="dialog"][aria-modal="true"], [data-menu-popup], [role="menu"]')]
       return {
+        platform: document.documentElement.dataset.platform ?? null,
+        hasDesktopKeyboard: Boolean(globalThis.dshDesktop?.keyboard),
         activeTag: el?.tagName ?? null,
         activeEditable: Boolean(el?.isContentEditable),
         inSession: Boolean(occ),
         inRegion: Boolean(reg),
         occContainsReg: Boolean(occ && reg && occ.contains(reg)),
-        modals: document.querySelectorAll('[role="dialog"], [aria-modal="true"], [data-menu-popup]').length,
+        sessionId: occ?.dataset?.conversationSession ?? null,
+        region: reg?.dataset?.conversationRegion ?? null,
+        blockedAncestor: Boolean(el?.closest?.('[data-approval-key], iframe, .xterm, [inert]')),
+        modals: modalNodes.length,
+        modalSamples: modalNodes.slice(0, 4).map(n => n.outerHTML.slice(0, 120)),
         escLog: globalThis.__d05EscLog ?? [],
+        pageErrors: errs.slice(-10),
         sessionRows,
         panelTail: (mainPanel?.innerText ?? '').slice(-512),
       }
-    }).catch(() => null),
+    }, pageErrors).catch(() => null),
     project: () => page.locator('[class*=_projectRow]').first().innerText({ timeout: 3000 }),
     text: () => panel.innerText({ timeout: 3000 }),
     draft: () => editor.innerText({ timeout: 3000 }),
     async type(text) { await editor.click(); await page.keyboard.type(text) },
     key: key => page.keyboard.press(key),
-    async doubleEscape() { await editor.click(); await page.keyboard.press('Escape'); await delay(120); await page.keyboard.press('Escape') },
+    async doubleEscape(attempt = 1) {
+      await window.evaluate(win => win.focus()).catch(() => {})
+      if (attempt === 1) {
+        await editor.click()
+        await page.keyboard.press('Escape')
+        await delay(120)
+        await page.keyboard.press('Escape')
+      } else if (attempt === 2) {
+        await editor.focus()
+        await page.keyboard.press('Escape')
+        await delay(120)
+        await page.keyboard.press('Escape')
+      } else {
+        await editor.focus()
+        const wins = run('xdotool', 'search', '--onlyvisible', '--pid', String(proc.pid)).toString().trim().split('\n').filter(Boolean)
+        const winId = wins.at(-1)
+        if (winId) {
+          run('xdotool', 'windowfocus', winId, 'key', '--delay', '120', 'Escape', 'Escape')
+        } else {
+          await page.keyboard.press('Escape')
+          await delay(120)
+          await page.keyboard.press('Escape')
+        }
+      }
+    },
     async reopen(hint) {
       const rows = page.locator('[class*=_sessionRow]')
       await rows.first().waitFor({ state: 'visible', timeout: 15000 })
@@ -327,7 +372,7 @@ async function exercise(ctx, engine, step, model, workspace) {
   await delay(250)
   await step('stop via Esc Esc', async () => {
     for (let attempt = 1; attempt <= 3; attempt++) {
-      await ui.doubleEscape()
+      await ui.doubleEscape(attempt)
       const waitUntil = Date.now() + 3000
       while (Date.now() < waitUntil) {
         if (model.disconnected || model.failed || ui.proc.exitCode !== null || ui.proc.signalCode) return
