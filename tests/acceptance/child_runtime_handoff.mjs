@@ -1,0 +1,138 @@
+#!/usr/bin/env node
+// Acceptance test for generic opt-in child-runtime handoff:
+// 1. Non-selected entries (-e, -p, non-matching script) stay on embedded libnode.
+// 2. Selected entry matching matchEntrySuffixes execs the verified helper in-place,
+//    preserving prependArgs ordering, empty-string args, and IPC channel.
+// 3. Tampered SHA-256 or missing helper fails closed (exit 127) without libnode fallback.
+import assert from 'node:assert/strict';
+import { spawn, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { once } from 'node:events';
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+
+const emoonBin = resolve(process.argv[2]);
+const helperSrc = resolve(process.argv[3]);
+const prependArg = process.argv[4] || '--node-mbt-compat=dsh';
+
+const work = mkdtempSync(join(tmpdir(), 'emoon-child-rt-test-'));
+try {
+  const resources = join(work, 'resources');
+  const runtimeDir = join(resources, 'runtime');
+  const selectedDir = join(work, 'app/desktop-host/lib');
+  const otherDir = join(work, 'app/other/lib');
+  mkdirSync(runtimeDir, { recursive: true });
+  mkdirSync(selectedDir, { recursive: true });
+  mkdirSync(otherDir, { recursive: true });
+
+  const helperDst = join(runtimeDir, 'helper-bin');
+  copyFileSync(helperSrc, helperDst);
+  chmodSync(helperDst, 0o755);
+  const helperSha256 = createHash('sha256').update(readFileSync(helperDst)).digest('hex');
+
+  const cfgPath = join(resources, 'emoon-child-runtime.json');
+  const writeCfg = overrides => writeFileSync(cfgPath, JSON.stringify({
+    schema: 1,
+    helper: 'runtime/helper-bin',
+    helperSha256,
+    prependArgs: [prependArg],
+    matchEntrySuffixes: ['/desktop-host/lib/index.js'],
+    failClosed: true,
+    ...overrides,
+  }, null, 2));
+  writeCfg({});
+
+  const selectedScript = join(selectedDir, 'index.js');
+  const otherScript = join(otherDir, 'index.js');
+  const probeScript = `
+    import { readlinkSync } from 'node:fs';
+    const info = {
+      pid: process.pid,
+      exe: readlinkSync('/proc/self/exe'),
+      argv: process.argv.slice(2),
+      execArgv: process.execArgv,
+      hasNodeMbt: Boolean(process.versions && process.versions.node_mbt),
+      nodeVersion: process.version,
+    };
+    if (typeof process.send === 'function') {
+      process.send({ type: 'probe', info });
+      process.once('message', msg => {
+        if (msg && msg.type === 'ack') process.exit(0);
+      });
+    } else {
+      console.log(JSON.stringify(info));
+    }
+  `;
+  writeFileSync(selectedScript, probeScript);
+  writeFileSync(otherScript, probeScript);
+
+  const baseEnv = {
+    PATH: '/nonexistent',
+    ELECTRON_RUN_AS_NODE: '1',
+    EMOON_CHILD_RUNTIME_CONFIG: cfgPath,
+  };
+
+  // 1. Non-selected -p stays on embedded libnode
+  const evalRes = spawnSync(emoonBin, ['-p', 'process.versions.node_mbt ? "mbt" : "libnode"'], {
+    env: baseEnv, encoding: 'utf8', timeout: 10000,
+  });
+  assert.equal(evalRes.status, 0, evalRes.stderr);
+  assert.equal(evalRes.stdout.trim(), 'libnode');
+
+  // 2. Non-selected script stays on embedded libnode
+  const otherRes = spawnSync(emoonBin, [otherScript, 'arg1', ''], {
+    env: baseEnv, encoding: 'utf8', timeout: 10000,
+  });
+  assert.equal(otherRes.status, 0, otherRes.stderr);
+  const otherInfo = JSON.parse(otherRes.stdout);
+  assert.equal(otherInfo.hasNodeMbt, false);
+  assert.equal(otherInfo.exe, emoonBin);
+
+  // 3. Selected script hands off via execv to verified helper, preserving empty arg + IPC
+  const child = spawn(emoonBin, ['--expose-internals', selectedScript, 'first', '', 'third'], {
+    env: baseEnv,
+    stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
+    timeout: 15000,
+  });
+  let probeMsg = null;
+  let childErr = '';
+  child.stderr.on('data', d => { childErr += d.toString('utf8'); });
+  child.on('message', msg => {
+    if (msg && msg.type === 'probe') {
+      probeMsg = msg.info;
+      child.send({ type: 'ack' });
+    }
+  });
+  const [code, signal] = await once(child, 'close');
+  assert.equal(signal, null);
+  assert.equal(code, 0, childErr);
+  assert.ok(probeMsg, 'missing IPC probe message from handed-off child');
+  assert.equal(probeMsg.pid, child.pid, 'handoff must execv in-place (same PID)');
+  assert.equal(probeMsg.exe, helperDst, '/proc/self/exe must be the verified helper');
+  assert.deepEqual(probeMsg.argv, ['first', '', 'third'], 'empty-string args must be preserved');
+
+  // 4. Fail-closed on SHA-256 mismatch (never falls back to libnode)
+  writeCfg({ helperSha256: '0'.repeat(64) });
+  const tamperRes = spawnSync(emoonBin, ['--expose-internals', selectedScript], {
+    env: baseEnv, encoding: 'utf8', timeout: 10000,
+  });
+  assert.equal(tamperRes.status, 127, `expected fail-closed exit 127, got ${tamperRes.status}`);
+  assert.match(tamperRes.stdout + tamperRes.stderr, /fail-closed/i);
+
+  // 5. Fail-closed on missing helper
+  writeCfg({ helper: 'runtime/does-not-exist', helperSha256 });
+  const missingRes = spawnSync(emoonBin, ['--expose-internals', selectedScript], {
+    env: baseEnv, encoding: 'utf8', timeout: 10000,
+  });
+  assert.equal(missingRes.status, 127, `expected fail-closed exit 127, got ${missingRes.status}`);
+  assert.match(missingRes.stdout + missingRes.stderr, /fail-closed/i);
+
+  console.log('Child runtime handoff acceptance PASS:', JSON.stringify({
+    helperExe: probeMsg.exe,
+    hasNodeMbt: probeMsg.hasNodeMbt,
+    argvPreserved: probeMsg.argv,
+  }));
+} finally {
+  rmSync(work, { recursive: true, force: true });
+}

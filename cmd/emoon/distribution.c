@@ -2,10 +2,18 @@
 #define _GNU_SOURCE
 #endif
 #include <moonbit.h>
+#include <errno.h>
 #include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
-#include <string.h>
+#if defined(__APPLE__)
+#include <CommonCrypto/CommonDigest.h>
+#else
+#include <openssl/evp.h>
+#endif
 #include "../../native/packed/emoon_unpack.h"
 
 // The directory is supplied by the host. Resolve each relative component
@@ -63,4 +71,119 @@ moonbit_bytes_t emoon_distribution_root(void) {
   memcpy(root, path, length);
   return root;
 #endif
+}
+
+// Compute lowercase hex SHA-256 of a regular executable file (refusing symlinks).
+// Returns 64 ASCII hex bytes on success, or empty bytes on any error.
+moonbit_bytes_t emoon_sha256_executable(moonbit_bytes_t path) {
+  size_t n = Moonbit_array_length(path);
+  if (n == 0 || n >= 4096 || memchr(path, 0, n) != NULL) {
+    return moonbit_make_bytes(0, 0);
+  }
+  char cpath[4096];
+  memcpy(cpath, path, n);
+  cpath[n] = '\0';
+  int fd = open(cpath, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+  if (fd < 0) return moonbit_make_bytes(0, 0);
+  struct stat st;
+  if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || (st.st_mode & 0111) == 0) {
+    close(fd);
+    return moonbit_make_bytes(0, 0);
+  }
+  unsigned char digest[32];
+  unsigned char buf[65536];
+  int ok = 1;
+#if defined(__APPLE__)
+  CC_SHA256_CTX ctx;
+  CC_SHA256_Init(&ctx);
+  for (;;) {
+    ssize_t got = read(fd, buf, sizeof buf);
+    if (got < 0) {
+      if (errno == EINTR) continue;
+      ok = 0;
+      break;
+    }
+    if (got == 0) break;
+    CC_SHA256_Update(&ctx, buf, (CC_LONG)got);
+  }
+  if (ok) CC_SHA256_Final(digest, &ctx);
+#else
+  EVP_MD_CTX *ctx = EVP_MD_CTX_new();
+  if (!ctx || EVP_DigestInit_ex(ctx, EVP_sha256(), NULL) != 1) {
+    ok = 0;
+  }
+  while (ok) {
+    ssize_t got = read(fd, buf, sizeof buf);
+    if (got < 0) {
+      if (errno == EINTR) continue;
+      ok = 0;
+      break;
+    }
+    if (got == 0) break;
+    if (EVP_DigestUpdate(ctx, buf, (size_t)got) != 1) {
+      ok = 0;
+      break;
+    }
+  }
+  unsigned int dlen = 0;
+  if (ok && (EVP_DigestFinal_ex(ctx, digest, &dlen) != 1 || dlen != 32)) {
+    ok = 0;
+  }
+  if (ctx) EVP_MD_CTX_free(ctx);
+#endif
+  close(fd);
+  if (!ok) return moonbit_make_bytes(0, 0);
+  static const char hex[] = "0123456789abcdef";
+  moonbit_bytes_t out = moonbit_make_bytes(64, 0);
+  for (int i = 0; i < 32; ++i) {
+    out[i * 2] = (uint8_t)hex[(digest[i] >> 4) & 0xF];
+    out[i * 2 + 1] = (uint8_t)hex[digest[i] & 0xF];
+  }
+  return out;
+}
+
+// Replace the current process image via execv, preserving empty-string args and
+// inherited IPC file descriptors. Only returns on failure (with exit code 127).
+int32_t emoon_execv_handoff(
+    moonbit_bytes_t helper_path,
+    moonbit_bytes_t packed_argv,
+    int32_t packed_len,
+    int32_t argc) {
+  size_t hlen = Moonbit_array_length(helper_path);
+  if (hlen == 0 || hlen >= 4096 || memchr(helper_path, 0, hlen) != NULL ||
+      argc <= 0 || packed_len <= 0) {
+    fprintf(stderr, "emoon: child runtime handoff failed (fail-closed): invalid exec arguments\n");
+    return 127;
+  }
+  char helper[4096];
+  memcpy(helper, helper_path, hlen);
+  helper[hlen] = '\0';
+
+  char *copy = (char *)malloc((size_t)packed_len + 1);
+  if (!copy) return 127;
+  memcpy(copy, packed_argv, (size_t)packed_len);
+  copy[packed_len] = '\0';
+
+  char **argv = (char **)calloc((size_t)argc + 1, sizeof(char *));
+  if (!argv) {
+    free(copy);
+    return 127;
+  }
+  int32_t idx = 0;
+  char *cur = copy;
+  char *end = copy + packed_len;
+  while (idx < argc && cur <= end) {
+    argv[idx++] = cur;
+    char *nul = (char *)memchr(cur, '\0', (size_t)(end - cur));
+    if (!nul) break;
+    cur = nul + 1;
+  }
+  argv[idx] = NULL;
+
+  execv(helper, argv);
+  fprintf(stderr, "emoon: child runtime execv failed (fail-closed) for %s: %s\n",
+          helper, strerror(errno));
+  free(argv);
+  free(copy);
+  return 127;
 }

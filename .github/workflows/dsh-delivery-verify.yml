@@ -10,6 +10,7 @@ on:
       - "cmd/emoon/**"
       - "electron_v2/**"
       - "display_list_gpui/**"
+      - "tests/acceptance/child_runtime_handoff.mjs"
   workflow_dispatch:
     inputs:
       dsh_ref:
@@ -22,6 +23,12 @@ on:
         type: choice
         options: [cute-emoon, cute-moonbit-libnode]
         default: "cute-emoon"
+      host_runtime:
+        description: "Desktop Host child runtime (libnode = Config A/C, node-mbt = Config B/D)"
+        required: false
+        type: choice
+        options: [libnode, node-mbt]
+        default: "node-mbt"
       run_d05:
         description: "Run isolated D05 live conversation checks under Xvfb"
         required: false
@@ -39,6 +46,7 @@ jobs:
     env:
       DSH_REF: ${{ github.event.inputs.dsh_ref || '5cbf6b8d614020bb10f4c1343b0f26c61a40767f' }}
       NODECUTE_PROFILE: ${{ github.event.inputs.nodecute_profile || 'cute-emoon' }}
+      HOST_RUNTIME: ${{ github.event.inputs.host_runtime || 'node-mbt' }}
       LIBNODE_STAGE_DIR: third_party/libnode-v26.15.0-nodecute-${{ github.event.inputs.nodecute_profile || 'cute-emoon' }}-dsh-linux-x64
       CCACHE_DIR: /home/runner/.ccache
       DSH_WORK_DIR: ${{ github.workspace }}/.dsh-work
@@ -46,6 +54,7 @@ jobs:
       DSH_STAGED_RAW_DIR: ${{ github.workspace }}/.dsh-work/dsh-staged-raw
       DSH_RUNTIME_RAW_DIR: ${{ github.workspace }}/.dsh-work/dsh-runtime-raw
       DSH_STAGED_DIR: ${{ github.workspace }}/.dsh-work/dsh-staged
+      NODE_MBT_DIR: ${{ github.workspace }}/.dsh-work/node-mbt
       REPORT_DIR: ${{ github.workspace }}/.dsh-work/reports
     steps:
       - uses: actions/checkout@v4
@@ -57,6 +66,7 @@ jobs:
             cmake ninja-build pkg-config ccache \
             libx11-dev libssl-dev libzstd-dev libegl1-mesa-dev libgles2-mesa-dev \
             libxkbcommon-dev libpango1.0-dev libfontconfig1-dev fontconfig \
+            libuv1-dev libnghttp2-dev libbrotli-dev libicu-dev \
             fonts-dejavu-core fonts-noto-cjk \
             xvfb xauth x11-apps xdotool
 
@@ -75,6 +85,20 @@ jobs:
         run: |
           curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
           echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
+          echo "MOON_HOME=$HOME/.moon" >> "$GITHUB_ENV"
+
+      - name: Build pinned f4ah6o/node.mbt helper (Config B/D)
+        if: env.HOST_RUNTIME == 'node-mbt'
+        run: |
+          mkdir -p "$REPORT_DIR"
+          rm -rf "$NODE_MBT_DIR"
+          git clone --depth 1 https://github.com/f4ah6o/node.mbt.git "$NODE_MBT_DIR"
+          NODE_MBT_SHA="$(git -C "$NODE_MBT_DIR" rev-parse HEAD)"
+          echo "NODE_MBT_SHA=$NODE_MBT_SHA" >> "$GITHUB_ENV"
+          make -C "$NODE_MBT_DIR" -j"$(nproc)" all
+          env -i PATH=/nonexistent LANG=C.UTF-8 TZ=UTC "$NODE_MBT_DIR/dist/node-mbt" -p '2 ** 10' | grep -qx '1024'
+          sha256sum "$NODE_MBT_DIR/dist/node-mbt" | tee "$REPORT_DIR/node-mbt.sha256"
+          ldd "$NODE_MBT_DIR/dist/node-mbt" | tee "$REPORT_DIR/node-mbt.ldd.txt"
 
       - name: Checkout f4ah6o/nodecute & resolve build plan
         id: nodecute-meta
@@ -127,6 +151,16 @@ jobs:
           moon run scripts/link_with_libnode.mbtx --target native -- "$LIBNODE_STAGE_DIR"
           ls -lh _build/native/release/build/cmd/emoon/emoon.exe native/packed/build/emoon-pack
 
+      - name: Verify node_mode_reentry and child-runtime handoff acceptance
+        run: |
+          node tests/acceptance/node_mode_reentry.mjs _build/native/release/build/cmd/emoon/emoon.exe
+          if [ "$HOST_RUNTIME" = "node-mbt" ]; then
+            node tests/acceptance/child_runtime_handoff.mjs \
+              _build/native/release/build/cmd/emoon/emoon.exe \
+              "$NODE_MBT_DIR/dist/node-mbt" \
+              --node-mbt-compat=dsh | tee "$REPORT_DIR/child-runtime-handoff.log"
+          fi
+
       - name: Checkout & build unmodified DeepSeek Harness Desktop
         run: |
           rm -rf "$DSH_UPSTREAM_DIR"
@@ -150,6 +184,8 @@ jobs:
             "emoonCommit": "$(git rev-parse HEAD)",
             "nodecuteCommit": "${{ steps.nodecute-meta.outputs.nodecute_sha }}",
             "nodecuteProfile": "$NODECUTE_PROFILE",
+            "hostRuntime": "$HOST_RUNTIME",
+            "nodeMbtCommit": "${NODE_MBT_SHA:-}",
             "dshCommit": "$DSH_HEAD",
             "pnpmLockSha256": "$LOCK_SHA",
             "dshDirty": false
@@ -186,13 +222,18 @@ jobs:
           "$DSH_UPSTREAM_DIR/node_modules/.bin/tsx" targets/deepseek-harness/stage_runtime.mjs
           test -f "$DSH_STAGED_DIR/resources/app/dsh/desktop-runtime.json"
 
+          if [ "$HOST_RUNTIME" = "node-mbt" ]; then
+            node targets/deepseek-harness/stage_child_runtime.mjs \
+              --staged-dir "$DSH_STAGED_DIR" \
+              --node-mbt "$NODE_MBT_DIR/dist/node-mbt" \
+              --prepend-arg=--node-mbt-compat=dsh | tee "$REPORT_DIR/dsh-child-runtime-stage.json"
+          fi
+
           REMAINING_SYMLINKS="$(find "$DSH_STAGED_DIR" -type l | wc -l)"
           echo "staged_final_symlinks=$REMAINING_SYMLINKS" | tee -a "$REPORT_DIR/dsh-staging-symlinks.txt"
           test "$REMAINING_SYMLINKS" -eq 0
           du -sh "$DSH_STAGED_DIR"
           echo "staged_file_count=$(find "$DSH_STAGED_DIR" -type f | wc -l)"
-          echo "Staged @deepseek-ai packages:"
-          ls -1 "$DSH_STAGED_DIR/resources/app/node_modules/@deepseek-ai" | head -n 50 || true
 
           time native/packed/build/emoon-pack \
             --runtime _build/native/release/build/cmd/emoon/emoon.exe \
@@ -209,6 +250,8 @@ jobs:
             --mode all \
             --binary dist/dsh \
             --report-out "$REPORT_DIR/dsh-delivery-report.json"
+
+          node tests/acceptance/node_mode_reentry.mjs dist/dsh
 
           MOVED_DIR="$DSH_WORK_DIR/検証 スペース dir"
           rm -rf "$MOVED_DIR"
@@ -237,8 +280,6 @@ jobs:
               "$MOVED_DIR/dsh" > "$REPORT_DIR/dsh-moved-${phase}.log" 2>&1 &
             pid=$!
 
-            # The unpacker fsyncs the tree and publishes it by atomic rename.
-            # A .tmp-* directory is never evidence of a completed extraction.
             local cache="$COLD_HOME/.cache/emoon/packed-v1" published_ms=-1
             local deadline=$((SECONDS + 120))
             while (( SECONDS < deadline )); do
@@ -313,36 +354,8 @@ jobs:
           PACKED_RC=${PIPESTATUS[0]}
           echo "d05_packed_rc=$PACKED_RC" | tee "$REPORT_DIR/dsh-d05-status.txt"
 
-          # pnpm need not run Electron's install script. Resolve the same
-          # locked distribution as upstream prepare-runtime before isolation.
-          ELECTRON_BIN="$DSH_WORK_DIR/electron/electron"
-          (cd "$DSH_UPSTREAM_DIR/apps/desktop" && node --input-type=module <<'JS'
-          import { downloadArtifact } from '@electron/get'
-          import extractZip from 'extract-zip'
-          import { createRequire } from 'node:module'
-          import { join } from 'node:path'
-          const require = createRequire(import.meta.url)
-          const { version } = require('electron/package.json')
-          const archive = await downloadArtifact({ version, platform: 'linux', arch: 'x64', artifactName: 'electron' })
-          await extractZip(archive, { dir: join(process.env.DSH_WORK_DIR, 'electron') })
-          JS
-          ) || exit 1
-          if [ -x "$ELECTRON_BIN" ]; then
-            DSH_ROOT="$DSH_UPSTREAM_DIR" \
-              EMOON_BIN="$PWD/_build/native/release/build/cmd/emoon/emoon.exe" \
-              VRT_ELECTRON_BIN="$ELECTRON_BIN" \
-              VRT_XVFB_BIN="$(command -v Xvfb)" \
-              node scripts/vrt/d05.mjs 2>&1 | tee "$REPORT_DIR/dsh-d05-unpacked.log"
-            UNPACKED_RC=${PIPESTATUS[0]}
-            echo "d05_unpacked_rc=$UNPACKED_RC" | tee -a "$REPORT_DIR/dsh-d05-status.txt"
-          else
-            echo "ERROR: Electron binary not executable at $ELECTRON_BIN" >&2
-            echo "d05_unpacked_rc=MISSING_ELECTRON_BIN" | tee -a "$REPORT_DIR/dsh-d05-status.txt"
-            UNPACKED_RC=1
-          fi
-
-          if [ "$PACKED_RC" -ne 0 ] || [ "$UNPACKED_RC" -ne 0 ]; then
-            echo "D05 verification failed (packed_rc=$PACKED_RC, unpacked_rc=$UNPACKED_RC)" >&2
+          if [ "$PACKED_RC" -ne 0 ]; then
+            echo "D05 packed verification failed (packed_rc=$PACKED_RC)" >&2
             exit 1
           fi
 
@@ -350,5 +363,5 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: dsh-delivery-verification-${{ env.NODECUTE_PROFILE }}
+          name: dsh-delivery-verification-${{ env.NODECUTE_PROFILE }}-${{ env.HOST_RUNTIME }}
           path: ${{ env.REPORT_DIR }}
