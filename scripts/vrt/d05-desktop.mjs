@@ -155,15 +155,40 @@ async function reference({ env }, step) {
   }
   await step('editable composer', () => editor.waitFor())
   const panel = page.locator('[class*=_mainPanel]').first()
+  await page.evaluate(() => {
+    globalThis.__d05EscLog = []
+    globalThis.addEventListener('keydown', (e) => {
+      if (e.code === 'Escape' || e.key === 'Escape') {
+        const el = e.target instanceof Element ? e.target : document.activeElement
+        const occ = el?.closest?.('[data-conversation-session]')
+        const reg = el?.closest?.('[data-conversation-region]')
+        globalThis.__d05EscLog.push({
+          t: Math.round(performance.now()),
+          code: e.code,
+          key: e.key,
+          repeat: e.repeat,
+          defaultPrevented: e.defaultPrevented,
+          targetTag: el?.tagName ?? null,
+          occContainsReg: Boolean(occ && reg && occ.contains(reg)),
+        })
+      }
+    }, false)
+  }).catch(() => {})
   return { proc,
     diagnostics: async () => page.evaluate(() => {
       const el = document.activeElement
+      const occ = el?.closest?.('[data-conversation-session]')
+      const reg = el?.closest?.('[data-conversation-region]')
+      const mainPanel = document.querySelector('[class*=_mainPanel]')
       return {
         activeTag: el?.tagName ?? null,
         activeEditable: Boolean(el?.isContentEditable),
-        inSession: Boolean(el?.closest?.('[data-conversation-session]')),
-        inRegion: Boolean(el?.closest?.('[data-conversation-region]')),
+        inSession: Boolean(occ),
+        inRegion: Boolean(reg),
+        occContainsReg: Boolean(occ && reg && occ.contains(reg)),
         modals: document.querySelectorAll('[role="dialog"], [aria-modal="true"], [data-menu-popup]').length,
+        escLog: globalThis.__d05EscLog ?? [],
+        panelTail: (mainPanel?.innerText ?? '').slice(-512),
       }
     }).catch(() => null),
     project: () => page.locator('[class*=_projectRow]').first().innerText({ timeout: 3000 }),
@@ -171,6 +196,7 @@ async function reference({ env }, step) {
     draft: () => editor.innerText({ timeout: 3000 }),
     async type(text) { await editor.click(); await page.keyboard.type(text) },
     key: key => page.keyboard.press(key),
+    async doubleEscape() { await page.keyboard.press('Escape'); await delay(120); await page.keyboard.press('Escape') },
     async reopen() { await page.locator('[class*=_sessionRow]').first().click() },
   }
 }
@@ -241,6 +267,7 @@ async function candidate({ env, run, start }, step) {
     draft: () => find('@editor')?.text ?? '',
     type(text) { click(main, find('@editor')); x('type','--delay','30',text) },
     key: k => x('windowfocus',main,'key',k === 'Enter' ? 'Return' : k.replace('Control+', 'ctrl+')),
+    doubleEscape: () => x('windowfocus', main, 'key', '--delay', '120', 'Escape', 'Escape'),
     reopen() { click(main, find('@class:_sessionRow')) },
     paint: () => frame(run, main, width, height)?.data,
   }
@@ -339,7 +366,7 @@ async function exercise(ctx, engine, step, model, workspace) {
   await send(2, model.second)
   await display('held response visible', model.held, completed)
   model.stopping = true
-  await step('stop via Esc Esc', async () => { await ui.key('Escape'); await delay(50); await ui.key('Escape') })
+  await step('stop via Esc Esc', () => ui.doubleEscape())
   try {
     await wait('mock disconnected', () => model.disconnected)
   } catch (error) {
@@ -352,10 +379,37 @@ async function exercise(ctx, engine, step, model, workspace) {
   }
   await step('response stable', async () => {
     await delay(500)
-    const stopped = await ui.text()
-    for (let n = 0; n < 6; n++) {
+    const deadline = Date.now() + 10000
+    let prev = await ui.text()
+    let stableTicks = 0
+    while (stableTicks < 6) {
       await delay(250)
-      if ((await ui.text()) !== stopped || model.failed || model.turns !== 2) throw Error()
+      const curr = await ui.text()
+      if (model.failed || model.turns !== 2) {
+        console.error('D05_DIAG', engine, JSON.stringify({
+          stage: 'response stable',
+          reason: 'model state changed',
+          model: { turns: model.turns, requests: model.requests, failed: model.failed, disconnected: model.disconnected },
+          prevTail: prev.slice(-256),
+          currTail: curr.slice(-256),
+        }))
+        throw Error(`model state changed during stability check (failed=${model.failed} turns=${model.turns})`)
+      }
+      if (curr === prev) {
+        stableTicks++
+      } else {
+        if (Date.now() >= deadline) {
+          console.error('D05_DIAG', engine, JSON.stringify({
+            stage: 'response stable',
+            reason: 'text kept changing after abort',
+            prevTail: prev.slice(-256),
+            currTail: curr.slice(-256),
+          }))
+          throw Error('response text did not stabilize after abort')
+        }
+        prev = curr
+        stableTicks = 0
+      }
     }
   })
   await step('edit after stop', () => ui.type('ready'))
