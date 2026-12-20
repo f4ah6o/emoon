@@ -4,7 +4,7 @@ on:
   pull_request:
     paths:
       - ".github/workflows/dsh-delivery-verify.yml"
-      - "targets/deepseek-harness/delivery.mjs"
+      - "targets/deepseek-harness/*.mjs"
       - "scripts/vrt/d05*.mjs"
   workflow_dispatch:
     inputs:
@@ -138,12 +138,12 @@ jobs:
           }
           EOF
 
-      - name: Stage unmodified DSH Desktop, inspect/dereference symlinks & pack dist/dsh (v1 zstd)
+      - name: Stage unmodified DSH Desktop, materialize symlink-free tree & pack dist/dsh (v1 zstd)
         run: |
           rm -rf "$DSH_STAGED_RAW_DIR" "$DSH_STAGED_DIR" dist/dsh
-          mkdir -p "$DSH_STAGED_RAW_DIR/resources/app" dist
+          mkdir -p "$DSH_STAGED_RAW_DIR/resources/app" "$DSH_STAGED_DIR/resources" dist
           (cd "$DSH_UPSTREAM_DIR" && \
-            pnpm --config.node-linker=hoisted --config.allow-unused-patches=true \
+            pnpm --config.allow-unused-patches=true \
               --filter @deepseek-ai/dsh-desktop deploy --prod --legacy "$DSH_STAGED_RAW_DIR/resources/app")
           cp -a "$DSH_UPSTREAM_DIR/apps/desktop/lib" "$DSH_STAGED_RAW_DIR/resources/app/"
           if [ -d "$DSH_UPSTREAM_DIR/apps/desktop/dist" ]; then
@@ -154,27 +154,19 @@ jobs:
           du -sh "$DSH_STAGED_RAW_DIR"
 
           SYMLINK_COUNT="$(find "$DSH_STAGED_RAW_DIR" -type l | wc -l)"
-          BROKEN_SYMLINKS="$(find "$DSH_STAGED_RAW_DIR" -xtype l)"
           echo "staged_raw_symlinks=$SYMLINK_COUNT" | tee "$REPORT_DIR/dsh-staging-symlinks.txt"
-          if [ -n "$BROKEN_SYMLINKS" ]; then
-            echo "ERROR: broken symlinks in staged DSH tree:" >&2
-            echo "$BROKEN_SYMLINKS" >&2
-            exit 1
-          fi
-          if [ "$SYMLINK_COUNT" -gt 0 ]; then
-            echo "Sample symlinks before dereferencing:"
-            find "$DSH_STAGED_RAW_DIR" -type l -ls | head -n 20
-            timeout 120s cp -aL "$DSH_STAGED_RAW_DIR" "$DSH_STAGED_DIR"
-          else
-            cp -a "$DSH_STAGED_RAW_DIR" "$DSH_STAGED_DIR"
-          fi
+
+          node targets/deepseek-harness/materialize_staged_app.mjs \
+            --src "$DSH_STAGED_RAW_DIR/resources/app" \
+            --dst "$DSH_STAGED_DIR/resources/app" | tee "$REPORT_DIR/dsh-materialize-report.json"
+
           REMAINING_SYMLINKS="$(find "$DSH_STAGED_DIR" -type l | wc -l)"
           echo "staged_final_symlinks=$REMAINING_SYMLINKS" | tee -a "$REPORT_DIR/dsh-staging-symlinks.txt"
           test "$REMAINING_SYMLINKS" -eq 0
           du -sh "$DSH_STAGED_DIR"
           echo "staged_file_count=$(find "$DSH_STAGED_DIR" -type f | wc -l)"
           echo "Staged @deepseek-ai packages:"
-          ls -1 "$DSH_STAGED_DIR/resources/app/node_modules/@deepseek-ai" || true
+          ls -1 "$DSH_STAGED_DIR/resources/app/node_modules/@deepseek-ai" | head -n 50 || true
 
           time native/packed/build/emoon-pack \
             --runtime _build/native/release/build/cmd/emoon/emoon.exe \
