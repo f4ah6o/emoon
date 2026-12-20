@@ -13,9 +13,13 @@ on:
   workflow_dispatch:
     inputs:
       profile:
-        description: "nodecute profile name"
+        description: "nodecute profile name (e.g. cute-moonbit-libnode, cute-emoon)"
         required: false
-        default: "cute-emoon"
+        default: "cute-moonbit-libnode"
+      nodecute_ref:
+        description: "Optional f4ah6o/nodecute git ref/branch"
+        required: false
+        default: ""
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -26,8 +30,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 240
     env:
-      NODECUTE_PROFILE: ${{ github.event.inputs.profile || 'cute-emoon' }}
-      LIBNODE_STAGE_DIR: third_party/libnode-v26.15.0-nodecute-${{ github.event.inputs.profile || 'cute-emoon' }}-linux-x64
+      NODECUTE_PROFILE: ${{ github.event.inputs.profile || 'cute-moonbit-libnode' }}
+      NODECUTE_REF: ${{ github.event.inputs.nodecute_ref || '' }}
+      LIBNODE_STAGE_DIR: third_party/libnode-v26.15.0-nodecute-${{ github.event.inputs.profile || 'cute-moonbit-libnode' }}-linux-x64
       CCACHE_DIR: /home/runner/.ccache
     steps:
       - uses: actions/checkout@v4
@@ -37,10 +42,10 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y cmake ninja-build pkg-config ccache libx11-dev libssl-dev libzstd-dev libegl1-mesa-dev libgles2-mesa-dev libxkbcommon-dev libpango1.0-dev libfontconfig1-dev fontconfig fonts-dejavu-core fonts-noto-cjk
 
-      - name: Setup Node.js 22
+      - name: Setup Node.js 26
         uses: actions/setup-node@v4
         with:
-          node-version: "22"
+          node-version: "26.15.0"
 
       - name: Install MoonBit CLI
         run: |
@@ -50,7 +55,11 @@ jobs:
       - name: Checkout f4ah6o/nodecute & resolve build plan
         id: nodecute-meta
         run: |
-          git clone --depth 1 https://github.com/f4ah6o/nodecute.git /tmp/nodecute
+          if [ -n "$NODECUTE_REF" ]; then
+            git clone --depth 1 --branch "$NODECUTE_REF" https://github.com/f4ah6o/nodecute.git /tmp/nodecute
+          else
+            git clone --depth 1 https://github.com/f4ah6o/nodecute.git /tmp/nodecute
+          fi
           NODECUTE_SHA="$(git -C /tmp/nodecute rev-parse HEAD)"
           echo "nodecute HEAD: $NODECUTE_SHA"
           (cd /tmp/nodecute && moon update && moon run --target native cmd/cute -- plan "$NODECUTE_PROFILE" > /tmp/nodecute-plan.json)

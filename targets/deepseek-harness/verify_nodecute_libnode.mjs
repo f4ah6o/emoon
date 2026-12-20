@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 /**
- * DeepSeek Harness Verification for `nodecute`-selectively-built static `libnode.a`.
+ * DeepSeek Harness Verification for `nodecute`-selectively-built static `libnode.a`
+ * (including per-module Pure MoonBit replacements via `cute-moonbit-libnode`).
  */
 
 import { execFileSync, spawnSync } from 'node:child_process'
@@ -31,6 +32,8 @@ const baseline = JSON.parse(readFileSync(join(REPO_ROOT, 'docs/dsh-desktop-basel
 const dshBuiltins = baseline.imports?.nodeBuiltins ?? []
 const extraBuiltins = ['node:https', 'node:tls', 'node:zlib']
 const requiredBuiltins = [...new Set([...dshBuiltins, ...extraBuiltins])]
+const moonbitReplacements = manifest.moonbit_replacements ?? []
+const replacedModuleIds = moonbitReplacements.map((r) => r.module)
 
 const report = {
   verifiedAt: new Date().toISOString(),
@@ -41,6 +44,7 @@ const report = {
     upstream_commit: manifest.upstream_commit,
     applied_patches: manifest.applied_patches,
     js2c_excludes_count: (manifest.js2c_excludes ?? []).length,
+    moonbit_replacements: replacedModuleIds,
     excluded_capabilities: manifest.excluded_capabilities,
   },
   checks: {},
@@ -82,6 +86,23 @@ function checkSymbols(binPath, label) {
   return { binary: binPath, bytes: statSync(binPath).size, counts }
 }
 
+function checkMoonBitProvenance(binPath, label) {
+  if (replacedModuleIds.length === 0) {
+    return { binary: binPath, skipped: true, markers: {} }
+  }
+  const buf = readFileSync(binPath)
+  const markers = {}
+  for (const modId of replacedModuleIds) {
+    const marker = `nodecute:moonbit-module:${modId}`
+    const found = buf.includes(Buffer.from(marker, 'utf8'))
+    markers[modId] = found
+    if (!found) {
+      throw new Error(`${label}: missing embedded MoonBit provenance marker '${marker}' in binary`)
+    }
+  }
+  return { binary: binPath, markers }
+}
+
 function runBuiltinsProbe(binPath, label) {
   const tmp = mkdtempSync(join(tmpdir(), 'emoon-nodecute-dsh-'))
   const probeFile = join(tmp, 'dsh-builtins-probe.mjs')
@@ -104,6 +125,7 @@ const req = createRequire(import.meta.url)
 const required = ${JSON.stringify(requiredBuiltins)}
 const excludedMods = ${JSON.stringify(excludedMods)}
 const excludedCaps = ${JSON.stringify(excludedCaps)}
+const replacedModules = ${JSON.stringify(replacedModuleIds)}
 
 // 1. Verify all DeepSeek Harness Desktop required node:* builtins import cleanly
 const loaded = []
@@ -179,11 +201,38 @@ for (const mod of excludedMods) {
   absentVerified.push(mod)
 }
 
+// 4. Verify Pure MoonBit replaced modules at runtime (when enabled by profile)
+const moonbitVerified = []
+if (replacedModules.includes('path')) {
+  const pathMod = req('node:path')
+  assert.equal(pathMod.posix.join('/a', 'b', '..', 'c'), '/a/c')
+  assert.equal(pathMod.posix.normalize('/a/b/../c/'), '/a/c/')
+  assert.equal(pathMod.posix.parse('/home/user/dir/file.txt').base, 'file.txt')
+  assert.equal(pathMod.win32.join('C:\\\\foo', 'bar'), 'C:\\\\foo\\\\bar')
+  moonbitVerified.push('path')
+}
+if (replacedModules.includes('punycode')) {
+  const punycodeMod = req('node:punycode')
+  assert.equal(punycodeMod.version, '2.3.1-nodecute-moonbit')
+  assert.equal(punycodeMod.toASCII('日本語.jp'), 'xn--wgv71a119e.jp')
+  assert.equal(punycodeMod.toUnicode('xn--wgv71a119e.jp'), '日本語.jp')
+  moonbitVerified.push('punycode')
+}
+if (replacedModules.includes('querystring')) {
+  const qsMod = req('node:querystring')
+  assert.equal(qsMod.stringify({ a: '1', b: 'hello world' }), 'a=1&b=hello%20world')
+  const parsed = qsMod.parse('a=1&b=hello%20world')
+  assert.equal(parsed.a, '1')
+  assert.equal(parsed.b, 'hello world')
+  moonbitVerified.push('querystring')
+}
+
 console.log(JSON.stringify({
   ok: true,
   nodeVersion: process.version,
   loadedBuiltinsCount: loaded.length,
   absentModulesVerified: absentVerified,
+  moonbitModulesVerified: moonbitVerified,
   workerResult,
   httpBody,
   echoOut,
@@ -213,6 +262,7 @@ try {
       throw new Error(`smoke binary output missing '${expectedTag}':\n${smokeOut}`)
     }
     report.checks.smokeSymbols = checkSymbols(smokeBin, 'emoon_node_smoke')
+    report.checks.smokeMoonBitProvenance = checkMoonBitProvenance(smokeBin, 'emoon_node_smoke')
     report.checks.smokeBuiltins = runBuiltinsProbe(smokeBin, 'emoon_node_smoke')
     const ipcOut = execFileSync(process.execPath, [join(REPO_ROOT, 'targets/deepseek-harness/gate2_host_ipc.mjs'), smokeBin], {
       encoding: 'utf8',
@@ -222,6 +272,7 @@ try {
 
   if (emoonBin && existsSync(emoonBin)) {
     report.checks.emoonSymbols = checkSymbols(emoonBin, 'emoon.exe')
+    report.checks.emoonMoonBitProvenance = checkMoonBitProvenance(emoonBin, 'emoon.exe')
     report.checks.emoonBuiltins = runBuiltinsProbe(emoonBin, 'emoon.exe')
     const ipcOut = execFileSync(process.execPath, [join(REPO_ROOT, 'targets/deepseek-harness/gate2_host_ipc.mjs'), emoonBin], {
       encoding: 'utf8',
