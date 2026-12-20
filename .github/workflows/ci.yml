@@ -76,6 +76,9 @@ jobs:
           node tests/acceptance/host_crash_recovery.mjs
           node targets/deepseek-harness/gate2_host_ipc.mjs --oracle-node
           node targets/deepseek-harness/audit_api_coverage.mjs
+          node targets/deepseek-harness/delivery.mjs --mode check-baseline
+          ! node targets/deepseek-harness/delivery.mjs --mode verify-packed
+          ! node targets/deepseek-harness/delivery.mjs --mode verify-packed --binary /bin/true
           moon run scripts/vlmkit_diff.mbtx --target native -- --self-test
           node scripts/vlmkit_verify_dsh.mjs --self-test
           moon run scripts/size_report.mbtx --target native
@@ -94,7 +97,7 @@ jobs:
       - name: Compare known PNGs and verify native layout diagnostics
         run: |
           npm ci --prefix scripts/vrt --ignore-scripts
-          node --test scripts/vrt/compare.test.mjs scripts/vrt/static.test.mjs env/dsh-sandbox/dummy-proxy.test.mjs
+          node --test scripts/vrt/compare.test.mjs scripts/vrt/static.test.mjs scripts/vrt/d05.test.mjs env/dsh-sandbox/dummy-proxy.test.mjs
 
   macos-appkit:
     runs-on: macos-15

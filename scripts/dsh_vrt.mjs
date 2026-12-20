@@ -5,6 +5,25 @@ import { join, resolve } from 'node:path';
 import { PNG, compare, image, json, layout, measure, root, run, save } from './vrt/compare.mjs';
 import { summary } from './vrt/summary.mjs';
 
+const ALLOWED_DSH_COMMITS = new Map([
+  ['a686108f3112a8d6156d2bfc9f24d56c4c7793ac', 'legacy-rc2'],
+  ['a686108', 'legacy-rc2'],
+  ['5cbf6b8d614020bb10f4c1343b0f26c61a40767f', 'baseline-rc2'],
+  ['5cbf6b8', 'baseline-rc2'],
+  ['9e7a0955611d0ce6ad198b8b750cbb90ee1d120b', 'rc4'],
+  ['9e7a095', 'rc4'],
+]);
+
+function validateDshBuild(env) {
+  const commit = String(env?.DSH_CLIENT_COMMIT_HASH ?? '').trim();
+  const label = ALLOWED_DSH_COMMITS.get(commit);
+  if (!label) {
+    const allowed = [...new Set(ALLOWED_DSH_COMMITS.keys())].filter(k => k.length > 7).join(', ');
+    throw Error(`Unsupported DSH build commit '${commit || '<missing>'}'; allowed: ${allowed}`);
+  }
+  return { commit, label };
+}
+
 const {values:v} = parseArgs({options:Object.fromEntries(['mode','case','dsh-root','emoon-bin','out'].map(k=>[k,{type:'string'}]))});
 const {mode} = v;
 const desktop = mode === 'desktop';
@@ -17,11 +36,11 @@ for (const key of Object.keys(process.env)) {
 }
 const dshRoot = resolve(v['dsh-root']), emoonBin = resolve(v['emoon-bin']), dest = resolve(v.out);
 const dsh = json(join(dshRoot,'.dsh-build/client-build-environment.json')).environment;
-if (!/^a686108(?:f3112a8d6156d2bfc9f24d56c4c7793ac)?$/.test(dsh.DSH_CLIENT_COMMIT_HASH)) throw Error('Expected DSH build a686108');
+const dshBuild = validateDshBuild(dsh);
 const browsers = join(root,'scripts/vrt/.browsers');
 if (existsSync(browsers)) process.env.PLAYWRIGHT_BROWSERS_PATH ??= browsers;
 const versions = {node:process.version,platform:process.platform,arch:process.arch,emoon:run('git',['rev-parse','HEAD']).trim(),
-  emoonModified:!!run('git',['status','--porcelain']).trim(),dsh:dsh.DSH_CLIENT_COMMIT_HASH,dshModified:dsh.DSH_CLIENT_GIT_DIRTY,
+  emoonModified:!!run('git',['status','--porcelain']).trim(),dsh:dshBuild.commit,dshProfile:dshBuild.label,dshModified:dsh.DSH_CLIENT_GIT_DIRTY,
   tools:json(join(root,'scripts/vrt/package.json')).dependencies};
 const ids = v.case==='all' ? Array.from({length:desktop?4:9},(_,i)=>`${desktop?'D':'W'}0${i+1}`) : [v.case];
 mkdirSync(dest);

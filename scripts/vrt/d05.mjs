@@ -9,16 +9,25 @@ if (import.meta.main) {
   const net = readlinkSync('/proc/self/ns/net')
   const [, , parent] = process.argv
   if (!parent) {
+    const packedMode = process.env.EMOON_PACKED_MODE === '1'
     const env = { PATH: `${dirname(process.execPath)}:/usr/sbin:/usr/bin:/bin`, LANG: 'C.UTF-8' }
-    for (const key of ['DSH_ROOT', 'EMOON_BIN', 'VRT_ELECTRON_BIN', 'VRT_XVFB_BIN']) {
+    if (packedMode) env.EMOON_PACKED_MODE = '1'
+    const required = packedMode
+      ? ['EMOON_BIN', 'VRT_XVFB_BIN']
+      : ['DSH_ROOT', 'EMOON_BIN', 'VRT_ELECTRON_BIN', 'VRT_XVFB_BIN']
+    for (const key of required) {
       if (!process.env[key]) { console.error(`missing ${key}`); process.exit(2) }
       env[key] = resolve(process.env[key])
     }
-    for (const file of [env.EMOON_BIN, env.VRT_ELECTRON_BIN, env.VRT_XVFB_BIN, resolve(env.DSH_ROOT,'apps/desktop/lib/main.js')]) {
+    const hashes = packedMode
+      ? [env.EMOON_BIN, env.VRT_XVFB_BIN]
+      : [env.EMOON_BIN, env.VRT_ELECTRON_BIN, env.VRT_XVFB_BIN, resolve(env.DSH_ROOT,'apps/desktop/lib/main.js')]
+    for (const file of hashes) {
       console.log(file, createHash('sha256').update(readFileSync(file)).digest('hex'))
     }
     const id = randomBytes(6).toString('hex')
-    for (const engine of ['Electron', 'emoon']) {
+    const engines = packedMode ? ['emoon-packed'] : ['Electron', 'emoon']
+    for (const engine of engines) {
       console.log(engine, 'isolation preflight')
       const result = spawnSync('unshare', ['--map-current-user','--keep-caps','--net','--pid','--fork',
         '--kill-child','--mount-proc','--ipc','sh','-ec',

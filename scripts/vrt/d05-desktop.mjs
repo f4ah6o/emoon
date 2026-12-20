@@ -7,8 +7,9 @@ import { fixture, listen } from './d05-model.mjs'
 import { verifyIsolation } from './d05-isolation.mjs'
 import { frame, prepare, until, withDisplay } from './desktop.mjs'
 
-const { DSH_ROOT: root, VRT_ELECTRON_BIN: electronBin, EMOON_BIN: bin } = process.env
-const app = join(root, 'apps/desktop')
+const { DSH_ROOT: root, VRT_ELECTRON_BIN: electronBin, EMOON_BIN: bin, EMOON_PACKED_MODE } = process.env
+const packedMode = EMOON_PACKED_MODE === '1'
+const app = root ? join(root, 'apps/desktop') : ''
 const width = 1280, height = 820
 
 // Only inside the private PID namespace. Count live descendants even if reparented.
@@ -54,7 +55,9 @@ async function reference({ env }, step) {
 async function candidate({ env, run, start }, step) {
   Object.assign(env, { EMOON_TEST_LAYOUT: '1', EMOON_TEST_CLASS_TEXT: '1',
     EMOON_TEST_CLASS_SUFFIXES: '_mainPanel,_sessionRow,_projectRow', EMOON_COLOR_SCHEME: 'light' })
-  const proc = start('stdbuf', ['-oL', '-eL', bin, '--app-dir', app])
+  const cmdArgs = packedMode ? ['-oL', '-eL', bin] : ['-oL', '-eL', bin, '--app-dir', app]
+  if (packedMode) delete env.DSH_ROOT
+  const proc = start('stdbuf', cmdArgs)
   let rows = [], welcome = [], main
   const prefix = 'emoon: layout '
   createInterface({ input: proc.stdout }).on('line', line => {
@@ -176,14 +179,23 @@ export async function smoke(engine, id) {
   let stage = 'Xvfb'
   const step = async (name, fn) => {
     stage = name
+    const t0 = Date.now()
     const result = await fn()
-    console.log(engine, name, 'OK')
+    const durationMs = Date.now() - t0
+    console.log(engine, name, 'OK', `${durationMs}ms`)
     return result
   }
   try {
     await withDisplay(async ctx => {
       const { env } = ctx
-      const project = await step('DesktopHost project', () => prepare(root, app, env))
+      const isPacked = packedMode || engine === 'emoon-packed'
+      const project = isPacked
+        ? await step('packed profile dir', () => {
+          const dir = join(env.HOME, '.dsh-packed-project')
+          mkdirSync(dir, { recursive: true })
+          return dir
+        })
+        : await step('DesktopHost project', () => prepare(root, app, env))
       const model = fixture(id)
       const workspace = join(env.HOME, 'Documents/deepseek-harness/default-workspace')
       mkdirSync(workspace, { recursive: true })
