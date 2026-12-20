@@ -200,7 +200,7 @@ jobs:
             local xvfb_pid=$!
             sleep 0.5
 
-            local t0 t1 mapped=0 extracted=0 pid
+            local t0 t1 mapped=0 extracted=0 early_exit=0 early_rc=0 pid win_id="" win_title=""
             t0="$(date +%s%3N)"
             DISPLAY="$display" HOME="$COLD_HOME" XDG_CACHE_HOME="$COLD_HOME/.cache" \
               "$MOVED_DIR/dsh" > "$REPORT_DIR/dsh-moved-${phase}.log" 2>&1 &
@@ -208,9 +208,19 @@ jobs:
 
             for _ in $(seq 1 300); do
               if ! kill -0 "$pid" 2>/dev/null; then
+                early_exit=1
+                set +e
+                wait "$pid"
+                early_rc=$?
+                set -e
                 break
               fi
-              if DISPLAY="$display" xdotool search --onlyvisible --name . >/dev/null 2>&1; then
+              win_id="$(DISPLAY="$display" xdotool search --onlyvisible --pid "$pid" 2>/dev/null | head -n 1 || true)"
+              if [ -z "$win_id" ]; then
+                win_id="$(DISPLAY="$display" xdotool search --onlyvisible --name . 2>/dev/null | head -n 1 || true)"
+              fi
+              if [ -n "$win_id" ] && kill -0 "$pid" 2>/dev/null; then
+                win_title="$(DISPLAY="$display" xdotool getwindowname "$win_id" 2>/dev/null | tr '\n' ' ' || true)"
                 mapped=1
                 break
               fi
@@ -218,21 +228,35 @@ jobs:
             done
             t1="$(date +%s%3N)"
 
-            if find "$COLD_HOME/.cache" -path '*/resources/app/lib/main.js' -type f 2>/dev/null | grep -q .; then
-              extracted=1
+            if [ "$early_exit" -eq 0 ]; then
+              kill -TERM "$pid" 2>/dev/null || true
+              wait "$pid" 2>/dev/null || true
             fi
-            kill -TERM "$pid" 2>/dev/null || true
-            wait "$pid" 2>/dev/null || true
             kill -TERM "$xvfb_pid" 2>/dev/null || true
             wait "$xvfb_pid" 2>/dev/null || true
 
-            echo "moved_path_${phase}_ms=$((t1 - t0)) window_mapped=$mapped extracted_app=$extracted" | tee -a "$REPORT_DIR/dsh-cold-warm.txt"
-            test "$extracted" -eq 1
+            local extracted_count
+            extracted_count="$(find "$COLD_HOME/.cache" -path '*/resources/app/lib/main.js' -type f 2>/dev/null | wc -l)"
+            if [ "$extracted_count" -ge 1 ]; then
+              extracted=1
+            fi
+
+            echo "moved_path_${phase}_ms=$((t1 - t0)) window_mapped=$mapped window_id=${win_id:-none} window_title=${win_title:-none} extracted_app=$extracted extracted_count=$extracted_count early_exit=$early_exit early_rc=$early_rc" | tee -a "$REPORT_DIR/dsh-cold-warm.txt"
+
+            if [ "$early_exit" -ne 0 ] || [ "$extracted" -ne 1 ] || [ "$mapped" -ne 1 ]; then
+              echo "ERROR: packed ${phase} launch failed (early_exit=$early_exit early_rc=$early_rc extracted=$extracted mapped=$mapped)" >&2
+              tail -n 60 "$REPORT_DIR/dsh-moved-${phase}.log" >&2 || true
+              return 1
+            fi
           }
 
           : > "$REPORT_DIR/dsh-cold-warm.txt"
           measure_packed_launch cold
+          COLD_EXTRACTED_COUNT="$(find "$COLD_HOME/.cache" -path '*/resources/app/lib/main.js' -type f 2>/dev/null | wc -l)"
           measure_packed_launch warm
+          WARM_EXTRACTED_COUNT="$(find "$COLD_HOME/.cache" -path '*/resources/app/lib/main.js' -type f 2>/dev/null | wc -l)"
+          test "$COLD_EXTRACTED_COUNT" -eq 1
+          test "$WARM_EXTRACTED_COUNT" -eq "$COLD_EXTRACTED_COUNT"
           rm -rf "$COLD_HOME"
 
       - name: Run isolated D05 live conversation checks (Stages C-D)
