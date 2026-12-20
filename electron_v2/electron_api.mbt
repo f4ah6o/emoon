@@ -160,12 +160,12 @@ fn GpuiBackendHost::present(
     Headless(h) =>
       match h.present(wid, snapshot) {
         Ok(_) => Ok(())
-        Err(err) => Err("gpui headless_egl present failed: \{err}")
+        Err(_) => Err("gpui headless_egl present failed")
       }
     X11(h) =>
       match h.present(wid, snapshot) {
         Ok(_) => Ok(())
-        Err(err) => Err("gpui x11 present failed: \{err}")
+        Err(_) => Err("gpui x11 present failed")
       }
   }
 }

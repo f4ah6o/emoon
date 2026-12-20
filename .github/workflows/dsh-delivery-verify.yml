@@ -114,6 +114,12 @@ jobs:
           moon run scripts/patch_gpui_mbtx.mbtx --target native
           moon run scripts/link_with_libnode.mbtx --target native -- "$LIBNODE_STAGE_DIR"
           ls -lh _build/native/release/build/cmd/emoon/emoon.exe native/packed/build/emoon-pack
+          {
+            echo "=== gpui diagnostics mbti ==="
+            cat .mooncakes/f4ah6o/gpui/diagnostics/pkg.generated.mbti 2>/dev/null || true
+            echo "=== gpui x11 present ==="
+            grep -rn -C 15 "fn Host::present" .mooncakes/f4ah6o/gpui/x11 2>/dev/null || true
+          } > "$REPORT_DIR/gpui-x11-info.txt"
 
       - name: Checkout & build unmodified DeepSeek Harness Desktop
         run: |
