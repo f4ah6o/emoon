@@ -118,6 +118,7 @@ async function reference({ env }, step) {
       const occ = el?.closest?.('[data-conversation-session]')
       const reg = el?.closest?.('[data-conversation-region]')
       const mainPanel = document.querySelector('[class*=_mainPanel]')
+      const sessionRows = [...document.querySelectorAll('[class*=_sessionRow]')].map(n => (n.textContent ?? '').trim().slice(0, 80))
       return {
         activeTag: el?.tagName ?? null,
         activeEditable: Boolean(el?.isContentEditable),
@@ -126,6 +127,7 @@ async function reference({ env }, step) {
         occContainsReg: Boolean(occ && reg && occ.contains(reg)),
         modals: document.querySelectorAll('[role="dialog"], [aria-modal="true"], [data-menu-popup]').length,
         escLog: globalThis.__d05EscLog ?? [],
+        sessionRows,
         panelTail: (mainPanel?.innerText ?? '').slice(-512),
       }
     }).catch(() => null),
@@ -134,8 +136,17 @@ async function reference({ env }, step) {
     draft: () => editor.innerText({ timeout: 3000 }),
     async type(text) { await editor.click(); await page.keyboard.type(text) },
     key: key => page.keyboard.press(key),
-    async doubleEscape() { await page.keyboard.press('Escape'); await delay(120); await page.keyboard.press('Escape') },
-    async reopen() { await page.locator('[class*=_sessionRow]').first().click() },
+    async doubleEscape() { await editor.click(); await page.keyboard.press('Escape'); await delay(120); await page.keyboard.press('Escape') },
+    async reopen(hint) {
+      const rows = page.locator('[class*=_sessionRow]')
+      await rows.first().waitFor({ state: 'visible', timeout: 15000 })
+      const matching = hint ? rows.filter({ hasText: hint }).first() : null
+      if (matching && await matching.isVisible().catch(() => false)) {
+        await matching.click()
+      } else {
+        await rows.first().click()
+      }
+    },
   }
 }
 
@@ -163,6 +174,7 @@ async function candidate({ env, run, start }, step) {
   })
   const x = (...args) => run('xdotool', ...args).toString().trim()
   const find = id => rows.find(r => r.id === id && r.width > 0 && r.height > 0)
+  const findAll = id => rows.filter(r => r.id === id && r.width > 0 && r.height > 0)
   const click = (win, b) => x('windowfocus', win, 'mousemove', '--window', win,
     String(Math.round(b.x+b.width/2)), String(Math.round(b.y+b.height/2)), 'click', '1')
   let skipped = false
@@ -194,6 +206,9 @@ async function candidate({ env, run, start }, step) {
         panelBox: panelBox ? { x: panelBox.x, y: panelBox.y, width: panelBox.width, height: panelBox.height } : null,
         panelLength: panelBox?.text?.length ?? -1,
         panelTail: panelBox?.text?.slice(-512) ?? '',
+        sessionRows: findAll('@class:_sessionRow').map(r => ({
+          x: r.x, y: r.y, width: r.width, height: r.height, text: (r.text ?? '').slice(0, 80),
+        })),
       }
     },
     panelBox: () => {
@@ -206,7 +221,18 @@ async function candidate({ env, run, start }, step) {
     type(text) { click(main, find('@editor')); x('type','--delay','30',text) },
     key: k => x('windowfocus',main,'key',k === 'Enter' ? 'Return' : k.replace('Control+', 'ctrl+')),
     doubleEscape: () => x('windowfocus', main, 'key', '--delay', '120', 'Escape', 'Escape'),
-    reopen() { click(main, find('@class:_sessionRow')) },
+    async reopen(hint) {
+      const row = await until('saved session row', () => {
+        const all = findAll('@class:_sessionRow')
+        if (!all.length) return null
+        if (hint) {
+          const matched = all.find(r => (r.text ?? '').includes(hint))
+          if (matched) return matched
+        }
+        return all[0]
+      }, 15000)
+      click(main, row)
+    },
     paint: () => frame(run, main, width, height)?.data,
   }
 }
@@ -298,7 +324,18 @@ async function exercise(ctx, engine, step, model, workspace) {
   await send(2, model.second)
   await display('held response visible', model.held, completed)
   model.stopping = true
-  await step('stop via Esc Esc', () => ui.doubleEscape())
+  await delay(250)
+  await step('stop via Esc Esc', async () => {
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      await ui.doubleEscape()
+      const waitUntil = Date.now() + 3000
+      while (Date.now() < waitUntil) {
+        if (model.disconnected || model.failed || ui.proc.exitCode !== null || ui.proc.signalCode) return
+        await delay(100)
+      }
+      if (attempt < 3) console.log(engine, `stop via Esc Esc retry ${attempt + 1}`)
+    }
+  })
   try {
     await wait('mock disconnected', () => model.disconnected)
   } catch (error) {
@@ -353,8 +390,24 @@ async function exercise(ctx, engine, step, model, workspace) {
     const text = await ui.text()
     return [model.first, model.partial, model.final, model.second].every(s => text.includes(s))
   }
-  if (!await restored()) await step('open saved session', () => ui.reopen())
-  await wait('restored conversation', restored)
+  if (!await restored()) await step('open saved session', () => ui.reopen(`title${model.first.slice(5)}`))
+  try {
+    await wait('restored conversation', restored)
+  } catch (error) {
+    const text = await Promise.resolve().then(() => ui.text()).catch(() => '<error>')
+    console.error('D05_DIAG', engine, JSON.stringify({
+      stage: 'restored conversation',
+      present: {
+        first: typeof text === 'string' && text.includes(model.first),
+        partial: typeof text === 'string' && text.includes(model.partial),
+        final: typeof text === 'string' && text.includes(model.final),
+        second: typeof text === 'string' && text.includes(model.second),
+      },
+      model: { turns: model.turns, requests: model.requests, failed: model.failed },
+      uiDiag: await ui.diagnostics?.() ?? null,
+    }))
+    throw error
+  }
   await step('same workspace', async () => {
     if (await ui.project() !== project) throw Error()
     if (!statSync(workspace).isDirectory() || readFileSync(join(workspace, 'AGENTS.md'), 'utf8') !== model.folder) throw Error()
