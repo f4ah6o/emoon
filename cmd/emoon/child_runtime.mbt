@@ -17,9 +17,11 @@
 ///   `libnode`.
 
 ///|
+#borrow(path)
 extern "C" fn c_sha256_executable(path : Bytes) -> Bytes = "emoon_sha256_executable"
 
 ///|
+#borrow(helper_path, packed_argv)
 extern "C" fn c_execv_handoff(
   helper_path : Bytes,
   packed_argv : Bytes,
@@ -85,7 +87,7 @@ fn is_safe_relative_helper_path(rel : String) -> Bool {
     return false
   }
   for part in rel.split("/") {
-    let s = part.to_string()
+    let s = part.to_owned()
     if s == "" || s == "." || s == ".." {
       return false
     }
@@ -109,7 +111,7 @@ fn is_hex_sha256(s : String) -> Bool {
 
 ///|
 fn normalize_slashes(path : String) -> String {
-  let buf = StringBuilder::new()
+  let buf = StringBuilder()
   for ch in path {
     if ch == '\\' {
       buf.write_char('/')
