@@ -13,6 +13,8 @@
  *    `<pkg>/node_modules/<dep>` with an ancestor cycle guard.
  * 4. Copy every regular file byte-for-byte with mode preserved, emitting zero
  *    symlinks and zero modifications to upstream source/built files.
+ * 5. Skip dangling symlinks (such as platform-specific optional dependencies
+ *    like macOS-only packages on Linux).
  */
 
 import {
@@ -78,8 +80,19 @@ function scanNodeModules(nmDir) {
   return results;
 }
 
+let skippedDanglingSymlinks = 0;
+
 function resolvePackageDir(entryPath) {
-  const real = realpathSync(entryPath);
+  let real;
+  try {
+    real = realpathSync(entryPath);
+  } catch (err) {
+    if (err && err.code === 'ENOENT') {
+      skippedDanglingSymlinks += 1;
+      return null;
+    }
+    throw err;
+  }
   const st = statSync(real);
   if (!st.isDirectory()) return null;
   return real;
@@ -120,7 +133,16 @@ function copyTree(srcDir, dstDir, skipRootNodeModules, dirAncestors = new Set())
     const dstPath = join(dstDir, name);
     const lst = lstatSync(srcPath);
     if (lst.isSymbolicLink()) {
-      const target = realpathSync(srcPath);
+      let target;
+      try {
+        target = realpathSync(srcPath);
+      } catch (err) {
+        if (err && err.code === 'ENOENT') {
+          skippedDanglingSymlinks += 1;
+          continue;
+        }
+        throw err;
+      }
       const tst = statSync(target);
       if (tst.isFile()) {
         copyFileSync(target, dstPath);
@@ -205,6 +227,7 @@ console.log(
       topLevelPackages: topLevel.size,
       nestedOverrides,
       copiedFiles,
+      skippedDanglingSymlinks,
     },
     null,
     2,
