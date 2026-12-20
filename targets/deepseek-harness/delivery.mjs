@@ -5,10 +5,10 @@
  *
  * Modes:
  *   --mode check-baseline   Verify docs/dsh-desktop-baseline.json structure & pins
- *   --mode verify-packed    Verify emoon-pack v2 footer, manifest, embedded app
- *                           entries, SHA-256 digests, OS deps (ldd), and reject
- *                           forbidden host runtime dependencies. Fails closed
- *                           when --binary is missing or invalid.
+ *   --mode verify-packed    Verify emoon-pack v1 (EMOONPCK/zstd) or v2 (EMOONPK2)
+ *                           footer, manifest, embedded app entries, SHA-256 digests,
+ *                           OS deps (ldd), and reject forbidden host runtime deps.
+ *                           Fails closed when --binary is missing or invalid.
  *   --mode all              Run check-baseline + verify-packed (fails closed if
  *                           any check is FAIL or NOT_RUN)
  *
@@ -25,10 +25,16 @@ import { resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 
 const REPO_ROOT = resolve(import.meta.dirname, '../..')
-const FOOTER_SIZE = 256
-const FOOTER_MAGIC_START = Buffer.from('EMOONPK2', 'ascii')
-const FOOTER_MAGIC_END = Buffer.from('2KPNOOME', 'ascii')
-const MANIFEST_MAGIC = Buffer.from('EMANIF02', 'ascii')
+
+const V1_FOOTER_SIZE = 160
+const V1_FOOTER_MAGIC = Buffer.from('EMOONPCK', 'ascii')
+const V1_MANIFEST_MAGIC = Buffer.from('EMOONMF1', 'ascii')
+const ZSTD_FRAME_MAGIC = Buffer.from([0x28, 0xb5, 0x2f, 0xfd])
+
+const V2_FOOTER_SIZE = 256
+const V2_FOOTER_MAGIC_START = Buffer.from('EMOONPK2', 'ascii')
+const V2_FOOTER_MAGIC_END = Buffer.from('2KPNOOME', 'ascii')
+const V2_MANIFEST_MAGIC = Buffer.from('EMANIF02', 'ascii')
 
 const FORBIDDEN_HOST_LIBS = [
   /libnode(\.so|\.)/i,
@@ -81,15 +87,145 @@ function checkBaseline() {
   }
 }
 
-function parseEmoonPackV2(data) {
-  if (data.length < FOOTER_SIZE) {
-    return { ok: false, error: `Binary too short for emoon-pack v2 footer (${data.length} < ${FOOTER_SIZE} bytes)` }
+function parseEmoonPackV1(data) {
+  if (data.length < V1_FOOTER_SIZE) {
+    return { ok: false, error: `Binary too short for emoon-pack v1 footer (${data.length} < ${V1_FOOTER_SIZE} bytes)` }
   }
-  const footer = data.subarray(data.length - FOOTER_SIZE)
-  if (!footer.subarray(0, 8).equals(FOOTER_MAGIC_START)) {
+  const footer = data.subarray(data.length - V1_FOOTER_SIZE)
+  if (!footer.subarray(0, 8).equals(V1_FOOTER_MAGIC)) {
+    return { ok: false, error: 'Missing emoon-pack v1 footer magic (EMOONPCK)' }
+  }
+  const formatVersion = footer.readUInt32LE(8)
+  const footerLen = footer.readUInt32LE(12)
+  const payloadOffset = footer.readBigUInt64LE(16)
+  const payloadSize = footer.readBigUInt64LE(24)
+  const manifestOffset = footer.readBigUInt64LE(32)
+  const manifestSize = footer.readBigUInt64LE(40)
+  const payloadSha = footer.subarray(48, 80)
+  const manifestSha = footer.subarray(80, 112)
+  const entryCount = footer.readBigUInt64LE(112)
+  const flags = footer.readBigUInt64LE(120)
+  const footerSha = footer.subarray(128, 160)
+
+  if (formatVersion !== 1) {
+    return { ok: false, error: `Invalid v1 format_version: ${formatVersion}` }
+  }
+  if (footerLen !== V1_FOOTER_SIZE) {
+    return { ok: false, error: `Invalid v1 footer_len: ${footerLen}` }
+  }
+  if (flags !== 0n) {
+    return { ok: false, error: `Nonzero v1 footer flags: ${flags}` }
+  }
+  if (payloadOffset === 0n) {
+    return { ok: false, error: 'v1 payload_offset must be nonzero' }
+  }
+  if (manifestOffset !== payloadOffset + payloadSize) {
+    return { ok: false, error: 'v1 manifest_offset inconsistent with payload_offset + payload_length' }
+  }
+  if (manifestSize === 0n || manifestSize > 134217728n) {
+    return { ok: false, error: `Invalid v1 manifest_length: ${manifestSize}` }
+  }
+  if (manifestOffset + manifestSize + BigInt(V1_FOOTER_SIZE) !== BigInt(data.length)) {
+    return { ok: false, error: 'v1 footer geometry does not match file size' }
+  }
+  if (!sha256Buf(footer.subarray(0, 128)).equals(footerSha)) {
+    return { ok: false, error: 'v1 footer SHA-256 mismatch' }
+  }
+
+  const payload = data.subarray(Number(payloadOffset), Number(payloadOffset + payloadSize))
+  const manifest = data.subarray(Number(manifestOffset), Number(manifestOffset + manifestSize))
+  if (!sha256Buf(payload).equals(payloadSha)) {
+    return { ok: false, error: 'v1 payload SHA-256 mismatch' }
+  }
+  if (!sha256Buf(manifest).equals(manifestSha)) {
+    return { ok: false, error: 'v1 manifest SHA-256 mismatch' }
+  }
+
+  if (manifest.length < 24 || !manifest.subarray(0, 8).equals(V1_MANIFEST_MAGIC)) {
+    return { ok: false, error: 'Invalid v1 manifest magic (expected EMOONMF1)' }
+  }
+  const mver = manifest.readUInt32LE(8)
+  const mflags = manifest.readUInt32LE(12)
+  const ecount = manifest.readBigUInt64LE(16)
+  if (mver !== 1 || mflags !== 0) {
+    return { ok: false, error: `Invalid v1 manifest header: ver=${mver} flags=${mflags}` }
+  }
+  if (ecount !== entryCount) {
+    return { ok: false, error: 'v1 manifest/footer entry counts differ' }
+  }
+
+  let pos = 24
+  let expectedOffset = 0
+  const entries = []
+  let prevPathBuf = null
+  for (let i = 0n; i < ecount; i++) {
+    if (pos + 64 > manifest.length) {
+      return { ok: false, error: `Truncated v1 manifest entry header at index ${i}` }
+    }
+    const pathLen = manifest.readUInt32LE(pos)
+    const executable = manifest.readUInt32LE(pos + 4)
+    const plainSize = manifest.readBigUInt64LE(pos + 8)
+    const compOffset = Number(manifest.readBigUInt64LE(pos + 16))
+    const compLength = Number(manifest.readBigUInt64LE(pos + 24))
+    const plainSha = manifest.subarray(pos + 32, pos + 64).toString('hex')
+    pos += 64
+    if (pathLen < 1 || pathLen > 4096 || pos + pathLen > manifest.length) {
+      return { ok: false, error: `Invalid v1 path_length at index ${i}` }
+    }
+    if (executable !== 0 && executable !== 1) {
+      return { ok: false, error: `Invalid v1 executable flag at index ${i}` }
+    }
+    const pathBuf = manifest.subarray(pos, pos + pathLen)
+    pos += pathLen
+    if (prevPathBuf !== null && Buffer.compare(prevPathBuf, pathBuf) >= 0) {
+      return { ok: false, error: 'v1 manifest entry paths are not strictly sorted bytewise' }
+    }
+    prevPathBuf = pathBuf
+    if (compOffset !== expectedOffset || compLength < 4 || compOffset + compLength > payload.length) {
+      return { ok: false, error: `v1 compressed extent mismatch at index ${i}` }
+    }
+    if (!payload.subarray(compOffset, compOffset + 4).equals(ZSTD_FRAME_MAGIC)) {
+      return { ok: false, error: `v1 compressed extent missing zstd magic at index ${i}` }
+    }
+    expectedOffset += compLength
+    entries.push({
+      path: pathBuf.toString('utf8'),
+      executable: executable === 1,
+      size: Number(plainSize),
+      sha256: plainSha,
+    })
+  }
+  if (pos !== manifest.length) {
+    return { ok: false, error: `v1 manifest has ${manifest.length - pos} trailing bytes` }
+  }
+  if (expectedOffset !== payload.length) {
+    return { ok: false, error: 'v1 compressed extents do not sum to payload_length' }
+  }
+
+  return {
+    ok: true,
+    formatVersion: 1,
+    runtimeBytes: Number(payloadOffset),
+    imageSize: data.length - Number(payloadOffset),
+    payloadSize: Number(payloadSize),
+    manifestSize: Number(manifestSize),
+    entryCount: entries.length,
+    chunkCount: entries.length,
+    payloadSha256: payloadSha.toString('hex'),
+    manifestSha256: manifestSha.toString('hex'),
+    entries,
+  }
+}
+
+function parseEmoonPackV2(data) {
+  if (data.length < V2_FOOTER_SIZE) {
+    return { ok: false, error: `Binary too short for emoon-pack v2 footer (${data.length} < ${V2_FOOTER_SIZE} bytes)` }
+  }
+  const footer = data.subarray(data.length - V2_FOOTER_SIZE)
+  if (!footer.subarray(0, 8).equals(V2_FOOTER_MAGIC_START)) {
     return { ok: false, error: 'Missing emoon-pack v2 footer start magic (EMOONPK2)' }
   }
-  if (!footer.subarray(248, 256).equals(FOOTER_MAGIC_END)) {
+  if (!footer.subarray(248, 256).equals(V2_FOOTER_MAGIC_END)) {
     return { ok: false, error: 'Missing emoon-pack v2 footer end magic (2KPNOOME)' }
   }
   const footerLen = footer.readUInt16LE(8)
@@ -103,8 +239,8 @@ function parseEmoonPackV2(data) {
   const chunkCount = footer.readBigUInt64LE(56)
   const imageSize = footer.readBigUInt64LE(64)
 
-  if (footerLen !== FOOTER_SIZE) {
-    return { ok: false, error: `Invalid footer_len: ${footerLen} (expected ${FOOTER_SIZE})` }
+  if (footerLen !== V2_FOOTER_SIZE) {
+    return { ok: false, error: `Invalid footer_len: ${footerLen} (expected ${V2_FOOTER_SIZE})` }
   }
   if (formatVersion !== 2) {
     return { ok: false, error: `Invalid format_version: ${formatVersion} (expected 2)` }
@@ -118,7 +254,7 @@ function parseEmoonPackV2(data) {
   if (manifestOffset !== payloadOffset + payloadSize) {
     return { ok: false, error: 'manifest_offset inconsistent with payload_offset + payload_size' }
   }
-  if (manifestOffset + manifestSize + BigInt(FOOTER_SIZE) !== imageSize) {
+  if (manifestOffset + manifestSize + BigInt(V2_FOOTER_SIZE) !== imageSize) {
     return { ok: false, error: 'image_size inconsistent with manifest_offset + manifest_size + 256' }
   }
   if (imageSize >= BigInt(data.length)) {
@@ -146,7 +282,7 @@ function parseEmoonPackV2(data) {
     return { ok: false, error: 'manifest SHA-256 mismatch' }
   }
 
-  if (manifest.length < 32 || !manifest.subarray(0, 8).equals(MANIFEST_MAGIC)) {
+  if (manifest.length < 32 || !manifest.subarray(0, 8).equals(V2_MANIFEST_MAGIC)) {
     return { ok: false, error: 'Invalid manifest magic (expected EMANIF02)' }
   }
   const mver = manifest.readUInt16LE(8)
@@ -228,6 +364,7 @@ function parseEmoonPackV2(data) {
 
   return {
     ok: true,
+    formatVersion: 2,
     runtimeBytes: imageStart,
     imageSize: Number(imageSize),
     payloadSize: Number(payloadSize),
@@ -238,6 +375,18 @@ function parseEmoonPackV2(data) {
     manifestSha256: manifestSha.toString('hex'),
     entries,
   }
+}
+
+function parseEmoonPack(data) {
+  if (data.length >= V2_FOOTER_SIZE &&
+      data.subarray(data.length - V2_FOOTER_SIZE, data.length - V2_FOOTER_SIZE + 8).equals(V2_FOOTER_MAGIC_START)) {
+    return parseEmoonPackV2(data)
+  }
+  if (data.length >= V1_FOOTER_SIZE &&
+      data.subarray(data.length - V1_FOOTER_SIZE, data.length - V1_FOOTER_SIZE + 8).equals(V1_FOOTER_MAGIC)) {
+    return parseEmoonPackV1(data)
+  }
+  return { ok: false, error: 'Missing emoon-pack footer magic (expected EMOONPCK v1 or EMOONPK2 v2)' }
 }
 
 function verifyPackedBinary(binPath, requireDsh) {
@@ -256,14 +405,14 @@ function verifyPackedBinary(binPath, requireDsh) {
   const bytes = data.length
   const sha256 = sha256Hex(data)
 
-  const pack = parseEmoonPackV2(data)
+  const pack = parseEmoonPack(data)
   if (!pack.ok) {
     return {
       status: 'FAIL',
       binary: abs,
       bytes,
       sha256,
-      error: `emoon-pack v2 validation failed: ${pack.error}`,
+      error: `emoon-pack validation failed: ${pack.error}`,
     }
   }
   if (pack.entryCount === 0) {
@@ -272,7 +421,7 @@ function verifyPackedBinary(binPath, requireDsh) {
       binary: abs,
       bytes,
       sha256,
-      error: 'emoon-pack v2 manifest contains 0 entries',
+      error: 'emoon-pack manifest contains 0 entries',
     }
   }
   if (requireDsh) {
@@ -322,6 +471,7 @@ function verifyPackedBinary(binPath, requireDsh) {
     binary: abs,
     bytes,
     sha256,
+    formatVersion: pack.formatVersion,
     runtimeBytes: pack.runtimeBytes,
     imageSize: pack.imageSize,
     payloadSize: pack.payloadSize,

@@ -104,13 +104,13 @@ jobs:
           path: ${{ env.LIBNODE_STAGE_DIR }}
           key: nodecute-libnode-p3-ubuntu2404-${{ env.NODECUTE_PROFILE }}-${{ steps.nodecute-meta.outputs.nodecute_sha }}-${{ steps.nodecute-meta.outputs.plan_sha }}-${{ steps.nodecute-meta.outputs.build_script_sha }}
 
-      - name: Build static-libnode emoon.exe and Pure MoonBit emoon_pack.exe
+      - name: Build static-libnode emoon.exe and native v1 emoon-pack
         run: |
+          make -C native/packed
           moon update
           moon run scripts/patch_gpui_mbtx.mbtx --target native
           moon run scripts/link_with_libnode.mbtx --target native -- "$LIBNODE_STAGE_DIR"
-          moon build --target native --release cmd/emoon_pack
-          ls -lh _build/native/release/build/cmd/emoon/emoon.exe _build/native/release/build/cmd/emoon_pack/emoon_pack.exe
+          ls -lh _build/native/release/build/cmd/emoon/emoon.exe native/packed/build/emoon-pack
 
       - name: Checkout & build unmodified DeepSeek Harness Desktop
         run: |
@@ -138,7 +138,7 @@ jobs:
           }
           EOF
 
-      - name: Stage unmodified DSH Desktop, inspect/dereference symlinks & pack dist/dsh
+      - name: Stage unmodified DSH Desktop, inspect/dereference symlinks & pack dist/dsh (v1 zstd)
         run: |
           rm -rf "$DSH_STAGED_RAW_DIR" "$DSH_STAGED_DIR" dist/dsh
           mkdir -p "$DSH_STAGED_RAW_DIR/resources/app" dist
@@ -174,11 +174,10 @@ jobs:
           du -sh "$DSH_STAGED_DIR"
           echo "staged_file_count=$(find "$DSH_STAGED_DIR" -type f | wc -l)"
 
-          time _build/native/release/build/cmd/emoon_pack/emoon_pack.exe \
+          time native/packed/build/emoon-pack \
             --runtime _build/native/release/build/cmd/emoon/emoon.exe \
             --dir "$DSH_STAGED_DIR" \
-            --compression deflate \
-            --level 1 \
+            --level 3 \
             --out dist/dsh
           chmod +x dist/dsh
           ls -lh dist/dsh
