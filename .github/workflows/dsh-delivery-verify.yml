@@ -1,0 +1,221 @@
+name: DeepSeek Harness Single-File Delivery Verify (Stages B-E)
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/dsh-delivery-verify.yml"
+      - "targets/deepseek-harness/delivery.mjs"
+      - "scripts/vrt/d05*.mjs"
+  workflow_dispatch:
+    inputs:
+      dsh_ref:
+        description: "Unmodified deepseek-ai/deepseek-harness commit SHA (rc.2: 5cbf6b8d... or rc.4: 9e7a0955...)"
+        required: false
+        default: "5cbf6b8d614020bb10f4c1343b0f26c61a40767f"
+      nodecute_profile:
+        description: "nodecute static libnode profile (cute-moonbit-libnode or cute-emoon)"
+        required: false
+        default: "cute-moonbit-libnode"
+      run_d05:
+        description: "Run isolated D05 live conversation checks under Xvfb"
+        required: false
+        type: boolean
+        default: true
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pack-and-verify-dsh:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    env:
+      DSH_REF: ${{ github.event.inputs.dsh_ref || '5cbf6b8d614020bb10f4c1343b0f26c61a40767f' }}
+      NODECUTE_PROFILE: ${{ github.event.inputs.nodecute_profile || 'cute-moonbit-libnode' }}
+      LIBNODE_STAGE_DIR: third_party/libnode-v26.15.0-nodecute-${{ github.event.inputs.nodecute_profile || 'cute-moonbit-libnode' }}-linux-x64
+      CCACHE_DIR: /home/runner/.ccache
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install native, Xvfb, and VRT dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            cmake ninja-build pkg-config ccache \
+            libx11-dev libssl-dev libzstd-dev libegl1-mesa-dev libgles2-mesa-dev \
+            libxkbcommon-dev libpango1.0-dev libfontconfig1-dev fontconfig \
+            fonts-dejavu-core fonts-noto-cjk \
+            xvfb xauth x11-apps xdotool
+
+      - name: Setup Node.js 24 & Corepack
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Enable Corepack (pnpm)
+        run: corepack enable
+
+      - name: Install MoonBit CLI
+        run: |
+          curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
+          echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
+
+      - name: Checkout f4ah6o/nodecute & resolve build plan
+        id: nodecute-meta
+        run: |
+          git clone --depth 1 https://github.com/f4ah6o/nodecute.git /tmp/nodecute
+          NODECUTE_SHA="$(git -C /tmp/nodecute rev-parse HEAD)"
+          (cd /tmp/nodecute && moon update && moon run --target native cmd/cute -- plan "$NODECUTE_PROFILE" > /tmp/nodecute-plan.json)
+          PLAN_SHA="$(sha256sum /tmp/nodecute-plan.json | awk '{print $1}')"
+          BUILD_SCRIPT_SHA="$(sha256sum scripts/build_libnode.mbtx | awk '{print $1}')"
+          echo "nodecute_sha=$NODECUTE_SHA" >> "$GITHUB_OUTPUT"
+          echo "plan_sha=$PLAN_SHA" >> "$GITHUB_OUTPUT"
+          echo "build_script_sha=$BUILD_SCRIPT_SHA" >> "$GITHUB_OUTPUT"
+          echo "cache inputs: nodecute_sha=$NODECUTE_SHA plan_sha=$PLAN_SHA build_script_sha=$BUILD_SCRIPT_SHA"
+
+      - name: Restore staged nodecute static libnode cache
+        id: cache-libnode
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.LIBNODE_STAGE_DIR }}
+          key: nodecute-libnode-p3-ubuntu2404-${{ env.NODECUTE_PROFILE }}-${{ steps.nodecute-meta.outputs.nodecute_sha }}-${{ steps.nodecute-meta.outputs.plan_sha }}-${{ steps.nodecute-meta.outputs.build_script_sha }}
+
+      - name: Build selective static libnode via nodecute (cache miss)
+        if: steps.cache-libnode.outputs.cache-hit != 'true'
+        run: |
+          export CC="ccache gcc"
+          export CXX="ccache g++"
+          moon run scripts/build_libnode.mbtx --target native -- \
+            --plan /tmp/nodecute-plan.json \
+            --patches-dir /tmp/nodecute \
+            --out "$LIBNODE_STAGE_DIR"
+
+      - name: Save staged nodecute static libnode cache
+        if: steps.cache-libnode.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.LIBNODE_STAGE_DIR }}
+          key: nodecute-libnode-p3-ubuntu2404-${{ env.NODECUTE_PROFILE }}-${{ steps.nodecute-meta.outputs.nodecute_sha }}-${{ steps.nodecute-meta.outputs.plan_sha }}-${{ steps.nodecute-meta.outputs.build_script_sha }}
+
+      - name: Build static-libnode emoon.exe and Pure MoonBit emoon_pack.exe
+        run: |
+          moon update
+          moon run scripts/patch_gpui_mbtx.mbtx --target native
+          moon run scripts/link_with_libnode.mbtx --target native -- "$LIBNODE_STAGE_DIR"
+          moon build --target native --release cmd/emoon_pack
+          ls -lh _build/native/release/build/cmd/emoon/emoon.exe _build/native/release/build/cmd/emoon_pack/emoon_pack.exe
+
+      - name: Checkout & build unmodified DeepSeek Harness Desktop
+        run: |
+          mkdir -p /tmp/dsh-upstream
+          git -C /tmp/dsh-upstream init
+          git -C /tmp/dsh-upstream remote add origin https://github.com/deepseek-ai/deepseek-harness.git
+          git -C /tmp/dsh-upstream fetch --depth 1 origin "$DSH_REF"
+          git -C /tmp/dsh-upstream checkout --force FETCH_HEAD
+          DSH_HEAD="$(git -C /tmp/dsh-upstream rev-parse HEAD)"
+          LOCK_SHA="$(sha256sum /tmp/dsh-upstream/pnpm-lock.yaml | awk '{print $1}')"
+          echo "DSH_HEAD=$DSH_HEAD"
+          echo "LOCK_SHA=$LOCK_SHA"
+          test -z "$(git -C /tmp/dsh-upstream status --porcelain)"
+          (cd /tmp/dsh-upstream && pnpm install --frozen-lockfile && pnpm --filter @deepseek-ai/dsh-desktop build)
+          test -z "$(git -C /tmp/dsh-upstream status --porcelain)"
+          cat <<EOF > /tmp/dsh-env-summary.json
+          {
+            "emoonCommit": "$(git rev-parse HEAD)",
+            "nodecuteCommit": "${{ steps.nodecute-meta.outputs.nodecute_sha }}",
+            "nodecuteProfile": "$NODECUTE_PROFILE",
+            "dshCommit": "$DSH_HEAD",
+            "pnpmLockSha256": "$LOCK_SHA",
+            "dshDirty": false
+          }
+          EOF
+
+      - name: Stage unmodified DSH Desktop & pack dist/dsh
+        run: |
+          rm -rf /tmp/dsh-staged dist/dsh
+          mkdir -p /tmp/dsh-staged/resources/app dist
+          (cd /tmp/dsh-upstream && pnpm --filter @deepseek-ai/dsh-desktop deploy --prod --legacy /tmp/dsh-staged/resources/app)
+          cp -a /tmp/dsh-upstream/apps/desktop/lib /tmp/dsh-staged/resources/app/
+          if [ -d /tmp/dsh-upstream/apps/desktop/dist ]; then
+            cp -a /tmp/dsh-upstream/apps/desktop/dist /tmp/dsh-staged/resources/app/
+          fi
+          test -f /tmp/dsh-staged/resources/app/package.json
+          test -f /tmp/dsh-staged/resources/app/lib/main.js
+          _build/native/release/build/cmd/emoon_pack/emoon_pack.exe \
+            --runtime _build/native/release/build/cmd/emoon/emoon.exe \
+            --dir /tmp/dsh-staged \
+            --out dist/dsh
+          chmod +x dist/dsh
+          ls -lh dist/dsh
+
+      - name: Verify dist/dsh structure, SHA-256, OS deps, and moved path (cold/warm)
+        run: |
+          node targets/deepseek-harness/delivery.mjs \
+            --mode all \
+            --binary dist/dsh \
+            --report-out /tmp/dsh-delivery-report.json
+
+          MOVED_DIR="/tmp/検証 スペース dir"
+          rm -rf "$MOVED_DIR"
+          mkdir -p "$MOVED_DIR"
+          cp dist/dsh "$MOVED_DIR/dsh"
+          chmod +x "$MOVED_DIR/dsh"
+          node targets/deepseek-harness/delivery.mjs \
+            --mode verify-packed \
+            --binary "$MOVED_DIR/dsh" \
+            --report-out /tmp/dsh-moved-report.json
+
+          COLD_HOME="$(mktemp -d)"
+          T0="$(date +%s%3N)"
+          HOME="$COLD_HOME" XDG_CACHE_HOME="$COLD_HOME/.cache" ELECTRON_RUN_AS_NODE=1 \
+            "$MOVED_DIR/dsh" -e "console.log('cold-ok', process.version)"
+          T1="$(date +%s%3N)"
+          HOME="$COLD_HOME" XDG_CACHE_HOME="$COLD_HOME/.cache" ELECTRON_RUN_AS_NODE=1 \
+            "$MOVED_DIR/dsh" -e "console.log('warm-ok', process.version)"
+          T2="$(date +%s%3N)"
+          echo "moved_path_cold_ms=$((T1 - T0)) moved_path_warm_ms=$((T2 - T1))" | tee /tmp/dsh-cold-warm.txt
+          rm -rf "$COLD_HOME"
+
+      - name: Run isolated D05 live conversation checks (Stages C-D)
+        if: ${{ github.event_name == 'pull_request' || github.event.inputs.run_d05 != 'false' }}
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          npm ci --prefix scripts/vrt --ignore-scripts
+          node --test scripts/vrt/d05.test.mjs
+
+          set +e
+          EMOON_PACKED_MODE=1 \
+            EMOON_BIN="$PWD/dist/dsh" \
+            VRT_XVFB_BIN="$(command -v Xvfb)" \
+            node scripts/vrt/d05.mjs 2>&1 | tee /tmp/dsh-d05-packed.log
+          PACKED_RC=${PIPESTATUS[0]}
+          echo "d05_packed_rc=$PACKED_RC" | tee /tmp/dsh-d05-status.txt
+
+          ELECTRON_BIN="$(find /tmp/dsh-upstream/node_modules -path '*/electron/dist/electron' -type f | head -n 1 || true)"
+          if [ -n "$ELECTRON_BIN" ]; then
+            DSH_ROOT="/tmp/dsh-upstream" \
+              EMOON_BIN="$PWD/_build/native/release/build/cmd/emoon/emoon.exe" \
+              VRT_ELECTRON_BIN="$ELECTRON_BIN" \
+              VRT_XVFB_BIN="$(command -v Xvfb)" \
+              node scripts/vrt/d05.mjs 2>&1 | tee /tmp/dsh-d05-unpacked.log
+            UNPACKED_RC=${PIPESTATUS[0]}
+            echo "d05_unpacked_rc=$UNPACKED_RC" | tee -a /tmp/dsh-d05-status.txt
+          else
+            echo "d05_unpacked_rc=SKIP_NO_ELECTRON_BIN" | tee -a /tmp/dsh-d05-status.txt
+          fi
+          exit "$PACKED_RC"
+
+      - name: Upload Stage B-E verification reports and logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dsh-delivery-verification-${{ env.NODECUTE_PROFILE }}
+          path: |
+            /tmp/dsh-env-summary.json
+            /tmp/dsh-delivery-report.json
+            /tmp/dsh-moved-report.json
+            /tmp/dsh-cold-warm.txt
+            /tmp/dsh-d05-status.txt
+            /tmp/dsh-d05-packed.log
+            /tmp/dsh-d05-unpacked.log
