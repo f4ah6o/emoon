@@ -2,8 +2,10 @@ import { _electron } from 'playwright'
 import { createInterface } from 'node:readline'
 import { mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { performance } from 'node:perf_hooks'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fixture, listen } from './d05-model.mjs'
+import { diffPixels } from './d05-diag.mjs'
 import { verifyIsolation } from './d05-isolation.mjs'
 import { frame, prepare, until, withDisplay } from './desktop.mjs'
 
@@ -40,13 +42,31 @@ async function reference({ env }, step) {
   const window = await electron.browserWindow(page)
   await window.evaluate((win, size) => win.setContentSize(...size), [width, height])
   const editor = page.locator('[contenteditable=true]').first()
-  // A fresh Desktop may present a workspace picker in place of an editable composer.
+  // A fresh Desktop may briefly render a workspace picker while bootstrapping the
+  // default workspace. Wait for the editable composer to mount before falling back
+  // to manual picker selection (clicking an empty picker triggers openDirectoryFlow).
   const picker = page.locator('[data-input-scroll] [aria-haspopup="menu"]').first()
   await step('composer or workspace picker', () => editor.or(picker).first().waitFor())
+  if (!await editor.isVisible()) {
+    try {
+      await editor.waitFor({ state: 'visible', timeout: 10000 })
+    } catch {
+      // Fall through to picker check only if composer did not auto-mount.
+    }
+  }
   if (!await editor.isVisible() && await picker.isVisible()) {
     await step('select default workspace', async () => {
+      const pickerText = await picker.innerText().catch(() => '')
+      console.log('Electron workspace picker diag', JSON.stringify({ pickerText, url: page.url() }))
       await picker.click()
-      await page.getByText(/^(デフォルトワークスペース|Default workspace|默认工作区|default-workspace)$/).last().click()
+      const defaultItem = page.getByText(/^(デフォルトワークスペース|Default workspace|默认工作区|default-workspace)$/).last()
+      try {
+        await defaultItem.click({ timeout: 15000 })
+      } catch (err) {
+        const menuTexts = await page.locator('[role="menu"], [role="menuitem"], [role="dialog"]').allInnerTexts().catch(() => [])
+        console.error('Electron workspace picker failed diag', JSON.stringify({ pickerText, menuTexts }))
+        throw err
+      }
     })
   }
   await step('editable composer', () => editor.waitFor())
@@ -66,15 +86,22 @@ async function candidate({ env, run, start }, step) {
     EMOON_TEST_CLASS_SUFFIXES: '_mainPanel,_sessionRow,_projectRow', EMOON_COLOR_SCHEME: 'light' })
   const cmdArgs = packedMode ? ['-oL', '-eL', bin] : ['-oL', '-eL', bin, '--app-dir', app]
   if (packedMode) delete env.DSH_ROOT
+  const t0 = performance.now()
   let errors = ''
   const proc = start('stdbuf', cmdArgs, chunk => { errors = (errors + chunk).slice(-4096) })
   let rows = [], welcome = [], main
+  let layoutCount = 0, lastLayoutMs = -1, lastLayoutLineLen = 0
   const prefix = 'emoon: layout '
   createInterface({ input: proc.stdout }).on('line', line => {
     if (!line.startsWith(prefix)) return
     const boxes = JSON.parse(line.slice(prefix.length))
     if (boxes.some(r => ['api-key','skip-key'].includes(r.id))) welcome = boxes
-    if (boxes.some(r => r.id === 'root')) rows = boxes
+    if (boxes.some(r => r.id === 'root')) {
+      rows = boxes
+      layoutCount++
+      lastLayoutMs = Number((performance.now() - t0).toFixed(1))
+      lastLayoutLineLen = line.length
+    }
   })
   const x = (...args) => run('xdotool', ...args).toString().trim()
   const find = id => rows.find(r => r.id === id && r.width > 0 && r.height > 0)
@@ -97,8 +124,23 @@ async function candidate({ env, run, start }, step) {
     return main && find('@editor') && frame(run, main, width, height)
   }))
   return { proc,
-    diagnostics: () => ({ errors, draftLength: find('@editor')?.text?.length,
-      panel: find('@class:_mainPanel')?.text?.slice(-1024) }),
+    diagnostics: () => {
+      const panelBox = find('@class:_mainPanel')
+      return {
+        errors: errors.slice(-1024),
+        layoutCount,
+        lastLayoutMs,
+        lastLayoutLineLen,
+        draftLength: find('@editor')?.text?.length ?? -1,
+        panelBox: panelBox ? { x: panelBox.x, y: panelBox.y, width: panelBox.width, height: panelBox.height } : null,
+        panelLength: panelBox?.text?.length ?? -1,
+        panelTail: panelBox?.text?.slice(-512) ?? '',
+      }
+    },
+    panelBox: () => {
+      const b = find('@class:_mainPanel')
+      return b ? { x: b.x, y: b.y, width: b.width, height: b.height } : null
+    },
     project: () => find('@class:_projectRow')?.text ?? '',
     text: () => find('@class:_mainPanel')?.text ?? '',
     draft: () => find('@editor')?.text ?? '',
@@ -136,17 +178,41 @@ async function exercise(ctx, engine, step, model, workspace) {
       await wait(`provider turn ${n}`, () => model.turns === n)
     } catch (error) {
       console.error(engine, { requests: model.requests, turns: model.turns, rejected: model.failed,
-        exit: ui.proc.exitCode, ...ui.diagnostics?.() })
+        exit: ui.proc.exitCode, sseTrace: model.trace, ...ui.diagnostics?.() })
       throw error
     }
   }
   async function display(name, marker, before) {
-    await wait(name, async () => {
-      if (!(await ui.text()).includes(marker)) return false
-      if (!ui.paint) return true
-      const image = ui.paint()
-      return image && !image.equals(before)
-    })
+    try {
+      await wait(name, async () => {
+        if (!(await ui.text()).includes(marker)) return false
+        if (!ui.paint) return true
+        const image = ui.paint()
+        return image && !image.equals(before)
+      })
+    } catch (error) {
+      const currentText = await Promise.resolve().then(() => ui.text()).catch(() => '<error>')
+      const currentPaint = ui.paint ? ui.paint() : null
+      const pixelDiff = ui.paint ? diffPixels(currentPaint, before, width, height, ui.panelBox?.()) : null
+      console.error('D05_DIAG', engine, JSON.stringify({
+        stage: name,
+        marker,
+        textContainsMarker: typeof currentText === 'string' && currentText.includes(marker),
+        textLength: typeof currentText === 'string' ? currentText.length : -1,
+        textTail: typeof currentText === 'string' ? currentText.slice(-512) : currentText,
+        pixelDiff,
+        model: {
+          turns: model.turns,
+          requests: model.requests,
+          failed: model.failed,
+          disconnected: model.disconnected,
+          sseTrace: model.trace,
+        },
+        proc: { exitCode: ui.proc.exitCode, signalCode: ui.proc.signalCode },
+        uiDiag: ui.diagnostics?.() ?? null,
+      }))
+      throw error
+    }
   }
   ui = await step('startup', () => launch(ctx, step))
   const initial = ui.paint?.()
