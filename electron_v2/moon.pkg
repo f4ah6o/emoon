@@ -3,6 +3,7 @@ import {
   "f4ah6o/emoon/libnode_ffi",
   "f4ah6o/emoon/display_list",
   "f4ah6o/emoon/display_list_gpui",
+  "f4ah6o/gpui/diagnostics",
   "f4ah6o/gpui/headless_egl",
   "f4ah6o/gpui/x11",
   "f4ah6o/gpui/platform",

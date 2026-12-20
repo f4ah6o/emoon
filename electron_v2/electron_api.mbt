@@ -151,15 +151,21 @@ fn GpuiBackendHost::upload_image(
 }
 
 ///|
+enum PresentStatus {
+  Presented
+  Deferred
+}
+
+///|
 fn GpuiBackendHost::present(
   self : GpuiBackendHost,
   wid : @platform.WindowId,
   snapshot : @scene.SceneSnapshot,
-) -> Result[Unit, String] {
+) -> Result[PresentStatus, String] {
   match self {
     Headless(h) =>
       match h.present(wid, snapshot) {
-        Ok(_) => Ok(())
+        Ok(_) => Ok(Presented)
         Err(err) => {
           let code = err.code().label()
           match err.message() {
@@ -170,7 +176,8 @@ fn GpuiBackendHost::present(
       }
     X11(h) =>
       match h.present(wid, snapshot) {
-        Ok(_) => Ok(())
+        Err(err) if err.code() is @diagnostics.Busy => Ok(Deferred)
+        Ok(_) => Ok(Presented)
         Err(err) => {
           let code = err.code().label()
           match err.message() {
@@ -350,6 +357,7 @@ pub struct ManagedWindow {
   mut current_url : String
   mut closed : Bool
   mut visible : Bool
+  mut redraw_pending : Bool
 }
 
 ///|
@@ -547,6 +555,7 @@ fn new_document() -> Result[(@libnode_ffi.V8Isolate, @libnode_ffi.V8Context, @li
 ///|
 /// The isolate owns both realms, including queued microtasks and bridge proxies.
 pub fn ManagedWindow::discard_document(self : ManagedWindow) -> Result[Unit, String] {
+  self.redraw_pending = false
   self.document_started = true
   self.ipc_document = 0UL
   self.ipc_pending.clear()
@@ -624,6 +633,7 @@ pub fn ElectronV2Runtime::create_window(
     ipc_pending: Map([]),
     current_url: "",
     closed: false,
+    redraw_pending: false,
     visible,
   })
   Ok(id)
@@ -715,6 +725,11 @@ fn ElectronV2Runtime::render_window_scene(
   target_h : Int,
   capture : Bool,
 ) -> Result[Int, String] {
+  // A new render supersedes any deferred scene, including on navigation.
+  if !capture {
+    win.redraw_pending = false
+    win.last_capture_rgba = None
+  }
   let dl = win.layout.ensure_layout()
   if target_w != win.surface_w || target_h != win.surface_h {
     match self.gpui_host.set_size(win.gpui_window, target_w, target_h) {
@@ -735,7 +750,6 @@ fn ElectronV2Runtime::render_window_scene(
     Err(e) => return Err(e)
   }
   if !capture && converted.snapshot.items().is_empty() {
-    win.last_capture_rgba = None
     return Ok(dl.cmds.length())
   }
   for img in converted.images {
@@ -763,8 +777,10 @@ fn ElectronV2Runtime::render_window_scene(
     }
   } else {
     match self.gpui_host.present(win.gpui_window, converted.snapshot) {
-      Ok(_) => {
-        win.last_capture_rgba = None
+      Ok(status) => {
+        // X11 releases its frame fence only when the UI pump consumes
+        // FrameCompleted. Retrying synchronously would block that same pump.
+        win.redraw_pending = status is Deferred
         Ok(dl.cmds.length())
       }
       Err(e) =>
@@ -820,6 +836,19 @@ pub fn ElectronV2Runtime::window_capture_rgba(
             _ => Err("gpui capture dimensions mismatch")
           }
       }
+    }
+  }
+}
+
+///|
+fn ElectronV2Runtime::resume_redraw(
+  self : ElectronV2Runtime,
+  win : ManagedWindow,
+) -> Unit {
+  if win.redraw_pending && !win.closed {
+    match self.window_render_to_gpui(win.id) {
+      Ok(_) => ()
+      Err(e) => println("emoon: deferred redraw id=\{win.id} failed: \{e}")
     }
   }
 }
@@ -887,7 +916,15 @@ pub fn ElectronV2Runtime::poll_event(self : ElectronV2Runtime) -> NativeEvent? {
             })
           Resized(width~, height~) =>
             match self.windows.get(win_id) {
-              Some(win) => win.layout.set_viewport(width, height)
+              Some(win) => {
+                win.layout.set_viewport(width, height)
+                self.resume_redraw(win)
+              }
+              None => ()
+            }
+          FrameCompleted =>
+            match self.windows.get(win_id) {
+              Some(win) => self.resume_redraw(win)
               None => ()
             }
           _ => ()
