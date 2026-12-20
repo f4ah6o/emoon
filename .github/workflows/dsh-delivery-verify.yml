@@ -142,13 +142,16 @@ jobs:
         run: |
           rm -rf "$DSH_STAGED_RAW_DIR" "$DSH_STAGED_DIR" dist/dsh
           mkdir -p "$DSH_STAGED_RAW_DIR/resources/app" dist
-          (cd "$DSH_UPSTREAM_DIR" && pnpm --filter @deepseek-ai/dsh-desktop deploy --prod --legacy "$DSH_STAGED_RAW_DIR/resources/app")
+          (cd "$DSH_UPSTREAM_DIR" && \
+            pnpm --config.node-linker=hoisted --config.symlink=false \
+              --filter @deepseek-ai/dsh-desktop deploy --prod --legacy "$DSH_STAGED_RAW_DIR/resources/app")
           cp -a "$DSH_UPSTREAM_DIR/apps/desktop/lib" "$DSH_STAGED_RAW_DIR/resources/app/"
           if [ -d "$DSH_UPSTREAM_DIR/apps/desktop/dist" ]; then
             cp -a "$DSH_UPSTREAM_DIR/apps/desktop/dist" "$DSH_STAGED_RAW_DIR/resources/app/"
           fi
           test -f "$DSH_STAGED_RAW_DIR/resources/app/package.json"
           test -f "$DSH_STAGED_RAW_DIR/resources/app/lib/main.js"
+          du -sh "$DSH_STAGED_RAW_DIR"
 
           SYMLINK_COUNT="$(find "$DSH_STAGED_RAW_DIR" -type l | wc -l)"
           BROKEN_SYMLINKS="$(find "$DSH_STAGED_RAW_DIR" -xtype l)"
@@ -159,18 +162,23 @@ jobs:
             exit 1
           fi
           if [ "$SYMLINK_COUNT" -gt 0 ]; then
-            echo "Dereferencing $SYMLINK_COUNT symlinks for emoon_pack (which rejects symlinks)"
-            cp -aL "$DSH_STAGED_RAW_DIR" "$DSH_STAGED_DIR"
+            echo "Sample symlinks before dereferencing:"
+            find "$DSH_STAGED_RAW_DIR" -type l -ls | head -n 20
+            timeout 120s cp -aL "$DSH_STAGED_RAW_DIR" "$DSH_STAGED_DIR"
           else
             cp -a "$DSH_STAGED_RAW_DIR" "$DSH_STAGED_DIR"
           fi
           REMAINING_SYMLINKS="$(find "$DSH_STAGED_DIR" -type l | wc -l)"
           echo "staged_final_symlinks=$REMAINING_SYMLINKS" | tee -a "$REPORT_DIR/dsh-staging-symlinks.txt"
           test "$REMAINING_SYMLINKS" -eq 0
+          du -sh "$DSH_STAGED_DIR"
+          echo "staged_file_count=$(find "$DSH_STAGED_DIR" -type f | wc -l)"
 
-          _build/native/release/build/cmd/emoon_pack/emoon_pack.exe \
+          time _build/native/release/build/cmd/emoon_pack/emoon_pack.exe \
             --runtime _build/native/release/build/cmd/emoon/emoon.exe \
             --dir "$DSH_STAGED_DIR" \
+            --compression deflate \
+            --level 1 \
             --out dist/dsh
           chmod +x dist/dsh
           ls -lh dist/dsh
