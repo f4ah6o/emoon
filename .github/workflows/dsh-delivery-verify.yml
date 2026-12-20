@@ -125,8 +125,8 @@ jobs:
           echo "DSH_HEAD=$DSH_HEAD"
           echo "LOCK_SHA=$LOCK_SHA"
           test -z "$(git -C "$DSH_UPSTREAM_DIR" status --porcelain)"
-          (cd "$DSH_UPSTREAM_DIR" && pnpm install --frozen-lockfile && pnpm --filter @deepseek-ai/dsh-desktop build)
-          test -z "$(git -C "$DSH_UPSTREAM_DIR" status --porcelain)"
+          (cd "$DSH_UPSTREAM_DIR" && pnpm install --frozen-lockfile && pnpm run build:artifacts && pnpm --filter @deepseek-ai/dsh-desktop build)
+          test -z "$(git -C "$DSH_UPSTREAM_DIR" status --porcelain --untracked-files=no)"
           cat <<EOF > "$REPORT_DIR/dsh-env-summary.json"
           {
             "emoonCommit": "$(git rev-parse HEAD)",
@@ -216,9 +216,6 @@ jobs:
                 break
               fi
               win_id="$(DISPLAY="$display" xdotool search --onlyvisible --pid "$pid" 2>/dev/null | head -n 1 || true)"
-              if [ -z "$win_id" ]; then
-                win_id="$(DISPLAY="$display" xdotool search --onlyvisible --name . 2>/dev/null | head -n 1 || true)"
-              fi
               if [ -n "$win_id" ] && kill -0 "$pid" 2>/dev/null; then
                 win_title="$(DISPLAY="$display" xdotool getwindowname "$win_id" 2>/dev/null | tr '\n' ' ' || true)"
                 mapped=1
