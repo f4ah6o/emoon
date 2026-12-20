@@ -142,8 +142,8 @@ function copyTree(srcDir, dstDir, skipRootNodeModules, dirAncestors = new Set())
 }
 
 const { src, dst } = parseArgs(process.argv.slice(2));
-if (!existsSync(join(src, 'package.json'))) {
-  throw new Error(`Missing package.json in ${src}`);
+if (!existsSync(join(src, 'package.json')) && !existsSync(join(src, 'desktop-runtime.json'))) {
+  throw new Error(`Missing package.json or desktop-runtime.json in ${src}`);
 }
 
 const topLevel = new Map();

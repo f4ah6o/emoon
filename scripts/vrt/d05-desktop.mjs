@@ -190,11 +190,7 @@ export async function smoke(engine, id) {
       const { env } = ctx
       const isPacked = packedMode || engine === 'emoon-packed'
       const project = isPacked
-        ? await step('packed profile dir', () => {
-          const dir = join(env.HOME, '.dsh-packed-project')
-          mkdirSync(dir, { recursive: true })
-          return dir
-        })
+        ? null
         : await step('DesktopHost project', () => prepare(root, app, env))
       const model = fixture(id)
       const workspace = join(env.HOME, 'Documents/deepseek-harness/default-workspace')
@@ -202,7 +198,7 @@ export async function smoke(engine, id) {
       writeFileSync(join(workspace, 'AGENTS.md'), model.folder, { flag: 'wx' })
       const mock = await step('loopback', () => listen(model))
       try {
-        Object.assign(env, { LANG: 'ja_JP.UTF-8', DSH_DESKTOP_DSH_DIR: project,
+        Object.assign(env, { LANG: 'ja_JP.UTF-8', ...(project ? { DSH_DESKTOP_DSH_DIR: project } : {}),
           DSH_AGENTS_HOME: join(env.HOME, '.agents'), DEEPSEEK_API_KEY: 'd05-dummy-only', DEEPSEEK_BASE_URL: mock.url })
         await exercise(ctx, engine, step, model, workspace)
       } finally { mock.close() }

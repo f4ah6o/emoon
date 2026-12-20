@@ -41,6 +41,7 @@ jobs:
       DSH_WORK_DIR: ${{ github.workspace }}/.dsh-work
       DSH_UPSTREAM_DIR: ${{ github.workspace }}/.dsh-work/dsh-upstream
       DSH_STAGED_RAW_DIR: ${{ github.workspace }}/.dsh-work/dsh-staged-raw
+      DSH_RUNTIME_RAW_DIR: ${{ github.workspace }}/.dsh-work/dsh-runtime-raw
       DSH_STAGED_DIR: ${{ github.workspace }}/.dsh-work/dsh-staged
       REPORT_DIR: ${{ github.workspace }}/.dsh-work/reports
     steps:
@@ -128,7 +129,10 @@ jobs:
           echo "DSH_HEAD=$DSH_HEAD"
           echo "LOCK_SHA=$LOCK_SHA"
           test -z "$(git -C "$DSH_UPSTREAM_DIR" status --porcelain)"
-          (cd "$DSH_UPSTREAM_DIR" && pnpm install --frozen-lockfile && pnpm run build:artifacts && pnpm --filter @deepseek-ai/dsh-desktop build)
+          (cd "$DSH_UPSTREAM_DIR" && \
+            pnpm install --frozen-lockfile && \
+            pnpm run build:artifacts && \
+            pnpm --filter ./apps/cli --filter ./apps/desktop-host --filter ./apps/desktop build)
           test -z "$(git -C "$DSH_UPSTREAM_DIR" status --porcelain --untracked-files=no)"
           cat <<EOF > "$REPORT_DIR/dsh-env-summary.json"
           {
@@ -143,7 +147,7 @@ jobs:
 
       - name: Stage unmodified DSH Desktop, materialize symlink-free tree & pack dist/dsh (v1 zstd)
         run: |
-          rm -rf "$DSH_STAGED_RAW_DIR" "$DSH_STAGED_DIR" dist/dsh
+          rm -rf "$DSH_STAGED_RAW_DIR" "$DSH_RUNTIME_RAW_DIR" "$DSH_STAGED_DIR" dist/dsh
           mkdir -p "$DSH_STAGED_RAW_DIR/resources/app" "$DSH_STAGED_DIR/resources" dist
           (cd "$DSH_UPSTREAM_DIR" && \
             pnpm --config.allow-unused-patches=true \
@@ -162,6 +166,46 @@ jobs:
           node targets/deepseek-harness/materialize_staged_app.mjs \
             --src "$DSH_STAGED_RAW_DIR/resources/app" \
             --dst "$DSH_STAGED_DIR/resources/app" | tee "$REPORT_DIR/dsh-materialize-report.json"
+
+          # Stage bundled DesktopHost runtime (resources/app/dsh) via upstream prepareDevelopmentProject
+          node -e '
+            const fs = require("node:fs");
+            const path = require("node:path");
+            const { execFileSync } = require("node:child_process");
+            const root = process.env.DSH_UPSTREAM_DIR;
+            const app = path.join(root, "apps/desktop");
+            const projectDir = process.env.DSH_RUNTIME_RAW_DIR;
+            const version = (d) => JSON.parse(fs.readFileSync(path.join(d, "package.json"), "utf8")).version;
+            const options = {
+              projectDir,
+              target: "linux-x64",
+              cliDir: path.join(root, "apps/cli"),
+              hostDir: path.join(root, "apps/desktop-host"),
+              dependencyDir: path.join(root, "node_modules/.pnpm/node_modules"),
+              release: {
+                schemaVersion: 1,
+                version: version(app),
+                hostProtocolVersion: 5,
+                nodeVersion: "24.22.3",
+                pnpmVersion: version(path.join(app, "node_modules/pnpm")),
+              },
+            };
+            const script = path.join(process.env.DSH_WORK_DIR, "prepare-bundled-dsh.ts");
+            fs.writeFileSync(
+              script,
+              `import { prepareDevelopmentProject } from ${JSON.stringify(path.join(app, "scripts/development-project.ts"))}\nprepareDevelopmentProject(${JSON.stringify(options)})\n`,
+            );
+            execFileSync(path.join(root, "node_modules/.bin/tsx"), [script], {
+              stdio: "inherit",
+              timeout: 60000,
+            });
+          '
+          test -f "$DSH_RUNTIME_RAW_DIR/desktop-runtime.json"
+
+          node targets/deepseek-harness/materialize_staged_app.mjs \
+            --src "$DSH_RUNTIME_RAW_DIR" \
+            --dst "$DSH_STAGED_DIR/resources/app/dsh" | tee "$REPORT_DIR/dsh-runtime-materialize-report.json"
+          test -f "$DSH_STAGED_DIR/resources/app/dsh/desktop-runtime.json"
 
           REMAINING_SYMLINKS="$(find "$DSH_STAGED_DIR" -type l | wc -l)"
           echo "staged_final_symlinks=$REMAINING_SYMLINKS" | tee -a "$REPORT_DIR/dsh-staging-symlinks.txt"
