@@ -197,7 +197,7 @@ jobs:
           measure_packed_launch() {
             local phase="$1"
             local display=":98"
-            Xvfb "$display" -screen 0 1280x800x24 -nolisten tcp >/dev/null 2>&1 &
+            Xvfb "$display" -screen 0 1366x900x24 -dpi 96 -nolisten tcp >/dev/null 2>&1 &
             local xvfb_pid=$!
             sleep 0.5
 

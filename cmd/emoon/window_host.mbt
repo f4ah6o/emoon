@@ -1028,14 +1028,31 @@ fn run_renderer(
 /// Serialize the live renderer DOM and submit it to Crater/GPUI as the new
 /// layout input. Returns true when the update was submitted.
 fn sync_renderer_dom(rt : @electron_v2.ElectronV2Runtime, id : UInt64, notify? : Bool = true) -> Bool {
-  guard rt.windows.get(id) is Some(win) else { return false }
-  guard win.renderer_ctx.eval_json("__emoonLayoutSnapshot(\{win.layout.viewport_w},\{win.layout.viewport_h})", "<serialize>") is Some(json) else { return false }
-  let snapshot = try { @json.parse(json) } catch { _ => return false }
-  guard snapshot is { "html": String(html), "styles": Array(styles), .. } else { return false }
+  guard rt.windows.get(id) is Some(win) else {
+    println("emoon: sync_renderer_dom id=\{id} failed: unknown window")
+    return false
+  }
+  guard win.renderer_ctx.eval_json("__emoonLayoutSnapshot(\{win.layout.viewport_w},\{win.layout.viewport_h})", "<serialize>") is Some(json) else {
+    println("emoon: sync_renderer_dom id=\{id} failed: layout snapshot eval returned none")
+    return false
+  }
+  let snapshot = try { @json.parse(json) } catch {
+    _ => {
+      println("emoon: sync_renderer_dom id=\{id} failed: snapshot json parse error")
+      return false
+    }
+  }
+  guard snapshot is { "html": String(html), "styles": Array(styles), .. } else {
+    println("emoon: sync_renderer_dom id=\{id} failed: invalid snapshot shape")
+    return false
+  }
   // Keep win.css as the navigation baseline, not the result of the last frame.
   let css = win.css.copy()
   for sheet in styles {
-    guard sheet is String(text) else { return false }
+    guard sheet is String(text) else {
+      println("emoon: sync_renderer_dom id=\{id} failed: non-string style entry")
+      return false
+    }
     css.push(text)
   }
   win.layout.set_document(html, css~)
@@ -1057,7 +1074,13 @@ fn sync_renderer_dom(rt : @electron_v2.ElectronV2Runtime, id : UInt64, notify? :
       return sync_renderer_dom(rt, id, notify=false)
     }
   }
-  rt.window_render_to_gpui(id) is Ok(_)
+  match rt.window_render_to_gpui(id) {
+    Ok(_) => true
+    Err(e) => {
+      println("emoon: sync_renderer_dom id=\{id} failed: render_to_gpui: \{e}")
+      false
+    }
+  }
 }
 
 ///|
