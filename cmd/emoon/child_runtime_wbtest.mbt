@@ -1,8 +1,29 @@
 ///|
-test "find_node_script_entry skips eval/print and extracts script after flags" {
+test "find_node_script_entry skips eval/print forms and extracts script after flags" {
   assert_eq(find_node_script_entry(["emoon", "-e", "1+1"]), None)
+  assert_eq(find_node_script_entry(["emoon", "--eval", "1+1"]), None)
+  assert_eq(
+    find_node_script_entry(["emoon", "--eval=1+1", "/app/dsh-desktop-host/lib/index.js"]),
+    None,
+  )
+  assert_eq(
+    find_node_script_entry(["emoon", "-e=1+1", "/app/dsh-desktop-host/lib/index.js"]),
+    None,
+  )
   assert_eq(find_node_script_entry(["emoon", "-p", "2**10"]), None)
+  assert_eq(find_node_script_entry(["emoon", "--print", "2**10"]), None)
+  assert_eq(
+    find_node_script_entry(["emoon", "--print=2**10", "/app/dsh-desktop-host/lib/index.js"]),
+    None,
+  )
+  assert_eq(
+    find_node_script_entry(["emoon", "-p=2**10", "/app/dsh-desktop-host/lib/index.js"]),
+    None,
+  )
+  assert_eq(find_node_script_entry(["emoon", "-pe", "2**10"]), None)
+  assert_eq(find_node_script_entry(["emoon", "-ep", "2**10"]), None)
   assert_eq(find_node_script_entry(["emoon", "--version"]), None)
+  assert_eq(find_node_script_entry(["emoon", "--"]), None)
   assert_eq(
     find_node_script_entry([
       "emoon", "--expose-internals", "/app/dsh-desktop-host/lib/index.js", "/app",
@@ -12,7 +33,8 @@ test "find_node_script_entry skips eval/print and extracts script after flags" {
   )
   assert_eq(
     find_node_script_entry([
-      "emoon", "--import", "tsx", "scripts/run.ts",
+      "emoon", "--import", "tsx", "--max-old-space-size", "4096", "--env-file",
+      ".env", "scripts/run.ts",
     ]),
     Some("scripts/run.ts"),
   )
@@ -20,6 +42,27 @@ test "find_node_script_entry skips eval/print and extracts script after flags" {
     find_node_script_entry(["emoon", "--", "-weird-script.js"]),
     Some("-weird-script.js"),
   )
+  assert_eq(
+    find_node_script_entry(["emoon", "--", "--eval=not-a-flag.js"]),
+    Some("--eval=not-a-flag.js"),
+  )
+  assert_eq(
+    find_node_script_entry(["emoon", "", "/app/dsh-desktop-host/lib/index.js"]),
+    Some(""),
+  )
+  assert_eq(
+    find_node_script_entry([
+      "emoon", "/tmp/検証 スペース/dsh-desktop-host/lib/index.js", "", "引数🚀",
+    ]),
+    Some("/tmp/検証 スペース/dsh-desktop-host/lib/index.js"),
+  )
+}
+
+///|
+test "pack_nul_argv preserves empty strings and Unicode arguments" {
+  let packed = pack_nul_argv(["/bin/helper", "--flag=1", "", "日本語"])
+  let expected = @utf8.encode("/bin/helper\u0000--flag=1\u0000\u0000日本語\u0000")
+  assert_eq(packed, expected)
 }
 
 ///|
@@ -61,12 +104,19 @@ test "child runtime config parsing validates schema, relative helper, and sha256
 }
 
 ///|
-test "entry_matches_suffixes matches raw or resolved paths" {
+test "entry_matches_suffixes matches raw, resolved, and Unicode paths" {
   assert_true(
     entry_matches_suffixes(
       "/cache/resources/app/dsh/node_modules/@scope/host/lib/index.js",
       None,
       ["/host/lib/index.js"],
+    ),
+  )
+  assert_true(
+    entry_matches_suffixes(
+      "/tmp/検証 スペース/dsh-desktop-host/lib/index.js",
+      None,
+      ["/dsh-desktop-host/lib/index.js"],
     ),
   )
   assert_false(
@@ -96,13 +146,27 @@ test "parse_packed_policy_bytes handles absent, corrupt, and valid embedded poli
   match parse_packed_policy_bytes(@utf8.encode(valid)) {
     Ok(Some(policy)) => {
       assert_true(config_matches_packed_policy(policy, policy))
-      let mismatched : ChildRuntimeConfig = {
+      let mismatched_hash : ChildRuntimeConfig = {
         helper: policy.helper,
         helper_sha256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         prepend_args: policy.prepend_args,
         match_entry_suffixes: policy.match_entry_suffixes,
       }
-      assert_false(config_matches_packed_policy(mismatched, policy))
+      assert_false(config_matches_packed_policy(mismatched_hash, policy))
+      let mismatched_scope : ChildRuntimeConfig = {
+        helper: policy.helper,
+        helper_sha256: policy.helper_sha256,
+        prepend_args: policy.prepend_args,
+        match_entry_suffixes: ["/dsh-desktop-host/lib/index.js", "/extra/lib/index.js"],
+      }
+      assert_false(config_matches_packed_policy(mismatched_scope, policy))
+      let mismatched_args : ChildRuntimeConfig = {
+        helper: policy.helper,
+        helper_sha256: policy.helper_sha256,
+        prepend_args: [],
+        match_entry_suffixes: policy.match_entry_suffixes,
+      }
+      assert_false(config_matches_packed_policy(mismatched_args, policy))
     }
     _ => fail("expected Ok(Some(policy)) for valid embedded JSON")
   }

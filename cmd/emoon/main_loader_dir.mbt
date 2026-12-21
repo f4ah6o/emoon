@@ -149,6 +149,34 @@ fn main_bootstrap_dir(
     #|    export default api;
     #|  `;
     #|  process.resourcesPath = options.resourcesPath;
+    #|  if (process.env.EMOON_TEST_CHILD_EXIT === '1') {
+    #|    const cp = require('child_process');
+    #|    const observeChild = (child) => {
+    #|      if (!child || typeof child.once !== 'function') return child;
+    #|      let shutdownComplete = false;
+    #|      child.on('message', (msg) => {
+    #|        if (msg && typeof msg === 'object' && msg.type === 'shutdown-complete') {
+    #|          shutdownComplete = true;
+    #|        }
+    #|      });
+    #|      child.once('exit', (code, signal) => {
+    #|        console.log('emoon: child_exit ' + JSON.stringify({
+    #|          pid: child.pid ?? null,
+    #|          ppid: process.pid,
+    #|          exitCode: code,
+    #|          signal: signal ?? null,
+    #|          shutdownComplete,
+    #|        }));
+    #|      });
+    #|      return child;
+    #|    };
+    #|    for (const fn of ['spawn', 'fork']) {
+    #|      const orig = cp[fn];
+    #|      if (typeof orig === 'function') {
+    #|        cp[fn] = function(...args) { return observeChild(orig.apply(this, args)); };
+    #|      }
+    #|    }
+    #|  }
     #|  registerHooks({
     #|    resolve(id, ctx, next) {
     #|      if (id === 'electron')

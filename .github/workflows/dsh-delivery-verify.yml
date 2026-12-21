@@ -4,14 +4,23 @@ on:
   pull_request:
     paths:
       - ".github/workflows/dsh-delivery-verify.yml"
+      - "moon.mod.json"
       - "targets/deepseek-harness/*.mjs"
       - "targets/deepseek-harness/dsh_profile.py"
       - "scripts/vrt/d05*.mjs"
+      - "scripts/build_libnode.mbtx"
+      - "scripts/link_with_libnode.mbtx"
+      - "scripts/build_linux_runtime.sh"
+      - "scripts/integration_evidence*.mjs"
       - "cmd/emoon/**"
+      - "libnode_ffi/**"
+      - "native/libnode_shim/**"
       - "native/packed/**"
       - "electron_v2/**"
       - "display_list/**"
       - "display_list_gpui/**"
+      - "paint_bridge/**"
+      - "css_prepare/**"
       - "tests/acceptance/child_runtime_handoff.mjs"
       - "tests/acceptance/packed_child_runtime_negative.mjs"
   workflow_dispatch:
@@ -223,14 +232,28 @@ jobs:
             pnpm run build:artifacts && \
             pnpm --filter ./apps/cli --filter ./apps/desktop-host --filter ./apps/desktop build)
           test -z "$(git -C "$DSH_UPSTREAM_DIR" status --porcelain --untracked-files=no)"
+          CONFIG_LABEL="A"
+          PIN_KIND="none"
+          if [ "$HOST_RUNTIME" = "node-mbt" ]; then
+            CONFIG_LABEL="B"
+            if [ "$NODE_MBT_REF" = "de6df78b9ed6fa335a5add875044981c4e09bed6" ]; then
+              PIN_KIND="diagnostic-pin-make-verify-rc2"
+            else
+              PIN_KIND="candidate"
+            fi
+          fi
           cat <<EOF > "$REPORT_DIR/dsh-env-summary.json"
           {
+            "config": "$CONFIG_LABEL",
+            "packFormat": "emoon-pack-v1-zstd",
+            "packer": "native/packed/build/emoon-pack",
             "emoonCiCommit": "$(git rev-parse HEAD)",
             "emoonPrHeadCommit": "${PR_HEAD_SHA:-$(git rev-parse HEAD)}",
             "nodecuteCommit": "${{ steps.nodecute-meta.outputs.nodecute_sha }}",
             "nodecuteProfile": "$NODECUTE_PROFILE",
             "hostRuntime": "$HOST_RUNTIME",
             "nodeMbtCommit": "${NODE_MBT_SHA:-}",
+            "nodeMbtPinKind": "$PIN_KIND",
             "nodeMbtHelperSha256": "${NODE_MBT_HELPER_SHA256:-}",
             "dshCommit": "$DSH_HEAD",
             "pnpmLockSha256": "$LOCK_SHA",
@@ -400,7 +423,7 @@ jobs:
         run: |
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
           npm ci --prefix scripts/vrt --ignore-scripts
-          node --test scripts/vrt/d05.test.mjs
+          node --test scripts/vrt/d05.test.mjs scripts/integration_evidence.test.mjs
 
           set +e
           if [ "$HOST_RUNTIME" = "node-mbt" ]; then
@@ -425,4 +448,163 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: dsh-delivery-verification-${{ env.NODECUTE_PROFILE }}-${{ env.HOST_RUNTIME }}
+          path: ${{ env.REPORT_DIR }}
+  compare-unpacked-d05:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    if: ${{ github.event_name == 'pull_request' || github.event.inputs.run_d05 != 'false' }}
+    env:
+      DSH_REF: ${{ github.event.inputs.dsh_ref || '5cbf6b8d614020bb10f4c1343b0f26c61a40767f' }}
+      NODECUTE_PROFILE: ${{ github.event.inputs.nodecute_profile || 'cute-emoon' }}
+      NODECUTE_REF_INPUT: ${{ github.event.inputs.nodecute_ref || '' }}
+      LIBNODE_STAGE_DIR: third_party/libnode-v26.15.0-nodecute-${{ github.event.inputs.nodecute_profile || 'cute-emoon' }}-dsh-linux-x64
+      CCACHE_DIR: /home/runner/.ccache
+      DSH_WORK_DIR: ${{ github.workspace }}/.dsh-work
+      DSH_UPSTREAM_DIR: ${{ github.workspace }}/.dsh-work/dsh-upstream
+      REPORT_DIR: ${{ github.workspace }}/.dsh-work/reports-unpacked
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install native, Xvfb, and VRT dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            cmake ninja-build pkg-config ccache \
+            libx11-dev libssl-dev libzstd-dev libegl1-mesa-dev libgles2-mesa-dev \
+            libxkbcommon-dev libpango1.0-dev libfontconfig1-dev fontconfig \
+            libuv1-dev libnghttp2-dev libbrotli-dev libicu-dev \
+            fonts-dejavu-core fonts-noto-cjk \
+            xvfb xauth x11-apps xdotool
+
+      - name: Setup Node.js 24 & Corepack
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Enable Corepack (pnpm)
+        run: corepack enable
+
+      - name: Install MoonBit CLI
+        run: |
+          curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
+          echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
+          echo "MOON_HOME=$HOME/.moon" >> "$GITHUB_ENV"
+
+      - name: Checkout pinned f4ah6o/nodecute & resolve build plan
+        id: nodecute-meta
+        run: |
+          set -euo pipefail
+          mkdir -p "$REPORT_DIR"
+          if [ -n "$NODECUTE_REF_INPUT" ]; then
+            PINNED_NODECUTE="$NODECUTE_REF_INPUT"
+          elif [ "$NODECUTE_PROFILE" = "cute-moonbit-libnode" ]; then
+            PINNED_NODECUTE="3620eea43196078369c2c5f9e7702356254858dd"
+          else
+            PINNED_NODECUTE="31bfd4ae1d1eb532ad4ada7bce733aae856c8c45"
+          fi
+          rm -rf /tmp/nodecute
+          mkdir -p /tmp/nodecute
+          git -C /tmp/nodecute init
+          git -C /tmp/nodecute remote add origin https://github.com/f4ah6o/nodecute.git
+          git -C /tmp/nodecute fetch --depth 1 origin "$PINNED_NODECUTE"
+          git -C /tmp/nodecute checkout --force FETCH_HEAD
+          NODECUTE_SHA="$(git -C /tmp/nodecute rev-parse HEAD)"
+          python3 targets/deepseek-harness/dsh_profile.py /tmp/nodecute/profiles "$NODECUTE_PROFILE" > "$REPORT_DIR/dsh.toml"
+          (cd /tmp/nodecute && moon update && moon run --target native cmd/cute -- plan-toml "$(cat "$REPORT_DIR/dsh.toml")" > /tmp/nodecute-plan.json)
+          PLAN_SHA="$(sha256sum /tmp/nodecute-plan.json | awk '{print $1}')"
+          BUILD_SCRIPT_SHA="$(sha256sum scripts/build_libnode.mbtx | awk '{print $1}')"
+          echo "nodecute_sha=$NODECUTE_SHA" >> "$GITHUB_OUTPUT"
+          echo "plan_sha=$PLAN_SHA" >> "$GITHUB_OUTPUT"
+          echo "build_script_sha=$BUILD_SCRIPT_SHA" >> "$GITHUB_OUTPUT"
+
+      - name: Restore staged nodecute static libnode cache
+        id: cache-libnode
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.LIBNODE_STAGE_DIR }}
+          key: nodecute-libnode-p3-ubuntu2404-${{ env.NODECUTE_PROFILE }}-${{ steps.nodecute-meta.outputs.nodecute_sha }}-${{ steps.nodecute-meta.outputs.plan_sha }}-${{ steps.nodecute-meta.outputs.build_script_sha }}
+
+      - name: Build selective static libnode via nodecute (cache miss)
+        if: steps.cache-libnode.outputs.cache-hit != 'true'
+        run: |
+          export CC="ccache gcc"
+          export CXX="ccache g++"
+          moon run scripts/build_libnode.mbtx --target native -- \
+            --plan /tmp/nodecute-plan.json \
+            --patches-dir /tmp/nodecute \
+            --out "$LIBNODE_STAGE_DIR"
+
+      - name: Build static-libnode emoon.exe (Config A unpacked)
+        run: |
+          make -C native/packed
+          moon update
+          moon run scripts/patch_gpui_mbtx.mbtx --target native
+          moon run scripts/link_with_libnode.mbtx --target native -- "$LIBNODE_STAGE_DIR"
+
+      - name: Checkout & build unmodified DeepSeek Harness Desktop
+        run: |
+          set -euo pipefail
+          rm -rf "$DSH_UPSTREAM_DIR"
+          mkdir -p "$DSH_UPSTREAM_DIR" "$REPORT_DIR"
+          git -C "$DSH_UPSTREAM_DIR" init
+          git -C "$DSH_UPSTREAM_DIR" remote add origin https://github.com/deepseek-ai/deepseek-harness.git
+          git -C "$DSH_UPSTREAM_DIR" fetch --depth 1 origin "$DSH_REF"
+          git -C "$DSH_UPSTREAM_DIR" checkout --force FETCH_HEAD
+          (cd "$DSH_UPSTREAM_DIR" && \
+            pnpm install --frozen-lockfile && \
+            pnpm run build:artifacts && \
+            pnpm --filter ./apps/cli --filter ./apps/desktop-host --filter ./apps/desktop build)
+
+      - name: Run unpacked Electron vs unpacked emoon D05 comparison
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          npm ci --prefix scripts/vrt --ignore-scripts
+          node --test scripts/vrt/d05.test.mjs
+
+          ELECTRON_BIN="$(find "$DSH_UPSTREAM_DIR/node_modules" -path '*/electron/dist/electron' -type f | head -n 1 || true)"
+          if [ -z "$ELECTRON_BIN" ]; then
+            echo '{"parityStatus":"UNDETERMINED","reason":"electron binary not found in DSH node_modules"}' | tee "$REPORT_DIR/unpacked-parity.json"
+            exit 1
+          fi
+
+          set +e
+          DSH_ROOT="$DSH_UPSTREAM_DIR" \
+            EMOON_BIN="$PWD/_build/native/release/build/cmd/emoon/emoon.exe" \
+            VRT_ELECTRON_BIN="$ELECTRON_BIN" \
+            VRT_XVFB_BIN="$(command -v Xvfb)" \
+            node scripts/vrt/d05.mjs 2>&1 | tee "$REPORT_DIR/dsh-d05-unpacked.log"
+          UNPACKED_RC=${PIPESTATUS[0]}
+          set -e
+
+          ELECTRON_FAILED=0
+          EMOON_FAILED=0
+          if grep -q "Electron D05 failed" "$REPORT_DIR/dsh-d05-unpacked.log"; then ELECTRON_FAILED=1; fi
+          if grep -q "emoon D05 failed" "$REPORT_DIR/dsh-d05-unpacked.log"; then EMOON_FAILED=1; fi
+          PARITY="PASS"
+          if [ "$ELECTRON_FAILED" -ne 0 ]; then
+            PARITY="UNDETERMINED"
+          elif [ "$EMOON_FAILED" -ne 0 ] || [ "$UNPACKED_RC" -ne 0 ]; then
+            PARITY="FAIL"
+          fi
+          cat <<EOF | tee "$REPORT_DIR/unpacked-parity.json"
+          {
+            "comparison": "unpacked-electron-vs-emoon-config-a",
+            "dshRef": "$DSH_REF",
+            "nodecuteProfile": "$NODECUTE_PROFILE",
+            "unpackedRc": $UNPACKED_RC,
+            "electronFailed": $([ "$ELECTRON_FAILED" -eq 1 ] && echo true || echo false),
+            "emoonFailed": $([ "$EMOON_FAILED" -eq 1 ] && echo true || echo false),
+            "parityStatus": "$PARITY"
+          }
+          EOF
+          if [ "$UNPACKED_RC" -ne 0 ]; then
+            echo "Unpacked D05 comparison did not pass (rc=$UNPACKED_RC, parityStatus=$PARITY)" >&2
+            exit 1
+          fi
+
+      - name: Upload unpacked Electron vs emoon comparison reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dsh-unpacked-comparison-${{ env.NODECUTE_PROFILE }}
           path: ${{ env.REPORT_DIR }}

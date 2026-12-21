@@ -77,12 +77,18 @@ try {
     EMOON_CHILD_RUNTIME_CONFIG: cfgPath,
   };
 
-  // 1. Non-selected -p stays on embedded libnode
-  const evalRes = spawnSync(emoonBin, ['-p', 'process.versions.node_mbt ? "mbt" : "libnode"'], {
-    env: baseEnv, encoding: 'utf8', timeout: 10000,
-  });
-  assert.equal(evalRes.status, 0, evalRes.stderr);
-  assert.equal(evalRes.stdout.trim(), 'libnode');
+  // 1. Non-selected -p / --print= / --eval= stay on embedded libnode even if target script follows
+  for (const flagArgs of [
+    ['-p', 'process.versions.node_mbt ? "mbt" : "libnode"'],
+    ['--print=process.versions.node_mbt ? "mbt" : "libnode"', selectedScript],
+    ['--eval=console.log(process.versions.node_mbt ? "mbt" : "libnode")', selectedScript],
+  ]) {
+    const evalRes = spawnSync(emoonBin, flagArgs, {
+      env: baseEnv, encoding: 'utf8', timeout: 10000,
+    });
+    assert.equal(evalRes.status, 0, evalRes.stderr);
+    assert.equal(evalRes.stdout.trim(), 'libnode');
+  }
 
   // 2. Non-selected script stays on embedded libnode
   const otherRes = spawnSync(emoonBin, [otherScript, 'arg1', ''], {
@@ -94,7 +100,7 @@ try {
   assert.equal(otherInfo.exe, emoonBin);
 
   // 3. Selected script hands off via execv to verified helper, preserving empty arg + IPC + node.mbt identity
-  const child = spawn(emoonBin, ['--expose-internals', selectedScript, 'first', '', 'third'], {
+  const child = spawn(emoonBin, ['--expose-internals', '--max-old-space-size', '256', '--', selectedScript, 'first', '', '日本語'], {
     env: {
       ...baseEnv,
       EMOON_REQUIRE_CHILD_RUNTIME_HANDOFF: '/desktop-host/lib/index.js',
@@ -118,7 +124,7 @@ try {
   assert.equal(probeMsg.pid, child.pid, 'handoff must execv in-place (same PID)');
   assert.equal(probeMsg.exe, helperDst, '/proc/self/exe must be the verified helper');
   assert.equal(probeMsg.hasNodeMbt, true, 'handed-off child must identify as node.mbt');
-  assert.deepEqual(probeMsg.argv, ['first', '', 'third'], 'empty-string args must be preserved');
+  assert.deepEqual(probeMsg.argv, ['first', '', '日本語'], 'empty-string and Unicode args must be preserved');
 
   // 4. Fail-closed on SHA-256 mismatch (never falls back to libnode)
   writeCfg({ helperSha256: '0'.repeat(64) });

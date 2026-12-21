@@ -37,7 +37,7 @@ jobs:
         run: |
           make -C native/packed all test
 
-      - name: MoonBit check & unit tests (all 12 packages)
+      - name: MoonBit check & unit tests (all 13 packages incl. cmd/emoon whitebox)
         run: |
           moon update
           moon check --target native
@@ -54,7 +54,8 @@ jobs:
             -p f4ah6o/emoon/packed/format \
             -p f4ah6o/emoon/packed/compression \
             -p f4ah6o/emoon/packed/builder \
-            -p f4ah6o/emoon/packed/platform
+            -p f4ah6o/emoon/packed/platform \
+            -p f4ah6o/emoon/cmd/emoon
 
       - name: Build & verify Pure MoonBit emoon-pack v2
         run: |
@@ -97,7 +98,7 @@ jobs:
       - name: Compare known PNGs and verify native layout diagnostics
         run: |
           npm ci --prefix scripts/vrt --ignore-scripts
-          node --test scripts/vrt/compare.test.mjs scripts/vrt/static.test.mjs scripts/vrt/d05.test.mjs env/dsh-sandbox/dummy-proxy.test.mjs
+          node --test scripts/vrt/compare.test.mjs scripts/vrt/static.test.mjs scripts/vrt/d05.test.mjs env/dsh-sandbox/dummy-proxy.test.mjs targets/deepseek-harness/stage_runtime.test.mjs scripts/integration_evidence.test.mjs
 
   macos-appkit:
     runs-on: macos-15

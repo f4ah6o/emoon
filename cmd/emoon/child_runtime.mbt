@@ -45,14 +45,73 @@ struct ChildRuntimeConfig {
 }
 
 ///|
+fn is_value_taking_node_flag(a : String) -> Bool {
+  a == "-r" ||
+  a == "--require" ||
+  a == "--import" ||
+  a == "--loader" ||
+  a == "--experimental-loader" ||
+  a == "--conditions" ||
+  a == "-C" ||
+  a == "--env-file" ||
+  a == "--env-file-if-exists" ||
+  a == "--input-type" ||
+  a == "--diagnostic-dir" ||
+  a == "--redirect-warnings" ||
+  a == "--report-dir" ||
+  a == "--report-directory" ||
+  a == "--report-filename" ||
+  a == "--report-signal" ||
+  a == "--title" ||
+  a == "--heapsnapshot-signal" ||
+  a == "--max-http-header-size" ||
+  a == "--icu-data-dir" ||
+  a == "--openssl-config" ||
+  a == "--tls-cipher-list" ||
+  a == "--use-largepages" ||
+  a == "--cpu-prof-dir" ||
+  a == "--cpu-prof-interval" ||
+  a == "--cpu-prof-name" ||
+  a == "--heap-prof-dir" ||
+  a == "--heap-prof-interval" ||
+  a == "--heap-prof-name" ||
+  a == "--trace-event-categories" ||
+  a == "--trace-event-file-pattern" ||
+  a == "--inspect-publish-uid" ||
+  a == "--secure-heap" ||
+  a == "--secure-heap-min" ||
+  a == "--unhandled-rejections" ||
+  a == "--dns-result-order" ||
+  a == "--disable-proto" ||
+  a == "--es-module-specifier-resolution" ||
+  a == "--experimental-specifier-resolution" ||
+  a == "--experimental-policy" ||
+  a == "--policy-integrity" ||
+  a == "--test-name-pattern" ||
+  a == "--test-reporter" ||
+  a == "--test-reporter-destination" ||
+  a == "--watch-path" ||
+  a == "--max-old-space-size" ||
+  a == "--max-semi-space-size" ||
+  a == "--stack-trace-limit" ||
+  a == "--v8-pool-size"
+}
+
+///|
 fn find_node_script_entry(args : Array[String]) -> String? {
   let mut i = 1
   while i < args.length() {
     let a = args[i]
     if a == "-e" ||
       a == "--eval" ||
+      a.has_prefix("--eval=") ||
+      a.has_prefix("-e=") ||
       a == "-p" ||
       a == "--print" ||
+      a.has_prefix("--print=") ||
+      a.has_prefix("-p=") ||
+      a == "-pe" ||
+      a == "-ep" ||
       a == "-v" ||
       a == "--version" ||
       a == "-h" ||
@@ -67,15 +126,7 @@ fn find_node_script_entry(args : Array[String]) -> String? {
       }
       return None
     }
-    if a == "-r" ||
-      a == "--require" ||
-      a == "--import" ||
-      a == "--loader" ||
-      a == "--experimental-loader" ||
-      a == "--conditions" ||
-      a == "-C" ||
-      a == "--env-file" ||
-      a == "--input-type" {
+    if is_value_taking_node_flag(a) {
       i = i + 2
       continue
     }
@@ -303,7 +354,8 @@ fn config_matches_packed_policy(
 ) -> Bool {
   cfg.helper == policy.helper &&
   cfg.helper_sha256 == policy.helper_sha256 &&
-  cfg.prepend_args == policy.prepend_args
+  cfg.prepend_args == policy.prepend_args &&
+  cfg.match_entry_suffixes == policy.match_entry_suffixes
 }
 
 ///|
