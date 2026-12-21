@@ -7,6 +7,22 @@ fn dispatch_native_key(
 ) -> Bool {
   guard rt.windows.get(id) is Some(win) else { return false }
   guard win.document_started else { return false }
+  if win.dom_ime.is_composing() {
+    match sym {
+      0xff0d | 0xff8d => {
+        // Confirm active preedit without leaking a plain submit Enter to JS;
+        // the subsequent plain Enter arrives with is_composing() == false.
+        win.dom_ime.composition_end(win.dom_ime.preedit)
+        return false
+      }
+      0xff1b => {
+        // Cancel composition only so it cannot collide with plain Esc shortcuts (e.g. Esc x 2).
+        win.dom_ime.composition_end("")
+        return false
+      }
+      _ => ()
+    }
+  }
   let key = match sym {
     0xff08 => "Backspace"
     0xff09 => "Tab"

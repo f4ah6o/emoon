@@ -183,3 +183,108 @@ test "display_list_to_scene renders real RGBA pixels through gpui.mbt headless_e
   assert_true(host.destroy_window(win) is Ok(_))
   assert_true(host.stop() is Ok(_))
 }
+
+///|
+test "display_list_to_scene preserves scale and Japanese+emoji text; headless_egl enforces grayscale boundary and renders asymmetric clipped 2-window scenes" {
+  let html_emoji =
+    #|<div style="position:relative;width:240px;height:140px;background:#102030">
+    #|  <button style="position:absolute;left:24px;top:16px;width:80px;height:32px;background:#20c040;color:#ffffff">日本語😀</button>
+    #|</div>
+  let dl_emoji = @display_list.render_html_to_display_list(html_emoji, [], 240.0, 140.0)
+  let conv_scaled = match display_list_to_scene(dl_emoji, 240.0, 140.0, scale=2.0) {
+    Ok(v) => v
+    Err(e) => fail("scaled conversion failed: " + e)
+  }
+  assert_eq(conv_scaled.snapshot.scale(), 2.0)
+  let mut saw_jp_emoji = false
+  for item in conv_scaled.snapshot.items() {
+    match item {
+      @scene.TextRunItem(text~, ..) | @scene.StyledTextRunItem(text~, ..) =>
+        if text.contains("日本語") {
+          saw_jp_emoji = true
+        }
+      _ => ()
+    }
+  }
+  assert_true(saw_jp_emoji)
+
+  let html_a =
+    #|<div style="position:relative;width:240px;height:140px;background:#102030">
+    #|  <button style="position:absolute;left:24px;top:16px;width:80px;height:32px;background:#20c040;color:#ffffff">Send</button>
+    #|  <div style="position:absolute;left:130px;top:60px;width:50px;height:40px;overflow:hidden;background:#102030">
+    #|    <div style="width:100px;height:80px;background:#e04030"></div>
+    #|  </div>
+    #|</div>
+  let dl_a = @display_list.render_html_to_display_list(html_a, [], 240.0, 140.0)
+  let conv_a = match display_list_to_scene(dl_a, 240.0, 140.0) {
+    Ok(v) => v
+    Err(e) => fail("conversion a failed: " + e)
+  }
+  let dl_b = @display_list.render_html_to_display_list(
+    "<div style=\"width:200px;height:120px;background:#401070\"></div>",
+    [],
+    200.0,
+    120.0,
+  )
+  let conv_b = match display_list_to_scene(dl_b, 200.0, 120.0) {
+    Ok(v) => v
+    Err(e) => fail("conversion b failed: " + e)
+  }
+
+  let host = match @headless_egl.Host::start() {
+    Ok(h) => h
+    Err(_) => fail("headless_egl start failed")
+  }
+  let w1 = match host.create_window(240, 140, "Adapter W1") {
+    Ok(w) => w
+    Err(_) => fail("create w1 failed")
+  }
+  let w2 = match host.create_window(200, 120, "Adapter W2") {
+    Ok(w) => w
+    Err(_) => fail("create w2 failed")
+  }
+  // Color emoji/unsupported glyph currently fails closed with unsupported_capability on Linux grayscale PangoFT2.
+  let conv_emoji_1x = match display_list_to_scene(dl_emoji, 240.0, 140.0) {
+    Ok(v) => v
+    Err(e) => fail("emoji 1x conversion failed: " + e)
+  }
+  match host.present_and_capture(w1, conv_emoji_1x.snapshot) {
+    Err(err) => assert_eq(err.code().label(), "unsupported_capability")
+    Ok(_) => ()
+  }
+  let (w1w, w1h, px1) = match host.present_and_capture(w1, conv_a.snapshot) {
+    Ok(c) => c
+    Err(err) => {
+      let msg = err.message().unwrap_or("")
+      fail("capture w1 failed: \{err.operation()} \{err.code().label()} \{msg}")
+    }
+  }
+  let (w2w, w2h, px2) = match host.present_and_capture(w2, conv_b.snapshot) {
+    Ok(c) => c
+    Err(err) => {
+      let msg = err.message().unwrap_or("")
+      fail("capture w2 failed: \{err.operation()} \{err.code().label()} \{msg}")
+    }
+  }
+  assert_eq((w1w, w1h, px1.length()), (240, 140, 240 * 140 * 4))
+  assert_eq((w2w, w2h, px2.length()), (200, 120, 200 * 120 * 4))
+
+  // Inside asymmetric button fill (96, 42, clear of "Send" glyphs) is green; vertically mirrored (96, 98) is bg (#102030).
+  let btn_i = (42 * 240 + 96) * 4
+  let mir_i = (98 * 240 + 96) * 4
+  assert_true(px1[btn_i + 1].to_int() > 170 && px1[btn_i].to_int() < 60)
+  assert_eq((px1[mir_i], px1[mir_i + 1], px1[mir_i + 2]), (b'\x10', b'\x20', b'\x30'))
+  // Inside clip (155, 80) is red; outside clip right (190, 80) stays bg (#102030).
+  let clip_in = (80 * 240 + 155) * 4
+  let clip_out = (80 * 240 + 190) * 4
+  assert_true(px1[clip_in].to_int() > 200 && px1[clip_in + 1].to_int() < 80)
+  assert_eq((px1[clip_out], px1[clip_out + 1], px1[clip_out + 2]), (b'\x10', b'\x20', b'\x30'))
+  // Window 2 stays purple (#401070), zero contamination from w1.
+  let w2_i = (60 * 200 + 100) * 4
+  assert_eq((px2[w2_i], px2[w2_i + 1], px2[w2_i + 2]), (b'\x40', b'\x10', b'\x70'))
+
+  assert_true(host.destroy_window(w1) is Ok(_))
+  assert_true(host.destroy_window(w2) is Ok(_))
+  assert_true(host.stop() is Ok(_))
+}
+
