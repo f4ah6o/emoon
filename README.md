@@ -97,10 +97,14 @@ moon run scripts/build_libnode.mbtx --target native -- \
 moon run scripts/build_libnode.mbtx --target native -- \
   --nodecute-dir /path/to/nodecute --profile cute-emoon
 
-# Link emoon_node_shim + cmd/emoon and run process-isolated real-libnode whitebox verification (rejects stub & 0-match)
+# Link emoon_node_shim + cmd/emoon and run process-isolated real-libnode whitebox verification (rejects stub, version mismatch & 0-match)
 moon run scripts/link_with_libnode.mbtx --target native -- \
   third_party/libnode-v26.15.0-nodecute-cute-emoon-linux-x64
-node scripts/verify_real_libnode_wbtest.mjs --smoke native/libnode_shim/build/emoon_node_smoke --report-out /tmp/real-libnode-wbtest-report.json
+node scripts/verify_real_libnode_wbtest.mjs \
+  --smoke native/libnode_shim/build/emoon_node_smoke \
+  --libnode-dir third_party/libnode-v26.15.0-nodecute-cute-emoon-linux-x64 \
+  --emoon _build/native/release/build/cmd/emoon/emoon.exe \
+  --report-out /tmp/real-libnode-wbtest-report.json
 ```
 
 ### 3. Linux Single-File Packed Runtime (Config A / Opt-In Config B)
@@ -121,7 +125,10 @@ native/packed/build/emoon-pack --runtime "$EMOON" --dir "$DIST" --out "$OUT"
 
 ## Verified Baselines
 
-- **CI (`emoon CI` on `ubuntu-24.04` & `macos-15`)**: Builds and verifies native C++ `libnode_shim` + smoke test, `libemoon_unpack.a`, all 12 MoonBit packages on `f4ah6o/gpui`, release `cmd/emoon` RGBA capture, Pure MoonBit `emoon-pack` v2 acceptance and real-runtime v1 differential, acceptance & isolation suites, DeepSeek Harness Host IPC / API audits, `vlmkit_diff.mbtx`, VRT unit tests, and the macOS `native/macos_dialog/` open-dialog helper.
+- **CI (`emoon CI` on `ubuntu-24.04` & `macos-15`)**: Builds and verifies native C++ `libnode_shim` + smoke test (reporting real `NODE_VERSION_STRING` when linked), `libemoon_unpack.a`, all 13 MoonBit packages on `f4ah6o/gpui` (including `cmd/emoon` whitebox tests), release `cmd/emoon` RGBA capture, Pure MoonBit `emoon-pack` v2 acceptance and real-runtime v1 differential, acceptance & isolation suites, DeepSeek Harness Host IPC / API audits, `vlmkit_diff.mbtx`, VRT / `integration_evidence.test.mjs` unit tests, and the macOS `native/macos_dialog/` open-dialog helper.
+- **Delivery & Cross-Repo Verification Status**:
+  - **Existing verified**: `emoon CI`, `nodecute` selective static `libnode` (`cute-emoon`) build & link, `emoon-pack` v2 builder (Linux x86_64), and Chromium visual comparison baselines below.
+  - **Diagnostic-only / pending cross-repo evidence**: Config B delivery currently pins `f4ah6o/node.mbt@de6df78b9ed6fa335a5add875044981c4e09bed6` as a diagnostic-only pin (`metrics.classification="diagnostic-only"`, `metrics.adoptionAllowed=false`); full 4-repo adoption evaluation (`integration_evidence.mjs evaluate --require-files`) requires matching `integration-evidence.json` artifacts from `f4ah6o/node.mbt`, `gpui-mbt/gpui.mbt`, and `f4ah6o/nodecute`.
 - **emoon-pack v2 builder (Linux x86_64, local verification)**: 86 MoonBit unit tests and 32 acceptance cases passed with 0 skips; a real 164,359,658-byte Intel Linux `cmd/emoon` + five-file app image passed independent parsing and matched v1 manifest entries. See [`docs/emoon-pack-linux-x64-verification.md`](docs/emoon-pack-linux-x64-verification.md).
 - **Visual Comparison vs. Chromium 156**: Stretchly v1.22.1 `5.98%` diff (`5.99/255` MAE, exact `#478484` BG, all controls + `<progress>` bar in-viewport); Gitify v8.3.0 compat `7.34%` diff (`3.07/255` MAE, exact `#0d1117` BG, 1–4 px alignment); Gitify real ESM `9.70%` diff (`4.76/255` MAE). See [`docs/visual-comparison.md`](docs/visual-comparison.md).
 

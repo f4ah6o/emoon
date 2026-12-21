@@ -77,16 +77,24 @@ jobs:
       NODE_MBT_REF: ${{ github.event.inputs.node_mbt_ref || 'de6df78b9ed6fa335a5add875044981c4e09bed6' }}
       LIBNODE_STAGE_DIR: third_party/libnode-v26.15.0-nodecute-${{ github.event.inputs.nodecute_profile || 'cute-emoon' }}-dsh-linux-x64
       CCACHE_DIR: /home/runner/.ccache
-      DSH_WORK_DIR: ${{ github.workspace }}/.dsh-work
-      DSH_UPSTREAM_DIR: ${{ github.workspace }}/.dsh-work/dsh-upstream
-      DSH_STAGED_RAW_DIR: ${{ github.workspace }}/.dsh-work/dsh-staged-raw
-      DSH_RUNTIME_RAW_DIR: ${{ github.workspace }}/.dsh-work/dsh-runtime-raw
-      DSH_STAGED_DIR: ${{ github.workspace }}/.dsh-work/dsh-staged
-      NODE_MBT_DIR: ${{ github.workspace }}/.dsh-work/node-mbt
-      REPORT_DIR: ${{ github.workspace }}/.dsh-work/reports
+      DSH_WORK_DIR: ${{ runner.temp }}/dsh-work
+      DSH_UPSTREAM_DIR: ${{ runner.temp }}/dsh-work/dsh-upstream
+      DSH_STAGED_RAW_DIR: ${{ runner.temp }}/dsh-work/dsh-staged-raw
+      DSH_RUNTIME_RAW_DIR: ${{ runner.temp }}/dsh-work/dsh-runtime-raw
+      DSH_STAGED_DIR: ${{ runner.temp }}/dsh-work/dsh-staged
+      NODE_MBT_DIR: ${{ runner.temp }}/dsh-work/node-mbt
+      REPORT_DIR: ${{ runner.temp }}/dsh-work/reports
       PR_HEAD_SHA: ${{ github.event.pull_request.head.sha || '' }}
     steps:
       - uses: actions/checkout@v4
+
+      - name: Record pre-build git working tree state
+        run: |
+          if [ -n "$(git status --porcelain)" ]; then
+            echo "GIT_DIRTY_BEFORE=true" >> "$GITHUB_ENV"
+          else
+            echo "GIT_DIRTY_BEFORE=false" >> "$GITHUB_ENV"
+          fi
 
       - name: Install native, Xvfb, and VRT dependencies
         run: |
@@ -136,7 +144,10 @@ jobs:
           make -C "$NODE_MBT_DIR" -j"$(nproc)" all
           env -i PATH=/nonexistent LANG=C.UTF-8 TZ=UTC "$NODE_MBT_DIR/dist/node-mbt" -p '2 ** 10' | grep -qx '1024'
           NODE_MBT_HELPER_SHA256="$(sha256sum "$NODE_MBT_DIR/dist/node-mbt" | awk '{print $1}')"
+          NODE_MBT_HELPER_BYTES="$(stat -c '%s' "$NODE_MBT_DIR/dist/node-mbt")"
+          echo "NODE_MBT_HELPER_PATH=$NODE_MBT_DIR/dist/node-mbt" >> "$GITHUB_ENV"
           echo "NODE_MBT_HELPER_SHA256=$NODE_MBT_HELPER_SHA256" >> "$GITHUB_ENV"
+          echo "NODE_MBT_HELPER_BYTES=$NODE_MBT_HELPER_BYTES" >> "$GITHUB_ENV"
           sha256sum "$NODE_MBT_DIR/dist/node-mbt" | tee "$REPORT_DIR/node-mbt.sha256"
           ldd "$NODE_MBT_DIR/dist/node-mbt" | tee "$REPORT_DIR/node-mbt.ldd.txt"
 
@@ -206,6 +217,8 @@ jobs:
           moon run scripts/link_with_libnode.mbtx --target native -- "$LIBNODE_STAGE_DIR"
           node scripts/verify_real_libnode_wbtest.mjs \
             --smoke native/libnode_shim/build/emoon_node_smoke \
+            --libnode-dir "$LIBNODE_STAGE_DIR" \
+            --emoon _build/native/release/build/cmd/emoon/emoon.exe \
             --report-out "$REPORT_DIR/real-libnode-wbtest-report.json"
           ls -lh _build/native/release/build/cmd/emoon/emoon.exe native/packed/build/emoon-pack
 
@@ -442,6 +455,7 @@ jobs:
           EMOON_PACKED_MODE=1 \
             EMOON_BIN="$PWD/dist/dsh" \
             VRT_XVFB_BIN="$(command -v Xvfb)" \
+            D05_RESULT_DIR="$REPORT_DIR" \
             node scripts/vrt/d05.mjs 2>&1 | tee "$REPORT_DIR/dsh-d05-packed.log"
           PACKED_RC=${PIPESTATUS[0]}
           echo "d05_packed_rc=$PACKED_RC" | tee "$REPORT_DIR/dsh-d05-status.txt"
@@ -484,27 +498,65 @@ jobs:
           }
           addIfPresent(resolve('dist/dsh'), 'dist/dsh')
           addIfPresent(resolve(process.env.LIBNODE_STAGE_DIR || '', 'lib/libnode.a'), 'lib/libnode.a')
+          addIfPresent(resolve(process.env.LIBNODE_STAGE_DIR || '', 'sdk-manifest.json'), 'sdk-manifest.json')
           if (hostRuntime === 'node-mbt' && process.env.NODE_MBT_HELPER_PATH) {
             addIfPresent(process.env.NODE_MBT_HELPER_PATH, 'node-mbt')
           }
 
+          const d05JsonPath = resolve(reportDir, 'd05-emoon-packed.json')
           const d05Log = resolve(reportDir, 'dsh-d05-packed.log')
-          const d05Status = d05Outcome === 'success' ? 'PASS' : (d05Outcome === 'failure' ? 'FAIL' : 'NOT_RUN')
-          const d05Evidence = existsSync(d05Log) ? 'dsh-d05-packed.log' : null
+          let d05Summary = null
+          if (existsSync(d05JsonPath)) {
+            try { d05Summary = JSON.parse(readFileSync(d05JsonPath, 'utf8')) } catch {}
+          }
+          const d05Status = d05Summary
+            ? (d05Summary.ok ? 'PASS' : 'FAIL')
+            : (d05Outcome === 'success' ? 'PASS' : (d05Outcome === 'failure' ? 'FAIL' : 'NOT_RUN'))
+          const childExitStatus = d05Summary
+            ? (d05Summary.childExitOk ? 'PASS' : 'FAIL')
+            : (d05Outcome === 'success' ? 'PASS' : (d05Outcome === 'failure' ? 'FAIL' : 'NOT_RUN'))
+          const d05Evidence = existsSync(d05JsonPath)
+            ? 'd05-emoon-packed.json'
+            : (existsSync(d05Log) ? 'dsh-d05-packed.log' : null)
+
+          let gpuiVersion = null
+          try {
+            const moonMod = JSON.parse(readFileSync(resolve('moon.mod'), 'utf8'))
+            gpuiVersion = moonMod?.deps?.['f4ah6o/gpui'] ?? null
+          } catch {}
+
+          const isDiagnosticNodeMbtPin =
+            hostRuntime === 'node-mbt' &&
+            process.env.NODE_MBT_REF === 'de6df78b9ed6fa335a5add875044981c4e09bed6'
 
           const dependencies = {
             ...(process.env.NODECUTE_PINNED_SHA ? { nodecute: process.env.NODECUTE_PINNED_SHA } : {}),
             ...(hostRuntime === 'node-mbt' && process.env.NODE_MBT_REF ? { nodeMbt: process.env.NODE_MBT_REF } : {}),
+            ...(gpuiVersion ? { gpuiVersion } : {}),
           }
           const metrics = {
             baseNodecuteProfile: baseProfile,
             effectiveNodecuteProfile: effectiveProfile,
             packFormat: 'v1-zstd',
+            dirtyBefore: process.env.GIT_DIRTY_BEFORE === 'true',
+            dirtyAfter: git.dirty,
+            ...(gpuiVersion ? { gpuiVersion } : {}),
+            ...(process.env.NODE_MBT_HELPER_BYTES ? { nodeMbtHelperBytes: Number(process.env.NODE_MBT_HELPER_BYTES) } : {}),
+            ...(isDiagnosticNodeMbtPin ? { classification: 'diagnostic-only', adoptionAllowed: false } : {}),
             ...(process.env.NODECUTE_PLAN_SHA ? { buildPlanSha256: process.env.NODECUTE_PLAN_SHA } : {}),
           }
-          const tomlPath = resolve(process.env.DSH_WORK_DIR || '', 'dsh-profile.toml')
+          const tomlPath = resolve(reportDir, 'dsh.toml')
           if (existsSync(tomlPath)) {
             metrics.dshProfileTomlSha256 = sha256Buffer(readFileSync(tomlPath))
+          }
+          const sdkManifestPath = resolve(process.env.LIBNODE_STAGE_DIR || '', 'sdk-manifest.json')
+          if (existsSync(sdkManifestPath)) {
+            try {
+              const sdkManifest = JSON.parse(readFileSync(sdkManifestPath, 'utf8'))
+              metrics.sdkArchiveCount = sdkManifest.archiveCount
+              metrics.sdkTotalBytes = sdkManifest.totalBytes
+              metrics.sdkNodeVersion = sdkManifest.nodeVersion
+            } catch {}
           }
 
           const doc = buildIntegrationEvidence({
@@ -520,8 +572,18 @@ jobs:
             dependencies,
             artifacts,
             checks: [
-              { id: 'emoon.d05', status: d05Status, detail: `host_runtime=${hostRuntime} outcome=${d05Outcome}`, evidence: d05Evidence },
-              { id: 'emoon.child.exit', status: d05Status, detail: `host_runtime=${hostRuntime} outcome=${d05Outcome}`, evidence: d05Evidence },
+              {
+                id: 'emoon.d05',
+                status: d05Status,
+                detail: `host_runtime=${hostRuntime} outcome=${d05Outcome} failedStage=${d05Summary?.failedStage ?? 'none'}`,
+                evidence: d05Evidence,
+              },
+              {
+                id: 'emoon.child.exit',
+                status: childExitStatus,
+                detail: `host_runtime=${hostRuntime} initialOk=${d05Summary?.childExit?.initial?.ok ?? 'unknown'} restartOk=${d05Summary?.childExit?.restart?.ok ?? 'unknown'}`,
+                evidence: d05Evidence,
+              },
             ],
             metrics,
           })
@@ -529,6 +591,7 @@ jobs:
           writeIntegrationEvidence(outPath, doc)
           console.log('Wrote validated', outPath)
           EVIDENCE_EOF
+          node scripts/integration_evidence.mjs validate "$REPORT_DIR/emoon-integration-evidence.json"
 
       - name: Upload Stage B-E verification reports and logs
         if: always()
@@ -546,9 +609,9 @@ jobs:
       NODECUTE_REF_INPUT: ${{ github.event.inputs.nodecute_ref || '' }}
       LIBNODE_STAGE_DIR: third_party/libnode-v26.15.0-nodecute-${{ github.event.inputs.nodecute_profile || 'cute-emoon' }}-dsh-linux-x64
       CCACHE_DIR: /home/runner/.ccache
-      DSH_WORK_DIR: ${{ github.workspace }}/.dsh-work
-      DSH_UPSTREAM_DIR: ${{ github.workspace }}/.dsh-work/dsh-upstream
-      REPORT_DIR: ${{ github.workspace }}/.dsh-work/reports-unpacked
+      DSH_WORK_DIR: ${{ runner.temp }}/dsh-work-unpacked
+      DSH_UPSTREAM_DIR: ${{ runner.temp }}/dsh-work-unpacked/dsh-upstream
+      REPORT_DIR: ${{ runner.temp }}/dsh-work-unpacked/reports-unpacked
     steps:
       - uses: actions/checkout@v4
 
@@ -650,46 +713,155 @@ jobs:
           npm ci --prefix scripts/vrt --ignore-scripts
           node --test scripts/vrt/d05.test.mjs
 
-          ELECTRON_BIN="$(find "$DSH_UPSTREAM_DIR/node_modules" -path '*/electron/dist/electron' -type f | head -n 1 || true)"
-          if [ -z "$ELECTRON_BIN" ]; then
-            echo '{"parityStatus":"UNDETERMINED","reason":"electron binary not found in DSH node_modules"}' | tee "$REPORT_DIR/unpacked-parity.json"
+          ELECTRON_DIAG="$(node --input-type=module - "$DSH_UPSTREAM_DIR" << 'ELECTRON_RESOLVE_EOF'
+          import { createRequire } from 'node:module'
+          import { accessSync, constants, existsSync, readFileSync } from 'node:fs'
+          import { spawnSync } from 'node:child_process'
+          import { dirname, join, resolve } from 'node:path'
+
+          const dshRoot = resolve(process.argv[2])
+          const desktopPkgPath = join(dshRoot, 'apps/desktop/package.json')
+          const out = {
+            desktopPkgPath,
+            pinnedElectronSpec: null,
+            resolvedElectronPkgDir: null,
+            resolvedElectronVersion: null,
+            electronBin: null,
+            installedViaInstallJs: false,
+            electronVersionStdout: null,
+            failureKind: null,
+            reason: null,
+          }
+          try {
+            const desktopPkg = JSON.parse(readFileSync(desktopPkgPath, 'utf8'))
+            out.pinnedElectronSpec = desktopPkg.devDependencies?.electron ?? desktopPkg.dependencies?.electron ?? null
+            const req = createRequire(desktopPkgPath)
+            const electronPkgJsonPath = req.resolve('electron/package.json')
+            const electronPkgDir = dirname(electronPkgJsonPath)
+            out.resolvedElectronPkgDir = electronPkgDir
+            out.resolvedElectronVersion = JSON.parse(readFileSync(electronPkgJsonPath, 'utf8')).version ?? null
+            const expectedBin = join(electronPkgDir, 'dist/electron')
+            if (!existsSync(expectedBin)) {
+              const installScript = join(electronPkgDir, 'install.js')
+              if (!existsSync(installScript)) {
+                out.failureKind = 'binary-not-downloaded'
+                out.reason = `dist/electron missing and install.js not found under ${electronPkgDir}`
+              } else {
+                const inst = spawnSync(process.execPath, [installScript], {
+                  cwd: electronPkgDir,
+                  encoding: 'utf8',
+                  timeout: 180000,
+                })
+                if (inst.status !== 0) {
+                  out.failureKind = 'binary-download-failed'
+                  out.reason = `electron install.js failed (rc=${inst.status}): ${(inst.stderr || inst.stdout || '').slice(-400)}`
+                } else {
+                  out.installedViaInstallJs = true
+                }
+              }
+            }
+            if (!out.failureKind) {
+              const resolvedBin = req('electron')
+              if (typeof resolvedBin !== 'string' || !existsSync(resolvedBin)) {
+                out.failureKind = 'binary-not-found'
+                out.reason = `require('electron') returned '${String(resolvedBin)}' which does not exist`
+              } else {
+                try {
+                  accessSync(resolvedBin, constants.X_OK)
+                  out.electronBin = resolvedBin
+                } catch (e) {
+                  out.failureKind = 'not-executable'
+                  out.reason = `electron binary not executable: ${resolvedBin} (${e.message})`
+                }
+              }
+            }
+            if (out.electronBin) {
+              const ver = spawnSync(out.electronBin, ['--version'], {
+                env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
+                encoding: 'utf8',
+                timeout: 30000,
+              })
+              if (ver.status !== 0) {
+                out.failureKind = 'version-check-failed'
+                out.reason = `electron --version failed (rc=${ver.status}): ${(ver.stderr || ver.stdout || '').slice(-300)}`
+              } else {
+                out.electronVersionStdout = (ver.stdout || '').trim()
+              }
+            }
+          } catch (err) {
+            out.failureKind = 'missing-package'
+            out.reason = String(err?.message ?? err)
+          }
+          console.log(JSON.stringify(out))
+          ELECTRON_RESOLVE_EOF
+          )"
+          echo "$ELECTRON_DIAG" | tee "$REPORT_DIR/electron-resolve.json"
+          ELECTRON_BIN="$(echo "$ELECTRON_DIAG" | jq -r '.electronBin // empty')"
+          if [ -z "$ELECTRON_BIN" ] || [ "$(echo "$ELECTRON_DIAG" | jq -r '.failureKind // empty')" != "" ]; then
+            echo "{\"parityStatus\":\"UNDETERMINED\",\"electronResolve\":$ELECTRON_DIAG}" | tee "$REPORT_DIR/unpacked-parity.json"
             exit 1
           fi
+
+          # Independently verify Xvfb startup before launching D05
+          Xvfb :97 -screen 0 1280x820x24 -nolisten tcp >/dev/null 2>&1 &
+          XVFB_CHECK_PID=$!
+          sleep 0.5
+          if ! kill -0 "$XVFB_CHECK_PID" 2>/dev/null; then
+            echo '{"parityStatus":"UNDETERMINED","reason":"Xvfb preflight failed to stay alive"}' | tee "$REPORT_DIR/unpacked-parity.json"
+            exit 1
+          fi
+          kill -TERM "$XVFB_CHECK_PID" 2>/dev/null || true
+          wait "$XVFB_CHECK_PID" 2>/dev/null || true
 
           set +e
           DSH_ROOT="$DSH_UPSTREAM_DIR" \
             EMOON_BIN="$PWD/_build/native/release/build/cmd/emoon/emoon.exe" \
             VRT_ELECTRON_BIN="$ELECTRON_BIN" \
             VRT_XVFB_BIN="$(command -v Xvfb)" \
+            D05_RESULT_DIR="$REPORT_DIR" \
             node scripts/vrt/d05.mjs 2>&1 | tee "$REPORT_DIR/dsh-d05-unpacked.log"
           UNPACKED_RC=${PIPESTATUS[0]}
           set -e
 
-          ELECTRON_FAILED=0
-          EMOON_FAILED=0
-          if grep -q "Electron D05 failed" "$REPORT_DIR/dsh-d05-unpacked.log"; then ELECTRON_FAILED=1; fi
-          if grep -q "emoon D05 failed" "$REPORT_DIR/dsh-d05-unpacked.log"; then EMOON_FAILED=1; fi
-          PARITY="PASS"
-          if [ "$ELECTRON_FAILED" -ne 0 ]; then
-            PARITY="UNDETERMINED"
-          elif [ "$EMOON_FAILED" -ne 0 ] || [ "$UNPACKED_RC" -ne 0 ]; then
-            PARITY="FAIL"
-          fi
-          cat <<EOF | tee "$REPORT_DIR/unpacked-parity.json"
-          {
-            "comparison": "unpacked-electron-vs-emoon-config-a",
-            "dshRef": "$DSH_REF",
-            "nodecuteProfile": "$NODECUTE_PROFILE",
-            "unpackedRc": $UNPACKED_RC,
-            "electronFailed": $([ "$ELECTRON_FAILED" -eq 1 ] && echo true || echo false),
-            "emoonFailed": $([ "$EMOON_FAILED" -eq 1 ] && echo true || echo false),
-            "parityStatus": "$PARITY"
+          node --input-type=module - "$REPORT_DIR" "$DSH_REF" "$NODECUTE_PROFILE" "$UNPACKED_RC" << 'PARITY_EOF'
+          import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+          import { join } from 'node:path'
+
+          const [reportDir, dshRef, nodecuteProfile, rcStr] = process.argv.slice(2)
+          const unpackedRc = Number(rcStr)
+          const readJson = name => {
+            const p = join(reportDir, name)
+            if (!existsSync(p)) return null
+            try { return JSON.parse(readFileSync(p, 'utf8')) } catch { return null }
           }
-          EOF
-          if [ "$UNPACKED_RC" -ne 0 ]; then
-            echo "Unpacked D05 comparison did not pass (rc=$UNPACKED_RC, parityStatus=$PARITY)" >&2
-            exit 1
-          fi
+          const electronResolve = readJson('electron-resolve.json')
+          const electronSummary = readJson('d05-Electron.json')
+          const emoonSummary = readJson('d05-emoon.json')
+          const electronFailed = !electronSummary || !electronSummary.ok
+          const emoonFailed = !emoonSummary || !emoonSummary.ok || !emoonSummary.childExitOk
+          let parityStatus = 'PASS'
+          if (electronFailed) parityStatus = 'UNDETERMINED'
+          else if (emoonFailed || unpackedRc !== 0) parityStatus = 'FAIL'
+
+          const parity = {
+            comparison: 'unpacked-electron-vs-emoon-config-a',
+            dshRef,
+            nodecuteProfile,
+            unpackedRc,
+            electronVersion: electronResolve?.resolvedElectronVersion ?? null,
+            electronFailed,
+            emoonFailed,
+            electronEscInput: electronSummary?.escInput ?? null,
+            emoonEscInput: emoonSummary?.escInput ?? null,
+            emoonChildExitOk: emoonSummary?.childExitOk ?? false,
+            parityStatus,
+          }
+          writeFileSync(join(reportDir, 'unpacked-parity.json'), JSON.stringify(parity, null, 2) + '\n')
+          console.log(JSON.stringify(parity, null, 2))
+          if (parityStatus !== 'PASS' || unpackedRc !== 0) {
+            process.exit(1)
+          }
+          PARITY_EOF
 
       - name: Upload unpacked Electron vs emoon comparison reports
         if: always()
@@ -697,3 +869,88 @@ jobs:
         with:
           name: dsh-unpacked-comparison-${{ env.NODECUTE_PROFILE }}
           path: ${{ env.REPORT_DIR }}
+
+  evaluate-evidence:
+    runs-on: ubuntu-24.04
+    needs: [pack-and-verify-dsh]
+    if: always()
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Download delivery verification artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: dsh-delivery-verification-*
+          path: ${{ runner.temp }}/delivery-artifacts
+
+      - name: Validate emoon evidence & run adoption gate CLI evaluation
+        run: |
+          set -euo pipefail
+          OUT_DIR="${{ runner.temp }}/evidence-eval"
+          mkdir -p "$OUT_DIR"
+          FOUND=0
+          for ev in "${{ runner.temp }}"/delivery-artifacts/*/emoon-integration-evidence.json; do
+            [ -f "$ev" ] || continue
+            FOUND=$((FOUND + 1))
+            name="$(basename "$(dirname "$ev")")"
+            echo "=== Validating $name/emoon-integration-evidence.json ==="
+            node scripts/integration_evidence.mjs validate "$ev" | tee "$OUT_DIR/${name}-validate.json"
+            # Run evaluate CLI against a single-repo-supplied manifest to audit cross-repo completeness
+            node --input-type=module - "$ev" "$OUT_DIR/${name}-manifest.json" << 'MANIFEST_EOF'
+            import { readFileSync, writeFileSync } from 'node:fs'
+            const [evPath, outPath] = process.argv.slice(2)
+            const doc = JSON.parse(readFileSync(evPath, 'utf8'))
+            const cfg = doc.profile === 'config-b' ? 'B' : 'A'
+            const helperArt = doc.artifacts.find(a => a.name === 'node-mbt' || a.name.endsWith('/node-mbt'))
+            const libArt = doc.artifacts.find(a => a.name === 'lib/libnode.a')
+            const manifest = {
+              os: doc.os,
+              arch: doc.arch,
+              config: cfg,
+              usesNodecute: true,
+              usesReplacedModules: false,
+              expectedRevisions: {
+                'f4ah6o/emoon': doc.sourceSha,
+                'f4ah6o/nodecute': doc.dependencies.nodecute || '0'.repeat(40),
+                'gpui-mbt/gpui.mbt': '0'.repeat(40),
+                ...(cfg === 'B' ? { 'f4ah6o/node.mbt': doc.dependencies.nodeMbt || '0'.repeat(40) } : {}),
+              },
+              expectedProfiles: {
+                'f4ah6o/emoon': doc.profile,
+                'f4ah6o/nodecute': doc.metrics.baseNodecuteProfile || 'cute-emoon',
+                'gpui-mbt/gpui.mbt': 'x11-egl',
+                ...(cfg === 'B' ? { 'f4ah6o/node.mbt': 'dsh-host-release' } : {}),
+              },
+              expectedArtifacts: {
+                'f4ah6o/nodecute': libArt ? { 'lib/libnode.a': libArt.sha256 } : {},
+                'f4ah6o/emoon': libArt ? { 'lib/libnode.a': libArt.sha256 } : {},
+              },
+              ...(cfg === 'B' && helperArt ? { expectedHelperSha256: helperArt.sha256, expectedHelperBytes: helperArt.bytes } : {}),
+            }
+            writeFileSync(outPath, JSON.stringify(manifest, null, 2) + '\n')
+            MANIFEST_EOF
+            set +e
+            node scripts/integration_evidence.mjs evaluate \
+              --manifest "$OUT_DIR/${name}-manifest.json" \
+              --evidence "$ev" \
+              --out "$OUT_DIR/${name}-evaluate.json"
+            EVAL_RC=$?
+            set -e
+            echo "evaluate_rc($name)=$EVAL_RC (expected 1 until cross-repo gpui.mbt/nodecute/node.mbt evidence files are supplied)"
+          done
+          if [ "$FOUND" -eq 0 ]; then
+            echo "ERROR: no emoon-integration-evidence.json files found in downloaded artifacts" >&2
+            exit 1
+          fi
+
+      - name: Upload adoption evidence evaluation report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dsh-adoption-evidence-evaluation
+          path: ${{ runner.temp }}/evidence-eval
