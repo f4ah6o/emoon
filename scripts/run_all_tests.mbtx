@@ -31,7 +31,6 @@ fn main {
 
   println("=== 2. MoonBit check & unit tests ===")
   run_or_die("moon check --target native")
-  run_or_die("moon run scripts/patch_gpui_mbtx.mbtx --target native")
   run_or_die(
     "moon test --target native -p f4ah6o/emoon/assets -p f4ah6o/emoon/css_prepare -p f4ah6o/emoon/paint_bridge -p f4ah6o/emoon/libnode_ffi -p f4ah6o/emoon/display_list -p f4ah6o/emoon/display_list_gpui -p f4ah6o/emoon/electron_v2 -p f4ah6o/emoon/nodecute_libnode",
   )

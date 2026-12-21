@@ -107,7 +107,12 @@ fn main {
 
   let libnode_smoke = measure_file("native/libnode_shim/build/emoon_node_smoke", true)
   let gpui_staticlib = measure_file("native/gpui_ffi/target/release/libemoon_gpui_ffi.a", false)
-  let emoon_bin = measure_file("_build/native/release/build/cmd/emoon/emoon.exe", true)
+  let emoon_path = if @fs.path_exists("../moon.work") {
+    "../_build/native/release/build/f4ah6o/emoon/cmd/emoon/emoon.exe"
+  } else {
+    "_build/native/release/build/cmd/emoon/emoon.exe"
+  }
+  let emoon_bin = measure_file(emoon_path, true)
 
   let comp = match emoon_bin {
     Some(b) if official_bytes > 0 => {

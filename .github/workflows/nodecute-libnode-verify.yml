@@ -7,7 +7,6 @@ on:
       - "nodecute_libnode/**"
       - "scripts/build_libnode.mbtx"
       - "scripts/link_with_libnode.mbtx"
-      - "scripts/patch_gpui_mbtx.mbtx"
       - "scripts/build_linux_runtime.sh"
       - "native/libnode_shim/**"
       - "cmd/emoon/window_host_wbtest.mbt"
@@ -110,7 +109,6 @@ jobs:
         run: |
           set -euo pipefail
           moon update
-          moon run scripts/patch_gpui_mbtx.mbtx --target native
           moon check --target native
           moon test --target native -p f4ah6o/emoon/nodecute_libnode
 

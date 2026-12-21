@@ -13,6 +13,7 @@ import { execFileSync } from 'node:child_process'
 import { readFileSync, statSync, writeFileSync } from 'node:fs'
 import { basename, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { evaluateQuitOutcome } from './vrt/d05-host-child.mjs'
 
 export const VALID_STATUSES = new Set(['PASS', 'FAIL', 'SKIP', 'NOT_RUN'])
 export const VALID_OS = new Set(['linux', 'darwin'])
@@ -290,10 +291,17 @@ export function validateIntegrationEvidence(doc, opts = {}) {
     if (!isPlainObject(opts.expectedArtifacts)) {
       errors.push('expectedArtifacts must be a plain object')
     } else if (Array.isArray(doc.artifacts)) {
+      const seenExpectedNorm = new Map()
       for (const [name, spec] of Object.entries(opts.expectedArtifacts)) {
+        const norm = normalizeArtifactPath(name)
+        if (seenExpectedNorm.has(norm)) {
+          errors.push(`duplicate expectedArtifacts key '${name}' (conflicts with '${seenExpectedNorm.get(norm)}' -> '${norm}')`)
+          continue
+        }
+        seenExpectedNorm.set(norm, name)
         const expectedSha = isPlainObject(spec) ? spec.sha256 : spec
         const expectedBytes = isPlainObject(spec) && Object.hasOwn(spec, 'bytes') ? spec.bytes : null
-        if (typeof expectedSha !== 'string' || !HEX_64.test(expectedSha)) {
+        if (!isValidSha64(expectedSha)) {
           errors.push(`invalid expected sha256 for artifact '${name}'`)
           continue
         }
@@ -301,7 +309,6 @@ export function validateIntegrationEvidence(doc, opts = {}) {
           errors.push(`invalid expected bytes for artifact '${name}'`)
           continue
         }
-        const norm = normalizeArtifactPath(name)
         const found = artifactsByNorm.get(norm)
         if (!found) {
           errors.push(`missing expected artifact '${name}'`)
@@ -320,8 +327,14 @@ export function validateIntegrationEvidence(doc, opts = {}) {
     if (!isPlainObject(opts.artifactFiles)) {
       errors.push('artifactFiles must be a plain object')
     } else if (Array.isArray(doc.artifacts)) {
+      const seenFileNorm = new Map()
       for (const [name, filePath] of Object.entries(opts.artifactFiles)) {
         const norm = normalizeArtifactPath(name)
+        if (seenFileNorm.has(norm)) {
+          errors.push(`duplicate artifactFiles key '${name}' (conflicts with '${seenFileNorm.get(norm)}' -> '${norm}')`)
+          continue
+        }
+        seenFileNorm.set(norm, name)
         const found = artifactsByNorm.get(norm)
         if (!found) {
           errors.push(`artifact '${name}' missing from evidence for disk verification`)
@@ -542,6 +555,37 @@ export function evaluateAdoptionEvidence(rawInput) {
     }
   }
 
+  // DSH distribution adoption always requires dist/dsh to be pinned in expectedArtifacts['f4ah6o/emoon']
+  const emoonExpectedMap = isPlainObject(expectedArtifacts) && isPlainObject(expectedArtifacts['f4ah6o/emoon'])
+    ? expectedArtifacts['f4ah6o/emoon']
+    : null
+  const emoonExpectedDshEntries = emoonExpectedMap
+    ? Object.entries(emoonExpectedMap).filter(([k]) => normalizeArtifactPath(k) === 'dist/dsh')
+    : []
+  let pinnedDshSha = null
+  let pinnedDshBytes = null
+  if (emoonExpectedDshEntries.length === 0) {
+    errors.push("adoption manifest must pin non-empty expectedArtifacts['f4ah6o/emoon']['dist/dsh']")
+  } else if (emoonExpectedDshEntries.length > 1) {
+    errors.push(`f4ah6o/emoon: duplicate expectedArtifacts entries for 'dist/dsh' (${emoonExpectedDshEntries.map(([k]) => k).join(', ')})`)
+  } else {
+    const [, dshSpec] = emoonExpectedDshEntries[0]
+    const shaCandidate = isPlainObject(dshSpec) ? dshSpec.sha256 : dshSpec
+    const bytesCandidate = isPlainObject(dshSpec) && Object.hasOwn(dshSpec, 'bytes') ? dshSpec.bytes : null
+    if (!isValidSha64(shaCandidate)) {
+      errors.push("f4ah6o/emoon: invalid expected sha256 for required artifact 'dist/dsh'")
+    } else {
+      pinnedDshSha = shaCandidate
+    }
+    if (bytesCandidate !== null) {
+      if (!Number.isInteger(bytesCandidate) || bytesCandidate < 0) {
+        errors.push("f4ah6o/emoon: invalid expected bytes for required artifact 'dist/dsh'")
+      } else {
+        pinnedDshBytes = bytesCandidate
+      }
+    }
+  }
+
   // Manifest must pin expected SDK artifacts when nodecute is used
   if (reqs.usesNodecute) {
     const nodecuteExpected = isPlainObject(expectedArtifacts) ? expectedArtifacts['f4ah6o/nodecute'] : undefined
@@ -584,7 +628,11 @@ export function evaluateAdoptionEvidence(rawInput) {
     const repoArtifactFiles = isPlainObject(artifactFiles) ? artifactFiles[repo] : undefined
     if (requireArtifactFiles && isPlainObject(repoExpectedArtifacts)) {
       for (const artName of Object.keys(repoExpectedArtifacts)) {
-        if (!isPlainObject(repoArtifactFiles) || !repoArtifactFiles[artName]) {
+        const normArt = normalizeArtifactPath(artName)
+        const hasPath = isPlainObject(repoArtifactFiles) && Object.entries(repoArtifactFiles).some(
+          ([k, v]) => normalizeArtifactPath(k) === normArt && typeof v === 'string' && v.trim().length > 0,
+        )
+        if (!hasPath) {
           errors.push(`${repo}: requireArtifactFiles=true but no on-disk file path provided for '${artName}'`)
         }
       }
@@ -672,6 +720,52 @@ export function evaluateAdoptionEvidence(rawInput) {
         continue
       }
       seenCheckIds.set(check.id, { ...check, repository: repo })
+    }
+  }
+
+  // Mandatory dist/dsh deliverable verification for both Config A and Config B
+  const emoonDocForDsh = docsByRepo.get('f4ah6o/emoon')
+  if (emoonDocForDsh) {
+    const dshMatches = emoonDocForDsh.artifacts.filter(a => normalizeArtifactPath(a.name) === 'dist/dsh')
+    if (dshMatches.length === 0) {
+      errors.push("f4ah6o/emoon: missing required deliverable artifact 'dist/dsh'")
+    } else if (dshMatches.length > 1) {
+      errors.push(`f4ah6o/emoon: duplicate deliverable artifact 'dist/dsh' (${dshMatches.map(a => a.name).join(', ')})`)
+    } else {
+      const dshArt = dshMatches[0]
+      if (pinnedDshSha && dshArt.sha256 !== pinnedDshSha) {
+        errors.push(`f4ah6o/emoon: artifact 'dist/dsh' sha256 mismatch (got ${dshArt.sha256}, expected ${pinnedDshSha})`)
+      }
+      if (pinnedDshBytes !== null && dshArt.bytes !== pinnedDshBytes) {
+        errors.push(`f4ah6o/emoon: artifact 'dist/dsh' bytes mismatch (got ${dshArt.bytes}, expected ${pinnedDshBytes})`)
+      }
+      if (requireArtifactFiles) {
+        const repoFiles = isPlainObject(artifactFiles) ? artifactFiles['f4ah6o/emoon'] : undefined
+        const dshFileEntries = isPlainObject(repoFiles)
+          ? Object.entries(repoFiles).filter(([k]) => normalizeArtifactPath(k) === 'dist/dsh')
+          : []
+        if (dshFileEntries.length === 0 || typeof dshFileEntries[0][1] !== 'string' || !dshFileEntries[0][1].trim()) {
+          errors.push("f4ah6o/emoon: requireArtifactFiles=true but no on-disk file path provided for 'dist/dsh'")
+        } else if (dshFileEntries.length > 1) {
+          errors.push(`f4ah6o/emoon: conflicting on-disk file paths provided for 'dist/dsh' (${dshFileEntries.map(([k]) => k).join(', ')})`)
+        } else {
+          const dshPath = dshFileEntries[0][1]
+          try {
+            const actual = describeArtifactFile(dshPath, 'dist/dsh')
+            if (actual.sha256 !== dshArt.sha256 || actual.bytes !== dshArt.bytes) {
+              errors.push(
+                `f4ah6o/emoon: artifact 'dist/dsh' on disk does not match evidence (disk=${actual.sha256}/${actual.bytes}B, evidence=${dshArt.sha256}/${dshArt.bytes}B)`,
+              )
+            } else if (pinnedDshSha && actual.sha256 !== pinnedDshSha) {
+              errors.push(`f4ah6o/emoon: artifact 'dist/dsh' on disk does not match expected sha256 (${actual.sha256} != ${pinnedDshSha})`)
+            } else if (pinnedDshBytes !== null && actual.bytes !== pinnedDshBytes) {
+              errors.push(`f4ah6o/emoon: artifact 'dist/dsh' on disk does not match expected bytes (${actual.bytes} != ${pinnedDshBytes})`)
+            }
+          } catch (err) {
+            errors.push(`f4ah6o/emoon: artifact 'dist/dsh' file verification failed: ${err.message}`)
+          }
+        }
+      }
     }
   }
 
@@ -799,6 +893,178 @@ export function evaluateAdoptionEvidence(rawInput) {
   }
 }
 
+/**
+ * Strictly evaluate a D05 summary JSON payload (from `d05-desktop.mjs`) against
+ * the enclosing CI step outcome and host/child exit proofs for both initial and
+ * restart runs.
+ */
+export function evaluateD05Summary({
+  exists = true,
+  jsonText = '',
+  d05Outcome = 'skipped',
+  logExists = false,
+  hostRuntime = 'libnode',
+  jsonFileName = 'd05-emoon-packed.json',
+  logFileName = 'dsh-d05-packed.log',
+} = {}) {
+  const requireHostChildExit = hostRuntime !== 'Electron'
+  const errors = []
+  let summary = null
+  let parseError = null
+  let outcomeContradiction = false
+
+  if (!exists) {
+    if (d05Outcome === 'success') {
+      errors.push(`D05 step reported success but summary JSON '${jsonFileName}' is missing`)
+    } else if (d05Outcome === 'failure') {
+      errors.push(`D05 step failed and summary JSON '${jsonFileName}' is missing`)
+    } else if (d05Outcome !== 'skipped') {
+      errors.push(`D05 step outcome '${String(d05Outcome)}' has no summary JSON '${jsonFileName}'`)
+    }
+    const status = (d05Outcome === 'skipped') ? 'NOT_RUN' : 'FAIL'
+    return {
+      ok: status === 'PASS',
+      d05Status: status,
+      childExitStatus: status,
+      evidenceRef: logExists ? logFileName : null,
+      parseError: null,
+      outcomeContradiction: false,
+      failedStage: null,
+      initialOk: null,
+      restartOk: null,
+      errors,
+    }
+  }
+
+  try {
+    const parsed = JSON.parse(jsonText)
+    if (!isPlainObject(parsed)) {
+      parseError = 'invalid D05 summary JSON: root must be a plain object'
+    } else {
+      summary = parsed
+    }
+  } catch (err) {
+    parseError = `corrupt D05 JSON: ${err.message}`
+  }
+
+  if (parseError) {
+    errors.push(parseError)
+    return {
+      ok: false,
+      d05Status: 'FAIL',
+      childExitStatus: 'FAIL',
+      evidenceRef: jsonFileName,
+      parseError,
+      outcomeContradiction: false,
+      failedStage: null,
+      initialOk: null,
+      restartOk: null,
+      errors,
+    }
+  }
+
+  if (typeof summary.ok !== 'boolean') {
+    parseError = 'invalid D05 summary schema: ok must be a boolean'
+    errors.push(parseError)
+  }
+  if (typeof summary.childExitOk !== 'boolean') {
+    const msg = 'invalid D05 summary schema: childExitOk must be a boolean'
+    parseError = parseError ? `${parseError}; ${msg}` : msg
+    errors.push(msg)
+  }
+  if (!isPlainObject(summary.childExit)) {
+    const msg = 'invalid D05 summary schema: childExit must be a plain object with initial and restart'
+    parseError = parseError ? `${parseError}; ${msg}` : msg
+    errors.push(msg)
+  }
+
+  if (typeof summary.ok === 'boolean') {
+    if ((d05Outcome === 'success' && !summary.ok) || (d05Outcome === 'failure' && summary.ok)) {
+      outcomeContradiction = true
+      errors.push(`D05 outcome contradiction: step=${d05Outcome} but summary.ok=${String(summary.ok)}`)
+    }
+  }
+
+  let initialOk = false
+  let restartOk = false
+  if (isPlainObject(summary.childExit)) {
+    const initRec = summary.childExit.initial
+    const restartRec = summary.childExit.restart
+    const evalPhase = (phase, rec, priorHostPids) => {
+      if (!isPlainObject(rec)) {
+        errors.push(`childExit.${phase} proof is missing or not a plain object`)
+        return false
+      }
+      if (typeof rec.ok !== 'boolean') {
+        errors.push(`childExit.${phase}.ok must be a boolean`)
+        return false
+      }
+      const quitRes = evaluateQuitOutcome({
+        parentExitCode: rec.parentExitCode,
+        parentSignal: rec.parentSignal,
+        liveDescendants: rec.liveDescendants,
+        requireHostChildExit,
+        expectedParentPid: rec.parentPid,
+        expectedHostPid: rec.expectedHostPid,
+        hostChildExit: Array.isArray(rec.hostChildExit) ? null : rec.hostChildExit,
+        hostChildExits: Array.isArray(rec.hostChildExit) ? rec.hostChildExit : null,
+        previouslyQuitHostPids: priorHostPids,
+      })
+      if (!quitRes.ok) {
+        for (const f of quitRes.failures) {
+          errors.push(`childExit.${phase}: ${f}`)
+        }
+      }
+      if (!rec.ok) {
+        errors.push(`childExit.${phase}.ok is false`)
+      }
+      return rec.ok && quitRes.ok
+    }
+
+    initialOk = evalPhase('initial', initRec, new Set())
+    const priorHosts = new Set()
+    if (isPlainObject(initRec) && Number.isInteger(initRec.expectedHostPid) && initRec.expectedHostPid > 0) {
+      priorHosts.add(initRec.expectedHostPid)
+    }
+    restartOk = evalPhase('restart', restartRec, priorHosts)
+
+    if (
+      isPlainObject(initRec) &&
+      isPlainObject(restartRec) &&
+      Number.isInteger(initRec.parentPid) &&
+      Number.isInteger(restartRec.parentPid) &&
+      initRec.parentPid === restartRec.parentPid
+    ) {
+      restartOk = false
+      errors.push(`childExit.restart reused initial parentPid ${restartRec.parentPid}`)
+    }
+  }
+
+  const childExitVerified = summary.childExitOk === true && initialOk && restartOk
+  if (summary.childExitOk === true && (!initialOk || !restartOk)) {
+    errors.push('childExitOk=true contradicts missing or invalid initial/restart exit proof')
+  }
+  if (summary.ok === true && !childExitVerified) {
+    errors.push('summary.ok=true contradicts unverified childExit proofs')
+  }
+
+  const childExitStatus = (!parseError && !outcomeContradiction && childExitVerified) ? 'PASS' : 'FAIL'
+  const d05Status = (!parseError && !outcomeContradiction && summary.ok === true && childExitVerified) ? 'PASS' : 'FAIL'
+
+  return {
+    ok: d05Status === 'PASS' && childExitStatus === 'PASS',
+    d05Status,
+    childExitStatus,
+    evidenceRef: jsonFileName,
+    parseError,
+    outcomeContradiction,
+    failedStage: summary.failedStage ?? null,
+    initialOk,
+    restartOk,
+    errors,
+  }
+}
+
 export function writeIntegrationEvidence(outPath, doc) {
   const v = validateIntegrationEvidence(doc)
   if (!v.ok) throw Error(`Refusing to write invalid evidence: ${v.errors.join('; ')}`)
@@ -815,6 +1081,54 @@ function runCli(argv) {
     }
     const doc = JSON.parse(readFileSync(resolve(file), 'utf8'))
     const res = validateIntegrationEvidence(doc, { requirePassEvidence: true })
+    console.log(JSON.stringify(res, null, 2))
+    process.exit(res.ok ? 0 : 1)
+  }
+  if (cmd === 'evaluate-d05') {
+    let summaryPath = ''
+    let d05Outcome = 'skipped'
+    let logPath = ''
+    let hostRuntime = 'libnode'
+    for (let i = 0; i < rest.length; i++) {
+      const a = rest[i]
+      if (a === '--summary') summaryPath = rest[++i] ?? ''
+      else if (a === '--outcome') d05Outcome = rest[++i] ?? ''
+      else if (a === '--log') logPath = rest[++i] ?? ''
+      else if (a === '--host-runtime') hostRuntime = rest[++i] ?? ''
+      else {
+        console.error(`Unknown argument: ${a}`)
+        process.exit(2)
+      }
+    }
+    let exists = false
+    let jsonText = ''
+    if (summaryPath) {
+      try {
+        statSync(resolve(summaryPath))
+        exists = true
+        jsonText = readFileSync(resolve(summaryPath), 'utf8')
+      } catch {
+        exists = false
+      }
+    }
+    let logExists = false
+    if (logPath) {
+      try {
+        statSync(resolve(logPath))
+        logExists = true
+      } catch {
+        logExists = false
+      }
+    }
+    const res = evaluateD05Summary({
+      exists,
+      jsonText,
+      d05Outcome,
+      logExists,
+      hostRuntime,
+      jsonFileName: summaryPath ? basename(summaryPath) : 'd05-emoon-packed.json',
+      logFileName: logPath ? basename(logPath) : 'dsh-d05-packed.log',
+    })
     console.log(JSON.stringify(res, null, 2))
     process.exit(res.ok ? 0 : 1)
   }
@@ -850,7 +1164,7 @@ function runCli(argv) {
     console.log(payload.trim())
     process.exit(res.ok ? 0 : 1)
   }
-  console.error('Usage: integration_evidence.mjs <validate|evaluate> ...')
+  console.error('Usage: integration_evidence.mjs <validate|evaluate|evaluate-d05> ...')
   process.exit(2)
 }
 

@@ -93,19 +93,29 @@ fn main {
   run_or_die(
     "SHIM_OBJ=\"$(find '" + build_dir + "/CMakeFiles/emoon_node_shim.dir' -name 'emoon_node_shim*.o' | head -n 1)\" && test -n \"$SHIM_OBJ\" && ld -r --force-group-allocation -o '" + build_dir + "/emoon_node_bundled.o' \"$SHIM_OBJ\" --start-group '" + libnode_dir + "'/lib/*.a --end-group && objcopy -w -L '*simdutf*' '" + build_dir + "/emoon_node_bundled.o' && rm -f '" + build_dir + "/libemoon_node_shim.a' && ar rcs '" + build_dir + "/libemoon_node_shim.a' '" + build_dir + "/emoon_node_bundled.o' && echo '' > '" + build_dir + "/libnode.rsp'",
   )
-  run_or_die("rm -f _build/native/release/build/cmd/emoon/emoon.exe")
+  run_or_die("rm -f _build/native/release/build/cmd/emoon/emoon.exe _build/native/release/build/f4ah6o/emoon/cmd/emoon/emoon.exe ../_build/native/release/build/f4ah6o/emoon/cmd/emoon/emoon.exe")
   run_or_die("make -C native/packed all")
   run_or_die("moon build --target native --release cmd/emoon")
-  run_or_die("_build/native/release/build/cmd/emoon/emoon.exe --verify-manifest tests/fixtures/minimal-electron-app-vfs.manifest.json --self-test")
+  let emoon_exe = if @fs.path_exists("../moon.work") {
+    "../_build/native/release/build/f4ah6o/emoon/cmd/emoon/emoon.exe"
+  } else {
+    "_build/native/release/build/cmd/emoon/emoon.exe"
+  }
+  if !@fs.path_exists(emoon_exe) {
+    println("ERROR: expected built binary not found at " + emoon_exe)
+    c_exit(1)
+  }
+  println("Resolved freshly built emoon binary: " + emoon_exe)
+  run_or_die("'" + emoon_exe + "' --verify-manifest tests/fixtures/minimal-electron-app-vfs.manifest.json --self-test")
   println("=== 7. Running Gate 2 Host Process IPC & A02 Crash Recovery on distribution binary emoon.exe (B03) ===")
-  run_or_die("node targets/deepseek-harness/gate2_host_ipc.mjs _build/native/release/build/cmd/emoon/emoon.exe")
-  run_or_die("node tests/acceptance/host_crash_recovery.mjs _build/native/release/build/cmd/emoon/emoon.exe")
+  run_or_die("node targets/deepseek-harness/gate2_host_ipc.mjs '" + emoon_exe + "'")
+  run_or_die("node tests/acceptance/host_crash_recovery.mjs '" + emoon_exe + "'")
   run_or_die("node tests/acceptance/run_suite.mjs")
 
   if is_nodecute {
     println("=== 8. Verifying nodecute selective build against DeepSeek Harness contract ===")
     run_or_die(
-      "node targets/deepseek-harness/verify_nodecute_libnode.mjs --libnode-dir '" + libnode_dir + "' --smoke '" + smoke + "' --emoon _build/native/release/build/cmd/emoon/emoon.exe",
+      "node targets/deepseek-harness/verify_nodecute_libnode.mjs --libnode-dir '" + libnode_dir + "' --smoke '" + smoke + "' --emoon '" + emoon_exe + "'",
     )
   }
 

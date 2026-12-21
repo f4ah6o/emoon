@@ -41,7 +41,6 @@ jobs:
         run: |
           moon update
           moon check --target native
-          moon run scripts/patch_gpui_mbtx.mbtx --target native
           moon test --target native \
             -p f4ah6o/emoon/assets \
             -p f4ah6o/emoon/css_prepare \

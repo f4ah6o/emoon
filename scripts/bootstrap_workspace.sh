@@ -243,9 +243,7 @@ for (const m of members) {
 
 // Manage moon.work without silently overwriting hand-edited files
 const moonWorkPath = join(workspaceRoot, 'moon.work')
-const managedHeader = '# Managed by emoon/scripts/bootstrap_workspace.sh'
 const expectedMoonWork = [
-  managedHeader,
   'members = [',
   ...members.map(m => `  ${JSON.stringify(m)},`),
   ']',

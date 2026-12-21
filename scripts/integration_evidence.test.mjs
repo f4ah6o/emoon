@@ -8,6 +8,7 @@ import {
   buildIntegrationEvidence,
   describeArtifactFile,
   evaluateAdoptionEvidence,
+  evaluateD05Summary,
   getAdoptionRequirements,
   mapNodecuteStatusToEvidence,
   validateIntegrationEvidence,
@@ -111,7 +112,7 @@ function makeValid4RepoBundle() {
   }
   const expectedArtifacts = {
     'f4ah6o/nodecute': { 'lib/libnode.a': HASH_LIBNODE },
-    'f4ah6o/emoon': { 'lib/libnode.a': HASH_LIBNODE, 'node-mbt': HASH_HELPER },
+    'f4ah6o/emoon': { 'dist/dsh': HASH_EMOON, 'lib/libnode.a': HASH_LIBNODE, 'node-mbt': HASH_HELPER },
   }
   return { nodeDoc, gpuiDoc, nodecuteDoc, emoonDoc, expectedRevisions, expectedProfiles, expectedArtifacts }
 }
@@ -121,10 +122,13 @@ test('integration-evidence binds artifact binary content on disk and catches sil
   try {
     const helperPath = join(dir, 'node-mbt')
     const libnodePath = join(dir, 'libnode.a')
+    const dshPath = join(dir, 'dsh')
     writeFileSync(helperPath, 'helper-bytes')
     writeFileSync(libnodePath, 'libnode-archive-bytes')
+    writeFileSync(dshPath, 'dsh-packed-bytes')
     const art = describeArtifactFile(helperPath)
     const libArt = describeArtifactFile(libnodePath, 'lib/libnode.a')
+    const dshArt = describeArtifactFile(dshPath, 'dist/dsh')
     assert.equal(art.name, 'node-mbt')
     assert.equal(art.bytes, 12)
     assert.equal(art.sha256.length, 64)
@@ -133,11 +137,12 @@ test('integration-evidence binds artifact binary content on disk and catches sil
     bundle.nodeDoc.artifacts = [art]
     bundle.nodecuteDoc.artifacts = [libArt]
     bundle.emoonDoc.artifacts = [
-      { name: 'dist/dsh', sha256: HASH_EMOON, bytes: 200 },
+      dshArt,
       art,
       libArt,
     ]
     bundle.expectedArtifacts['f4ah6o/nodecute']['lib/libnode.a'] = libArt.sha256
+    bundle.expectedArtifacts['f4ah6o/emoon']['dist/dsh'] = dshArt.sha256
     bundle.expectedArtifacts['f4ah6o/emoon']['lib/libnode.a'] = libArt.sha256
     bundle.expectedArtifacts['f4ah6o/emoon']['node-mbt'] = art.sha256
 
@@ -153,7 +158,7 @@ test('integration-evidence binds artifact binary content on disk and catches sil
       artifactFiles: {
         'f4ah6o/node.mbt': { 'node-mbt': helperPath },
         'f4ah6o/nodecute': { 'lib/libnode.a': libnodePath },
-        'f4ah6o/emoon': { 'lib/libnode.a': libnodePath, 'node-mbt': helperPath },
+        'f4ah6o/emoon': { 'dist/dsh': dshPath, 'lib/libnode.a': libnodePath, 'node-mbt': helperPath },
       },
       documents: [bundle.nodeDoc, bundle.gpuiDoc, bundle.nodecuteDoc, bundle.emoonDoc],
     })
@@ -383,7 +388,7 @@ test('evaluateAdoptionEvidence passes 4-repo Config B (normal & reverse order) a
     },
     expectedArtifacts: {
       'f4ah6o/nodecute': { 'lib/libnode.a': HASH_LIBNODE },
-      'f4ah6o/emoon': { 'lib/libnode.a': HASH_LIBNODE },
+      'f4ah6o/emoon': { 'dist/dsh': HASH_EMOON, 'lib/libnode.a': HASH_LIBNODE },
     },
     documents: [b.gpuiDoc, b.nodecuteDoc, cleanEmoonA],
   }
@@ -682,3 +687,204 @@ test('Neon A reject: all-zero SHAs and nodecute metrics.fail > 0 are rejected', 
   assert.ok(failRes.errors.some(e => e.includes('metrics.fail=1 > 0')), failRes.errors.join('; '))
 })
 
+test('Neon A2: dist/dsh required deliverable enforcement (control, unpinned, missing, duplicate, size mismatch, missing path, cross-config)', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'emoon-dsh-req-'))
+  try {
+    const dshPath = join(dir, 'dsh')
+    const libPath = join(dir, 'libnode.a')
+    const helperPath = join(dir, 'node-mbt')
+    writeFileSync(dshPath, 'packed-dsh-v1')
+    writeFileSync(libPath, 'libnode-v1')
+    writeFileSync(helperPath, 'helper-v1')
+    const dshArt = describeArtifactFile(dshPath, 'dist/dsh')
+    const libArt = describeArtifactFile(libPath, 'lib/libnode.a')
+    const helperArt = describeArtifactFile(helperPath, 'node-mbt')
+
+    const makeCase = config => {
+      const b = makeValid4RepoBundle()
+      b.nodecuteDoc.artifacts = [libArt]
+      b.nodeDoc.artifacts = [helperArt]
+      b.emoonDoc.profile = config === 'B' ? 'config-b' : 'config-a'
+      b.emoonDoc.dependencies = config === 'B'
+        ? { nodecute: SHA_NODECUTE, gpui: SHA_GPUI, nodeMbt: SHA_NODE }
+        : { nodecute: SHA_NODECUTE, gpui: SHA_GPUI }
+      b.emoonDoc.artifacts = config === 'B' ? [dshArt, libArt, helperArt] : [dshArt, libArt]
+      const expectedArtifacts = {
+        'f4ah6o/nodecute': { 'lib/libnode.a': libArt.sha256 },
+        'f4ah6o/emoon': {
+          'dist/dsh': { sha256: dshArt.sha256, bytes: dshArt.bytes },
+          'lib/libnode.a': libArt.sha256,
+          ...(config === 'B' ? { 'node-mbt': helperArt.sha256 } : {}),
+        },
+      }
+      const artifactFiles = {
+        'f4ah6o/nodecute': { 'lib/libnode.a': libPath },
+        ...(config === 'B' ? { 'f4ah6o/node.mbt': { 'node-mbt': helperPath } } : {}),
+        'f4ah6o/emoon': {
+          'dist/dsh': dshPath,
+          'lib/libnode.a': libPath,
+          ...(config === 'B' ? { 'node-mbt': helperPath } : {}),
+        },
+      }
+      const expectedRevisions = {
+        'f4ah6o/emoon': SHA_EMOON,
+        'gpui-mbt/gpui.mbt': SHA_GPUI,
+        'f4ah6o/nodecute': SHA_NODECUTE,
+        ...(config === 'B' ? { 'f4ah6o/node.mbt': SHA_NODE } : {}),
+      }
+      const expectedProfiles = {
+        'f4ah6o/emoon': b.emoonDoc.profile,
+        'gpui-mbt/gpui.mbt': 'x11-egl',
+        'f4ah6o/nodecute': 'cute-emoon',
+        ...(config === 'B' ? { 'f4ah6o/node.mbt': 'dsh-host-release' } : {}),
+      }
+      return {
+        os: 'linux',
+        arch: 'x64',
+        config,
+        expectedRevisions,
+        expectedProfiles,
+        expectedArtifacts,
+        artifactFiles,
+        requireArtifactFiles: true,
+        ...(config === 'B' ? { expectedHelperSha256: helperArt.sha256, expectedHelperBytes: helperArt.bytes } : {}),
+        documents: config === 'B'
+          ? [b.nodeDoc, b.gpuiDoc, b.nodecuteDoc, b.emoonDoc]
+          : [b.gpuiDoc, b.nodecuteDoc, b.emoonDoc],
+      }
+    }
+
+    for (const cfg of ['A', 'B']) {
+      // control passes
+      const ok = evaluateAdoptionEvidence(makeCase(cfg))
+      assert.equal(ok.ok, true, ok.errors.join('; '))
+
+      // unpinned dist/dsh + missing file rejected specifically for dist/dsh
+      const unpinned = makeCase(cfg)
+      delete unpinned.expectedArtifacts['f4ah6o/emoon']['dist/dsh']
+      delete unpinned.artifactFiles['f4ah6o/emoon']['dist/dsh']
+      const rUnpinned = evaluateAdoptionEvidence(unpinned)
+      assert.equal(rUnpinned.ok, false)
+      assert.ok(rUnpinned.errors.some(e => e.includes("expectedArtifacts['f4ah6o/emoon']['dist/dsh']")), rUnpinned.errors.join('; '))
+      assert.ok(rUnpinned.errors.some(e => e.includes("no on-disk file path provided for 'dist/dsh'")), rUnpinned.errors.join('; '))
+
+      // duplicate dist/dsh records (normalized collision)
+      const dup = makeCase(cfg)
+      const emoonDoc = dup.documents.find(d => d.repository === 'f4ah6o/emoon')
+      emoonDoc.artifacts.push({ ...dshArt, name: './dist/dsh' })
+      const rDup = evaluateAdoptionEvidence(dup)
+      assert.equal(rDup.ok, false)
+      assert.ok(rDup.errors.some(e => e.includes("duplicate artifact name './dist/dsh'")), rDup.errors.join('; '))
+
+      // expected bytes mismatch
+      const badBytes = makeCase(cfg)
+      badBytes.expectedArtifacts['f4ah6o/emoon']['dist/dsh'].bytes = dshArt.bytes + 1
+      const rBytes = evaluateAdoptionEvidence(badBytes)
+      assert.equal(rBytes.ok, false)
+      assert.ok(rBytes.errors.some(e => e.includes('bytes mismatch')), rBytes.errors.join('; '))
+
+      // missing on-disk path even when pinned
+      const noPath = makeCase(cfg)
+      delete noPath.artifactFiles['f4ah6o/emoon']['dist/dsh']
+      const rNoPath = evaluateAdoptionEvidence(noPath)
+      assert.equal(rNoPath.ok, false)
+      assert.ok(rNoPath.errors.some(e => e.includes("no on-disk file path provided for 'dist/dsh'")), rNoPath.errors.join('; '))
+    }
+
+    // Cross-config mixup: Config A carrying Config B dist/dsh + helper rejected
+    const crossA = makeCase('A')
+    crossA.documents.find(d => d.repository === 'f4ah6o/emoon').artifacts.push(helperArt)
+    const rCrossA = evaluateAdoptionEvidence(crossA)
+    assert.equal(rCrossA.ok, false)
+    assert.ok(rCrossA.errors.some(e => e.includes('Config A must not include node-mbt helper')), rCrossA.errors.join('; '))
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('Neon A2: evaluateD05Summary rejects missing/corrupt/contradicting summaries and incomplete childExit proofs', () => {
+  const validSummary = () => ({
+    engine: 'emoon-packed',
+    ok: true,
+    failedStage: null,
+    childExitOk: true,
+    childExit: {
+      initial: {
+        ok: true,
+        parentPid: 101,
+        parentExitCode: 0,
+        parentSignal: null,
+        liveDescendants: 0,
+        expectedHostPid: 201,
+        hostChildExit: { pid: 201, ppid: 101, exitCode: 0, signal: null, shutdownComplete: true },
+      },
+      restart: {
+        ok: true,
+        parentPid: 102,
+        parentExitCode: 0,
+        parentSignal: null,
+        liveDescendants: 0,
+        expectedHostPid: 202,
+        hostChildExit: { pid: 202, ppid: 102, exitCode: 0, signal: null, shutdownComplete: true },
+      },
+    },
+  })
+
+  // Control: valid summary + success step
+  const ok = evaluateD05Summary({ exists: true, jsonText: JSON.stringify(validSummary()), d05Outcome: 'success', hostRuntime: 'libnode' })
+  assert.equal(ok.ok, true, ok.errors.join('; '))
+  assert.equal(ok.d05Status, 'PASS')
+  assert.equal(ok.childExitStatus, 'PASS')
+
+  // Missing JSON when step reported success -> FAIL
+  const missingOnSuccess = evaluateD05Summary({ exists: false, d05Outcome: 'success', hostRuntime: 'libnode' })
+  assert.equal(missingOnSuccess.ok, false)
+  assert.equal(missingOnSuccess.d05Status, 'FAIL')
+  assert.equal(missingOnSuccess.childExitStatus, 'FAIL')
+
+  // Missing JSON when step skipped -> NOT_RUN
+  const skipped = evaluateD05Summary({ exists: false, d05Outcome: 'skipped', hostRuntime: 'libnode' })
+  assert.equal(skipped.d05Status, 'NOT_RUN')
+  assert.equal(skipped.childExitStatus, 'NOT_RUN')
+
+  // Corrupt JSON -> FAIL
+  const corrupt = evaluateD05Summary({ exists: true, jsonText: '{not-json', d05Outcome: 'success', hostRuntime: 'libnode' })
+  assert.equal(corrupt.ok, false)
+  assert.equal(corrupt.d05Status, 'FAIL')
+
+  // Step outcome contradiction -> FAIL
+  const contra = evaluateD05Summary({ exists: true, jsonText: JSON.stringify(validSummary()), d05Outcome: 'failure', hostRuntime: 'libnode' })
+  assert.equal(contra.ok, false)
+  assert.equal(contra.outcomeContradiction, true)
+
+  // childExitOk=true without restart proof -> FAIL
+  const noRestart = validSummary()
+  noRestart.childExit.restart = null
+  const rNoRestart = evaluateD05Summary({ exists: true, jsonText: JSON.stringify(noRestart), d05Outcome: 'success', hostRuntime: 'libnode' })
+  assert.equal(rNoRestart.ok, false)
+  assert.equal(rNoRestart.childExitStatus, 'FAIL')
+  assert.ok(rNoRestart.errors.some(e => e.includes('childExit.restart')), rNoRestart.errors.join('; '))
+
+  // shutdownComplete=false -> FAIL
+  const noShutdown = validSummary()
+  noShutdown.childExit.initial.hostChildExit.shutdownComplete = false
+  const rNoShut = evaluateD05Summary({ exists: true, jsonText: JSON.stringify(noShutdown), d05Outcome: 'success', hostRuntime: 'libnode' })
+  assert.equal(rNoShut.ok, false)
+  assert.ok(rNoShut.errors.some(e => e.includes('shutdown-complete')), rNoShut.errors.join('; '))
+
+  // Reused host PID on restart -> FAIL
+  const reusedHost = validSummary()
+  reusedHost.childExit.restart.expectedHostPid = 201
+  reusedHost.childExit.restart.hostChildExit.pid = 201
+  const rReusedHost = evaluateD05Summary({ exists: true, jsonText: JSON.stringify(reusedHost), d05Outcome: 'success', hostRuntime: 'libnode' })
+  assert.equal(rReusedHost.ok, false)
+  assert.ok(rReusedHost.errors.some(e => e.includes('reused previous quit host PID')), rReusedHost.errors.join('; '))
+
+  // Reused parent PID on restart -> FAIL
+  const reusedParent = validSummary()
+  reusedParent.childExit.restart.parentPid = 101
+  reusedParent.childExit.restart.hostChildExit.ppid = 101
+  const rReusedParent = evaluateD05Summary({ exists: true, jsonText: JSON.stringify(reusedParent), d05Outcome: 'success', hostRuntime: 'libnode' })
+  assert.equal(rReusedParent.ok, false)
+  assert.ok(rReusedParent.errors.some(e => e.includes('reused initial parentPid')), rReusedParent.errors.join('; '))
+})
