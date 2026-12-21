@@ -77,13 +77,13 @@ jobs:
       NODE_MBT_REF: ${{ github.event.inputs.node_mbt_ref || 'de6df78b9ed6fa335a5add875044981c4e09bed6' }}
       LIBNODE_STAGE_DIR: third_party/libnode-v26.15.0-nodecute-${{ github.event.inputs.nodecute_profile || 'cute-emoon' }}-dsh-linux-x64
       CCACHE_DIR: /home/runner/.ccache
-      DSH_WORK_DIR: ${{ runner.temp }}/dsh-work
-      DSH_UPSTREAM_DIR: ${{ runner.temp }}/dsh-work/dsh-upstream
-      DSH_STAGED_RAW_DIR: ${{ runner.temp }}/dsh-work/dsh-staged-raw
-      DSH_RUNTIME_RAW_DIR: ${{ runner.temp }}/dsh-work/dsh-runtime-raw
-      DSH_STAGED_DIR: ${{ runner.temp }}/dsh-work/dsh-staged
-      NODE_MBT_DIR: ${{ runner.temp }}/dsh-work/node-mbt
-      REPORT_DIR: ${{ runner.temp }}/dsh-work/reports
+      DSH_WORK_DIR: /tmp/emoon-dsh-work
+      DSH_UPSTREAM_DIR: /tmp/emoon-dsh-work/dsh-upstream
+      DSH_STAGED_RAW_DIR: /tmp/emoon-dsh-work/dsh-staged-raw
+      DSH_RUNTIME_RAW_DIR: /tmp/emoon-dsh-work/dsh-runtime-raw
+      DSH_STAGED_DIR: /tmp/emoon-dsh-work/dsh-staged
+      NODE_MBT_DIR: /tmp/emoon-dsh-work/node-mbt
+      REPORT_DIR: /tmp/emoon-dsh-work/reports
       PR_HEAD_SHA: ${{ github.event.pull_request.head.sha || '' }}
     steps:
       - uses: actions/checkout@v4
@@ -609,9 +609,9 @@ jobs:
       NODECUTE_REF_INPUT: ${{ github.event.inputs.nodecute_ref || '' }}
       LIBNODE_STAGE_DIR: third_party/libnode-v26.15.0-nodecute-${{ github.event.inputs.nodecute_profile || 'cute-emoon' }}-dsh-linux-x64
       CCACHE_DIR: /home/runner/.ccache
-      DSH_WORK_DIR: ${{ runner.temp }}/dsh-work-unpacked
-      DSH_UPSTREAM_DIR: ${{ runner.temp }}/dsh-work-unpacked/dsh-upstream
-      REPORT_DIR: ${{ runner.temp }}/dsh-work-unpacked/reports-unpacked
+      DSH_WORK_DIR: /tmp/emoon-dsh-work-unpacked
+      DSH_UPSTREAM_DIR: /tmp/emoon-dsh-work-unpacked/dsh-upstream
+      REPORT_DIR: /tmp/emoon-dsh-work-unpacked/reports-unpacked
     steps:
       - uses: actions/checkout@v4
 
