@@ -4,12 +4,14 @@ on:
   pull_request:
     paths:
       - ".github/workflows/dsh-delivery-verify.yml"
-      - "moon.mod.json"
+      - "moon.mod"
+      - "nodecute_libnode/**"
       - "targets/deepseek-harness/*.mjs"
       - "targets/deepseek-harness/dsh_profile.py"
       - "scripts/vrt/d05*.mjs"
       - "scripts/build_libnode.mbtx"
       - "scripts/link_with_libnode.mbtx"
+      - "scripts/patch_gpui_mbtx.mbtx"
       - "scripts/build_linux_runtime.sh"
       - "scripts/integration_evidence*.mjs"
       - "cmd/emoon/**"
@@ -63,11 +65,16 @@ jobs:
   pack-and-verify-dsh:
     runs-on: ubuntu-24.04
     timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        host_runtime: ['libnode', 'node-mbt']
+    if: ${{ github.event_name != 'workflow_dispatch' || github.event.inputs.host_runtime == '' || github.event.inputs.host_runtime == matrix.host_runtime }}
     env:
       DSH_REF: ${{ github.event.inputs.dsh_ref || '5cbf6b8d614020bb10f4c1343b0f26c61a40767f' }}
       NODECUTE_PROFILE: ${{ github.event.inputs.nodecute_profile || 'cute-emoon' }}
       NODECUTE_REF_INPUT: ${{ github.event.inputs.nodecute_ref || '' }}
-      HOST_RUNTIME: ${{ github.event.inputs.host_runtime || 'node-mbt' }}
+      HOST_RUNTIME: ${{ matrix.host_runtime }}
       NODE_MBT_REF: ${{ github.event.inputs.node_mbt_ref || 'de6df78b9ed6fa335a5add875044981c4e09bed6' }}
       LIBNODE_STAGE_DIR: third_party/libnode-v26.15.0-nodecute-${{ github.event.inputs.nodecute_profile || 'cute-emoon' }}-dsh-linux-x64
       CCACHE_DIR: /home/runner/.ccache
@@ -141,10 +148,8 @@ jobs:
           mkdir -p "$REPORT_DIR"
           if [ -n "$NODECUTE_REF_INPUT" ]; then
             PINNED_NODECUTE="$NODECUTE_REF_INPUT"
-          elif [ "$NODECUTE_PROFILE" = "cute-moonbit-libnode" ]; then
-            PINNED_NODECUTE="3620eea43196078369c2c5f9e7702356254858dd"
           else
-            PINNED_NODECUTE="31bfd4ae1d1eb532ad4ada7bce733aae856c8c45"
+            PINNED_NODECUTE="e5d758029e192f13b2deebab36750ceba7d5f1b6"
           fi
           rm -rf /tmp/nodecute
           mkdir -p /tmp/nodecute
@@ -200,6 +205,8 @@ jobs:
           moon update
           moon run scripts/patch_gpui_mbtx.mbtx --target native
           moon run scripts/link_with_libnode.mbtx --target native -- "$LIBNODE_STAGE_DIR"
+          moon test --target native -p f4ah6o/emoon/cmd/emoon -f "dispatch returns runtime IDs*" -v | tee "$REPORT_DIR/real-libnode-wbtest-1.log"
+          moon test --target native -p f4ah6o/emoon/cmd/emoon -f "renderer DOM shim supports*" -v | tee "$REPORT_DIR/real-libnode-wbtest-2.log"
           ls -lh _build/native/release/build/cmd/emoon/emoon.exe native/packed/build/emoon-pack
 
       - name: Verify node_mode_reentry and child-runtime handoff acceptance
@@ -239,7 +246,7 @@ jobs:
             if [ "$NODE_MBT_REF" = "de6df78b9ed6fa335a5add875044981c4e09bed6" ]; then
               PIN_KIND="diagnostic-pin-make-verify-rc2"
             else
-              PIN_KIND="candidate"
+              PIN_KIND="unverified-override"
             fi
           fi
           cat <<EOF > "$REPORT_DIR/dsh-env-summary.json"
@@ -497,10 +504,8 @@ jobs:
           mkdir -p "$REPORT_DIR"
           if [ -n "$NODECUTE_REF_INPUT" ]; then
             PINNED_NODECUTE="$NODECUTE_REF_INPUT"
-          elif [ "$NODECUTE_PROFILE" = "cute-moonbit-libnode" ]; then
-            PINNED_NODECUTE="3620eea43196078369c2c5f9e7702356254858dd"
           else
-            PINNED_NODECUTE="31bfd4ae1d1eb532ad4ada7bce733aae856c8c45"
+            PINNED_NODECUTE="e5d758029e192f13b2deebab36750ceba7d5f1b6"
           fi
           rm -rf /tmp/nodecute
           mkdir -p /tmp/nodecute
@@ -509,6 +514,10 @@ jobs:
           git -C /tmp/nodecute fetch --depth 1 origin "$PINNED_NODECUTE"
           git -C /tmp/nodecute checkout --force FETCH_HEAD
           NODECUTE_SHA="$(git -C /tmp/nodecute rev-parse HEAD)"
+          if echo "$PINNED_NODECUTE" | grep -Eq '^[0-9a-f]{40}$' && [ "$NODECUTE_SHA" != "$PINNED_NODECUTE" ]; then
+            echo "ERROR: nodecute HEAD ($NODECUTE_SHA) != pinned ($PINNED_NODECUTE)" >&2
+            exit 1
+          fi
           python3 targets/deepseek-harness/dsh_profile.py /tmp/nodecute/profiles "$NODECUTE_PROFILE" > "$REPORT_DIR/dsh.toml"
           (cd /tmp/nodecute && moon update && moon run --target native cmd/cute -- plan-toml "$(cat "$REPORT_DIR/dsh.toml")" > /tmp/nodecute-plan.json)
           PLAN_SHA="$(sha256sum /tmp/nodecute-plan.json | awk '{print $1}')"

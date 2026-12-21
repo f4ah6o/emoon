@@ -3,11 +3,14 @@ name: nodecute Selective libnode x DeepSeek Harness
 on:
   pull_request:
     paths:
+      - "moon.mod"
       - "nodecute_libnode/**"
       - "scripts/build_libnode.mbtx"
       - "scripts/link_with_libnode.mbtx"
+      - "scripts/patch_gpui_mbtx.mbtx"
       - "scripts/build_linux_runtime.sh"
       - "native/libnode_shim/**"
+      - "cmd/emoon/window_host_wbtest.mbt"
       - "targets/deepseek-harness/verify_nodecute_libnode.mjs"
       - ".github/workflows/nodecute-libnode-verify.yml"
   workflow_dispatch:
@@ -17,9 +20,9 @@ on:
         required: false
         default: "cute-moonbit-libnode"
       nodecute_ref:
-        description: "Optional f4ah6o/nodecute git ref/branch"
+        description: "Optional f4ah6o/nodecute git commit SHA (defaults to pinned e5d758029e192f13b2deebab36750ceba7d5f1b6)"
         required: false
-        default: ""
+        default: "e5d758029e192f13b2deebab36750ceba7d5f1b6"
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -31,7 +34,7 @@ jobs:
     timeout-minutes: 240
     env:
       NODECUTE_PROFILE: ${{ github.event.inputs.profile || 'cute-moonbit-libnode' }}
-      NODECUTE_REF: ${{ github.event.inputs.nodecute_ref || '' }}
+      NODECUTE_REF: ${{ github.event.inputs.nodecute_ref || 'e5d758029e192f13b2deebab36750ceba7d5f1b6' }}
       LIBNODE_STAGE_DIR: third_party/libnode-v26.15.0-nodecute-${{ github.event.inputs.profile || 'cute-moonbit-libnode' }}-linux-x64
       CCACHE_DIR: /home/runner/.ccache
     steps:
@@ -52,16 +55,24 @@ jobs:
           curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
           echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
 
-      - name: Checkout f4ah6o/nodecute & resolve build plan
+      - name: Checkout pinned f4ah6o/nodecute & resolve build plan
         id: nodecute-meta
         run: |
-          if [ -n "$NODECUTE_REF" ]; then
-            git clone --depth 1 --branch "$NODECUTE_REF" https://github.com/f4ah6o/nodecute.git /tmp/nodecute
-          else
-            git clone --depth 1 https://github.com/f4ah6o/nodecute.git /tmp/nodecute
-          fi
+          set -euo pipefail
+          rm -rf /tmp/nodecute
+          mkdir -p /tmp/nodecute
+          git -C /tmp/nodecute init
+          git -C /tmp/nodecute remote add origin https://github.com/f4ah6o/nodecute.git
+          git -C /tmp/nodecute fetch --depth 1 origin "$NODECUTE_REF"
+          git -C /tmp/nodecute checkout --force FETCH_HEAD
           NODECUTE_SHA="$(git -C /tmp/nodecute rev-parse HEAD)"
-          echo "nodecute HEAD: $NODECUTE_SHA"
+          echo "nodecute HEAD: $NODECUTE_SHA (requested: $NODECUTE_REF)"
+          if echo "$NODECUTE_REF" | grep -Eq '^[0-9a-f]{40}$'; then
+            if [ "$NODECUTE_SHA" != "$NODECUTE_REF" ]; then
+              echo "ERROR: nodecute HEAD ($NODECUTE_SHA) != pinned ($NODECUTE_REF)" >&2
+              exit 1
+            fi
+          fi
           (cd /tmp/nodecute && moon update && moon run --target native cmd/cute -- plan "$NODECUTE_PROFILE" > /tmp/nodecute-plan.json)
           PLAN_SHA="$(sha256sum /tmp/nodecute-plan.json | awk '{print $1}')"
           BUILD_SCRIPT_SHA="$(sha256sum scripts/build_libnode.mbtx | awk '{print $1}')"
@@ -95,16 +106,25 @@ jobs:
           path: ${{ env.LIBNODE_STAGE_DIR }}
           key: nodecute-libnode-p3-ubuntu2404-${{ env.NODECUTE_PROFILE }}-${{ steps.nodecute-meta.outputs.nodecute_sha }}-${{ steps.nodecute-meta.outputs.plan_sha }}-${{ steps.nodecute-meta.outputs.build_script_sha }}
 
-      - name: Prepare MoonBit workspace
+      - name: Prepare MoonBit workspace (mandatory check after gpui patch)
         run: |
+          set -euo pipefail
           moon update
-          moon check --target native || true
           moon run scripts/patch_gpui_mbtx.mbtx --target native
+          moon check --target native
           moon test --target native -p f4ah6o/emoon/nodecute_libnode
 
-      - name: Link emoon with nodecute static libnode & run DeepSeek Harness verification
+      - name: Link emoon with nodecute static libnode & run real-libnode whitebox + DSH verification
         run: |
+          set -euo pipefail
           moon run scripts/link_with_libnode.mbtx --target native -- "$LIBNODE_STAGE_DIR"
+
+          echo "=== Real static libnode cmd/emoon whitebox tests (process-isolated per V8 test) ==="
+          ./native/libnode_shim/build/emoon_node_smoke | tee /tmp/real-libnode-smoke.log
+          moon test --target native -p f4ah6o/emoon/cmd/emoon -f "dispatch returns runtime IDs*" -v | tee /tmp/real-libnode-wbtest-1.log
+          moon test --target native -p f4ah6o/emoon/cmd/emoon -f "renderer DOM shim supports*" -v | tee /tmp/real-libnode-wbtest-2.log
+          moon test --target native -p f4ah6o/emoon/cmd/emoon -f "find_node_script_entry*" -v | tee /tmp/real-libnode-wbtest-3.log
+
           node targets/deepseek-harness/verify_nodecute_libnode.mjs \
             --libnode-dir "$LIBNODE_STAGE_DIR" \
             --smoke native/libnode_shim/build/emoon_node_smoke \
@@ -121,3 +141,5 @@ jobs:
             /tmp/nodecute-plan.json
             /tmp/nodecute-dsh-report.json
             /tmp/nodecute-size-report.json
+            /tmp/real-libnode-smoke.log
+            /tmp/real-libnode-wbtest-*.log
