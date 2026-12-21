@@ -16,6 +16,7 @@ if (import.meta.main) {
       'EMOON_REQUIRE_CHILD_RUNTIME_HANDOFF',
       'EMOON_EXPECT_HOST_HELPER_SHA256',
       'EMOON_EXPECT_HOST_FLAG',
+      'D05_RESULT_DIR',
     ]) {
       if (process.env[passthrough]) env[passthrough] = process.env[passthrough]
     }

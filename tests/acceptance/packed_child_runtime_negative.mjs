@@ -60,28 +60,49 @@ try {
     ELECTRON_RUN_AS_NODE: '1',
   };
 
+  const timings = {};
+  const runStep = (label, args, env, timeoutMs) => {
+    const t0 = Date.now();
+    const res = spawnSync(packedBin, args, {
+      env,
+      encoding: 'utf8',
+      timeout: timeoutMs,
+    });
+    const elapsedMs = Date.now() - t0;
+    timings[label] = elapsedMs;
+    const diag = {
+      label,
+      elapsedMs,
+      status: res.status,
+      signal: res.signal,
+      error: res.error ? `${res.error.code || 'ERR'}: ${res.error.message}` : null,
+      stdoutTail: (res.stdout || '').slice(-400),
+      stderrTail: (res.stderr || '').slice(-400),
+    };
+    console.error('PACKED_NEG_STEP', JSON.stringify(diag));
+    return { res, diag };
+  };
+
   // 1. -p always stays on embedded libnode
-  const evalRes = spawnSync(packedBin, ['-p', '2 ** 10'], {
-    env: cleanEnv, encoding: 'utf8', timeout: 30000,
-  });
-  assert.equal(evalRes.status, 0, evalRes.stderr);
+  const { res: evalRes, diag: evalDiag } = runStep('eval-libnode', ['-p', '2 ** 10'], cleanEnv, 30000);
+  assert.equal(evalRes.status, 0, JSON.stringify(evalDiag));
   assert.equal(evalRes.stdout.trim(), '1024');
 
-  // 2. Non-target script always stays on embedded libnode
-  const otherRes = spawnSync(packedBin, [otherScript], {
-    env: cleanEnv, encoding: 'utf8', timeout: 30000,
-  });
-  assert.equal(otherRes.status, 0, otherRes.stderr);
+  // 2. Non-target script always stays on embedded libnode (must not trigger 408MB cold unpack)
+  const { res: otherRes, diag: otherDiag } = runStep('non-target-libnode', [otherScript], cleanEnv, 30000);
+  assert.equal(otherRes.status, 0, JSON.stringify(otherDiag));
   const otherInfo = JSON.parse(otherRes.stdout.trim());
   assert.ok(!otherInfo.exe.endsWith('/runtime/node-mbt'), `non-target should stay on libnode: ${otherRes.stdout}`);
 
   if (mode === 'required') {
     // 3a. Missing config (EMOON_CHILD_RUNTIME_CONFIG points to nonexistent path) -> fail closed (127)
-    const missingCfg = spawnSync(packedBin, ['--expose-internals', hostScript], {
-      env: { ...cleanEnv, EMOON_CHILD_RUNTIME_CONFIG: join(work, 'does-not-exist.json') },
-      encoding: 'utf8', timeout: 30000,
-    });
-    assert.equal(missingCfg.status, 127, `expected 127 on missing config, got ${missingCfg.status}\n${missingCfg.stdout}\n${missingCfg.stderr}`);
+    const { res: missingCfg, diag: missingDiag } = runStep(
+      'missing-config',
+      ['--expose-internals', hostScript],
+      { ...cleanEnv, EMOON_CHILD_RUNTIME_CONFIG: join(work, 'does-not-exist.json') },
+      30000,
+    );
+    assert.equal(missingCfg.status, 127, JSON.stringify(missingDiag));
     assert.match(missingCfg.stdout + missingCfg.stderr, /fail-closed/i);
 
     // 3b. Target mismatch config -> fail closed (127) even without EMOON_REQUIRE_CHILD_RUNTIME_HANDOFF
@@ -93,11 +114,13 @@ try {
       prependArgs: ['--node-mbt-compat=dsh'],
       matchEntrySuffixes: ['/unrelated/entry.js'],
     }));
-    const mismatchRes = spawnSync(packedBin, ['--expose-internals', hostScript], {
-      env: { ...cleanEnv, EMOON_CHILD_RUNTIME_CONFIG: mismatchCfgPath },
-      encoding: 'utf8', timeout: 30000,
-    });
-    assert.equal(mismatchRes.status, 127, `expected 127 on target mismatch, got ${mismatchRes.status}\n${mismatchRes.stdout}\n${mismatchRes.stderr}`);
+    const { res: mismatchRes, diag: mismatchDiag } = runStep(
+      'target-mismatch',
+      ['--expose-internals', hostScript],
+      { ...cleanEnv, EMOON_CHILD_RUNTIME_CONFIG: mismatchCfgPath },
+      30000,
+    );
+    assert.equal(mismatchRes.status, 127, JSON.stringify(mismatchDiag));
     assert.match(mismatchRes.stdout + mismatchRes.stderr, /fail-closed/i);
 
     // 3c. Helper SHA-256 mismatch config -> fail closed (127)
@@ -109,26 +132,30 @@ try {
       prependArgs: ['--node-mbt-compat=dsh'],
       matchEntrySuffixes: ['/dsh-desktop-host/lib/index.js'],
     }));
-    const badShaRes = spawnSync(packedBin, ['--expose-internals', hostScript], {
-      env: { ...cleanEnv, EMOON_CHILD_RUNTIME_CONFIG: badShaCfgPath },
-      encoding: 'utf8', timeout: 30000,
-    });
-    assert.equal(badShaRes.status, 127, `expected 127 on helper SHA mismatch, got ${badShaRes.status}\n${badShaRes.stdout}\n${badShaRes.stderr}`);
+    const { res: badShaRes, diag: badShaDiag } = runStep(
+      'helper-sha-mismatch',
+      ['--expose-internals', hostScript],
+      { ...cleanEnv, EMOON_CHILD_RUNTIME_CONFIG: badShaCfgPath },
+      30000,
+    );
+    assert.equal(badShaRes.status, 127, JSON.stringify(badShaDiag));
     assert.match(badShaRes.stdout + badShaRes.stderr, /fail-closed/i);
 
-    // 3d. Clean-env target script hands off directly to bundled node-mbt helper
-    const cleanHostRes = spawnSync(packedBin, [hostScript], {
-      env: cleanEnv, encoding: 'utf8', timeout: 60000,
-    });
-    assert.equal(cleanHostRes.status, 0, `expected 0 on clean-env handoff, got ${cleanHostRes.status}\n${cleanHostRes.stdout}\n${cleanHostRes.stderr}`);
+    // 3d. Clean-env target script hands off directly to bundled node-mbt helper (cold unpack + warm cache)
+    const { res: cleanHostRes, diag: cleanHostDiag } = runStep('clean-handoff-cold', [hostScript], cleanEnv, 120000);
+    assert.equal(cleanHostRes.status, 0, JSON.stringify(cleanHostDiag));
     const hostInfo = JSON.parse(cleanHostRes.stdout.trim());
     const observedPath = hostInfo.exe || hostInfo.execPath || hostInfo.argv0 || '';
     assert.ok(observedPath.endsWith('/runtime/node-mbt'), `expected node-mbt helper, got ${cleanHostRes.stdout}`);
+
+    const { res: warmHostRes, diag: warmHostDiag } = runStep('clean-handoff-warm', [hostScript], cleanEnv, 30000);
+    assert.equal(warmHostRes.status, 0, JSON.stringify(warmHostDiag));
 
     console.log(JSON.stringify({
       ok: true,
       mode: 'required',
       binary: packedBin,
+      timingsMs: timings,
       checks: {
         evalLibnode: true,
         nonTargetLibnode: true,
@@ -136,14 +163,13 @@ try {
         targetMismatchExit: mismatchRes.status,
         helperShaMismatchExit: badShaRes.status,
         cleanEnvHandoffToNodeMbt: true,
+        warmHandoffToNodeMbt: true,
       },
     }));
   } else {
-    // Config A / C: target script runs normally on embedded libnode
-    const hostRes = spawnSync(packedBin, [hostScript], {
-      env: cleanEnv, encoding: 'utf8', timeout: 30000,
-    });
-    assert.equal(hostRes.status, 0, hostRes.stderr);
+    // Config A / C: target script runs normally on embedded libnode (without triggering cold unpack)
+    const { res: hostRes, diag: hostDiag } = runStep('host-libnode', [hostScript], cleanEnv, 30000);
+    assert.equal(hostRes.status, 0, JSON.stringify(hostDiag));
     const hostInfo = JSON.parse(hostRes.stdout.trim());
     assert.ok(!hostInfo.exe.endsWith('/runtime/node-mbt'), `Config A/C should stay on libnode: ${hostRes.stdout}`);
 
@@ -151,6 +177,7 @@ try {
       ok: true,
       mode: 'optional',
       binary: packedBin,
+      timingsMs: timings,
       checks: {
         evalLibnode: true,
         nonTargetLibnode: true,

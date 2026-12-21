@@ -167,6 +167,10 @@ test "parse_packed_policy_bytes handles absent, corrupt, and valid embedded poli
         match_entry_suffixes: policy.match_entry_suffixes,
       }
       assert_false(config_matches_packed_policy(mismatched_args, policy))
+      assert_false(should_unpack_distribution_for_handoff(None, false))
+      assert_false(should_unpack_distribution_for_handoff(None, true))
+      assert_false(should_unpack_distribution_for_handoff(Some(policy), false))
+      assert_true(should_unpack_distribution_for_handoff(Some(policy), true))
     }
     _ => fail("expected Ok(Some(policy)) for valid embedded JSON")
   }

@@ -18,6 +18,7 @@ const {
   EMOON_PACKED_MODE,
   EMOON_EXPECT_HOST_HELPER_SHA256: expectHostSha,
   EMOON_EXPECT_HOST_FLAG: expectHostFlag,
+  D05_RESULT_DIR: resultDir,
 } = process.env
 const packedMode = EMOON_PACKED_MODE === '1'
 const app = root ? join(root, 'apps/desktop') : ''
@@ -275,16 +276,19 @@ async function reference({ env, run }, step) {
         }
       }
       await window.evaluate(win => win.focus()).catch(() => {})
+      const hasFocus = await page.evaluate(() => document.hasFocus()).catch(() => null)
       if (attempt === 1) {
         await editor.click()
         await sendKey(1, () => page.keyboard.press('Escape'))
         await delay(120)
         await sendKey(2, () => page.keyboard.press('Escape'))
+        return { method: 'playwright.keyboard.press(editor.click)', hasFocus, fallbackUsed: false, syntheticDomEvent: false }
       } else if (attempt === 2) {
         await editor.focus()
         await sendKey(1, () => page.keyboard.press('Escape'))
         await delay(120)
         await sendKey(2, () => page.keyboard.press('Escape'))
+        return { method: 'playwright.keyboard.press(editor.focus)', hasFocus, fallbackUsed: true, syntheticDomEvent: false }
       } else {
         await editor.focus()
         const wins = run('xdotool', 'search', '--onlyvisible', '--pid', String(proc.pid)).toString().trim().split('\n').filter(Boolean)
@@ -293,10 +297,12 @@ async function reference({ env, run }, step) {
           await sendKey(1, () => run('xdotool', 'windowfocus', winId, 'key', 'Escape'))
           await delay(120)
           await sendKey(2, () => run('xdotool', 'windowfocus', winId, 'key', 'Escape'))
+          return { method: 'xdotool.key(Escape)', hasFocus, fallbackUsed: true, syntheticDomEvent: false }
         } else {
           await sendKey(1, () => page.keyboard.press('Escape'))
           await delay(120)
           await sendKey(2, () => page.keyboard.press('Escape'))
+          return { method: 'playwright.keyboard.press(fallback)', hasFocus, fallbackUsed: true, syntheticDomEvent: false }
         }
       }
     },
@@ -403,6 +409,7 @@ async function candidate({ env, run, start }, step) {
           throw err
         }
       }
+      return { method: 'xdotool.key(Escape)', hasFocus: true, fallbackUsed: false, syntheticDomEvent: false }
     },
     async reopen(hint) {
       const row = await until('saved session row', () => {
@@ -420,7 +427,7 @@ async function candidate({ env, run, start }, step) {
   }
 }
 
-async function exercise(ctx, engine, step, model, workspace) {
+async function exercise(ctx, engine, step, model, workspace, summary) {
   const baseline = new Set(live())
   const remaining = () => live().filter(pid => !baseline.has(pid))
   const launch = engine === 'Electron' ? reference : candidate
@@ -430,7 +437,7 @@ async function exercise(ctx, engine, step, model, workspace) {
     return check()
   }, 30000))
   const previouslyQuitHostPids = new Set()
-  async function quit(hostProof = null) {
+  async function quit(hostProof = null, phaseName = 'initial') {
     const requireHostChildExit = engine !== 'Electron'
     await step('Ctrl+Q', () => ui.key('Control+q'))
     let hostChildExit = null
@@ -463,6 +470,16 @@ async function exercise(ctx, engine, step, model, workspace) {
       hostChildExits: Array.isArray(ui.childExits) ? ui.childExits : null,
       previouslyQuitHostPids,
     })
+    summary.childExit[phaseName] = {
+      ok: outcome.ok,
+      failures: outcome.failures,
+      parentPid: ui.proc.pid,
+      parentExitCode: ui.proc.exitCode,
+      parentSignal: ui.proc.signalCode,
+      liveDescendants: remaining().length,
+      expectedHostPid: hostProof?.hostPid ?? null,
+      hostChildExit,
+    }
     if (!outcome.ok) {
       throw Error(`Quit verification failed: ${outcome.failures.join('; ')}`)
     }
@@ -549,10 +566,11 @@ async function exercise(ctx, engine, step, model, workspace) {
   if (model.failed || model.disconnected) {
     throw Error('Premature turn-2 disconnect during pre-Escape dwell')
   }
-  await step('stop via Esc Esc', () => ui.doubleEscape(1, {
+  const escMeta = await step('stop via Esc Esc', () => ui.doubleEscape(1, {
     onStart: seq => model.recordEscapeStart(seq, { attempt: 1 }),
     onDelivered: (seq, ok) => model.recordEscapeDelivered(seq, { attempt: 1, ok }),
   }))
+  summary.escInput = escMeta ?? { method: 'unknown', hasFocus: null, fallbackUsed: false, syntheticDomEvent: false }
   try {
     await wait('mock disconnected', () => model.disconnected)
   } catch (error) {
@@ -622,7 +640,7 @@ async function exercise(ctx, engine, step, model, workspace) {
   })
   await step('edit after stop', () => ui.type('ready'))
   await wait('draft after stop', async () => (await ui.draft()).trim() === 'ready')
-  await quit(conversationHostProof ?? startupHostProof)
+  await quit(conversationHostProof ?? startupHostProof, 'initial')
   const count = model.requests
   ui = await step('restart', () => launch(ctx, step))
   let restartHostProof = null
@@ -656,18 +674,36 @@ async function exercise(ctx, engine, step, model, workspace) {
     if (await ui.project() !== project) throw Error()
     if (!statSync(workspace).isDirectory() || readFileSync(join(workspace, 'AGENTS.md'), 'utf8') !== model.folder) throw Error()
   })
-  await quit(restartHostProof)
+  await quit(restartHostProof, 'restart')
   await step('no replay', () => { if (model.requests !== count || model.failed) throw Error() })
+  summary.noReplay = { ok: true, requestsBeforeRestart: count, requestsAfterRestart: model.requests }
+  summary.hostProof = {
+    startup: startupHostProof,
+    conversation: conversationHostProof,
+    restart: restartHostProof,
+  }
 }
 
 export async function smoke(engine, id) {
   verifyIsolation()
   let stage = 'Xvfb'
+  const summary = {
+    engine,
+    ok: false,
+    failedStage: null,
+    error: null,
+    steps: [],
+    escInput: null,
+    noReplay: null,
+    hostProof: null,
+    childExit: { initial: null, restart: null },
+  }
   const step = async (name, fn) => {
     stage = name
     const t0 = Date.now()
     const result = await fn()
     const durationMs = Date.now() - t0
+    summary.steps.push({ name, ok: true, durationMs })
     console.log(engine, name, 'OK', `${durationMs}ms`)
     return result
   }
@@ -686,11 +722,31 @@ export async function smoke(engine, id) {
       try {
         Object.assign(env, { LANG: 'ja_JP.UTF-8', ...(project ? { DSH_DESKTOP_DSH_DIR: project } : {}),
           DSH_AGENTS_HOME: join(env.HOME, '.agents'), DEEPSEEK_API_KEY: 'd05-dummy-only', DEEPSEEK_BASE_URL: mock.url })
-        await exercise(ctx, engine, step, model, workspace)
+        await exercise(ctx, engine, step, model, workspace, summary)
       } finally { mock.close() }
     })
+    summary.ok = true
   } catch (error) {
-    console.error(engine, 'FAILED at', stage, error.message?.slice(0, 512))
+    summary.ok = false
+    summary.failedStage = stage
+    summary.error = error.message?.slice(0, 512) ?? String(error)
+    console.error(engine, 'FAILED at', stage, summary.error)
     process.exitCode = 1
+  } finally {
+    summary.childExitOk = engine === 'Electron'
+      ? Boolean(summary.childExit.initial?.ok && summary.childExit.restart?.ok)
+      : Boolean(
+          summary.childExit.initial?.ok &&
+          summary.childExit.restart?.ok &&
+          summary.childExit.initial?.hostChildExit?.shutdownComplete === true &&
+          summary.childExit.restart?.hostChildExit?.shutdownComplete === true
+        )
+    console.log('D05_SUMMARY', engine, JSON.stringify(summary))
+    if (resultDir) {
+      try {
+        mkdirSync(resultDir, { recursive: true })
+        writeFileSync(join(resultDir, `d05-${engine}.json`), JSON.stringify(summary, null, 2) + '\n')
+      } catch {}
+    }
   }
 }

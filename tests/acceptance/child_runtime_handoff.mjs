@@ -10,7 +10,7 @@ import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
-import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
@@ -49,7 +49,10 @@ try {
   const selectedScript = join(selectedDir, 'index.js');
   const otherScript = join(otherDir, 'index.js');
   const probeScript = `
-    import { readlinkSync } from 'node:fs';
+    import { readlinkSync, writeFileSync } from 'node:fs';
+    if (process.env.EMOON_TEST_MARKER_FILE) {
+      writeFileSync(process.env.EMOON_TEST_MARKER_FILE, String(process.pid));
+    }
     const info = {
       pid: process.pid,
       exe: readlinkSync('/proc/self/exe'),
@@ -77,18 +80,42 @@ try {
     EMOON_CHILD_RUNTIME_CONFIG: cfgPath,
   };
 
-  // 1. Non-selected -p / --print= / --eval= stay on embedded libnode even if target script follows
+  // 1a. Positive non-selected -p / --print / --eval= stay on embedded libnode even if target script follows
   for (const flagArgs of [
     ['-p', 'process.versions.node_mbt ? "mbt" : "libnode"'],
-    ['--print=process.versions.node_mbt ? "mbt" : "libnode"', selectedScript],
+    ['-p', 'process.versions.node_mbt ? "mbt" : "libnode"', selectedScript],
+    ['--print', 'process.versions.node_mbt ? "mbt" : "libnode"', selectedScript],
     ['--eval=console.log(process.versions.node_mbt ? "mbt" : "libnode")', selectedScript],
   ]) {
     const evalRes = spawnSync(emoonBin, flagArgs, {
       env: baseEnv, encoding: 'utf8', timeout: 10000,
     });
-    assert.equal(evalRes.status, 0, evalRes.stderr);
+    assert.equal(evalRes.status, 0, `flagArgs=${JSON.stringify(flagArgs)} stderr=${evalRes.stderr}`);
     assert.equal(evalRes.stdout.trim(), 'libnode');
   }
+
+  // 1b. Node 24/26 parity: `--print=expr` is parsed as boolean `-p`, so the following
+  //     script path is evaluated as JS (SyntaxError, exit 1) rather than executed or handed off.
+  const markerPath = join(work, 'print-eq-marker.txt');
+  const printEqArgs = ['--print=process.versions.node_mbt ? "mbt" : "libnode"', selectedScript];
+  const stockPrintEq = spawnSync(process.execPath, printEqArgs, {
+    env: { ...baseEnv, EMOON_TEST_MARKER_FILE: markerPath },
+    encoding: 'utf8',
+    timeout: 10000,
+  });
+  const emoonPrintEq = spawnSync(emoonBin, printEqArgs, {
+    env: { ...baseEnv, EMOON_TEST_MARKER_FILE: markerPath },
+    encoding: 'utf8',
+    timeout: 10000,
+  });
+  assert.equal(
+    emoonPrintEq.status,
+    stockPrintEq.status,
+    `--print= exit parity mismatch: emoon=${emoonPrintEq.status} stock=${stockPrintEq.status}\nemoon stderr=${emoonPrintEq.stderr}\nstock stderr=${stockPrintEq.stderr}`,
+  );
+  assert.notEqual(emoonPrintEq.status, 0, '--print= with script path must fail like stock Node');
+  assert.match(emoonPrintEq.stderr, /SyntaxError/i);
+  assert.equal(existsSync(markerPath), false, '--print= must not execute or hand off selectedScript');
 
   // 2. Non-selected script stays on embedded libnode
   const otherRes = spawnSync(emoonBin, [otherScript, 'arg1', ''], {

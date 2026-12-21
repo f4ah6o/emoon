@@ -307,10 +307,24 @@ fn pack_nul_argv(argv : Array[String]) -> Bytes {
 }
 
 ///|
-fn locate_child_runtime_config() -> String? {
+fn should_unpack_distribution_for_handoff(
+  packed_policy : ChildRuntimeConfig?,
+  packed_required : Bool,
+) -> Bool {
+  match packed_policy {
+    Some(_) => packed_required
+    None => false
+  }
+}
+
+///|
+fn locate_child_runtime_config(allow_unpack : Bool) -> String? {
   match @env.get_env_var("EMOON_CHILD_RUNTIME_CONFIG") {
     Some(cfg) => if cfg != "" { return Some(cfg) }
     None => ()
+  }
+  if !allow_unpack {
+    return None
   }
   let root = distribution_root()
   if root.length() == 0 {
@@ -385,7 +399,11 @@ fn maybe_handoff_child_runtime(args : Array[String]) -> Unit {
   }
   let required = packed_required ||
     is_handoff_required_for_entry(entry, resolved_entry)
-  let cfg_path = match locate_child_runtime_config() {
+  let allow_unpack = should_unpack_distribution_for_handoff(
+    packed_policy,
+    packed_required,
+  )
+  let cfg_path = match locate_child_runtime_config(allow_unpack) {
     Some(p) => p
     None => {
       if required {
