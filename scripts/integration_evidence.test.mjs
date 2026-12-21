@@ -477,6 +477,96 @@ for (const [label, mutate, expectedErrorPart] of [
   })
 }
 
+// R4 negative counterexamples: canonical moonbit_replacements, mandatory gpui pin,
+// consumer SDK artifact presence, diagnostic-only producer rejection, and helper on-disk checks.
+for (const [label, mutate, expectedErrorPart] of [
+  ['R4a: buildPlan.moonbit_replacements requires nodecute.modules.diff', x => {
+    x.buildPlan = { moonbit_replacements: [{ module: 'querystring', upstream_path: 'lib/querystring.js' }] }
+  }, 'nodecute.modules.diff'],
+  ['R4a-conflict: conflicting moonbit_replacements and legacy replaced_modules', x => {
+    x.buildPlan = { moonbit_replacements: [{ module: 'querystring' }], replaced_modules: ['string_decoder'] }
+  }, 'conflicting moonbit_replacements'],
+  ['R4a-downgrade: usesNodecute=false conflicts with moonbit_replacements', x => {
+    x.usesNodecute = false
+    x.buildPlan = { moonbit_replacements: [{ module: 'querystring' }] }
+  }, 'conflicts with non-empty buildPlan replacements'],
+  ['R4a-digest: buildPlanSha256 mismatch rejected', x => {
+    x.expectedBuildPlanSha256 = 'a'.repeat(64)
+    x.documents[3].metrics.buildPlanSha256 = 'b'.repeat(64)
+  }, 'buildPlanSha256 mismatch'],
+  ['R4b: missing dependencies.gpui in f4ah6o/emoon', x => {
+    delete x.documents[3].dependencies.gpui
+  }, "missing required dependency pin 'gpui'"],
+  ['R4c: missing SDK artifact in consumer f4ah6o/emoon', x => {
+    delete x.expectedArtifacts['f4ah6o/emoon']['lib/libnode.a']
+    x.documents[3].artifacts = x.documents[3].artifacts.filter(a => a.name !== 'lib/libnode.a')
+  }, "missing required SDK artifact 'lib/libnode.a'"],
+  ['R4d-flag: diagnostic-only producer (adoptionAllowed=false)', x => {
+    x.documents[0].metrics.adoptionAllowed = false
+  }, 'diagnostic-only evidence'],
+  ['R4d-class: diagnostic-only producer (classification=diagnostic-only)', x => {
+    x.documents[0].metrics.classification = 'diagnostic-only'
+  }, 'diagnostic-only evidence'],
+]) {
+  test('R4 reject: ' + label, () => {
+    const x = r3Bundle()
+    assert.equal(evaluateAdoptionEvidence(x).ok, true)
+    mutate(x)
+    const res = evaluateAdoptionEvidence(x)
+    assert.equal(res.ok, false)
+    assert.ok(
+      res.errors.some(e => e.includes(expectedErrorPart)),
+      `expected error containing '${expectedErrorPart}', got: ${res.errors.join('; ')}`,
+    )
+  })
+}
+
+test('R4e: requireArtifactFiles=true requires on-disk helper files for both node.mbt and emoon even when not in expectedArtifacts', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'emoon-ev-r4e-'))
+  try {
+    const helperPath = join(dir, 'node-mbt')
+    const libnodePath = join(dir, 'libnode.a')
+    writeFileSync(helperPath, 'helper-bytes-r4e')
+    writeFileSync(libnodePath, 'libnode-bytes-r4e')
+    const helperArt = describeArtifactFile(helperPath, 'node-mbt')
+    const libArt = describeArtifactFile(libnodePath, 'lib/libnode.a')
+
+    const b = makeValid4RepoBundle()
+    b.nodeDoc.artifacts = [helperArt]
+    b.nodecuteDoc.artifacts = [libArt]
+    b.emoonDoc.artifacts = [
+      { name: 'dist/dsh', sha256: HASH_EMOON, bytes: 200 },
+      helperArt,
+      libArt,
+    ]
+    // Intentionally omit 'f4ah6o/node.mbt' and 'node-mbt' from expectedArtifacts
+    const manifestOnlySdk = {
+      'f4ah6o/nodecute': { 'lib/libnode.a': libArt.sha256 },
+      'f4ah6o/emoon': { 'lib/libnode.a': libArt.sha256 },
+    }
+    const missingHelperFiles = evaluateAdoptionEvidence({
+      os: 'linux',
+      arch: 'x64',
+      config: 'B',
+      expectedRevisions: b.expectedRevisions,
+      expectedProfiles: b.expectedProfiles,
+      expectedArtifacts: manifestOnlySdk,
+      expectedHelperSha256: helperArt.sha256,
+      requireArtifactFiles: true,
+      artifactFiles: {
+        'f4ah6o/nodecute': { 'lib/libnode.a': libnodePath },
+        'f4ah6o/emoon': { 'lib/libnode.a': libnodePath },
+      },
+      documents: [b.nodeDoc, b.gpuiDoc, b.nodecuteDoc, b.emoonDoc],
+    })
+    assert.equal(missingHelperFiles.ok, false)
+    assert.ok(missingHelperFiles.errors.some(e => e.includes('f4ah6o/node.mbt: requireArtifactFiles=true')))
+    assert.ok(missingHelperFiles.errors.some(e => e.includes('f4ah6o/emoon: requireArtifactFiles=true')))
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test('integration_evidence CLI evaluates manifest and returns 0 on pass / 1 on failure', () => {
   const dir = mkdtempSync(join(tmpdir(), 'emoon-ev-cli-'))
   try {

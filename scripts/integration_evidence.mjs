@@ -347,6 +347,23 @@ export function validateIntegrationEvidence(doc, opts = {}) {
  * When `buildPlan` is supplied, `usesNodecute` and `usesReplacedModules` are
  * derived from the actual BuildPlan so caller flags cannot drop required gates.
  */
+function extractReplacementModules(raw, fieldName) {
+  if (!Array.isArray(raw)) {
+    throw Error(`buildPlan.${fieldName} must be an array`)
+  }
+  const names = []
+  for (const [idx, item] of raw.entries()) {
+    if (typeof item === 'string' && item.trim()) {
+      names.push(item.trim())
+    } else if (isPlainObject(item) && typeof item.module === 'string' && item.module.trim()) {
+      names.push(item.module.trim())
+    } else {
+      throw Error(`buildPlan.${fieldName}[${idx}] must be a non-empty string or object with non-empty 'module'`)
+    }
+  }
+  return [...new Set(names)].sort()
+}
+
 export function getAdoptionRequirements({
   config = 'B',
   usesNodecute = true,
@@ -358,14 +375,43 @@ export function getAdoptionRequirements({
   }
   let effectiveUsesNodecute = Boolean(usesNodecute)
   let effectiveUsesReplacedModules = Boolean(usesReplacedModules)
-  if (isPlainObject(buildPlan)) {
-    if (typeof buildPlan.usesNodecute === 'boolean') {
+  let replacementModules = []
+  if (buildPlan !== null && buildPlan !== undefined) {
+    if (!isPlainObject(buildPlan)) {
+      throw Error('buildPlan must be a plain object when provided')
+    }
+    if (Object.hasOwn(buildPlan, 'usesNodecute')) {
+      if (typeof buildPlan.usesNodecute !== 'boolean') {
+        throw Error('buildPlan.usesNodecute must be a boolean')
+      }
+      if (buildPlan.usesNodecute === true && usesNodecute === false) {
+        throw Error('caller flag usesNodecute=false cannot downgrade buildPlan.usesNodecute=true')
+      }
       effectiveUsesNodecute = buildPlan.usesNodecute
     }
-    if (Array.isArray(buildPlan.replaced_modules)) {
-      effectiveUsesReplacedModules = buildPlan.replaced_modules.length > 0
-    } else if (Array.isArray(buildPlan.replacedModules)) {
-      effectiveUsesReplacedModules = buildPlan.replacedModules.length > 0
+    const hasCanonical = Object.hasOwn(buildPlan, 'moonbit_replacements')
+    const hasLegacySnake = Object.hasOwn(buildPlan, 'replaced_modules')
+    const hasLegacyCamel = Object.hasOwn(buildPlan, 'replacedModules')
+    const canonicalMods = hasCanonical ? extractReplacementModules(buildPlan.moonbit_replacements, 'moonbit_replacements') : null
+    const legacySnakeMods = hasLegacySnake ? extractReplacementModules(buildPlan.replaced_modules, 'replaced_modules') : null
+    const legacyCamelMods = hasLegacyCamel ? extractReplacementModules(buildPlan.replacedModules, 'replacedModules') : null
+    const definedSets = [canonicalMods, legacySnakeMods, legacyCamelMods].filter(s => s !== null)
+    for (let i = 1; i < definedSets.length; i++) {
+      if (JSON.stringify(definedSets[i]) !== JSON.stringify(definedSets[0])) {
+        throw Error('buildPlan has conflicting moonbit_replacements and legacy replaced_modules/replacedModules')
+      }
+    }
+    if (definedSets.length > 0) {
+      replacementModules = definedSets[0]
+      if (replacementModules.length > 0) {
+        if (usesNodecute === false) {
+          throw Error('caller flag usesNodecute=false conflicts with non-empty buildPlan replacements')
+        }
+        effectiveUsesNodecute = true
+        effectiveUsesReplacedModules = true
+      } else {
+        effectiveUsesReplacedModules = false
+      }
     }
   }
 
@@ -385,6 +431,7 @@ export function getAdoptionRequirements({
     checkIds,
     usesNodecute: effectiveUsesNodecute,
     usesReplacedModules: effectiveUsesReplacedModules,
+    replacementModules,
   }
 }
 
@@ -418,6 +465,7 @@ export function evaluateAdoptionEvidence(rawInput) {
     usesNodecute = true,
     usesReplacedModules = false,
     buildPlan = null,
+    expectedBuildPlanSha256 = '',
     expectedRevisions,
     expectedProfiles,
     expectedArtifacts,
@@ -471,6 +519,13 @@ export function evaluateAdoptionEvidence(rawInput) {
   }
   if (expectedHelperBytes !== null && (!Number.isInteger(expectedHelperBytes) || expectedHelperBytes < 0)) {
     errors.push('expectedHelperBytes must be a non-negative integer when provided')
+  }
+
+  if (expectedBuildPlanSha256 && (typeof expectedBuildPlanSha256 !== 'string' || !HEX_64.test(expectedBuildPlanSha256))) {
+    errors.push('expectedBuildPlanSha256 must be a valid 64-char sha256 when provided')
+  }
+  if (expectedBuildPlanSha256 && isPlainObject(buildPlan) && typeof buildPlan.planSha256 === 'string' && buildPlan.planSha256 !== expectedBuildPlanSha256) {
+    errors.push(`buildPlan.planSha256 mismatch: got ${buildPlan.planSha256}, expected ${expectedBuildPlanSha256}`)
   }
 
   // Manifest must pin expected SDK artifacts when nodecute is used
@@ -539,6 +594,20 @@ export function evaluateAdoptionEvidence(rawInput) {
       continue
     }
 
+    // Reject diagnostic-only producer evidence in adoption mode
+    if (
+      doc.metrics?.adoptionAllowed === false ||
+      (typeof doc.metrics?.classification === 'string' && doc.metrics.classification.toLowerCase() === 'diagnostic-only')
+    ) {
+      errors.push(`${repo}: diagnostic-only evidence cannot be used for adoption`)
+    }
+    if (expectedBuildPlanSha256 && (repo === 'f4ah6o/nodecute' || repo === 'f4ah6o/emoon')) {
+      const actualPlanSha = doc.metrics?.buildPlanSha256
+      if (actualPlanSha !== undefined && actualPlanSha !== expectedBuildPlanSha256) {
+        errors.push(`${repo}: buildPlanSha256 mismatch (got ${String(actualPlanSha)}, expected ${expectedBuildPlanSha256})`)
+      }
+    }
+
     // Non-empty artifact requirement for binary/SDK producers
     if ((repo === 'f4ah6o/nodecute' || repo === 'f4ah6o/emoon' || repo === 'f4ah6o/node.mbt') && doc.artifacts.length === 0) {
       errors.push(`${repo}: artifacts must not be empty for adoption`)
@@ -560,6 +629,10 @@ export function evaluateAdoptionEvidence(rawInput) {
       }
     }
     if (repo === 'f4ah6o/emoon') {
+      const hasGpuiDep = ['gpui', 'gpui.mbt', 'gpui-mbt/gpui.mbt'].some(k => Object.hasOwn(doc.dependencies, k))
+      if (!hasGpuiDep) {
+        errors.push("f4ah6o/emoon: missing required dependency pin 'gpui'")
+      }
       if (reqs.usesNodecute && !Object.hasOwn(doc.dependencies, 'nodecute')) {
         errors.push("f4ah6o/emoon: missing required dependency pin 'nodecute'")
       }
@@ -610,6 +683,26 @@ export function evaluateAdoptionEvidence(rawInput) {
         if (expectedHelperBytes !== null && helper.bytes !== expectedHelperBytes) {
           errors.push(`${repo}: node-mbt helper artifact bytes mismatch (got ${helper.bytes}, expected ${expectedHelperBytes})`)
         }
+        if (requireArtifactFiles) {
+          const repoFiles = isPlainObject(artifactFiles) ? artifactFiles[repo] : undefined
+          const helperFilePath = isPlainObject(repoFiles)
+            ? (repoFiles[helper.name] ?? repoFiles[normalizeArtifactPath(helper.name)] ?? repoFiles['node-mbt'])
+            : undefined
+          if (!helperFilePath) {
+            errors.push(`${repo}: requireArtifactFiles=true but no on-disk file path provided for helper '${helper.name}'`)
+          } else {
+            try {
+              const actual = describeArtifactFile(helperFilePath, helper.name)
+              if (actual.sha256 !== helper.sha256 || actual.bytes !== helper.bytes) {
+                errors.push(
+                  `${repo}: helper '${helper.name}' on disk does not match evidence (disk=${actual.sha256}/${actual.bytes}B, evidence=${helper.sha256}/${helper.bytes}B)`,
+                )
+              }
+            } catch (err) {
+              errors.push(`${repo}: helper '${helper.name}' file verification failed: ${err.message}`)
+            }
+          }
+        }
         helperByRepo.set(repo, helper)
       }
     }
@@ -625,13 +718,21 @@ export function evaluateAdoptionEvidence(rawInput) {
     }
   }
 
-  // Cross-repo SDK artifact byte-length & digest consistency (nodecute vs emoon)
+  // Cross-repo SDK artifact presence, byte-length & digest consistency (nodecute vs emoon)
   if (reqs.usesNodecute && docsByRepo.has('f4ah6o/nodecute') && docsByRepo.has('f4ah6o/emoon')) {
     const nodecuteArts = new Map(docsByRepo.get('f4ah6o/nodecute').artifacts.map(a => [normalizeArtifactPath(a.name), a]))
     const emoonArts = new Map(docsByRepo.get('f4ah6o/emoon').artifacts.map(a => [normalizeArtifactPath(a.name), a]))
+    const pinnedSdkNames = isPlainObject(expectedArtifacts) && isPlainObject(expectedArtifacts['f4ah6o/nodecute'])
+      ? new Set(Object.keys(expectedArtifacts['f4ah6o/nodecute']).map(normalizeArtifactPath))
+      : new Set()
     for (const [normName, sdkArt] of nodecuteArts.entries()) {
       const emoonArt = emoonArts.get(normName)
-      if (!emoonArt) continue
+      if (!emoonArt) {
+        if (pinnedSdkNames.has(normName) || normName.endsWith('.a') || normName === 'sdk-manifest.json') {
+          errors.push(`f4ah6o/emoon: missing required SDK artifact '${normName}' published by f4ah6o/nodecute`)
+        }
+        continue
+      }
       if (sdkArt.sha256 !== emoonArt.sha256 || sdkArt.bytes !== emoonArt.bytes) {
         errors.push(
           `SDK artifact '${normName}' mismatch between f4ah6o/nodecute (${sdkArt.sha256}/${sdkArt.bytes}B) and f4ah6o/emoon (${emoonArt.sha256}/${emoonArt.bytes}B)`,
