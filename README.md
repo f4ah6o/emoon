@@ -68,7 +68,7 @@ moon test --target native \
   -p f4ah6o/emoon/cmd/emoon
 
 # Run D05 model/child-exit (Config A & B), runtime staging, and 4-repo integration-evidence unit tests
-node --test scripts/vrt/d05.test.mjs targets/deepseek-harness/stage_runtime.test.mjs scripts/integration_evidence.test.mjs
+node --test scripts/vrt/d05.test.mjs targets/deepseek-harness/stage_runtime.test.mjs scripts/integration_evidence.test.mjs scripts/adoption_artifact_bindings.test.mjs scripts/unpacked_parity.test.mjs
 
 # Validate or evaluate 4-repo integration-evidence.json against a pinned adoption manifest
 node scripts/integration_evidence.mjs validate path/to/emoon-integration-evidence.json
@@ -124,6 +124,13 @@ EMOON="$BUILD/moon/native/release/build/cmd/emoon/emoon.exe"
 make -C native/packed all
 native/packed/build/emoon-pack --runtime "$EMOON" --dir "$DIST" --out "$OUT"
 ```
+
+### 4. Adoption Gate and Config R Diagnostic
+
+- The mandatory delivery workflow (`.github/workflows/dsh-delivery-verify.yml`) gates Config A and Config B independently with packed `dist/dsh` D05 runs. Both configurations consume the selective static libnode SDK from `f4ah6o/nodecute`; the evaluator rejects a manifest that tries to drop nodecute, or pins an artifact without both `sha256` and `bytes`.
+- Every `expectedArtifacts` pin is `{ "sha256": "<sha256>", "bytes": <n> }`. Producer/deliverable files are located by exact relative path, or by byte-identical content for renamed uploads (`scripts/adoption_artifact_bindings.mjs`), then verified on disk and cross-checked across `f4ah6o/nodecute` → `f4ah6o/emoon` (and `f4ah6o/node.mbt` → `f4ah6o/emoon` for Config B). A rebuilt file with different `sha256`/`bytes` is rejected, never treated as the same artifact.
+- The strict adoption gate runs only on `workflow_dispatch` (`verify_adoption=true`, per-config manifests, and producer evidence/artifact run IDs). PR runs only emit a diagnostic-only audit with `adoptionAllowed=false`.
+- Config R (unpacked upstream Electron comparison) is an opt-in diagnostic (`workflow_dispatch` input `run_config_r=true`). It is never part of the PR/mandatory gate and can never approve adoption, but when it runs its result is written to `unpacked-parity.json` (`classification: diagnostic-only`, `parityStatus`/`diagnosticStatus`) and the job stays red on Electron or emoon failures instead of hiding them.
 
 ## Verified Baselines
 

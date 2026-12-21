@@ -21,6 +21,7 @@ const SHA_NODECUTE = 'd'.repeat(40)
 const HASH_HELPER = '1'.repeat(64)
 const HASH_EMOON = '2'.repeat(64)
 const HASH_LIBNODE = '3'.repeat(64)
+const HASH_SDK = '4'.repeat(64)
 
 function makeValid4RepoBundle() {
   const nodeDoc = buildIntegrationEvidence({
@@ -69,7 +70,10 @@ function makeValid4RepoBundle() {
     toolchain: { moon: '0.1.20261207', node: 'v26.15.0' },
     profile: 'cute-emoon',
     dependencies: {},
-    artifacts: [{ name: 'lib/libnode.a', sha256: HASH_LIBNODE, bytes: 500 }],
+    artifacts: [
+      { name: 'lib/libnode.a', sha256: HASH_LIBNODE, bytes: 500 },
+      { name: 'sdk-manifest.json', sha256: HASH_SDK, bytes: 50 },
+    ],
     checks: [
       { id: 'nodecute.plan', status: 'PASS', detail: 'ok', evidence: 'plan.json' },
       { id: 'nodecute.bootstrap', status: 'PASS', detail: 'ok', evidence: 'bootstrap.log' },
@@ -91,6 +95,7 @@ function makeValid4RepoBundle() {
       { name: 'dist/dsh', sha256: HASH_EMOON, bytes: 200 },
       { name: 'node-mbt', sha256: HASH_HELPER, bytes: 100 },
       { name: 'lib/libnode.a', sha256: HASH_LIBNODE, bytes: 500 },
+      { name: 'sdk-manifest.json', sha256: HASH_SDK, bytes: 50 },
     ],
     checks: [
       { id: 'emoon.d05', status: 'PASS', detail: 'ok', evidence: 'd05.log' },
@@ -111,8 +116,17 @@ function makeValid4RepoBundle() {
     'f4ah6o/nodecute': 'cute-emoon',
   }
   const expectedArtifacts = {
-    'f4ah6o/nodecute': { 'lib/libnode.a': HASH_LIBNODE },
-    'f4ah6o/emoon': { 'dist/dsh': HASH_EMOON, 'lib/libnode.a': HASH_LIBNODE, 'node-mbt': HASH_HELPER },
+    'f4ah6o/nodecute': {
+      'lib/libnode.a': { sha256: HASH_LIBNODE, bytes: 500 },
+      'sdk-manifest.json': { sha256: HASH_SDK, bytes: 50 },
+    },
+    'f4ah6o/emoon': {
+      'dist/dsh': { sha256: HASH_EMOON, bytes: 200 },
+      'lib/libnode.a': { sha256: HASH_LIBNODE, bytes: 500 },
+      'sdk-manifest.json': { sha256: HASH_SDK, bytes: 50 },
+      'node-mbt': { sha256: HASH_HELPER, bytes: 100 },
+    },
+    'f4ah6o/node.mbt': { 'node-mbt': { sha256: HASH_HELPER, bytes: 100 } },
   }
   return { nodeDoc, gpuiDoc, nodecuteDoc, emoonDoc, expectedRevisions, expectedProfiles, expectedArtifacts }
 }
@@ -122,12 +136,15 @@ test('integration-evidence binds artifact binary content on disk and catches sil
   try {
     const helperPath = join(dir, 'node-mbt')
     const libnodePath = join(dir, 'libnode.a')
+    const sdkManifestPath = join(dir, 'sdk-manifest.json')
     const dshPath = join(dir, 'dsh')
     writeFileSync(helperPath, 'helper-bytes')
     writeFileSync(libnodePath, 'libnode-archive-bytes')
+    writeFileSync(sdkManifestPath, '{"schemaVersion":1}\n')
     writeFileSync(dshPath, 'dsh-packed-bytes')
     const art = describeArtifactFile(helperPath)
     const libArt = describeArtifactFile(libnodePath, 'lib/libnode.a')
+    const sdkArt = describeArtifactFile(sdkManifestPath, 'sdk-manifest.json')
     const dshArt = describeArtifactFile(dshPath, 'dist/dsh')
     assert.equal(art.name, 'node-mbt')
     assert.equal(art.bytes, 12)
@@ -135,16 +152,24 @@ test('integration-evidence binds artifact binary content on disk and catches sil
 
     const bundle = makeValid4RepoBundle()
     bundle.nodeDoc.artifacts = [art]
-    bundle.nodecuteDoc.artifacts = [libArt]
+    bundle.nodecuteDoc.artifacts = [libArt, sdkArt]
     bundle.emoonDoc.artifacts = [
       dshArt,
       art,
       libArt,
+      sdkArt,
     ]
-    bundle.expectedArtifacts['f4ah6o/nodecute']['lib/libnode.a'] = libArt.sha256
-    bundle.expectedArtifacts['f4ah6o/emoon']['dist/dsh'] = dshArt.sha256
-    bundle.expectedArtifacts['f4ah6o/emoon']['lib/libnode.a'] = libArt.sha256
-    bundle.expectedArtifacts['f4ah6o/emoon']['node-mbt'] = art.sha256
+    bundle.expectedArtifacts['f4ah6o/nodecute'] = {
+      'lib/libnode.a': { sha256: libArt.sha256, bytes: libArt.bytes },
+      'sdk-manifest.json': { sha256: sdkArt.sha256, bytes: sdkArt.bytes },
+    }
+    bundle.expectedArtifacts['f4ah6o/node.mbt'] = { 'node-mbt': { sha256: art.sha256, bytes: art.bytes } }
+    bundle.expectedArtifacts['f4ah6o/emoon'] = {
+      'dist/dsh': { sha256: dshArt.sha256, bytes: dshArt.bytes },
+      'lib/libnode.a': { sha256: libArt.sha256, bytes: libArt.bytes },
+      'sdk-manifest.json': { sha256: sdkArt.sha256, bytes: sdkArt.bytes },
+      'node-mbt': { sha256: art.sha256, bytes: art.bytes },
+    }
 
     const okRes = evaluateAdoptionEvidence({
       os: 'linux',
@@ -154,11 +179,17 @@ test('integration-evidence binds artifact binary content on disk and catches sil
       expectedProfiles: bundle.expectedProfiles,
       expectedArtifacts: bundle.expectedArtifacts,
       expectedHelperSha256: art.sha256,
+      expectedHelperBytes: art.bytes,
       requireArtifactFiles: true,
       artifactFiles: {
         'f4ah6o/node.mbt': { 'node-mbt': helperPath },
-        'f4ah6o/nodecute': { 'lib/libnode.a': libnodePath },
-        'f4ah6o/emoon': { 'dist/dsh': dshPath, 'lib/libnode.a': libnodePath, 'node-mbt': helperPath },
+        'f4ah6o/nodecute': { 'lib/libnode.a': libnodePath, 'sdk-manifest.json': sdkManifestPath },
+        'f4ah6o/emoon': {
+          'dist/dsh': dshPath,
+          'lib/libnode.a': libnodePath,
+          'sdk-manifest.json': sdkManifestPath,
+          'node-mbt': helperPath,
+        },
       },
       documents: [bundle.nodeDoc, bundle.gpuiDoc, bundle.nodecuteDoc, bundle.emoonDoc],
     })
@@ -173,6 +204,7 @@ test('integration-evidence binds artifact binary content on disk and catches sil
       expectedProfiles: bundle.expectedProfiles,
       expectedArtifacts: bundle.expectedArtifacts,
       expectedHelperSha256: art.sha256,
+      expectedHelperBytes: art.bytes,
       requireArtifactFiles: true,
       artifactFiles: { 'f4ah6o/node.mbt': { 'node-mbt': helperPath } },
       documents: [bundle.nodeDoc, bundle.gpuiDoc, bundle.nodecuteDoc, bundle.emoonDoc],
@@ -190,6 +222,7 @@ test('integration-evidence binds artifact binary content on disk and catches sil
       expectedProfiles: bundle.expectedProfiles,
       expectedArtifacts: bundle.expectedArtifacts,
       expectedHelperSha256: art.sha256,
+      expectedHelperBytes: art.bytes,
       artifactFiles: { 'f4ah6o/node.mbt': { 'node-mbt': helperPath } },
       documents: [bundle.nodeDoc, bundle.gpuiDoc, bundle.nodecuteDoc, bundle.emoonDoc],
     })
@@ -251,8 +284,10 @@ test('evaluateAdoptionEvidence passes 4-repo Config B (normal & reverse order) a
     expectedArtifacts: {
       'f4ah6o/nodecute': { ...b.expectedArtifacts['f4ah6o/nodecute'] },
       'f4ah6o/emoon': { ...b.expectedArtifacts['f4ah6o/emoon'] },
+      'f4ah6o/node.mbt': { ...b.expectedArtifacts['f4ah6o/node.mbt'] },
     },
     expectedHelperSha256: HASH_HELPER,
+    expectedHelperBytes: 100,
     documents: [b.nodeDoc, b.gpuiDoc, b.nodecuteDoc, b.emoonDoc],
   })
 
@@ -370,6 +405,7 @@ test('evaluateAdoptionEvidence passes 4-repo Config B (normal & reverse order) a
     artifacts: [
       { name: 'dist/dsh', sha256: HASH_EMOON, bytes: 200 },
       { name: 'lib/libnode.a', sha256: HASH_LIBNODE, bytes: 500 },
+      { name: 'sdk-manifest.json', sha256: HASH_SDK, bytes: 50 },
     ],
   }
   const configAArgs = {
@@ -387,8 +423,15 @@ test('evaluateAdoptionEvidence passes 4-repo Config B (normal & reverse order) a
       'f4ah6o/nodecute': 'cute-emoon',
     },
     expectedArtifacts: {
-      'f4ah6o/nodecute': { 'lib/libnode.a': HASH_LIBNODE },
-      'f4ah6o/emoon': { 'dist/dsh': HASH_EMOON, 'lib/libnode.a': HASH_LIBNODE },
+      'f4ah6o/nodecute': {
+        'lib/libnode.a': { sha256: HASH_LIBNODE, bytes: 500 },
+        'sdk-manifest.json': { sha256: HASH_SDK, bytes: 50 },
+      },
+      'f4ah6o/emoon': {
+        'dist/dsh': { sha256: HASH_EMOON, bytes: 200 },
+        'lib/libnode.a': { sha256: HASH_LIBNODE, bytes: 500 },
+        'sdk-manifest.json': { sha256: HASH_SDK, bytes: 50 },
+      },
     },
     documents: [b.gpuiDoc, b.nodecuteDoc, cleanEmoonA],
   }
@@ -445,6 +488,7 @@ function r3Bundle() {
     expectedProfiles: b.expectedProfiles,
     expectedArtifacts: b.expectedArtifacts,
     expectedHelperSha256: HASH_HELPER,
+    expectedHelperBytes: 100,
     documents: [b.nodeDoc, b.gpuiDoc, b.nodecuteDoc, b.emoonDoc],
   }
 }
@@ -457,7 +501,7 @@ test('R3 control: matched metadata accepted', () => {
 for (const [label, mutate, expectedErrorPart] of [
   ['stale dependency pin', x => { x.documents[3].dependencies.nodecute = '9'.repeat(40) }, 'stale dependency pin'],
   ['null evidence on a required PASS', x => { x.documents[1].checks[0].evidence = null }, 'missing/empty evidence reference'],
-  ['same helper digest but conflicting length', x => { x.documents[3].artifacts[1].bytes++ }, 'helper byte length mismatch'],
+  ['same helper digest but conflicting length', x => { x.documents[3].artifacts[1].bytes++ }, 'bytes mismatch'],
   ['two conflicting helper paths', x => {
     x.documents[3].artifacts.push({ name: 'resources/node-mbt', sha256: '9'.repeat(64), bytes: 99 })
   }, 'multiple conflicting node-mbt helper artifacts'],
@@ -597,6 +641,7 @@ test('integration_evidence CLI evaluates manifest and returns 0 on pass / 1 on f
       expectedProfiles: b.expectedProfiles,
       expectedArtifacts: b.expectedArtifacts,
       expectedHelperSha256: HASH_HELPER,
+      expectedHelperBytes: 100,
     }))
 
     const cli = resolve('scripts/integration_evidence.mjs')
@@ -633,6 +678,7 @@ test('Neon A reject: expectedBuildPlanSha256 rejects missing buildPlan.planSha25
     expectedProfiles: b.expectedProfiles,
     expectedArtifacts: b.expectedArtifacts,
     expectedHelperSha256: HASH_HELPER,
+    expectedHelperBytes: 100,
     documents: [b.nodeDoc, b.gpuiDoc, b.nodecuteDoc, b.emoonDoc],
   })
   assert.equal(res.ok, false)
@@ -653,6 +699,7 @@ test('Neon A reject: expectedBuildPlanSha256 rejects missing buildPlan.planSha25
     expectedProfiles: b.expectedProfiles,
     expectedArtifacts: b.expectedArtifacts,
     expectedHelperSha256: HASH_HELPER,
+    expectedHelperBytes: 100,
     documents: [b.nodeDoc, b.gpuiDoc, b.nodecuteDoc, b.emoonDoc],
   })
   assert.equal(okRes.ok, true, okRes.errors.join('; '))
@@ -681,6 +728,7 @@ test('Neon A reject: all-zero SHAs and nodecute metrics.fail > 0 are rejected', 
     expectedProfiles: b.expectedProfiles,
     expectedArtifacts: b.expectedArtifacts,
     expectedHelperSha256: HASH_HELPER,
+    expectedHelperBytes: 100,
     documents: [b.nodeDoc, b.gpuiDoc, b.nodecuteDoc, b.emoonDoc],
   })
   assert.equal(failRes.ok, false)
@@ -692,37 +740,48 @@ test('Neon A2: dist/dsh required deliverable enforcement (control, unpinned, mis
   try {
     const dshPath = join(dir, 'dsh')
     const libPath = join(dir, 'libnode.a')
+    const sdkManifestPath = join(dir, 'sdk-manifest.json')
     const helperPath = join(dir, 'node-mbt')
     writeFileSync(dshPath, 'packed-dsh-v1')
     writeFileSync(libPath, 'libnode-v1')
+    writeFileSync(sdkManifestPath, '{"schemaVersion":1}\n')
     writeFileSync(helperPath, 'helper-v1')
     const dshArt = describeArtifactFile(dshPath, 'dist/dsh')
     const libArt = describeArtifactFile(libPath, 'lib/libnode.a')
+    const sdkArt = describeArtifactFile(sdkManifestPath, 'sdk-manifest.json')
     const helperArt = describeArtifactFile(helperPath, 'node-mbt')
 
     const makeCase = config => {
       const b = makeValid4RepoBundle()
-      b.nodecuteDoc.artifacts = [libArt]
+      b.nodecuteDoc.artifacts = [libArt, sdkArt]
       b.nodeDoc.artifacts = [helperArt]
       b.emoonDoc.profile = config === 'B' ? 'config-b' : 'config-a'
       b.emoonDoc.dependencies = config === 'B'
         ? { nodecute: SHA_NODECUTE, gpui: SHA_GPUI, nodeMbt: SHA_NODE }
         : { nodecute: SHA_NODECUTE, gpui: SHA_GPUI }
-      b.emoonDoc.artifacts = config === 'B' ? [dshArt, libArt, helperArt] : [dshArt, libArt]
+      b.emoonDoc.artifacts = config === 'B'
+        ? [dshArt, libArt, sdkArt, helperArt]
+        : [dshArt, libArt, sdkArt]
       const expectedArtifacts = {
-        'f4ah6o/nodecute': { 'lib/libnode.a': libArt.sha256 },
+        'f4ah6o/nodecute': {
+          'lib/libnode.a': { sha256: libArt.sha256, bytes: libArt.bytes },
+          'sdk-manifest.json': { sha256: sdkArt.sha256, bytes: sdkArt.bytes },
+        },
         'f4ah6o/emoon': {
           'dist/dsh': { sha256: dshArt.sha256, bytes: dshArt.bytes },
-          'lib/libnode.a': libArt.sha256,
-          ...(config === 'B' ? { 'node-mbt': helperArt.sha256 } : {}),
+          'lib/libnode.a': { sha256: libArt.sha256, bytes: libArt.bytes },
+          'sdk-manifest.json': { sha256: sdkArt.sha256, bytes: sdkArt.bytes },
+          ...(config === 'B' ? { 'node-mbt': { sha256: helperArt.sha256, bytes: helperArt.bytes } } : {}),
         },
+        ...(config === 'B' ? { 'f4ah6o/node.mbt': { 'node-mbt': { sha256: helperArt.sha256, bytes: helperArt.bytes } } } : {}),
       }
       const artifactFiles = {
-        'f4ah6o/nodecute': { 'lib/libnode.a': libPath },
+        'f4ah6o/nodecute': { 'lib/libnode.a': libPath, 'sdk-manifest.json': sdkManifestPath },
         ...(config === 'B' ? { 'f4ah6o/node.mbt': { 'node-mbt': helperPath } } : {}),
         'f4ah6o/emoon': {
           'dist/dsh': dshPath,
           'lib/libnode.a': libPath,
+          'sdk-manifest.json': sdkManifestPath,
           ...(config === 'B' ? { 'node-mbt': helperPath } : {}),
         },
       }
@@ -946,11 +1005,14 @@ test('Neon A integration: independent Config A/B rejection of A+B mix, cross-con
         'f4ah6o/nodecute': 'cute-emoon',
       },
       expectedArtifacts: {
-        'f4ah6o/nodecute': { 'lib/libnode.a': libArt.sha256, 'sdk-manifest.json': sdkArt.sha256 },
+        'f4ah6o/nodecute': {
+          'lib/libnode.a': { sha256: libArt.sha256, bytes: libArt.bytes },
+          'sdk-manifest.json': { sha256: sdkArt.sha256, bytes: sdkArt.bytes },
+        },
         'f4ah6o/emoon': {
           'dist/dsh': { sha256: dshAArt.sha256, bytes: dshAArt.bytes },
-          'lib/libnode.a': libArt.sha256,
-          'sdk-manifest.json': sdkArt.sha256,
+          'lib/libnode.a': { sha256: libArt.sha256, bytes: libArt.bytes },
+          'sdk-manifest.json': { sha256: sdkArt.sha256, bytes: sdkArt.bytes },
         },
       },
     }
@@ -1073,4 +1135,148 @@ test('Neon A integration: independent Config A/B rejection of A+B mix, cross-con
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
+})
+
+test('Neon A3: adoption rejects partial nodecute omission, missing byte pins, rebuilt artifacts, stale pins, dirty and zero-SHA evidence', () => {
+  const b = makeValid4RepoBundle()
+  const baseB = () => ({
+    os: 'linux',
+    arch: 'x64',
+    config: 'B',
+    expectedRevisions: { ...b.expectedRevisions },
+    expectedProfiles: { ...b.expectedProfiles },
+    expectedArtifacts: structuredClone(b.expectedArtifacts),
+    expectedHelperSha256: HASH_HELPER,
+    expectedHelperBytes: 100,
+    documents: structuredClone([b.nodeDoc, b.gpuiDoc, b.nodecuteDoc, b.emoonDoc]),
+  })
+  assert.equal(evaluateAdoptionEvidence(baseB()).ok, true)
+
+  // Partial Config A that drops nodecute entirely must be rejected, not treated
+  // as a 2-repo adoption bundle.
+  const partial = {
+    os: 'linux',
+    arch: 'x64',
+    config: 'A',
+    usesNodecute: false,
+    expectedRevisions: { 'f4ah6o/emoon': SHA_EMOON, 'gpui-mbt/gpui.mbt': SHA_GPUI },
+    expectedProfiles: { 'f4ah6o/emoon': 'config-a', 'gpui-mbt/gpui.mbt': 'x11-egl' },
+    expectedArtifacts: { 'f4ah6o/emoon': { 'dist/dsh': { sha256: HASH_EMOON, bytes: 200 } } },
+    documents: [
+      b.gpuiDoc,
+      { ...b.emoonDoc, profile: 'config-a', dependencies: { gpui: SHA_GPUI } },
+    ],
+  }
+  const partialRes = evaluateAdoptionEvidence(partial)
+  assert.equal(partialRes.ok, false)
+  assert.ok(partialRes.errors.some(e => e.includes('requires nodecute static libnode')), partialRes.errors.join('; '))
+  assert.throws(() => getAdoptionRequirements({ config: 'A', usesNodecute: false }), /requires nodecute static libnode/)
+  assert.throws(() => getAdoptionRequirements({ config: 'B', buildPlan: { usesNodecute: false } }), /requires nodecute static libnode/)
+
+  // Missing byte pins: expectedArtifacts string or absent bytes must fail.
+  const noBytes = baseB()
+  delete noBytes.expectedArtifacts['f4ah6o/emoon']['dist/dsh'].bytes
+  let r = evaluateAdoptionEvidence(noBytes)
+  assert.equal(r.ok, false)
+  assert.ok(r.errors.some(e => e.includes('must pin sha256 and non-negative bytes')), r.errors.join('; '))
+
+  const stringPin = baseB()
+  stringPin.expectedArtifacts['f4ah6o/nodecute']['lib/libnode.a'] = HASH_LIBNODE
+  r = evaluateAdoptionEvidence(stringPin)
+  assert.equal(r.ok, false)
+  assert.ok(r.errors.some(e => e.includes('must pin sha256 and non-negative bytes')), r.errors.join('; '))
+
+  // Missing mandatory SDK pins.
+  const noSdkPin = baseB()
+  delete noSdkPin.expectedArtifacts['f4ah6o/nodecute']['sdk-manifest.json']
+  r = evaluateAdoptionEvidence(noSdkPin)
+  assert.equal(r.ok, false)
+  assert.ok(r.errors.some(e => e.includes("['f4ah6o/nodecute']['sdk-manifest.json']")), r.errors.join('; '))
+
+  const noEmoonSdkPin = baseB()
+  delete noEmoonSdkPin.expectedArtifacts['f4ah6o/emoon']['lib/libnode.a']
+  r = evaluateAdoptionEvidence(noEmoonSdkPin)
+  assert.equal(r.ok, false)
+  assert.ok(r.errors.some(e => e.includes("['f4ah6o/emoon']['lib/libnode.a']")), r.errors.join('; '))
+
+  // Config B helper byte-length pin is mandatory.
+  const noHelperBytes = baseB()
+  delete noHelperBytes.expectedHelperBytes
+  r = evaluateAdoptionEvidence(noHelperBytes)
+  assert.equal(r.ok, false)
+  assert.ok(r.errors.some(e => e.includes('Config B requires expectedHelperBytes')), r.errors.join('; '))
+
+  // Rebuild-as-same: both producer and consumer evidence carry a newly
+  // rebuilt SDK archive (different sha256 + bytes) while the manifest pins the
+  // original. It must not be accepted as the adopted artifact.
+  const rebuilt = baseB()
+  for (const doc of rebuilt.documents) {
+    if (doc.repository === 'f4ah6o/nodecute' || doc.repository === 'f4ah6o/emoon') {
+      const a = doc.artifacts.find(x => x.name === 'lib/libnode.a')
+      a.sha256 = '5'.repeat(64)
+      a.bytes = 777
+    }
+  }
+  r = evaluateAdoptionEvidence(rebuilt)
+  assert.equal(r.ok, false)
+  assert.ok(r.errors.some(e => e.includes("artifact 'lib/libnode.a' sha256 mismatch")), r.errors.join('; '))
+
+  const rebuiltDsh = baseB()
+  const dshArt = rebuiltDsh.documents.find(d => d.repository === 'f4ah6o/emoon')
+    .artifacts.find(a => a.name === 'dist/dsh')
+  dshArt.sha256 = '6'.repeat(64)
+  dshArt.bytes = 999
+  r = evaluateAdoptionEvidence(rebuiltDsh)
+  assert.equal(r.ok, false)
+  assert.ok(r.errors.some(e => e.includes("artifact 'dist/dsh' sha256 mismatch")), r.errors.join('; '))
+
+  // Rebuild of the node.mbt helper (same bytes length, different hash).
+  const rebuiltHelper = baseB()
+  for (const doc of rebuiltHelper.documents) {
+    if (doc.repository === 'f4ah6o/node.mbt' || doc.repository === 'f4ah6o/emoon') {
+      const a = doc.artifacts.find(x => x.name === 'node-mbt')
+      if (a) a.sha256 = '8'.repeat(64)
+    }
+  }
+  r = evaluateAdoptionEvidence(rebuiltHelper)
+  assert.equal(r.ok, false)
+  assert.ok(r.errors.some(e => e.includes("artifact 'node-mbt' sha256 mismatch")), r.errors.join('; '))
+
+  // Old/stale revision, dirty tree, zero SHA, zero artifact hash.
+  const stale = baseB()
+  stale.expectedRevisions['f4ah6o/emoon'] = '7'.repeat(40)
+  r = evaluateAdoptionEvidence(stale)
+  assert.equal(r.ok, false)
+  assert.ok(r.errors.some(e => e.includes('stale sourceSha')), r.errors.join('; '))
+
+  const dirty = baseB()
+  dirty.documents[3].dirty = true
+  dirty.documents[3].diffDigest = 'f'.repeat(64)
+  r = evaluateAdoptionEvidence(dirty)
+  assert.equal(r.ok, false)
+  assert.ok(r.errors.some(e => e.includes('dirty working tree')), r.errors.join('; '))
+
+  const zeroSha = baseB()
+  zeroSha.documents[3].sourceSha = '0'.repeat(40)
+  r = evaluateAdoptionEvidence(zeroSha)
+  assert.equal(r.ok, false)
+  assert.ok(r.errors.some(e => e.includes('non-zero 40-char')), r.errors.join('; '))
+
+  const zeroArt = baseB()
+  zeroArt.documents[3].artifacts[0].sha256 = '0'.repeat(64)
+  r = evaluateAdoptionEvidence(zeroArt)
+  assert.equal(r.ok, false)
+  assert.ok(r.errors.some(e => e.includes('non-zero 64-char')), r.errors.join('; '))
+
+  // Real node.mbt producer naming (dist/node-mbt) is accepted for the helper
+  // pin while the emoon consumer keeps its staged artifact name (node-mbt).
+  const distNamed = baseB()
+  distNamed.documents.find(d => d.repository === 'f4ah6o/node.mbt').artifacts = [
+    { name: 'dist/node-mbt', sha256: HASH_HELPER, bytes: 100 },
+  ]
+  distNamed.expectedArtifacts['f4ah6o/node.mbt'] = {
+    'dist/node-mbt': { sha256: HASH_HELPER, bytes: 100 },
+  }
+  r = evaluateAdoptionEvidence(distNamed)
+  assert.equal(r.ok, true, r.errors.join('; '))
 })

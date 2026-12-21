@@ -454,6 +454,15 @@ export function getAdoptionRequirements({
     }
   }
 
+  // Both DSH delivery configurations ship emoon with the selective static
+  // nodecute libnode: Config A runs all Node.js work on it, and Config B only
+  // swaps the Desktop Host child entry to node.mbt. A caller or BuildPlan that
+  // tries to drop nodecute would turn adoption into a partial 2-repo check, so
+  // it is rejected instead of being silently accepted.
+  if (!effectiveUsesNodecute) {
+    throw Error(`Config ${config} requires nodecute static libnode; usesNodecute=false or buildPlan.usesNodecute=false is not allowed`)
+  }
+
   const repositories = ['f4ah6o/emoon', 'gpui-mbt/gpui.mbt']
   if (config === 'B') repositories.push('f4ah6o/node.mbt')
   if (effectiveUsesNodecute) repositories.push('f4ah6o/nodecute')
@@ -571,6 +580,58 @@ export function evaluateAdoptionEvidence(rawInput) {
     }
   }
 
+  // Every pinned adoption artifact must carry both its content hash and byte
+  // length so a rebuilt file can never be treated as the same deliverable.
+  if (expectedArtifacts !== undefined) {
+    if (!isPlainObject(expectedArtifacts)) {
+      errors.push('expectedArtifacts must be a plain object when provided')
+    } else {
+      for (const [repo, map] of Object.entries(expectedArtifacts)) {
+        if (!isPlainObject(map)) {
+          errors.push(`expectedArtifacts['${repo}'] must be a plain object`)
+          continue
+        }
+        for (const [name, spec] of Object.entries(map)) {
+          if (
+            !isPlainObject(spec) ||
+            !isValidSha64(spec.sha256) ||
+            !Number.isInteger(spec.bytes) ||
+            spec.bytes < 0
+          ) {
+            errors.push(`expectedArtifacts['${repo}']['${name}'] must pin sha256 and non-negative bytes`)
+          }
+        }
+      }
+    }
+  }
+
+  const pinnedEntries = (repo, artifactName) => {
+    const map = isPlainObject(expectedArtifacts) ? expectedArtifacts[repo] : undefined
+    if (!isPlainObject(map)) return []
+    const norm = normalizeArtifactPath(artifactName)
+    return Object.entries(map).filter(([k]) => normalizeArtifactPath(k) === norm)
+  }
+  const requirePinned = (repo, artifactName, reason) => {
+    const entries = pinnedEntries(repo, artifactName)
+    if (entries.length === 0) {
+      errors.push(
+        `adoption manifest must pin expectedArtifacts['${repo}']['${artifactName}']${reason ? ` (${reason})` : ''}`,
+      )
+      return null
+    }
+    if (entries.length > 1) {
+      errors.push(
+        `adoption manifest has duplicate expectedArtifacts entries for '${repo}':'${artifactName}' (${entries.map(([k]) => k).join(', ')})`,
+      )
+      return null
+    }
+    const spec = entries[0][1]
+    if (!isPlainObject(spec) || !isValidSha64(spec.sha256) || !Number.isInteger(spec.bytes) || spec.bytes < 0) {
+      return null
+    }
+    return spec
+  }
+
   // DSH distribution adoption always requires dist/dsh to be pinned in expectedArtifacts['f4ah6o/emoon']
   const emoonExpectedMap = isPlainObject(expectedArtifacts) && isPlainObject(expectedArtifacts['f4ah6o/emoon'])
     ? expectedArtifacts['f4ah6o/emoon']
@@ -593,23 +654,74 @@ export function evaluateAdoptionEvidence(rawInput) {
     } else {
       pinnedDshSha = shaCandidate
     }
-    if (bytesCandidate !== null) {
-      if (!Number.isInteger(bytesCandidate) || bytesCandidate < 0) {
-        errors.push("f4ah6o/emoon: invalid expected bytes for required artifact 'dist/dsh'")
-      } else {
-        pinnedDshBytes = bytesCandidate
-      }
+    if (bytesCandidate === null) {
+      errors.push("f4ah6o/emoon: expectedArtifacts['dist/dsh'] must pin bytes")
+    } else if (!Number.isInteger(bytesCandidate) || bytesCandidate < 0) {
+      errors.push("f4ah6o/emoon: invalid expected bytes for required artifact 'dist/dsh'")
+    } else {
+      pinnedDshBytes = bytesCandidate
     }
   }
 
-  // Manifest must pin expected SDK artifacts when nodecute is used
+  // Manifest must pin the exact static-libnode SDK artifacts delivered by
+  // f4ah6o/nodecute. Config A and B both consume them; the emoon pins must
+  // match the nodecute pins so a rebuilt archive cannot be paired with them.
   if (reqs.usesNodecute) {
     const nodecuteExpected = isPlainObject(expectedArtifacts) ? expectedArtifacts['f4ah6o/nodecute'] : undefined
     if (!isPlainObject(nodecuteExpected) || Object.keys(nodecuteExpected).length === 0) {
       errors.push("adoption manifest must pin non-empty expectedArtifacts['f4ah6o/nodecute'] when usesNodecute=true")
+    } else {
+      for (const requiredSdkName of ['lib/libnode.a', 'sdk-manifest.json']) {
+        requirePinned('f4ah6o/nodecute', requiredSdkName, 'static libnode SDK artifact')
+      }
+    }
+    for (const requiredSdkName of ['lib/libnode.a', 'sdk-manifest.json']) {
+      const emoonPin = requirePinned('f4ah6o/emoon', requiredSdkName, 'SDK artifact consumed by emoon')
+      const nodecutePin = pinnedEntries('f4ah6o/nodecute', requiredSdkName)
+      if (emoonPin && nodecutePin.length === 1 && isPlainObject(nodecutePin[0][1])) {
+        const nc = nodecutePin[0][1]
+        if (emoonPin.sha256 !== nc.sha256 || emoonPin.bytes !== nc.bytes) {
+          errors.push(`expectedArtifacts: '${requiredSdkName}' pins differ between f4ah6o/nodecute and f4ah6o/emoon`)
+        }
+      }
     }
   } else if (expectedArtifacts !== undefined && !isPlainObject(expectedArtifacts)) {
     errors.push('expectedArtifacts must be a plain object when provided')
+  }
+
+  // Config B must pin the node.mbt helper hash AND byte length in both the
+  // producer and consumer evidence; expectedHelperBytes closes the byte half.
+  if (config === 'B') {
+    if (expectedHelperBytes === null) {
+      errors.push('Config B requires expectedHelperBytes')
+    } else if (!Number.isInteger(expectedHelperBytes) || expectedHelperBytes < 0) {
+      errors.push('expectedHelperBytes must be a non-negative integer when provided')
+    }
+    for (const helperRepo of ['f4ah6o/node.mbt', 'f4ah6o/emoon']) {
+      const helperMap = isPlainObject(expectedArtifacts) ? expectedArtifacts[helperRepo] : undefined
+      const helperEntries = isPlainObject(helperMap)
+        ? Object.entries(helperMap).filter(([k]) => isHelperArtifactName(k))
+        : []
+      if (helperEntries.length === 0) {
+        errors.push(`adoption manifest must pin a node-mbt helper artifact in expectedArtifacts['${helperRepo}'] for Config B`)
+        continue
+      }
+      if (helperEntries.length > 1) {
+        errors.push(
+          `adoption manifest has multiple node-mbt helper pins in expectedArtifacts['${helperRepo}'] (${helperEntries.map(([k]) => k).join(', ')})`,
+        )
+        continue
+      }
+      const helperSpec = helperEntries[0][1]
+      if (isPlainObject(helperSpec)) {
+        if (isValidSha64(expectedHelperSha256) && helperSpec.sha256 !== expectedHelperSha256) {
+          errors.push(`expectedArtifacts['${helperRepo}']['${helperEntries[0][0]}'] sha256 does not match expectedHelperSha256`)
+        }
+        if (Number.isInteger(expectedHelperBytes) && helperSpec.bytes !== expectedHelperBytes) {
+          errors.push(`expectedArtifacts['${helperRepo}']['${helperEntries[0][0]}'] bytes does not match expectedHelperBytes`)
+        }
+      }
+    }
   }
 
   if (!Array.isArray(documents)) {

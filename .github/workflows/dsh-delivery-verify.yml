@@ -59,6 +59,11 @@ on:
         required: false
         type: boolean
         default: true
+      run_config_r:
+        description: "Run the opt-in Config R (upstream Electron) diagnostic. It is never a PR/required gate and never approves adoption."
+        required: false
+        type: boolean
+        default: false
       verify_adoption:
         description: "Run strict fail-closed evaluate-adoption matrix (Config A and B independently)"
         required: false
@@ -78,6 +83,10 @@ on:
         default: ""
       gpui_evidence_path:
         description: "Optional path to gpui-mbt/gpui.mbt integration-evidence.json"
+        required: false
+        default: ""
+      gpui_evidence_run_id:
+        description: "Optional gpui-mbt/gpui.mbt Actions run ID supplying x11-xvfb-smoke-evidence (evidence + artifact files)"
         required: false
         default: ""
       node_mbt_evidence_run_id:
@@ -117,12 +126,15 @@ jobs:
           node --test \
             scripts/bootstrap_workspace.test.mjs \
             scripts/integration_evidence.test.mjs \
+            scripts/adoption_artifact_bindings.test.mjs \
+            scripts/unpacked_parity.test.mjs \
             scripts/resolve_gpui_provenance.test.mjs \
             scripts/libnode_cache_key.test.mjs \
             scripts/sdk_inventory.test.mjs \
             scripts/vrt/d05.test.mjs \
             targets/deepseek-harness/stage_runtime.test.mjs \
-            targets/deepseek-harness/stage_child_runtime.test.mjs
+            targets/deepseek-harness/stage_child_runtime.test.mjs \
+            targets/deepseek-harness/verify_packed_child_runtime.test.mjs
 
   pack-and-verify-dsh:
     needs: [workspace-and-unit-tests]
@@ -465,6 +477,25 @@ jobs:
             --binary "$MOVED_DIR/dsh" \
             --mode "$NEG_MODE" | tee "$REPORT_DIR/dsh-moved-child-runtime-negative.json"
 
+      - name: Verify packed child-runtime identity (Config A control / Config B helper)
+        run: |
+          set -euo pipefail
+          MOVED_BIN="$DSH_WORK_DIR/検証 スペース dir/dsh"
+          if [ "$HOST_RUNTIME" = "node-mbt" ]; then
+            node targets/deepseek-harness/verify_packed_child_runtime.mjs \
+              --binary "$MOVED_BIN" \
+              --mode config-b \
+              --expected-sha256 "$NODE_MBT_HELPER_SHA256" \
+              --expected-bytes "$NODE_MBT_HELPER_BYTES" \
+              --expect-prepend-arg "--node-mbt-compat=dsh" \
+              --report-out "$REPORT_DIR/verify-packed-child-runtime.json"
+          else
+            node targets/deepseek-harness/verify_packed_child_runtime.mjs \
+              --binary "$MOVED_BIN" \
+              --mode config-a \
+              --report-out "$REPORT_DIR/verify-packed-child-runtime.json"
+          fi
+
       - name: Measure cold and warm launch of the verified executable
         run: |
           MOVED_DIR="$DSH_WORK_DIR/検証 スペース dir"
@@ -539,6 +570,30 @@ jobs:
           cold_identity="$(stat -c '%d:%i:%Z' "$COLD_HOME"/.cache/emoon/packed-v1/*/resources/app/lib/main.js)"
           measure_packed_launch warm
           test "$(stat -c '%d:%i:%Z' "$COLD_HOME"/.cache/emoon/packed-v1/*/resources/app/lib/main.js)" = "$cold_identity"
+
+          # Config B: the helper extracted by the real packed run must be the
+          # same node-mbt binary that was staged and packed (SHA-256 + bytes).
+          # Config A: the control pack must never contain helper/runtime entries.
+          if [ "$HOST_RUNTIME" = "node-mbt" ]; then
+            EXTRACTED_HELPER="$(find "$COLD_HOME/.cache/emoon/packed-v1" -type f -path '*/resources/runtime/node-mbt' | head -n 1)"
+            if [ -z "$EXTRACTED_HELPER" ] || [ ! -f "$EXTRACTED_HELPER" ]; then
+              echo "ERROR: Config B extracted helper was not found under the cold cache" >&2
+              exit 1
+            fi
+            node targets/deepseek-harness/verify_packed_child_runtime.mjs \
+              --binary "$MOVED_DIR/dsh" \
+              --mode config-b \
+              --expected-sha256 "$NODE_MBT_HELPER_SHA256" \
+              --expected-bytes "$NODE_MBT_HELPER_BYTES" \
+              --expect-prepend-arg "--node-mbt-compat=dsh" \
+              --extracted-helper "$EXTRACTED_HELPER" \
+              --report-out "$REPORT_DIR/verify-packed-child-runtime-extracted.json"
+          else
+            node targets/deepseek-harness/verify_packed_child_runtime.mjs \
+              --binary "$MOVED_DIR/dsh" \
+              --mode config-a \
+              --report-out "$REPORT_DIR/verify-packed-child-runtime-extracted.json"
+          fi
           rm -rf "$COLD_HOME"
 
       - name: Run isolated D05 live conversation checks (Stages C-D)
@@ -666,10 +721,19 @@ jobs:
             ...(hostRuntime === 'node-mbt' && process.env.NODE_MBT_REF ? { nodeMbt: process.env.NODE_MBT_REF } : {}),
             ...(gpuiProv.resolvedSha ? { gpui: gpuiProv.resolvedSha } : {}),
           }
+          let dshEnvSummary = null
+          try {
+            dshEnvSummary = JSON.parse(readFileSync(resolve(reportDir, 'dsh-env-summary.json'), 'utf8'))
+          } catch {}
           const metrics = {
             baseNodecuteProfile: baseProfile,
             effectiveNodecuteProfile: effectiveProfile,
             packFormat: 'v1-zstd',
+            ...(dshEnvSummary?.emoonCiCommit ? { emoonCiCommit: dshEnvSummary.emoonCiCommit } : {}),
+            ...(dshEnvSummary?.emoonPrHeadCommit ? { emoonPrHeadCommit: dshEnvSummary.emoonPrHeadCommit } : {}),
+            ...(process.env.PR_HEAD_SHA ? { prHeadSha: process.env.PR_HEAD_SHA } : {}),
+            ...(dshEnvSummary?.dshCommit ? { dshCommit: dshEnvSummary.dshCommit } : {}),
+            ...(dshEnvSummary?.pnpmLockSha256 ? { pnpmLockSha256: dshEnvSummary.pnpmLockSha256 } : {}),
             dirtyBefore: process.env.GIT_DIRTY_BEFORE === 'true',
             dirtyAfter: git.dirty,
             dirtyFileCount: git.dirtyFileCount,
@@ -772,7 +836,11 @@ jobs:
     needs: [workspace-and-unit-tests]
     runs-on: ubuntu-24.04
     timeout-minutes: 180
-    if: ${{ github.event_name == 'pull_request' || github.event.inputs.run_d05 != 'false' }}
+    # Config R is a diagnostic reference only. It never runs on pull_request and
+    # is never part of the mandatory Config A/B delivery gate. Run it explicitly
+    # with workflow_dispatch + run_config_r=true; when it fails, the job is red
+    # and keeps its report so the diagnostic failure is not hidden.
+    if: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.run_config_r == 'true' }}
     defaults:
       run:
         working-directory: emoon
@@ -991,7 +1059,12 @@ jobs:
           echo "$ELECTRON_DIAG" | tee "$REPORT_DIR/electron-resolve.json"
           ELECTRON_BIN="$(echo "$ELECTRON_DIAG" | jq -r '.electronBin // empty')"
           if [ -z "$ELECTRON_BIN" ] || [ "$(echo "$ELECTRON_DIAG" | jq -r '.failureKind // empty')" != "" ]; then
-            echo "{\"parityStatus\":\"UNDETERMINED\",\"electronResolve\":$ELECTRON_DIAG}" | tee "$REPORT_DIR/unpacked-parity.json"
+            node scripts/unpacked_parity.mjs \
+              --report-dir "$REPORT_DIR" \
+              --out "$REPORT_DIR/unpacked-parity.json" \
+              --dsh-ref "$DSH_REF" \
+              --nodecute-profile "$NODECUTE_PROFILE" \
+              --unpacked-rc 1 || true
             exit 1
           fi
 
@@ -1000,7 +1073,22 @@ jobs:
           XVFB_CHECK_PID=$!
           sleep 0.5
           if ! kill -0 "$XVFB_CHECK_PID" 2>/dev/null; then
-            echo '{"parityStatus":"UNDETERMINED","reason":"Xvfb preflight failed to stay alive"}' | tee "$REPORT_DIR/unpacked-parity.json"
+            node --input-type=module - "$REPORT_DIR/unpacked-parity.json" << 'XVFB_EOF'
+            import { writeFileSync } from 'node:fs'
+            const [out] = process.argv.slice(2)
+            writeFileSync(out, JSON.stringify({
+              comparison: 'unpacked-electron-vs-emoon-config-a',
+              config: 'R',
+              classification: 'diagnostic-only',
+              adoptionAllowed: false,
+              requiredGateResult: 'NOT_APPLICABLE',
+              parityStatus: 'UNDETERMINED',
+              diagnosticStatus: 'UNDETERMINED',
+              ok: false,
+              reasons: ['xvfb-preflight-failed'],
+              errors: ['Xvfb preflight failed to stay alive'],
+            }, null, 2) + '\n')
+            XVFB_EOF
             exit 1
           fi
           kill -TERM "$XVFB_CHECK_PID" 2>/dev/null || true
@@ -1016,45 +1104,18 @@ jobs:
           UNPACKED_RC=${PIPESTATUS[0]}
           set -e
 
-          node --input-type=module - "$REPORT_DIR" "$DSH_REF" "$NODECUTE_PROFILE" "$UNPACKED_RC" << 'PARITY_EOF'
-          import { existsSync, readFileSync, writeFileSync } from 'node:fs'
-          import { join } from 'node:path'
-
-          const [reportDir, dshRef, nodecuteProfile, rcStr] = process.argv.slice(2)
-          const unpackedRc = Number(rcStr)
-          const readJson = name => {
-            const p = join(reportDir, name)
-            if (!existsSync(p)) return null
-            try { return JSON.parse(readFileSync(p, 'utf8')) } catch { return null }
-          }
-          const electronResolve = readJson('electron-resolve.json')
-          const electronSummary = readJson('d05-Electron.json')
-          const emoonSummary = readJson('d05-emoon.json')
-          const electronFailed = !electronSummary || !electronSummary.ok
-          const emoonFailed = !emoonSummary || !emoonSummary.ok || !emoonSummary.childExitOk
-          let parityStatus = 'PASS'
-          if (electronFailed) parityStatus = 'UNDETERMINED'
-          else if (emoonFailed || unpackedRc !== 0) parityStatus = 'FAIL'
-
-          const parity = {
-            comparison: 'unpacked-electron-vs-emoon-config-a',
-            dshRef,
-            nodecuteProfile,
-            unpackedRc,
-            electronVersion: electronResolve?.resolvedElectronVersion ?? null,
-            electronFailed,
-            emoonFailed,
-            electronEscInput: electronSummary?.escInput ?? null,
-            emoonEscInput: emoonSummary?.escInput ?? null,
-            emoonChildExitOk: emoonSummary?.childExitOk ?? false,
-            parityStatus,
-          }
-          writeFileSync(join(reportDir, 'unpacked-parity.json'), JSON.stringify(parity, null, 2) + '\n')
-          console.log(JSON.stringify(parity, null, 2))
-          if (parityStatus !== 'PASS' || unpackedRc !== 0) {
-            process.exit(1)
-          }
-          PARITY_EOF
+          set +e
+          node scripts/unpacked_parity.mjs \
+            --report-dir "$REPORT_DIR" \
+            --out "$REPORT_DIR/unpacked-parity.json" \
+            --dsh-ref "$DSH_REF" \
+            --nodecute-profile "$NODECUTE_PROFILE" \
+            --unpacked-rc "$UNPACKED_RC"
+          PARITY_RC=$?
+          set -e
+          jq -r '"Config R (upstream Electron) diagnostic: status=\(.diagnosticStatus) electronFailed=\(.electronFailed) emoonFailed=\(.emoonFailed) classification=\(.classification) adoptionAllowed=\(.adoptionAllowed)"' \
+            "$REPORT_DIR/unpacked-parity.json" >> "$GITHUB_STEP_SUMMARY" || true
+          exit "$PARITY_RC"
 
       - name: Upload unpacked Electron vs emoon comparison reports
         if: always()
@@ -1114,6 +1175,10 @@ jobs:
               checks: doc.checks,
               dependencies: doc.dependencies,
               missingProducerEvidence: missingRepos,
+              configRDiagnostic: {
+                status: 'NOT_RUN',
+                reason: 'Config R (upstream Electron) is an opt-in diagnostic (workflow_dispatch run_config_r=true); it is never a mandatory gate and never an adoption approval input.',
+              },
               note: 'Single-repo schema validation only. Real adoption requires evaluate-adoption matrix (A/B separately) with pre-pinned manifests, producer evidence, and --require-files.',
             }
             writeFileSync(outPath, JSON.stringify(report, null, 2) + '\n')
@@ -1147,6 +1212,7 @@ jobs:
       ADOPTION_MANIFEST_B_PATH: ${{ github.event.inputs.adoption_manifest_b_path || '' }}
       NODECUTE_EVIDENCE_RUN_ID: ${{ github.event.inputs.nodecute_evidence_run_id || '' }}
       GPUI_EVIDENCE_PATH: ${{ github.event.inputs.gpui_evidence_path || '' }}
+      GPUI_EVIDENCE_RUN_ID: ${{ github.event.inputs.gpui_evidence_run_id || '' }}
       NODE_MBT_EVIDENCE_RUN_ID: ${{ github.event.inputs.node_mbt_evidence_run_id || '' }}
       GH_TOKEN: ${{ github.token }}
     steps:
@@ -1189,6 +1255,12 @@ jobs:
               -R "f4ah6o/node.mbt" \
               -D "${{ runner.temp }}/producer-node-mbt"
           fi
+          if [ -n "$GPUI_EVIDENCE_RUN_ID" ]; then
+            mkdir -p "${{ runner.temp }}/producer-gpui"
+            gh run download "$GPUI_EVIDENCE_RUN_ID" \
+              -R "gpui-mbt/gpui.mbt" \
+              -D "${{ runner.temp }}/producer-gpui"
+          fi
 
       - name: Enforce strict independent Config ${{ matrix.config }} adoption gate (--require-files)
         run: |
@@ -1220,8 +1292,19 @@ jobs:
             MISSING+=("f4ah6o/nodecute producer integration-evidence.json (via nodecute_evidence_run_id)")
           fi
 
-          if [ -z "$GPUI_EVIDENCE_PATH" ] || [ ! -f "$GPUI_EVIDENCE_PATH" ]; then
-            MISSING+=("gpui-mbt/gpui.mbt producer integration-evidence.json (via gpui_evidence_path)")
+          GPUI_EV=""
+          GPUI_ROOT=""
+          if [ -n "$GPUI_EVIDENCE_RUN_ID" ]; then
+            GPUI_EV="$(find "${{ runner.temp }}/producer-gpui" -name '*integration-evidence*.json' 2>/dev/null | head -n 1 || true)"
+            GPUI_ROOT="${{ runner.temp }}/producer-gpui"
+            if [ -z "$GPUI_EV" ]; then
+              MISSING+=("gpui-mbt/gpui.mbt producer integration-evidence.json (via gpui_evidence_run_id)")
+            fi
+          elif [ -n "$GPUI_EVIDENCE_PATH" ] && [ -f "$GPUI_EVIDENCE_PATH" ]; then
+            GPUI_EV="$GPUI_EVIDENCE_PATH"
+            GPUI_ROOT="$(dirname "$GPUI_EVIDENCE_PATH")"
+          else
+            MISSING+=("gpui-mbt/gpui.mbt producer integration-evidence.json (via gpui_evidence_run_id or gpui_evidence_path)")
           fi
 
           NM_EV=""
@@ -1254,33 +1337,65 @@ jobs:
             exit 1
           fi
 
+          # Bind every manifest-pinned artifact to producer/deliverable files by
+          # exact sha256 + bytes (see scripts/adoption_artifact_bindings.mjs).
+          # Rebuilt or differently-sized files fail closed instead of being
+          # treated as the same adopted artifact.
+          RESOLVER_ARGS=(
+            --manifest "$MANIFEST_PATH"
+            --out "$OUT_DIR/artifact-bindings.json"
+            --root "f4ah6o/emoon=$DELIV_DIR"
+          )
+          if [ -d "${{ runner.temp }}/producer-nodecute" ]; then
+            RESOLVER_ARGS+=(--root "f4ah6o/nodecute=${{ runner.temp }}/producer-nodecute")
+          fi
+          if [ "$ADOPTION_CONFIG" = "B" ] && [ -d "${{ runner.temp }}/producer-node-mbt" ]; then
+            RESOLVER_ARGS+=(--root "f4ah6o/node.mbt=${{ runner.temp }}/producer-node-mbt")
+          fi
+          if [ -n "$GPUI_ROOT" ] && [ -d "$GPUI_ROOT" ]; then
+            RESOLVER_ARGS+=(--root "gpui-mbt/gpui.mbt=$GPUI_ROOT")
+          fi
+          if ! node scripts/adoption_artifact_bindings.mjs "${RESOLVER_ARGS[@]}" --lines > "$OUT_DIR/artifact-bindings.lines"; then
+            node --input-type=module - "$ADOPTION_CONFIG" "$OUT_DIR/adoption-gate-result.json" "$OUT_DIR/artifact-bindings.json" << 'BIND_EOF'
+            import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+            const [config, outPath, bindingsPath] = process.argv.slice(2)
+            const bindings = existsSync(bindingsPath) ? JSON.parse(readFileSync(bindingsPath, 'utf8')) : null
+            const missingInputs = []
+            for (const m of bindings?.missing ?? []) {
+              missingInputs.push(`artifact file not found for ${m.repo}:${m.name} (expected sha256=${m.expectedSha256}, bytes=${m.expectedBytes})`)
+            }
+            for (const m of bindings?.mismatched ?? []) {
+              missingInputs.push(`artifact file mismatch for ${m.repo}:${m.name} at ${m.path} (disk sha256=${m.actualSha256}, bytes=${m.actualBytes}; expected sha256=${m.expectedSha256}, bytes=${m.expectedBytes})`)
+            }
+            for (const e of bindings?.errors ?? []) missingInputs.push(e)
+            const report = {
+              ok: false,
+              config,
+              classification: 'adoption-incomplete',
+              missingInputs,
+              artifactBindings: bindings,
+            }
+            writeFileSync(outPath, JSON.stringify(report, null, 2) + '\n')
+            console.log(JSON.stringify(report, null, 2))
+          BIND_EOF
+            echo "ERROR: Config $ADOPTION_CONFIG adoption artifact bindings failed; failing closed." >&2
+            exit 1
+          fi
+
           ARGS=(
             --manifest "$MANIFEST_PATH"
             --require-files
             --evidence "$EMOON_EV"
             --evidence "$NC_EV"
-            --evidence "$GPUI_EVIDENCE_PATH"
-            --artifact-file "f4ah6o/emoon:dist/dsh=$DELIV_DIR/dist/dsh"
-            --artifact-file "f4ah6o/emoon:lib/libnode.a=$DELIV_DIR/lib/libnode.a"
-            --artifact-file "f4ah6o/emoon:sdk-manifest.json=$DELIV_DIR/sdk-manifest.json"
+            --evidence "$GPUI_EV"
           )
-
-          NC_LIB="$(find "${{ runner.temp }}/producer-nodecute" -path '*/lib/libnode.a' -type f 2>/dev/null | head -n 1 || true)"
-          NC_SDK="$(find "${{ runner.temp }}/producer-nodecute" -name 'sdk-manifest.json' -type f 2>/dev/null | head -n 1 || true)"
-          if [ -n "$NC_LIB" ]; then
-            ARGS+=(--artifact-file "f4ah6o/nodecute:lib/libnode.a=$NC_LIB")
-          fi
-          if [ -n "$NC_SDK" ]; then
-            ARGS+=(--artifact-file "f4ah6o/nodecute:sdk-manifest.json=$NC_SDK")
-          fi
-
           if [ "$ADOPTION_CONFIG" = "B" ]; then
-            ARGS+=(
-              --evidence "$NM_EV"
-              --artifact-file "f4ah6o/node.mbt:node-mbt=$NM_BIN"
-              --artifact-file "f4ah6o/emoon:node-mbt=$DELIV_DIR/node-mbt"
-            )
+            ARGS+=(--evidence "$NM_EV")
           fi
+          while IFS= read -r binding; do
+            [ -n "$binding" ] || continue
+            ARGS+=(--artifact-file "$binding")
+          done < "$OUT_DIR/artifact-bindings.lines"
 
           # Non-zero exit from evaluate --require-files intentionally fails this Config matrix job.
           node scripts/integration_evidence.mjs evaluate "${ARGS[@]}" --out "$OUT_DIR/adoption-gate-result.json"
