@@ -183,6 +183,7 @@ jobs:
         id: ws-lock
         run: |
           set -euo pipefail
+          mkdir -p "$REPORT_DIR"
           LOCK_TO_USE="$PWD/integration.lock.json"
           if [ -n "$NODECUTE_REF_INPUT" ] || [ -n "$NODE_MBT_REF_INPUT" ]; then
             LOCK_TO_USE="${RUNNER_TEMP}/override.integration.lock.json"
