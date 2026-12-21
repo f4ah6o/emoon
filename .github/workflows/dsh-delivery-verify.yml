@@ -127,6 +127,7 @@ jobs:
             scripts/bootstrap_workspace.test.mjs \
             scripts/integration_evidence.test.mjs \
             scripts/adoption_artifact_bindings.test.mjs \
+            scripts/select_producer_evidence.test.mjs \
             scripts/unpacked_parity.test.mjs \
             scripts/resolve_gpui_provenance.test.mjs \
             scripts/libnode_cache_key.test.mjs \
@@ -1291,36 +1292,63 @@ jobs:
             MISSING+=("f4ah6o/emoon Config $ADOPTION_CONFIG dist/dsh file")
           fi
 
-          NC_EV="$(find "${{ runner.temp }}/producer-nodecute" -name '*integration-evidence*.json' 2>/dev/null | head -n 1 || true)"
+          # Producer runs can upload several profiles; select the evidence that
+          # matches the manifest's pinned revision (PR head when sourceSha is a
+          # temporary merge commit), profile, and BuildPlan hash.
+          NC_EV=""
+          if [ -f "$MANIFEST_PATH" ] && [ -d "${{ runner.temp }}/producer-nodecute" ]; then
+            NC_EV="$(node scripts/select_producer_evidence.mjs \
+              --manifest "$MANIFEST_PATH" \
+              --repo f4ah6o/nodecute \
+              --root "${{ runner.temp }}/producer-nodecute" \
+              2>>"$OUT_DIR/evidence-selection.log" || true)"
+          fi
           if [ -z "$NC_EV" ]; then
-            MISSING+=("f4ah6o/nodecute producer integration-evidence.json (via nodecute_evidence_run_id)")
+            MISSING+=("f4ah6o/nodecute producer integration-evidence.json matching manifest revision/profile (via nodecute_evidence_run_id; see evidence-selection.log)")
           fi
 
           GPUI_EV=""
           GPUI_ROOT=""
           if [ -n "$GPUI_EVIDENCE_RUN_ID" ]; then
-            GPUI_EV="$(find "${{ runner.temp }}/producer-gpui" -name '*integration-evidence*.json' 2>/dev/null | head -n 1 || true)"
             GPUI_ROOT="${{ runner.temp }}/producer-gpui"
+            if [ -f "$MANIFEST_PATH" ] && [ -d "$GPUI_ROOT" ]; then
+              GPUI_EV="$(node scripts/select_producer_evidence.mjs \
+                --manifest "$MANIFEST_PATH" \
+                --repo gpui-mbt/gpui.mbt \
+                --root "$GPUI_ROOT" \
+                2>>"$OUT_DIR/evidence-selection.log" || true)"
+            fi
             if [ -z "$GPUI_EV" ]; then
-              MISSING+=("gpui-mbt/gpui.mbt producer integration-evidence.json (via gpui_evidence_run_id)")
+              MISSING+=("gpui-mbt/gpui.mbt producer integration-evidence.json matching manifest revision/profile (via gpui_evidence_run_id; see evidence-selection.log)")
             fi
           elif [ -n "$GPUI_EVIDENCE_PATH" ] && [ -f "$GPUI_EVIDENCE_PATH" ]; then
-            GPUI_EV="$GPUI_EVIDENCE_PATH"
-            GPUI_ROOT="$(dirname "$GPUI_EVIDENCE_PATH")"
+            if [ -f "$MANIFEST_PATH" ]; then
+              GPUI_EV="$(node scripts/select_producer_evidence.mjs \
+                --manifest "$MANIFEST_PATH" \
+                --repo gpui-mbt/gpui.mbt \
+                --file "$GPUI_EVIDENCE_PATH" \
+                2>>"$OUT_DIR/evidence-selection.log" || true)"
+            fi
+            if [ -n "$GPUI_EV" ]; then
+              GPUI_ROOT="$(dirname "$GPUI_EVIDENCE_PATH")"
+            else
+              MISSING+=("gpui-mbt/gpui.mbt producer integration-evidence.json does not match manifest revision/profile: $GPUI_EVIDENCE_PATH")
+            fi
           else
             MISSING+=("gpui-mbt/gpui.mbt producer integration-evidence.json (via gpui_evidence_run_id or gpui_evidence_path)")
           fi
 
           NM_EV=""
-          NM_BIN=""
           if [ "$ADOPTION_CONFIG" = "B" ]; then
-            NM_EV="$(find "${{ runner.temp }}/producer-node-mbt" -name '*integration-evidence*.json' 2>/dev/null | head -n 1 || true)"
-            NM_BIN="$(find "${{ runner.temp }}/producer-node-mbt" -type f -name 'node-mbt' 2>/dev/null | head -n 1 || true)"
-            if [ -z "$NM_EV" ]; then
-              MISSING+=("f4ah6o/node.mbt producer integration-evidence.json (via node_mbt_evidence_run_id)")
+            if [ -f "$MANIFEST_PATH" ] && [ -d "${{ runner.temp }}/producer-node-mbt" ]; then
+              NM_EV="$(node scripts/select_producer_evidence.mjs \
+                --manifest "$MANIFEST_PATH" \
+                --repo f4ah6o/node.mbt \
+                --root "${{ runner.temp }}/producer-node-mbt" \
+                2>>"$OUT_DIR/evidence-selection.log" || true)"
             fi
-            if [ -z "$NM_BIN" ]; then
-              MISSING+=("f4ah6o/node.mbt node-mbt helper file (via node_mbt_evidence_run_id)")
+            if [ -z "$NM_EV" ]; then
+              MISSING+=("f4ah6o/node.mbt producer integration-evidence.json matching manifest revision/profile (via node_mbt_evidence_run_id; see evidence-selection.log)")
             fi
           fi
 
