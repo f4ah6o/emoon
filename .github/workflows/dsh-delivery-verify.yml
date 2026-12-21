@@ -69,6 +69,12 @@ on:
         required: false
         type: boolean
         default: false
+      adoption_config:
+        description: "Which configuration(s) to evaluate independently (Config A/B adoption are separate decisions)"
+        required: false
+        type: choice
+        options: [both, A, B]
+        default: both
       adoption_manifest_a_path:
         description: "Path to pre-pinned Config A cross-repo adoption manifest JSON"
         required: false
@@ -1209,7 +1215,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        config: ['A', 'B']
+        config: ${{ fromJSON(github.event.inputs.adoption_config == 'A' && '["A"]' || github.event.inputs.adoption_config == 'B' && '["B"]' || '["A","B"]') }}
     env:
       ADOPTION_CONFIG: ${{ matrix.config }}
       NODECUTE_PROFILE: ${{ github.event.inputs.nodecute_profile || 'cute-emoon' }}
