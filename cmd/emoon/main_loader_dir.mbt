@@ -151,8 +151,10 @@ fn main_bootstrap_dir(
     #|  process.resourcesPath = options.resourcesPath;
     #|  if (process.env.EMOON_TEST_CHILD_EXIT === '1') {
     #|    const cp = require('child_process');
+    #|    const observedChildren = new WeakSet();
     #|    const observeChild = (child) => {
-    #|      if (!child || typeof child.once !== 'function') return child;
+    #|      if (!child || typeof child.once !== 'function' || observedChildren.has(child)) return child;
+    #|      observedChildren.add(child);
     #|      let shutdownComplete = false;
     #|      child.on('message', (msg) => {
     #|        if (msg && typeof msg === 'object' && msg.type === 'shutdown-complete') {
@@ -175,6 +177,9 @@ fn main_bootstrap_dir(
     #|      if (typeof orig === 'function') {
     #|        cp[fn] = function(...args) { return observeChild(orig.apply(this, args)); };
     #|      }
+    #|    }
+    #|    if (typeof require('module').syncBuiltinESMExports === 'function') {
+    #|      require('module').syncBuiltinESMExports();
     #|    }
     #|  }
     #|  registerHooks({

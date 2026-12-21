@@ -326,3 +326,150 @@ test('D05 quit outcome enforces Host shutdown-complete, exit=0, signal=null and 
   })
   assert.equal(wrongPid.ok, false)
 })
+
+test('D05 R2 child_exit parser and quit evaluator strictly reject missing ppid/signal, wrong types, different parent, and duplicate/conflicting notifications', () => {
+  // Exact R2 positive fixture: pid=102, ppid=101, exitCode=0, signal=null, shutdownComplete=true
+  const validLine = 'emoon: child_exit {"pid":102,"ppid":101,"exitCode":0,"signal":null,"shutdownComplete":true}'
+  const parsed = parseChildExitLine(validLine)
+  assert.deepEqual(parsed, { pid: 102, ppid: 101, exitCode: 0, signal: null, shutdownComplete: true })
+
+  const baseQuit = (overrides = {}) => evaluateQuitOutcome({
+    parentExitCode: 0,
+    parentSignal: null,
+    liveDescendants: 0,
+    requireHostChildExit: true,
+    expectedParentPid: 101,
+    expectedHostPid: 102,
+    hostChildExit: parsed,
+    ...overrides,
+  })
+  assert.equal(baseQuit().ok, true)
+
+  // Missing ppid -> rejected by both parser and evaluator
+  assert.equal(parseChildExitLine('emoon: child_exit {"pid":102,"exitCode":0,"signal":null,"shutdownComplete":true}'), null)
+  const noPpid = baseQuit({ hostChildExit: { pid: 102, exitCode: 0, signal: null, shutdownComplete: true } })
+  assert.equal(noPpid.ok, false)
+  assert.ok(noPpid.failures.some(f => f.includes('ppid')))
+
+  // Missing signal -> rejected by both parser and evaluator
+  assert.equal(parseChildExitLine('emoon: child_exit {"pid":102,"ppid":101,"exitCode":0,"shutdownComplete":true}'), null)
+  const noSig = baseQuit({ hostChildExit: { pid: 102, ppid: 101, exitCode: 0, shutdownComplete: true } })
+  assert.equal(noSig.ok, false)
+  assert.ok(noSig.failures.some(f => f.includes('signal')))
+
+  // Wrong types (string ppid, numeric signal, string shutdownComplete, both null)
+  assert.equal(parseChildExitLine('emoon: child_exit {"pid":102,"ppid":"101","exitCode":0,"signal":null,"shutdownComplete":true}'), null)
+  assert.equal(parseChildExitLine('emoon: child_exit {"pid":102,"ppid":101,"exitCode":0,"signal":0,"shutdownComplete":true}'), null)
+  assert.equal(parseChildExitLine('emoon: child_exit {"pid":102,"ppid":101,"exitCode":0,"signal":null,"shutdownComplete":"true"}'), null)
+  assert.equal(parseChildExitLine('emoon: child_exit {"pid":102,"ppid":101,"exitCode":null,"signal":null,"shutdownComplete":true}'), null)
+
+  // Different parent PID
+  const diffParent = baseQuit({ hostChildExit: { pid: 102, ppid: 999, exitCode: 0, signal: null, shutdownComplete: true } })
+  assert.equal(diffParent.ok, false)
+  assert.ok(diffParent.failures.some(f => f.includes('PPID mismatch')))
+
+  // Duplicate / conflicting notifications in hostChildExits array
+  const dupNotif = baseQuit({
+    hostChildExit: null,
+    hostChildExits: [
+      { pid: 102, ppid: 101, exitCode: 1, signal: null, shutdownComplete: true },
+      { pid: 102, ppid: 101, exitCode: 0, signal: null, shutdownComplete: true },
+    ],
+  })
+  assert.equal(dupNotif.ok, false)
+  assert.ok(dupNotif.failures.some(f => f.includes('duplicate or conflicting')))
+
+  // Non-zero live descendants
+  const liveDesc = baseQuit({ liveDescendants: 1 })
+  assert.equal(liveDesc.ok, false)
+  assert.ok(liveDesc.failures.some(f => f.includes('liveDescendants')))
+})
+
+test('D05 R2 child_exit observer emits exactly 1 valid record per child for CJS and ESM spawn/fork across initial + restart', async () => {
+  const { spawnSync } = await import('node:child_process')
+  const { mkdtempSync, rmSync, writeFileSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const { readFileSync } = await import('node:fs')
+
+  // Extract the exact EMOON_TEST_CHILD_EXIT observer snippet from cmd/emoon/main_loader_dir.mbt
+  const mbt = readFileSync('cmd/emoon/main_loader_dir.mbt', 'utf8')
+  const startIdx = mbt.indexOf("#|  if (process.env.EMOON_TEST_CHILD_EXIT === '1') {")
+  assert.ok(startIdx >= 0, 'observer block must exist in main_loader_dir.mbt')
+  const lines = mbt.slice(startIdx).split('\n')
+  const snippetLines = []
+  for (const l of lines) {
+    if (l.includes('registerHooks({')) break
+    const m = l.match(/^\s*#\|(.*)$/)
+    if (m) snippetLines.push(m[1])
+  }
+  const observerCode = snippetLines.join('\n')
+
+  const dir = mkdtempSync(join(tmpdir(), 'emoon-obs-'))
+  try {
+    const worker = join(dir, 'worker.cjs')
+    writeFileSync(worker, 'if (process.send) process.send({ type: "shutdown-complete" }); process.exit(0);\n')
+
+    const cjsDriver = join(dir, 'driver.cjs')
+    writeFileSync(cjsDriver, `
+      ${observerCode}
+      const cp = require('child_process');
+      async function runOnce(mode) {
+        await new Promise((resolve, reject) => {
+          const c = mode === 'fork' ? cp.fork(${JSON.stringify(worker)}) : cp.spawn(process.execPath, [${JSON.stringify(worker)}]);
+          c.once('error', reject);
+          c.once('exit', () => resolve());
+        });
+      }
+      (async () => {
+        await runOnce('fork');    // initial fork
+        await runOnce('fork');    // restart fork
+        await runOnce('spawn');   // spawn
+      })();
+    `)
+
+    const resCjs = spawnSync(process.execPath, [cjsDriver], {
+      env: { ...process.env, EMOON_TEST_CHILD_EXIT: '1' },
+      encoding: 'utf8',
+      timeout: 10000,
+    })
+    assert.equal(resCjs.status, 0, resCjs.stderr)
+    const cjsRecords = resCjs.stdout.split('\n').map(parseChildExitLine).filter(Boolean)
+    assert.equal(cjsRecords.length, 3, `expected exactly 3 records (2 fork + 1 spawn), got ${cjsRecords.length}: ${resCjs.stdout}`)
+    assert.equal(cjsRecords[0].shutdownComplete, true)
+    assert.equal(cjsRecords[1].shutdownComplete, true)
+    assert.equal(cjsRecords[2].shutdownComplete, false)
+    assert.equal(new Set(cjsRecords.map(r => r.pid)).size, 3)
+
+    // ESM driver importing node:child_process after CJS observer installs syncBuiltinESMExports
+    const esmPreload = join(dir, 'preload.cjs')
+    writeFileSync(esmPreload, observerCode)
+    const esmDriver = join(dir, 'driver.mjs')
+    writeFileSync(esmDriver, `
+      import { fork, spawn } from 'node:child_process';
+      await new Promise((resolve, reject) => {
+        const c = fork(${JSON.stringify(worker)});
+        c.once('error', reject);
+        c.once('exit', () => resolve());
+      });
+      await new Promise((resolve, reject) => {
+        const c = spawn(process.execPath, [${JSON.stringify(worker)}]);
+        c.once('error', reject);
+        c.once('exit', () => resolve());
+      });
+    `)
+    const resEsm = spawnSync(process.execPath, ['-r', esmPreload, esmDriver], {
+      env: { ...process.env, EMOON_TEST_CHILD_EXIT: '1' },
+      encoding: 'utf8',
+      timeout: 10000,
+    })
+    assert.equal(resEsm.status, 0, resEsm.stderr)
+    const esmRecords = resEsm.stdout.split('\n').map(parseChildExitLine).filter(Boolean)
+    assert.equal(esmRecords.length, 2, `expected exactly 2 ESM records (1 fork + 1 spawn), got ${esmRecords.length}: ${resEsm.stdout}`)
+    assert.equal(esmRecords[0].shutdownComplete, true)
+    assert.equal(esmRecords[0].signal, null)
+    assert.equal(esmRecords[0].exitCode, 0)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

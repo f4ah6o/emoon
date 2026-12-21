@@ -65,7 +65,7 @@ moon test --target native \
   -p f4ah6o/emoon/packed/platform \
   -p f4ah6o/emoon/cmd/emoon
 
-# Run D05 model/child-exit, runtime staging, and 3-repo integration-evidence unit tests
+# Run D05 model/child-exit, runtime staging, and 4-repo integration-evidence unit tests
 node --test scripts/vrt/d05.test.mjs targets/deepseek-harness/stage_runtime.test.mjs scripts/integration_evidence.test.mjs
 
 # Build release cmd/emoon & run headless self-test / acceptance suite

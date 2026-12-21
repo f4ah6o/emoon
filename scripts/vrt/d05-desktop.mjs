@@ -324,12 +324,14 @@ async function candidate({ env, run, start }, step) {
   const proc = start('stdbuf', cmdArgs, chunk => { errors = (errors + chunk).slice(-4096) })
   let rows = [], welcome = [], main
   let layoutCount = 0, lastLayoutMs = -1, lastLayoutLineLen = 0
-  const childExits = new Map()
+  const childExits = []
   const prefix = 'emoon: layout '
-  createInterface({ input: proc.stdout }).on('line', line => {
+  const rl = createInterface({ input: proc.stdout })
+  const stdoutClosed = new Promise(resolve => rl.once('close', resolve))
+  rl.on('line', line => {
     const childExit = parseChildExitLine(line)
     if (childExit) {
-      childExits.set(childExit.pid, childExit)
+      childExits.push(childExit)
       return
     }
     if (!line.startsWith(prefix)) return
@@ -363,7 +365,7 @@ async function candidate({ env, run, start }, step) {
     main = window(`${width}x${height}`)
     return main && find('@editor') && frame(run, main, width, height)
   }))
-  return { proc, childExits,
+  return { proc, childExits, stdoutClosed,
     diagnostics: () => {
       const panelBox = find('@class:_mainPanel')
       return {
@@ -433,9 +435,13 @@ async function exercise(ctx, engine, step, model, workspace) {
     let hostChildExit = null
     try {
       await step('normal exit', () => until('exit', () => ui.proc.exitCode !== null || ui.proc.signalCode, 15000))
+      if (ui.stdoutClosed) {
+        await Promise.race([ui.stdoutClosed, delay(3000)])
+      }
       await step('no live descendants', () => until('drain', () => !remaining().length, 5000))
-      if (hostProof && ui.childExits) {
-        hostChildExit = ui.childExits.get(hostProof.hostPid) ?? null
+      if (hostProof && Array.isArray(ui.childExits)) {
+        const matched = ui.childExits.filter(r => r.pid === hostProof.hostPid)
+        hostChildExit = matched.length === 1 ? matched[0] : (matched.length > 1 ? matched : null)
       }
     } finally {
       console.log(engine, {
@@ -452,7 +458,8 @@ async function exercise(ctx, engine, step, model, workspace) {
       requireHostChildExit: Boolean(hostProof),
       expectedParentPid: ui.proc.pid,
       expectedHostPid: hostProof?.hostPid ?? null,
-      hostChildExit,
+      hostChildExit: Array.isArray(hostChildExit) ? null : hostChildExit,
+      hostChildExits: Array.isArray(ui.childExits) ? ui.childExits : null,
     })
     if (!outcome.ok) {
       throw Error(`Quit verification failed: ${outcome.failures.join('; ')}`)
