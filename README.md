@@ -46,7 +46,7 @@ cmake --build native/libnode_shim/build
 # Build & test native C++ packed-distribution extractor (libemoon_unpack.a)
 make -C native/packed all test
 
-# Type-check & test all 12 MoonBit packages
+# Type-check & test all 13 MoonBit packages (including cmd/emoon whitebox tests)
 moon update
 moon check --target native
 moon run scripts/patch_gpui_mbtx.mbtx --target native
@@ -62,7 +62,11 @@ moon test --target native \
   -p f4ah6o/emoon/packed/format \
   -p f4ah6o/emoon/packed/compression \
   -p f4ah6o/emoon/packed/builder \
-  -p f4ah6o/emoon/packed/platform
+  -p f4ah6o/emoon/packed/platform \
+  -p f4ah6o/emoon/cmd/emoon
+
+# Run D05 model/child-exit, runtime staging, and 3-repo integration-evidence unit tests
+node --test scripts/vrt/d05.test.mjs targets/deepseek-harness/stage_runtime.test.mjs scripts/integration_evidence.test.mjs
 
 # Build release cmd/emoon & run headless self-test / acceptance suite
 moon build --target native --release cmd/emoon
@@ -94,9 +98,12 @@ moon run scripts/link_with_libnode.mbtx --target native -- \
   third_party/libnode-v26.15.0-nodecute-cute-emoon-linux-x64
 ```
 
-### 3. Linux Single-File Packed Runtime
+### 3. Linux Single-File Packed Runtime (Config A / Opt-In Config B)
 
-Package an unpacked Electron application directory together with a statically linked `cmd/emoon` runtime into a single self-extracting executable. See [`docs/linux-packed-runtime.md`](docs/linux-packed-runtime.md) and [`native/packed/README.md`](native/packed/README.md).
+Package an unpacked Electron application directory together with a statically linked `cmd/emoon` runtime into a single self-extracting executable using `native/packed/build/emoon-pack` (**v1 zstd**; Pure MoonBit `cmd/emoon_pack` v2 is verified separately). See [`docs/linux-packed-runtime.md`](docs/linux-packed-runtime.md) and [`native/packed/README.md`](native/packed/README.md).
+
+- **Config A (baseline / rollback)**: Main, Preload, Renderer, and `ELECTRON_RUN_AS_NODE=1` child processes run on `emoon` with selective static `libnode` (`cute-emoon`).
+- **Config B (opt-in)**: Same Main / Preload / Renderer as Config A, with only selected child entries (e.g. Desktop Host) handed off in-place via `resources/emoon-child-runtime.json` to a SHA-256 verified `f4ah6o/node.mbt` helper (fails closed with exit `127` on mismatch; never silently falls back to `libnode`). To roll back to Config A, omit `stage_child_runtime.mjs` / `resources/emoon-child-runtime.json` and repack or run with `host_runtime=libnode`.
 
 ```sh
 BUILD=$(mktemp -d)/runtime
