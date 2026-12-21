@@ -56,10 +56,11 @@ fn main {
     println("=== Detected nodecute selective libnode manifest: " + libnode_dir + "/nodecute-manifest.json ===")
   }
 
-  // Ensure sdk-manifest.json covers all staged lib/*.a archives (including cache hits from older builds)
-  run_or_die(
-    "node -e \"const fs=require('fs'),path=require('path'),crypto=require('crypto');const dir=path.resolve(process.argv[1]);const libDir=path.join(dir,'lib');const files=fs.readdirSync(libDir).filter(f=>f.endsWith('.a')).sort();const archives=files.map(f=>{const p=path.join(libDir,f);const buf=fs.readFileSync(p);return{name:'lib/'+f,sha256:crypto.createHash('sha256').update(buf).digest('hex'),bytes:buf.length};});const hdr=fs.existsSync(path.join(dir,'include/node/node_version.h'))?fs.readFileSync(path.join(dir,'include/node/node_version.h'),'utf8'):'';const maj=/NODE_MAJOR_VERSION\\s+(\\d+)/.exec(hdr)?.[1]||null;const min=/NODE_MINOR_VERSION\\s+(\\d+)/.exec(hdr)?.[1]||null;const pat=/NODE_PATCH_VERSION\\s+(\\d+)/.exec(hdr)?.[1]||null;const manifest={schemaVersion:1,nodeVersion:maj&&min&&pat?maj+'.'+min+'.'+pat:null,os:process.platform,arch:process.arch,archiveCount:archives.length,totalBytes:archives.reduce((s,a)=>s+a.bytes,0),archives};fs.writeFileSync(path.join(dir,'sdk-manifest.json'),JSON.stringify(manifest,null,2)+'\\n');console.log('sdk-manifest.json:',manifest.archiveCount,'archives,',manifest.totalBytes,'bytes, node='+manifest.nodeVersion);\" '" + libnode_dir + "'",
-  )
+  // Snapshot issuer sdk-manifest.json (must stay immutable) and write emoon-specific inventory separately.
+  let snap_file = build_dir + "/sdk-manifest-before.json"
+  run_or_die("mkdir -p '" + build_dir + "'")
+  run_or_die("node scripts/sdk_inventory.mjs snapshot '" + libnode_dir + "' > '" + snap_file + "'")
+  run_or_die("node scripts/sdk_inventory.mjs inventory '" + libnode_dir + "'")
 
   println("=== 1. Reconfiguring & building native/libnode_shim with static libnode ===")
   run_or_die("cmake -S native/libnode_shim -B '" + build_dir + "' -G Ninja -DEMOON_LIBNODE_DIR=\"$(realpath '" + libnode_dir + "')\"")
@@ -119,6 +120,7 @@ fn main {
     )
   }
 
+  run_or_die("node scripts/sdk_inventory.mjs verify-unchanged '" + libnode_dir + "' \"$(cat '" + snap_file + "')\"")
   run_or_die("moon run scripts/size_report.mbtx --target native")
 
   println("=== Gate 2 Static libnode Verification: PASS ===")
