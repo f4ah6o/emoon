@@ -175,3 +175,38 @@ test "parse_packed_policy_bytes handles absent, corrupt, and valid embedded poli
     _ => fail("expected Ok(Some(policy)) for valid embedded JSON")
   }
 }
+
+///|
+test "find_node_script_entry handles check/help flags and value-taking flags before --" {
+  assert_eq(find_node_script_entry(["emoon", "-c", "/app/dsh-desktop-host/lib/index.js"]), None)
+  assert_eq(find_node_script_entry(["emoon", "--check", "/app/dsh-desktop-host/lib/index.js"]), None)
+  assert_eq(find_node_script_entry(["emoon", "-h"]), None)
+  assert_eq(find_node_script_entry(["emoon", "--help"]), None)
+  assert_eq(find_node_script_entry(["emoon", "-r", "preload.js", "--eval=1+1"]), None)
+  assert_eq(
+    find_node_script_entry([
+      "emoon", "-r", "preload.js", "--", "/tmp/日本語 space/dsh-desktop-host/lib/index.js", "",
+    ]),
+    Some("/tmp/日本語 space/dsh-desktop-host/lib/index.js"),
+  )
+}
+
+///|
+test "parse_child_runtime_config rejects failClosed false, empty suffixes, and unsafe paths" {
+  let sha = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  let bad_cases = [
+    "{\"schema\":1,\"helper\":\"runtime/node-mbt\",\"helperSha256\":\"" + sha + "\",\"matchEntrySuffixes\":[\"/host/lib/index.js\"],\"failClosed\":false}",
+    "{\"schema\":1,\"helper\":\"runtime/node-mbt\",\"helperSha256\":\"" + sha + "\",\"matchEntrySuffixes\":[]}",
+    "{\"schema\":1,\"helper\":\"runtime/node-mbt\",\"helperSha256\":\"" + sha + "\",\"matchEntrySuffixes\":[\"\"]}",
+    "{\"schema\":1,\"helper\":\"/abs/node-mbt\",\"helperSha256\":\"" + sha + "\",\"matchEntrySuffixes\":[\"/host/lib/index.js\"]}",
+    "{\"schema\":1,\"helper\":\"runtime\\\\node-mbt\",\"helperSha256\":\"" + sha + "\",\"matchEntrySuffixes\":[\"/host/lib/index.js\"]}",
+    "{\"schema\":1,\"helper\":\"./runtime/node-mbt\",\"helperSha256\":\"" + sha + "\",\"matchEntrySuffixes\":[\"/host/lib/index.js\"]}",
+    "{\"schema\":1,\"helper\":\"runtime/node-mbt\",\"helperSha256\":\"0123456789ABCDEF0123456789abcdef0123456789abcdef0123456789abcdef\",\"matchEntrySuffixes\":[\"/host/lib/index.js\"]}",
+    "{\"schema\":2,\"helper\":\"runtime/node-mbt\",\"helperSha256\":\"" + sha + "\",\"matchEntrySuffixes\":[\"/host/lib/index.js\"]}",
+    "{not-json",
+  ]
+  for raw in bad_cases {
+    assert_true(parse_child_runtime_config(raw) is Err(_))
+  }
+}
+

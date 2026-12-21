@@ -284,6 +284,19 @@ fn parse_child_runtime_config(text : String) -> Result[ChildRuntimeConfig, Strin
       }
     None => return Err("missing array field 'matchEntrySuffixes'")
   }
+  if match_entry_suffixes.length() == 0 {
+    return Err("field 'matchEntrySuffixes' must not be empty")
+  }
+  for suffix in match_entry_suffixes {
+    if suffix == "" {
+      return Err("field 'matchEntrySuffixes' must not contain empty strings")
+    }
+  }
+  match obj.get("failClosed") {
+    Some(False) => return Err("field 'failClosed' must not be false")
+    Some(True) | None => ()
+    Some(_) => return Err("field 'failClosed' must be a boolean")
+  }
   if !is_safe_relative_helper_path(helper) {
     return Err("unsafe relative helper path: " + helper)
   }
