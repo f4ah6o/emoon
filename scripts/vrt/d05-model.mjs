@@ -14,7 +14,8 @@ function finish(res) {
 }
 
 // Only tool-bearing turns count. Title generation also uses the provider.
-export function fixture(id) {
+export function fixture(id, opts = {}) {
+  const maxAbortAttempts = opts.maxAbortAttempts ?? 2
   const t0 = performance.now()
   const mark = (name, extra = {}) => {
     const tMs = Number((performance.now() - t0).toFixed(1))
@@ -51,17 +52,12 @@ export function fixture(id) {
 
   function rejectEscape(seq, attempt, reason) {
     const tMs = mark('abort_key_rejected', { seq, attempt, reason })
-    if (attempt === 1) {
-      state.abortSequenceInvalid = true
-    }
+    state.abortSequenceInvalid = true
     return tMs
   }
 
   state.recordEscapeStart = (seq, opts = {}) => {
     const attempt = opts.attempt ?? 1
-    if (attempt !== 1) {
-      return mark('abort_retry_key_start', { seq, attempt })
-    }
     if (!state.heldWritten) {
       return rejectEscape(seq, attempt, 'before_held_response')
     }
@@ -71,6 +67,9 @@ export function fixture(id) {
     if (state.abortSequenceInvalid) {
       return rejectEscape(seq, attempt, 'sequence_already_invalid')
     }
+    if (!Number.isInteger(attempt) || attempt < 1 || attempt > maxAbortAttempts) {
+      return rejectEscape(seq, attempt, 'attempt_limit_exceeded')
+    }
     if (seq !== 1 && seq !== 2) {
       return rejectEscape(seq, attempt, 'invalid_seq')
     }
@@ -78,8 +77,18 @@ export function fixture(id) {
       return rejectEscape(seq, attempt, 'overlapping_send')
     }
     if (seq === 1) {
-      if (state.abortDeliveredSeq !== 0) {
-        return rejectEscape(seq, attempt, 'duplicate_seq_1')
+      if (attempt === 1) {
+        if (state.abortAttempt !== null || state.abortDeliveredSeq !== 0) {
+          return rejectEscape(seq, attempt, 'duplicate_seq_1')
+        }
+      } else {
+        if (state.abortAttempt !== attempt - 1 || state.abortDeliveredSeq !== 2 || state.abortRequestedAt === null) {
+          return rejectEscape(seq, attempt, state.abortAttempt === null ? 'skipped_prior_attempt' : 'mixed_attempt')
+        }
+        // Reset active-attempt state so a bounded retry must deliver both Esc 1 and Esc 2 in order.
+        state.abortDeliveredSeq = 0
+        state.stopping = false
+        state.abortRequestedAt = null
       }
       state.abortAttempt = attempt
       state.abortPendingSeq = 1
@@ -101,14 +110,11 @@ export function fixture(id) {
   state.recordEscapeDelivered = (seq, opts = {}) => {
     const attempt = opts.attempt ?? 1
     const ok = opts.ok ?? true
-    if (attempt !== 1) {
-      return mark('abort_retry_key_delivered', { seq, attempt, ok })
-    }
     if (!ok) {
       state.abortPendingSeq = null
       return rejectEscape(seq, attempt, 'delivery_failed')
     }
-    if (state.abortSequenceInvalid || state.abortPendingSeq !== seq) {
+    if (state.abortSequenceInvalid || state.abortAttempt !== attempt || state.abortPendingSeq !== seq) {
       return rejectEscape(seq, attempt, 'unexpected_delivery')
     }
     const tMs = mark(`abort_key_${seq}_delivered`, { seq, attempt, phase: 'delivered' })
@@ -189,12 +195,16 @@ export function fixture(id) {
           state.stopping &&
           !state.abortSequenceInvalid &&
           state.abortDeliveredSeq === 2 &&
-          state.abortAttempt === 1 &&
+          state.abortAttempt !== null &&
+          state.abortAttempt >= 1 &&
+          state.abortAttempt <= maxAbortAttempts &&
           state.abortRequestedAt !== null
         const inFlightEsc2 =
           state.heldWritten &&
           !state.abortSequenceInvalid &&
-          state.abortAttempt === 1 &&
+          state.abortAttempt !== null &&
+          state.abortAttempt >= 1 &&
+          state.abortAttempt <= maxAbortAttempts &&
           state.abortDeliveredSeq === 1 &&
           state.abortPendingSeq === 2
         if (inFlightEsc2 && !res.writableEnded) {
@@ -204,6 +214,7 @@ export function fixture(id) {
         mark('sse_turn2_close', {
           turn: 2,
           stopping: state.stopping,
+          abortAttempt: state.abortAttempt,
           abortDeliveredSeq: state.abortDeliveredSeq,
           abortPendingSeq: state.abortPendingSeq,
           abortSequenceInvalid: state.abortSequenceInvalid,

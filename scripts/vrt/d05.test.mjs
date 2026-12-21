@@ -127,6 +127,33 @@ test('D05 rejects Esc recorded before held response and isolates retry key mixin
   heldRetry.emit('close')
   assert.equal(retryOnly.disconnected, false)
   assert.equal(retryOnly.failed, true)
+
+  // Attempt 3 beyond bounded maxAbortAttempts (default 2) must fail.
+  const overLimit = fixture('over')
+  turn(overLimit, overLimit.first); overLimit.release()
+  const heldOver = turn(overLimit, overLimit.second)
+  overLimit.recordEscape(1, { attempt: 1 })
+  overLimit.recordEscape(2, { attempt: 1 })
+  overLimit.recordEscape(1, { attempt: 2 })
+  overLimit.recordEscape(2, { attempt: 2 })
+  overLimit.recordEscape(1, { attempt: 3 })
+  overLimit.recordEscape(2, { attempt: 3 })
+  heldOver.emit('close')
+  assert.equal(overLimit.disconnected, false)
+  assert.equal(overLimit.failed, true)
+
+  // Valid bounded retry (attempt=1 completed 1,2 without close -> attempt=2 completed 1,2 -> unfinished close) passes.
+  const boundedRetry = fixture('bounded')
+  turn(boundedRetry, boundedRetry.first); boundedRetry.release()
+  const heldBounded = turn(boundedRetry, boundedRetry.second)
+  boundedRetry.recordEscape(1, { attempt: 1 })
+  boundedRetry.recordEscape(2, { attempt: 1 })
+  boundedRetry.recordEscape(1, { attempt: 2 })
+  boundedRetry.recordEscape(2, { attempt: 2 })
+  heldBounded.emit('close')
+  assert.equal(boundedRetry.disconnected, true)
+  assert.equal(boundedRetry.failed, false)
+  assert.equal(boundedRetry.abortAttempt, 2)
 })
 
 test('D05 separates Escape start and delivery confirmation, including close during send', () => {
