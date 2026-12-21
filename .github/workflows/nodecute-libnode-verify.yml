@@ -119,11 +119,10 @@ jobs:
           set -euo pipefail
           moon run scripts/link_with_libnode.mbtx --target native -- "$LIBNODE_STAGE_DIR"
 
-          echo "=== Real static libnode cmd/emoon whitebox tests (process-isolated per V8 test) ==="
-          ./native/libnode_shim/build/emoon_node_smoke | tee /tmp/real-libnode-smoke.log
-          moon test --target native -p f4ah6o/emoon/cmd/emoon -f "dispatch returns runtime IDs*" -v | tee /tmp/real-libnode-wbtest-1.log
-          moon test --target native -p f4ah6o/emoon/cmd/emoon -f "renderer DOM shim supports*" -v | tee /tmp/real-libnode-wbtest-2.log
-          moon test --target native -p f4ah6o/emoon/cmd/emoon -f "find_node_script_entry*" -v | tee /tmp/real-libnode-wbtest-3.log
+          echo "=== Real static libnode cmd/emoon whitebox tests (process-isolated, rejects 0-match and stub) ==="
+          node scripts/verify_real_libnode_wbtest.mjs \
+            --smoke native/libnode_shim/build/emoon_node_smoke \
+            --report-out /tmp/real-libnode-wbtest-report.json
 
           node targets/deepseek-harness/verify_nodecute_libnode.mjs \
             --libnode-dir "$LIBNODE_STAGE_DIR" \
@@ -142,4 +141,4 @@ jobs:
             /tmp/nodecute-dsh-report.json
             /tmp/nodecute-size-report.json
             /tmp/real-libnode-smoke.log
-            /tmp/real-libnode-wbtest-*.log
+            /tmp/real-libnode-wbtest-report.json

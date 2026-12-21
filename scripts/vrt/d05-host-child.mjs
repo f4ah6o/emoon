@@ -66,19 +66,32 @@ export function parseChildExitLine(line) {
 
 /**
  * Verify that exactly one live Desktop Host child belongs to the launched parent
- * process and matches the expected helper binary SHA-256 and compatibility flag.
+ * process and matches the expected runtime identity:
+ * - Config B (`hostRuntimeMode = 'node-mbt'`): helper binary SHA-256 matches `expectedHostSha256`,
+ *   parent Main does not run the helper, and `expectedHostFlag` is present.
+ * - Config A (`hostRuntimeMode = 'libnode'`): re-entered child binary SHA-256 matches
+ *   `expectedParentSha256` (no external system node fallback).
  */
 export function verifyHostChildSnapshot({
   phase,
+  hostRuntimeMode,
   expectedParentPid,
   expectedParentSha256 = '',
-  expectedHostSha256,
+  expectedHostSha256 = '',
   expectedHostFlag = '',
   candidates,
 }) {
-  if (!expectedHostSha256) {
+  const mode = hostRuntimeMode ?? (expectedHostSha256 ? 'node-mbt' : 'libnode')
+  if (mode !== 'node-mbt' && mode !== 'libnode') {
+    throw Error(`Unsupported hostRuntimeMode '${String(mode)}' at ${phase}`)
+  }
+  if (mode === 'node-mbt' && !expectedHostSha256) {
     throw Error(`Missing expectedHostSha256 at ${phase}`)
   }
+  if (mode === 'libnode' && !expectedParentSha256) {
+    throw Error(`Missing expectedParentSha256 for libnode Host verification at ${phase}`)
+  }
+
   const matchingEntries = (candidates ?? []).filter(c =>
     Array.isArray(c.cmdline) && c.cmdline.some(isHostEntryArg),
   )
@@ -101,6 +114,7 @@ export function verifyHostChildSnapshot({
   const hasCompatFlag = expectedHostFlag ? target.cmdline.includes(expectedHostFlag) : true
   const proof = {
     phase,
+    hostRuntimeMode: mode,
     parentPid: target.ppid,
     parentExe: target.parentExe ?? '',
     parentSha256: target.parentSha256 ?? '',
@@ -111,17 +125,24 @@ export function verifyHostChildSnapshot({
     hasCompatFlag,
   }
 
-  if (proof.hostExeSha256 !== expectedHostSha256) {
-    throw Error(`Host helper SHA-256 mismatch at ${phase}: got ${proof.hostExeSha256}, expected ${expectedHostSha256}`)
-  }
-  if (proof.parentSha256 === expectedHostSha256) {
-    throw Error(`Parent Main process unexpectedly running helper binary at ${phase}`)
-  }
   if (expectedParentSha256 && proof.parentSha256 !== expectedParentSha256) {
     throw Error(`Parent executable SHA-256 mismatch at ${phase}: got ${proof.parentSha256}, expected ${expectedParentSha256}`)
   }
-  if (!hasCompatFlag) {
-    throw Error(`Host cmdline missing expected flag ${expectedHostFlag} at ${phase}`)
+  if (mode === 'node-mbt') {
+    if (proof.hostExeSha256 !== expectedHostSha256) {
+      throw Error(`Host helper SHA-256 mismatch at ${phase}: got ${proof.hostExeSha256}, expected ${expectedHostSha256}`)
+    }
+    if (proof.parentSha256 === expectedHostSha256) {
+      throw Error(`Parent Main process unexpectedly running helper binary at ${phase}`)
+    }
+    if (!hasCompatFlag) {
+      throw Error(`Host cmdline missing expected flag ${expectedHostFlag} at ${phase}`)
+    }
+  } else {
+    // Config A (libnode): Host child must be the re-entered emoon binary itself, not external node.
+    if (proof.hostExeSha256 !== expectedParentSha256) {
+      throw Error(`Config A libnode Host child SHA-256 mismatch at ${phase}: got ${proof.hostExeSha256}, expected parent emoon binary ${expectedParentSha256}`)
+    }
   }
   return proof
 }
@@ -140,18 +161,29 @@ export function verifyHostChildLifecycle({ startupProof, conversationProof, rest
     throw Error(`Host PID changed between startup (${startupProof.hostPid}) and conversation (${conversationProof.hostPid})`)
   }
   if (startupProof.hostExeSha256 !== conversationProof.hostExeSha256) {
-    throw Error('Host helper SHA-256 changed between startup and conversation')
+    throw Error('Host binary SHA-256 changed between startup and conversation')
+  }
+  if (startupProof.hostRuntimeMode && conversationProof.hostRuntimeMode &&
+      startupProof.hostRuntimeMode !== conversationProof.hostRuntimeMode) {
+    throw Error(`Host runtime mode changed between startup (${startupProof.hostRuntimeMode}) and conversation (${conversationProof.hostRuntimeMode})`)
   }
   if (restartProof) {
     if (restartProof.parentPid === startupProof.parentPid) {
       throw Error(`Restart reused previous parent PID (${restartProof.parentPid})`)
     }
+    if (restartProof.hostPid === startupProof.hostPid) {
+      throw Error(`Restart reused previous host PID (${restartProof.hostPid})`)
+    }
     if (restartProof.hostExeSha256 !== startupProof.hostExeSha256) {
-      throw Error('Host helper SHA-256 changed after restart')
+      throw Error('Host binary SHA-256 changed after restart')
     }
     if (startupProof.parentSha256 && restartProof.parentSha256 &&
         restartProof.parentSha256 !== startupProof.parentSha256) {
       throw Error('Parent executable SHA-256 changed after restart')
+    }
+    if (startupProof.hostRuntimeMode && restartProof.hostRuntimeMode &&
+        restartProof.hostRuntimeMode !== startupProof.hostRuntimeMode) {
+      throw Error(`Host runtime mode changed after restart (${startupProof.hostRuntimeMode} -> ${restartProof.hostRuntimeMode})`)
     }
   }
   return true
@@ -161,7 +193,7 @@ export function verifyHostChildLifecycle({ startupProof, conversationProof, rest
  * Evaluate quit outcome for both parent and (when required) Desktop Host child.
  * Rejects abnormal child exit, missing/malformed ppid or signal, parent-only success,
  * abnormal exit after shutdown-complete ACK, forced kill signals, wrong-process mismatches,
- * and duplicate or conflicting child exit notifications.
+ * duplicate or conflicting child exit notifications, and reuse of previous quit notifications.
  */
 export function evaluateQuitOutcome({
   parentExitCode,
@@ -172,6 +204,7 @@ export function evaluateQuitOutcome({
   expectedHostPid = null,
   hostChildExit = null,
   hostChildExits = null,
+  previouslyQuitHostPids = null,
 }) {
   const failures = []
   if (parentSignal !== null) {
@@ -190,6 +223,12 @@ export function evaluateQuitOutcome({
     }
     if (!Number.isInteger(expectedHostPid) || expectedHostPid <= 0) {
       failures.push(`expectedHostPid must be a positive integer (got ${String(expectedHostPid)})`)
+    }
+    const priorSet = previouslyQuitHostPids instanceof Set
+      ? previouslyQuitHostPids
+      : new Set(Array.isArray(previouslyQuitHostPids) ? previouslyQuitHostPids : [])
+    if (Number.isInteger(expectedHostPid) && priorSet.has(expectedHostPid)) {
+      failures.push(`reused previous quit host PID ${expectedHostPid}`)
     }
 
     let records = []
@@ -216,6 +255,9 @@ export function evaluateQuitOutcome({
       if (!valid.ok) {
         for (const err of valid.errors) failures.push(err)
       } else {
+        if (priorSet.has(record.pid)) {
+          failures.push(`reused previous quit host notification for pid=${record.pid}`)
+        }
         if (Number.isInteger(expectedHostPid) && record.pid !== expectedHostPid) {
           failures.push(`host child exit PID mismatch: observed ${record.pid}, expected ${expectedHostPid}`)
         }

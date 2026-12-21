@@ -33,16 +33,14 @@ function live() {
   })
 }
 
-const shaCache = new Map()
-function sha256File(path) {
-  if (shaCache.has(path)) return shaCache.get(path)
-  const h = createHash('sha256').update(readFileSync(path)).digest('hex')
-  shaCache.set(path, h)
-  return h
+// Hash the live file/inode directly (never cache by path string alone) so
+// replacing a binary at the same path between initial launch and restart is caught.
+function sha256LiveFile(path) {
+  return createHash('sha256').update(readFileSync(path)).digest('hex')
 }
 
 function inspectHostChild(phase, engine, expectedParentPid = null) {
-  if (!expectHostSha || engine === 'Electron') return null
+  if (engine === 'Electron') return null
   const pids = live()
   const candidates = []
   for (const pid of pids) {
@@ -52,9 +50,9 @@ function inspectHostChild(phase, engine, expectedParentPid = null) {
       const ppidMatch = /^PPid:\s+(\d+)/m.exec(status)
       const ppid = ppidMatch ? Number(ppidMatch[1]) : -1
       const exe = readlinkSync(`/proc/${pid}/exe`)
-      const exeSha256 = sha256File(exe)
+      const exeSha256 = sha256LiveFile(`/proc/${pid}/exe`)
       const parentExe = ppid > 0 ? readlinkSync(`/proc/${ppid}/exe`) : ''
-      const parentSha256 = parentExe ? sha256File(parentExe) : ''
+      const parentSha256 = parentExe ? sha256LiveFile(`/proc/${ppid}/exe`) : ''
       candidates.push({
         pid: Number(pid),
         ppid,
@@ -69,12 +67,13 @@ function inspectHostChild(phase, engine, expectedParentPid = null) {
       throw e
     }
   }
-  const expectedParentSha256 = bin ? sha256File(bin) : ''
+  const expectedParentSha256 = bin ? sha256LiveFile(bin) : ''
   const proof = verifyHostChildSnapshot({
     phase,
+    hostRuntimeMode: expectHostSha ? 'node-mbt' : 'libnode',
     expectedParentPid,
     expectedParentSha256,
-    expectedHostSha256: expectHostSha,
+    expectedHostSha256: expectHostSha ?? '',
     expectedHostFlag: expectHostFlag ?? '',
     candidates,
   })
@@ -430,7 +429,9 @@ async function exercise(ctx, engine, step, model, workspace) {
     if (model.failed || ui.proc.exitCode !== null || ui.proc.signalCode) throw Error()
     return check()
   }, 30000))
+  const previouslyQuitHostPids = new Set()
   async function quit(hostProof = null) {
+    const requireHostChildExit = engine !== 'Electron'
     await step('Ctrl+Q', () => ui.key('Control+q'))
     let hostChildExit = null
     try {
@@ -455,15 +456,17 @@ async function exercise(ctx, engine, step, model, workspace) {
       parentExitCode: ui.proc.exitCode,
       parentSignal: ui.proc.signalCode,
       liveDescendants: remaining().length,
-      requireHostChildExit: Boolean(hostProof),
+      requireHostChildExit,
       expectedParentPid: ui.proc.pid,
       expectedHostPid: hostProof?.hostPid ?? null,
       hostChildExit: Array.isArray(hostChildExit) ? null : hostChildExit,
       hostChildExits: Array.isArray(ui.childExits) ? ui.childExits : null,
+      previouslyQuitHostPids,
     })
     if (!outcome.ok) {
       throw Error(`Quit verification failed: ${outcome.failures.join('; ')}`)
     }
+    if (hostProof?.hostPid) previouslyQuitHostPids.add(hostProof.hostPid)
   }
   async function send(n, prompt) {
     await step(`type ${n}`, () => ui.type(prompt))
@@ -511,7 +514,7 @@ async function exercise(ctx, engine, step, model, workspace) {
   }
   ui = await step('startup', () => launch(ctx, step))
   let startupHostProof = null
-  if (expectHostSha && engine !== 'Electron') {
+  if (engine !== 'Electron') {
     startupHostProof = await step('verify host runtime (startup)', () => inspectHostChild('startup', engine, ui.proc.pid))
   }
   const initial = ui.paint?.()
@@ -520,7 +523,7 @@ async function exercise(ctx, engine, step, model, workspace) {
   if (!project.trim()) throw Error()
   await display('partial rendered before release', model.partial, initial)
   let conversationHostProof = null
-  if (expectHostSha && engine !== 'Electron') {
+  if (engine !== 'Electron') {
     conversationHostProof = await step('verify host runtime (conversation)', () => inspectHostChild('conversation', engine, ui.proc.pid))
     verifyHostChildLifecycle({ startupProof: startupHostProof, conversationProof: conversationHostProof })
   }
@@ -623,7 +626,7 @@ async function exercise(ctx, engine, step, model, workspace) {
   const count = model.requests
   ui = await step('restart', () => launch(ctx, step))
   let restartHostProof = null
-  if (expectHostSha && engine !== 'Electron') {
+  if (engine !== 'Electron') {
     restartHostProof = await step('verify host runtime (restart)', () => inspectHostChild('restart', engine, ui.proc.pid))
     verifyHostChildLifecycle({ startupProof: startupHostProof, conversationProof: conversationHostProof, restartProof: restartHostProof })
   }

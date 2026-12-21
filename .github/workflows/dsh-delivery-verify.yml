@@ -204,8 +204,9 @@ jobs:
           moon update
           moon run scripts/patch_gpui_mbtx.mbtx --target native
           moon run scripts/link_with_libnode.mbtx --target native -- "$LIBNODE_STAGE_DIR"
-          moon test --target native -p f4ah6o/emoon/cmd/emoon -f "dispatch returns runtime IDs*" -v | tee "$REPORT_DIR/real-libnode-wbtest-1.log"
-          moon test --target native -p f4ah6o/emoon/cmd/emoon -f "renderer DOM shim supports*" -v | tee "$REPORT_DIR/real-libnode-wbtest-2.log"
+          node scripts/verify_real_libnode_wbtest.mjs \
+            --smoke native/libnode_shim/build/emoon_node_smoke \
+            --report-out "$REPORT_DIR/real-libnode-wbtest-report.json"
           ls -lh _build/native/release/build/cmd/emoon/emoon.exe native/packed/build/emoon-pack
 
       - name: Verify node_mode_reentry and child-runtime handoff acceptance
@@ -425,6 +426,7 @@ jobs:
           rm -rf "$COLD_HOME"
 
       - name: Run isolated D05 live conversation checks (Stages C-D)
+        id: d05
         if: ${{ !cancelled() && steps.verified.outcome == 'success' && (github.event_name == 'pull_request' || github.event.inputs.run_d05 != 'false') }}
         run: |
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
@@ -448,6 +450,85 @@ jobs:
             echo "D05 packed verification failed (packed_rc=$PACKED_RC)" >&2
             exit 1
           fi
+
+      - name: Emit & validate emoon integration-evidence.json
+        if: always()
+        env:
+          D05_OUTCOME: ${{ steps.d05.outcome }}
+          NODECUTE_PINNED_SHA: ${{ steps.nodecute-meta.outputs.nodecute_sha }}
+          NODECUTE_PLAN_SHA: ${{ steps.nodecute-meta.outputs.plan_sha }}
+        run: |
+          mkdir -p "$REPORT_DIR"
+          node --input-type=module - << 'EVIDENCE_EOF'
+          import { existsSync, readFileSync } from 'node:fs'
+          import { resolve } from 'node:path'
+          import {
+            buildIntegrationEvidence,
+            collectGitState,
+            describeArtifactFile,
+            sha256Buffer,
+            writeIntegrationEvidence,
+          } from './scripts/integration_evidence.mjs'
+
+          const reportDir = process.env.REPORT_DIR
+          const hostRuntime = process.env.HOST_RUNTIME || 'libnode'
+          const baseProfile = process.env.NODECUTE_PROFILE || 'cute-emoon'
+          const effectiveProfile = `${baseProfile}-dsh`
+          const configProfile = hostRuntime === 'node-mbt' ? 'config-b' : 'config-a'
+          const d05Outcome = process.env.D05_OUTCOME || 'skipped'
+          const git = collectGitState(process.cwd())
+
+          const artifacts = []
+          const addIfPresent = (p, name) => {
+            if (p && existsSync(p)) artifacts.push(describeArtifactFile(p, name))
+          }
+          addIfPresent(resolve('dist/dsh'), 'dist/dsh')
+          addIfPresent(resolve(process.env.LIBNODE_STAGE_DIR || '', 'lib/libnode.a'), 'lib/libnode.a')
+          if (hostRuntime === 'node-mbt' && process.env.NODE_MBT_HELPER_PATH) {
+            addIfPresent(process.env.NODE_MBT_HELPER_PATH, 'node-mbt')
+          }
+
+          const d05Log = resolve(reportDir, 'dsh-d05-packed.log')
+          const d05Status = d05Outcome === 'success' ? 'PASS' : (d05Outcome === 'failure' ? 'FAIL' : 'NOT_RUN')
+          const d05Evidence = existsSync(d05Log) ? 'dsh-d05-packed.log' : null
+
+          const dependencies = {
+            ...(process.env.NODECUTE_PINNED_SHA ? { nodecute: process.env.NODECUTE_PINNED_SHA } : {}),
+            ...(hostRuntime === 'node-mbt' && process.env.NODE_MBT_REF ? { nodeMbt: process.env.NODE_MBT_REF } : {}),
+          }
+          const metrics = {
+            baseNodecuteProfile: baseProfile,
+            effectiveNodecuteProfile: effectiveProfile,
+            packFormat: 'v1-zstd',
+            ...(process.env.NODECUTE_PLAN_SHA ? { buildPlanSha256: process.env.NODECUTE_PLAN_SHA } : {}),
+          }
+          const tomlPath = resolve(process.env.DSH_WORK_DIR || '', 'dsh-profile.toml')
+          if (existsSync(tomlPath)) {
+            metrics.dshProfileTomlSha256 = sha256Buffer(readFileSync(tomlPath))
+          }
+
+          const doc = buildIntegrationEvidence({
+            repository: 'f4ah6o/emoon',
+            sourceSha: git.sourceSha,
+            dirty: git.dirty,
+            diffDigest: git.diffDigest,
+            measured: true,
+            os: 'linux',
+            arch: 'x64',
+            toolchain: { node: process.version },
+            profile: configProfile,
+            dependencies,
+            artifacts,
+            checks: [
+              { id: 'emoon.d05', status: d05Status, detail: `host_runtime=${hostRuntime} outcome=${d05Outcome}`, evidence: d05Evidence },
+              { id: 'emoon.child.exit', status: d05Status, detail: `host_runtime=${hostRuntime} outcome=${d05Outcome}`, evidence: d05Evidence },
+            ],
+            metrics,
+          })
+          const outPath = resolve(reportDir, 'emoon-integration-evidence.json')
+          writeIntegrationEvidence(outPath, doc)
+          console.log('Wrote validated', outPath)
+          EVIDENCE_EOF
 
       - name: Upload Stage B-E verification reports and logs
         if: always()

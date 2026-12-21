@@ -473,3 +473,105 @@ test('D05 R2 child_exit observer emits exactly 1 valid record per child for CJS 
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('D05 R3 verifies Config A (libnode) Host child identity, rejects external node, and rejects reused restart host PID/notifications', () => {
+  const parentSha = 'a'.repeat(64)
+  const externalNodeSha = 'f'.repeat(64)
+
+  // Config A valid: re-entered emoon binary matches parentSha
+  const startupA = verifyHostChildSnapshot({
+    phase: 'startup',
+    hostRuntimeMode: 'libnode',
+    expectedParentPid: 200,
+    expectedParentSha256: parentSha,
+    candidates: [
+      {
+        pid: 201,
+        ppid: 200,
+        exe: '/tmp/dist/dsh',
+        exeSha256: parentSha,
+        parentExe: '/tmp/dist/dsh',
+        parentSha256: parentSha,
+        cmdline: ['/tmp/dist/dsh', '/cache/resources/dsh-desktop-host/lib/index.js'],
+      },
+    ],
+  })
+  assert.equal(startupA.hostRuntimeMode, 'libnode')
+  assert.equal(startupA.hostPid, 201)
+
+  const convA = { ...startupA, phase: 'conversation' }
+  const restartA = verifyHostChildSnapshot({
+    phase: 'restart',
+    hostRuntimeMode: 'libnode',
+    expectedParentPid: 300,
+    expectedParentSha256: parentSha,
+    candidates: [
+      {
+        pid: 301,
+        ppid: 300,
+        exe: '/tmp/dist/dsh',
+        exeSha256: parentSha,
+        parentExe: '/tmp/dist/dsh',
+        parentSha256: parentSha,
+        cmdline: ['/tmp/dist/dsh', '/cache/resources/dsh-desktop-host/lib/index.js'],
+      },
+    ],
+  })
+  assert.equal(verifyHostChildLifecycle({ startupProof: startupA, conversationProof: convA, restartProof: restartA }), true)
+
+  // Config A negative: child fell back to external /usr/bin/node -> MUST reject
+  assert.throws(() => verifyHostChildSnapshot({
+    phase: 'startup',
+    hostRuntimeMode: 'libnode',
+    expectedParentPid: 200,
+    expectedParentSha256: parentSha,
+    candidates: [
+      {
+        pid: 202,
+        ppid: 200,
+        exe: '/usr/bin/node',
+        exeSha256: externalNodeSha,
+        parentExe: '/tmp/dist/dsh',
+        parentSha256: parentSha,
+        cmdline: ['/usr/bin/node', '/cache/resources/dsh-desktop-host/lib/index.js'],
+      },
+    ],
+  }), /Config A libnode Host child SHA-256 mismatch/)
+
+  // Config A negative: missing expectedParentSha256 -> MUST reject (cannot weaken)
+  assert.throws(() => verifyHostChildSnapshot({
+    phase: 'startup',
+    hostRuntimeMode: 'libnode',
+    expectedParentPid: 200,
+    expectedParentSha256: '',
+    candidates: [],
+  }), /Missing expectedParentSha256/)
+
+  // Lifecycle negative: restart reuses previous hostPid -> MUST reject
+  assert.throws(() => verifyHostChildLifecycle({
+    startupProof: startupA,
+    conversationProof: convA,
+    restartProof: { ...restartA, hostPid: startupA.hostPid },
+  }), /Restart reused previous host PID/)
+
+  // Lifecycle negative: same path but binary SHA changed on restart -> MUST reject
+  assert.throws(() => verifyHostChildLifecycle({
+    startupProof: startupA,
+    conversationProof: convA,
+    restartProof: { ...restartA, hostExeSha256: 'e'.repeat(64) },
+  }), /Host binary SHA-256 changed after restart/)
+
+  // Quit negative: reusing initial quit host PID/notification on restart -> MUST reject
+  const reusedQuit = evaluateQuitOutcome({
+    parentExitCode: 0,
+    parentSignal: null,
+    liveDescendants: 0,
+    requireHostChildExit: true,
+    expectedParentPid: 300,
+    expectedHostPid: 201,
+    hostChildExits: [{ pid: 201, ppid: 300, exitCode: 0, signal: null, shutdownComplete: true }],
+    previouslyQuitHostPids: new Set([201]),
+  })
+  assert.equal(reusedQuit.ok, false)
+  assert.ok(reusedQuit.failures.some(f => f.includes('reused previous quit host PID')))
+})

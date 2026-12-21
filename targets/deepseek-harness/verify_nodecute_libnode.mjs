@@ -249,6 +249,25 @@ if (replacedModules.includes('querystring')) {
   assert.equal(parsed.b, 'hello world')
   moonbitVerified.push('querystring')
 }
+if (replacedModules.includes('string_decoder')) {
+  const { StringDecoder } = req('node:string_decoder')
+  const utf8 = new StringDecoder('utf8')
+  const jp = Buffer.from('日本語', 'utf8')
+  const part1 = utf8.write(jp.subarray(0, 4))
+  const part2 = utf8.write(jp.subarray(4)) + utf8.end()
+  assert.equal(part1 + part2, '日本語')
+  const trunc = new StringDecoder('utf8')
+  assert.equal(trunc.write(Buffer.from([0xe3, 0x81])) + trunc.end(), '\ufffd')
+  const b64 = new StringDecoder('base64')
+  assert.equal(b64.write(Buffer.from('hi')) + b64.end(), 'aGk=')
+  moonbitVerified.push('string_decoder')
+}
+// Require exact 1-to-1 match between declared replacedModules and runtime-verified modules.
+assert.deepEqual(
+  [...moonbitVerified].sort(),
+  [...new Set(replacedModules)].sort(),
+  'runtime-verified MoonBit modules must exactly match replacedModules',
+)
 
 console.log(JSON.stringify({
   ok: true,
