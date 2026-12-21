@@ -9,8 +9,8 @@
 
 import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs'
+import { join, posix, resolve, sep } from 'node:path'
 
 function sha256Buf(buf) {
   return createHash('sha256').update(buf).digest('hex')
@@ -232,7 +232,8 @@ export function verifyCachedSdk(sdkDirInput, expectedCacheKey = '') {
 
   const manifestPath = join(sdkDir, 'sdk-manifest.json')
   const inventoryPath = join(sdkDir, 'emoon-sdk-inventory.json')
-  const verifyTarget = existsSync(manifestPath)
+  const isIssuerManifest = existsSync(manifestPath)
+  const verifyTarget = isIssuerManifest
     ? manifestPath
     : existsSync(inventoryPath)
       ? inventoryPath
@@ -244,15 +245,58 @@ export function verifyCachedSdk(sdkDirInput, expectedCacheKey = '') {
     if (!Array.isArray(doc.archives) || doc.archives.length === 0) {
       errors.push(`${verifyTarget} has empty archives list`)
     } else {
+      const seen = new Set()
+      const sdkReal = realpathSync(sdkDir)
       for (const a of doc.archives) {
-        const rel = a.relative_path || a.name
-        if (!rel) {
-          errors.push(`invalid archive entry in ${verifyTarget}`)
+        const rel = isIssuerManifest ? a?.relative_path : (a?.relative_path || a?.name)
+        if (typeof rel !== 'string' || rel.length === 0) {
+          errors.push(`invalid archive entry in ${verifyTarget}: missing ${isIssuerManifest ? 'relative_path' : 'relative_path/name'}`)
           continue
         }
-        const abs = join(sdkDir, rel)
-        if (!existsSync(abs)) {
-          errors.push(`missing cached archive: ${rel}`)
+        if (
+          rel.includes('\0') ||
+          rel.includes('\\') ||
+          rel.startsWith('/') ||
+          /^[A-Za-z]:/.test(rel) ||
+          rel.split('/').some((seg) => seg === '' || seg === '.' || seg === '..') ||
+          posix.normalize(rel) !== rel
+        ) {
+          errors.push(`invalid relative archive path in ${verifyTarget}: '${rel}'`)
+          continue
+        }
+        if (seen.has(rel)) {
+          errors.push(`duplicate archive entry in ${verifyTarget}: '${rel}'`)
+          continue
+        }
+        seen.add(rel)
+
+        let cur = sdkDir
+        let badNode = false
+        for (const seg of rel.split('/')) {
+          cur = join(cur, seg)
+          if (!existsSync(cur)) {
+            errors.push(`missing cached archive: ${rel}`)
+            badNode = true
+            break
+          }
+          let lst
+          try {
+            lst = lstatSync(cur)
+          } catch {
+            errors.push(`missing cached archive: ${rel}`)
+            badNode = true
+            break
+          }
+          if (lst.isSymbolicLink()) {
+            errors.push(`cached archive path must not be or traverse a symlink: '${rel}'`)
+            badNode = true
+            break
+          }
+        }
+        if (badNode) continue
+        const abs = resolve(sdkDir, rel)
+        if (!realpathSync(abs).startsWith(sdkReal + sep) || !lstatSync(abs).isFile()) {
+          errors.push(`cached archive escapes sdkDir or is not a regular file: '${rel}'`)
           continue
         }
         const buf = readFileSync(abs)

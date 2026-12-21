@@ -487,7 +487,17 @@ fn build_nodecute_libnode(
     let mb_out_dir = build_dir + "/moonbit-modules"
     println("Building Pure MoonBit replacement modules into " + mb_out_dir + "...")
     run_or_die(
-      "cd '" + patches_dir + "' && moon run scripts/build_moonbit_modules.mbtx --target native -- --out '" + mb_out_dir + "' --verify",
+      "PLAN_ABS=\"$(realpath '" +
+      plan_file +
+      "')\" && cd '" +
+      patches_dir +
+      "' && if grep -q -- '--plan' scripts/build_moonbit_modules.mbtx; then " +
+      "moon run scripts/build_moonbit_modules.mbtx --target native -- --plan \"$PLAN_ABS\" --out '" +
+      mb_out_dir +
+      "' --verify; else " +
+      "moon run scripts/build_moonbit_modules.mbtx --target native -- --out '" +
+      mb_out_dir +
+      "' --verify; fi",
     )
     let override_lines : Array[String] = []
     for repl in moonbit_replacements {
