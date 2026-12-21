@@ -152,6 +152,7 @@ export function mapNodecuteStatusToEvidence(rawStatus, detail = '') {
 export function buildIntegrationEvidence({
   repository = 'f4ah6o/emoon',
   sourceSha,
+  prHeadSha = null,
   dirty,
   diffDigest = null,
   measured,
@@ -175,6 +176,7 @@ export function buildIntegrationEvidence({
     schemaVersion: 1,
     repository,
     sourceSha,
+    ...(prHeadSha !== null && prHeadSha !== undefined ? { prHeadSha } : {}),
     dirty,
     ...(dirty ? { diffDigest } : {}),
     measured,
@@ -205,6 +207,9 @@ export function validateIntegrationEvidence(doc, opts = {}) {
   }
   if (!isValidSha40(doc.sourceSha)) {
     errors.push('sourceSha must be a non-zero 40-char lowercase hex git SHA')
+  }
+  if (Object.hasOwn(doc, 'prHeadSha') && doc.prHeadSha !== null && !isValidSha40(doc.prHeadSha)) {
+    errors.push('prHeadSha must be a non-zero 40-char lowercase hex git SHA or null when present')
   }
   if (typeof doc.dirty !== 'boolean') {
     errors.push('dirty must be a boolean')
@@ -297,8 +302,21 @@ export function validateIntegrationEvidence(doc, opts = {}) {
 
   if (!isPlainObject(doc.metrics)) errors.push('metrics must be a plain object')
 
-  if (opts.expectedSourceSha && doc.sourceSha !== opts.expectedSourceSha) {
-    errors.push(`stale sourceSha: got ${doc.sourceSha}, expected ${opts.expectedSourceSha}`)
+  if (opts.expectedSourceSha) {
+    // On pull_request runs the workflow may check out GitHub's temporary merge
+    // commit as sourceSha while recording the real PR head in prHeadSha. The
+    // adoption manifest must pin that real head; pinning the ephemeral merge
+    // commit is rejected so the two revisions are never confused.
+    const distinctPrHead = isValidSha40(doc.prHeadSha) && doc.prHeadSha !== doc.sourceSha
+    if (distinctPrHead) {
+      if (doc.prHeadSha !== opts.expectedSourceSha) {
+        errors.push(
+          `stale sourceSha: evidence sourceSha=${doc.sourceSha} is a temporary merge commit with prHeadSha=${doc.prHeadSha}; adoption must pin the PR head ${opts.expectedSourceSha}`,
+        )
+      }
+    } else if (doc.sourceSha !== opts.expectedSourceSha) {
+      errors.push(`stale sourceSha: got ${doc.sourceSha}, expected ${opts.expectedSourceSha}`)
+    }
   }
   if (opts.expectedProfile && doc.profile !== opts.expectedProfile) {
     errors.push(`profile mismatch for ${doc.repository}: got '${doc.profile}', expected '${opts.expectedProfile}'`)
@@ -731,6 +749,7 @@ export function evaluateAdoptionEvidence(rawInput) {
   const seenRepos = new Set()
   const docsByRepo = new Map()
   const seenCheckIds = new Map() // checkId -> { repo, status, evidence }
+  const revisions = new Map()
 
   for (const [idx, doc] of (Array.isArray(documents) ? documents : []).entries()) {
     if (!isPlainObject(doc)) {
@@ -841,6 +860,15 @@ export function evaluateAdoptionEvidence(rawInput) {
     }
 
     docsByRepo.set(repo, doc)
+    const adoptedSha = isValidSha40(doc.prHeadSha) && doc.prHeadSha !== doc.sourceSha
+      ? doc.prHeadSha
+      : doc.sourceSha
+    revisions.set(repo, {
+      sourceSha: doc.sourceSha,
+      prHeadSha: doc.prHeadSha ?? null,
+      adoptedSha,
+      sourceIsTemporaryMergeCommit: adoptedSha !== doc.sourceSha,
+    })
 
     for (const check of doc.checks) {
       if (seenCheckIds.has(check.id)) {
@@ -1019,6 +1047,7 @@ export function evaluateAdoptionEvidence(rawInput) {
     missingChecks,
     failedChecks,
     errors,
+    revisions: Object.fromEntries(revisions.entries()),
   }
 }
 

@@ -1280,3 +1280,74 @@ test('Neon A3: adoption rejects partial nodecute omission, missing byte pins, re
   r = evaluateAdoptionEvidence(distNamed)
   assert.equal(r.ok, true, r.errors.join('; '))
 })
+
+test('Neon A4: PR merge-commit sourceSha and prHeadSha stay distinct during adoption pinning', () => {
+  const b = makeValid4RepoBundle()
+  const mergeNodecute = 'e'.repeat(40)
+  const mergeEmoon = 'f'.repeat(40)
+  const base = () => ({
+    os: 'linux',
+    arch: 'x64',
+    config: 'B',
+    expectedRevisions: { ...b.expectedRevisions },
+    expectedProfiles: { ...b.expectedProfiles },
+    expectedArtifacts: structuredClone(b.expectedArtifacts),
+    expectedHelperSha256: HASH_HELPER,
+    expectedHelperBytes: 100,
+    documents: structuredClone([b.nodeDoc, b.gpuiDoc, b.nodecuteDoc, b.emoonDoc]),
+  })
+
+  // PR workflow evidence records the temporary merge commit as sourceSha and
+  // the real PR head as prHeadSha. Adoption pins the PR head and records both.
+  const control = base()
+  const ncDoc = control.documents.find(d => d.repository === 'f4ah6o/nodecute')
+  ncDoc.sourceSha = mergeNodecute
+  ncDoc.prHeadSha = SHA_NODECUTE
+  const emDoc = control.documents.find(d => d.repository === 'f4ah6o/emoon')
+  emDoc.sourceSha = mergeEmoon
+  emDoc.prHeadSha = SHA_EMOON
+  let r = evaluateAdoptionEvidence(control)
+  assert.equal(r.ok, true, r.errors.join('; '))
+  assert.equal(r.revisions['f4ah6o/nodecute'].adoptedSha, SHA_NODECUTE)
+  assert.equal(r.revisions['f4ah6o/nodecute'].sourceSha, mergeNodecute)
+  assert.equal(r.revisions['f4ah6o/nodecute'].sourceIsTemporaryMergeCommit, true)
+  assert.equal(r.revisions['f4ah6o/emoon'].adoptedSha, SHA_EMOON)
+
+  // Pinning the ephemeral merge commit instead of the PR head is rejected.
+  const badPin = base()
+  for (const doc of badPin.documents) {
+    if (doc.repository === 'f4ah6o/nodecute') {
+      doc.sourceSha = mergeNodecute
+      doc.prHeadSha = SHA_NODECUTE
+    } else if (doc.repository === 'f4ah6o/emoon') {
+      doc.sourceSha = mergeEmoon
+      doc.prHeadSha = SHA_EMOON
+    }
+  }
+  badPin.expectedRevisions['f4ah6o/nodecute'] = mergeNodecute
+  badPin.expectedRevisions['f4ah6o/emoon'] = mergeEmoon
+  r = evaluateAdoptionEvidence(badPin)
+  assert.equal(r.ok, false)
+  assert.ok(r.errors.some(e => e.includes('adoption must pin the PR head')), r.errors.join('; '))
+
+  // Invalid zero prHeadSha is a schema error, not a silent fallback.
+  const invalid = base()
+  invalid.documents.find(d => d.repository === 'f4ah6o/nodecute').prHeadSha = '0'.repeat(40)
+  r = evaluateAdoptionEvidence(invalid)
+  assert.equal(r.ok, false)
+  assert.ok(r.errors.some(e => e.includes('prHeadSha')), r.errors.join('; '))
+
+  // A different PR head than the pinned revision is stale.
+  const stale = base()
+  stale.documents.find(d => d.repository === 'f4ah6o/nodecute').prHeadSha = '9'.repeat(40)
+  r = evaluateAdoptionEvidence(stale)
+  assert.equal(r.ok, false)
+  assert.ok(r.errors.some(e => e.includes('stale sourceSha')), r.errors.join('; '))
+
+  // Evidence that runs on the source commit itself (or records prHeadSha=null)
+  // keeps working.
+  const noPr = base()
+  noPr.documents[0].prHeadSha = null
+  r = evaluateAdoptionEvidence(noPr)
+  assert.equal(r.ok, true, r.errors.join('; '))
+})

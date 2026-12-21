@@ -770,6 +770,7 @@ jobs:
           const doc = buildIntegrationEvidence({
             repository: 'f4ah6o/emoon',
             sourceSha: git.sourceSha,
+            prHeadSha: dshEnvSummary?.emoonPrHeadCommit || process.env.PR_HEAD_SHA || null,
             dirty: git.dirty,
             diffDigest: git.diffDigest,
             measured: true,
@@ -1169,6 +1170,9 @@ jobs:
               adoptionGate: 'NOT_RUN (separate from diagnostic PR run; invoke workflow_dispatch with verify_adoption=true and per-config manifests)',
               config: cfg,
               emoonSourceSha: doc.sourceSha,
+              emoonPrHeadSha: doc.prHeadSha ?? null,
+              emoonAdoptedSha: doc.prHeadSha ?? doc.sourceSha,
+              sourceShaIsTemporaryMergeCommit: Boolean(doc.prHeadSha && doc.prHeadSha !== doc.sourceSha),
               dirty: doc.dirty,
               dirtyFileCount: doc.metrics?.dirtyFileCount ?? null,
               dirtyFiles: doc.metrics?.dirtyFiles ?? [],
