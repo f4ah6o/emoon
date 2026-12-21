@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Shared 4-repo integration-evidence.json (schemaVersion=1) builder, validator,
- * nodecute report adapter, and strict adoption evaluator for:
+ * nodecute report adapter, strict adoption evaluator, and CLI for:
  *   - f4ah6o/emoon
  *   - f4ah6o/node.mbt
  *   - gpui-mbt/gpui.mbt
@@ -12,6 +12,7 @@ import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { readFileSync, statSync, writeFileSync } from 'node:fs'
 import { basename, resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
 
 export const VALID_STATUSES = new Set(['PASS', 'FAIL', 'SKIP', 'NOT_RUN'])
 export const VALID_OS = new Set(['linux', 'darwin'])
@@ -39,22 +40,44 @@ export const REQUIRED_CHECKS_BY_REPO = Object.freeze({
   'f4ah6o/nodecute': ['nodecute.plan', 'nodecute.bootstrap', 'nodecute.libnode.link'],
 })
 
-export const REQUIRED_ADOPTION_CHECK_IDS = [
-  'node.host.roundtrip',
-  'node.host.cleanExit',
-  'node.verify',
-  'gpui.window.lifecycle',
-  'gpui.scene.readback',
-  'gpui.text.ime',
-  'emoon.d05',
-  'emoon.child.exit',
-]
+const DEPENDENCY_KEY_TO_REPO = Object.freeze({
+  nodecute: 'f4ah6o/nodecute',
+  'f4ah6o/nodecute': 'f4ah6o/nodecute',
+  nodeMbt: 'f4ah6o/node.mbt',
+  node_mbt: 'f4ah6o/node.mbt',
+  'node.mbt': 'f4ah6o/node.mbt',
+  'f4ah6o/node.mbt': 'f4ah6o/node.mbt',
+  gpui: 'gpui-mbt/gpui.mbt',
+  'gpui.mbt': 'gpui-mbt/gpui.mbt',
+  'gpui-mbt/gpui.mbt': 'gpui-mbt/gpui.mbt',
+  emoon: 'f4ah6o/emoon',
+  'f4ah6o/emoon': 'f4ah6o/emoon',
+})
 
 const HEX_40 = /^[0-9a-f]{40}$/
 const HEX_64 = /^[0-9a-f]{64}$/
 
 function isPlainObject(v) {
   return v !== null && typeof v === 'object' && !Array.isArray(v)
+}
+
+export function normalizeArtifactPath(name) {
+  return String(name ?? '')
+    .replace(/\\/g, '/')
+    .replace(/^(\.\/)+/, '')
+    .replace(/\/+/g, '/')
+}
+
+export function isHelperArtifactName(name) {
+  const norm = normalizeArtifactPath(name)
+  return norm === 'node-mbt' || norm.endsWith('/node-mbt')
+}
+
+function hasNonEmptyEvidence(ev) {
+  if (typeof ev === 'string') return ev.trim().length > 0
+  if (Array.isArray(ev)) return ev.length > 0 && ev.every(item => typeof item === 'string' && item.trim().length > 0)
+  if (isPlainObject(ev)) return Object.keys(ev).length > 0
+  return false
 }
 
 export function sha256Buffer(buf) {
@@ -120,6 +143,7 @@ export function buildIntegrationEvidence({
   if (typeof dirty !== 'boolean') {
     throw Error('dirty must be an explicit boolean')
   }
+  const normalizedArch = arch === 'amd64' ? 'x64' : arch
   const doc = {
     schemaVersion: 1,
     repository,
@@ -128,7 +152,7 @@ export function buildIntegrationEvidence({
     ...(dirty ? { diffDigest } : {}),
     measured,
     os,
-    arch,
+    arch: normalizedArch,
     toolchain,
     profile,
     dependencies,
@@ -184,6 +208,7 @@ export function validateIntegrationEvidence(doc, opts = {}) {
   }
 
   const seenArtifacts = new Set()
+  const artifactsByNorm = new Map()
   if (!Array.isArray(doc.artifacts)) {
     errors.push('artifacts must be an array')
   } else {
@@ -192,12 +217,16 @@ export function validateIntegrationEvidence(doc, opts = {}) {
         errors.push(`artifacts[${i}] must be a plain object`)
         continue
       }
-      if (typeof a.name !== 'string' || !a.name) {
+      if (typeof a.name !== 'string' || !a.name.trim()) {
         errors.push(`artifacts[${i}].name must be non-empty`)
-      } else if (seenArtifacts.has(a.name)) {
-        errors.push(`duplicate artifact name '${a.name}'`)
       } else {
-        seenArtifacts.add(a.name)
+        const norm = normalizeArtifactPath(a.name)
+        if (seenArtifacts.has(norm)) {
+          errors.push(`duplicate artifact name '${a.name}' (normalized '${norm}')`)
+        } else {
+          seenArtifacts.add(norm)
+          artifactsByNorm.set(norm, a)
+        }
       }
       if (typeof a.sha256 !== 'string' || !HEX_64.test(a.sha256)) {
         errors.push(`artifacts[${i}].sha256 must be 64-char hex`)
@@ -233,6 +262,8 @@ export function validateIntegrationEvidence(doc, opts = {}) {
       if (typeof c.detail !== 'string') errors.push(`checks[${i}].detail must be a string`)
       if (!Object.hasOwn(c, 'evidence') || c.evidence === undefined) {
         errors.push(`checks[${i}].evidence must be present`)
+      } else if (opts.requirePassEvidence && c.status === 'PASS' && !hasNonEmptyEvidence(c.evidence)) {
+        errors.push(`checks[${i}] ('${String(c.id)}') has status PASS but missing/empty evidence reference`)
       }
     }
   }
@@ -245,36 +276,57 @@ export function validateIntegrationEvidence(doc, opts = {}) {
   if (opts.expectedProfile && doc.profile !== opts.expectedProfile) {
     errors.push(`profile mismatch for ${doc.repository}: got '${doc.profile}', expected '${opts.expectedProfile}'`)
   }
-  if (opts.expectedArtifacts && Array.isArray(doc.artifacts)) {
-    for (const [name, expectedSha] of Object.entries(opts.expectedArtifacts)) {
-      if (typeof expectedSha !== 'string' || !HEX_64.test(expectedSha)) {
-        errors.push(`invalid expected sha256 for artifact '${name}'`)
-        continue
-      }
-      const found = doc.artifacts.find(a => a.name === name)
-      if (!found) {
-        errors.push(`missing expected artifact '${name}'`)
-      } else if (found.sha256 !== expectedSha) {
-        errors.push(`artifact '${name}' sha256 mismatch: got ${found.sha256}, expected ${expectedSha}`)
+  if (opts.expectedArtifacts !== undefined) {
+    if (!isPlainObject(opts.expectedArtifacts)) {
+      errors.push('expectedArtifacts must be a plain object')
+    } else if (Array.isArray(doc.artifacts)) {
+      for (const [name, spec] of Object.entries(opts.expectedArtifacts)) {
+        const expectedSha = isPlainObject(spec) ? spec.sha256 : spec
+        const expectedBytes = isPlainObject(spec) && Object.hasOwn(spec, 'bytes') ? spec.bytes : null
+        if (typeof expectedSha !== 'string' || !HEX_64.test(expectedSha)) {
+          errors.push(`invalid expected sha256 for artifact '${name}'`)
+          continue
+        }
+        if (expectedBytes !== null && (!Number.isInteger(expectedBytes) || expectedBytes < 0)) {
+          errors.push(`invalid expected bytes for artifact '${name}'`)
+          continue
+        }
+        const norm = normalizeArtifactPath(name)
+        const found = artifactsByNorm.get(norm)
+        if (!found) {
+          errors.push(`missing expected artifact '${name}'`)
+        } else {
+          if (found.sha256 !== expectedSha) {
+            errors.push(`artifact '${name}' sha256 mismatch: got ${found.sha256}, expected ${expectedSha}`)
+          }
+          if (expectedBytes !== null && found.bytes !== expectedBytes) {
+            errors.push(`artifact '${name}' bytes mismatch: got ${found.bytes}, expected ${expectedBytes}`)
+          }
+        }
       }
     }
   }
-  if (opts.artifactFiles && Array.isArray(doc.artifacts)) {
-    for (const [name, filePath] of Object.entries(opts.artifactFiles)) {
-      const found = doc.artifacts.find(a => a.name === name)
-      if (!found) {
-        errors.push(`artifact '${name}' missing from evidence for disk verification`)
-        continue
-      }
-      try {
-        const actual = describeArtifactFile(filePath, name)
-        if (actual.sha256 !== found.sha256 || actual.bytes !== found.bytes) {
-          errors.push(
-            `artifact '${name}' on disk does not match evidence (disk=${actual.sha256}/${actual.bytes}B, evidence=${found.sha256}/${found.bytes}B)`,
-          )
+  if (opts.artifactFiles !== undefined) {
+    if (!isPlainObject(opts.artifactFiles)) {
+      errors.push('artifactFiles must be a plain object')
+    } else if (Array.isArray(doc.artifacts)) {
+      for (const [name, filePath] of Object.entries(opts.artifactFiles)) {
+        const norm = normalizeArtifactPath(name)
+        const found = artifactsByNorm.get(norm)
+        if (!found) {
+          errors.push(`artifact '${name}' missing from evidence for disk verification`)
+          continue
         }
-      } catch (err) {
-        errors.push(`artifact '${name}' file verification failed: ${err.message}`)
+        try {
+          const actual = describeArtifactFile(filePath, name)
+          if (actual.sha256 !== found.sha256 || actual.bytes !== found.bytes) {
+            errors.push(
+              `artifact '${name}' on disk does not match evidence (disk=${actual.sha256}/${actual.bytes}B, evidence=${found.sha256}/${found.bytes}B)`,
+            )
+          }
+        } catch (err) {
+          errors.push(`artifact '${name}' file verification failed: ${err.message}`)
+        }
       }
     }
   }
@@ -292,78 +344,159 @@ export function validateIntegrationEvidence(doc, opts = {}) {
  * Resolve required repositories and check IDs for a given adoption configuration.
  * - Config A: emoon + gpui.mbt + nodecute (no node.mbt)
  * - Config B: emoon + node.mbt + gpui.mbt + nodecute
+ * When `buildPlan` is supplied, `usesNodecute` and `usesReplacedModules` are
+ * derived from the actual BuildPlan so caller flags cannot drop required gates.
  */
 export function getAdoptionRequirements({
   config = 'B',
   usesNodecute = true,
   usesReplacedModules = false,
+  buildPlan = null,
 } = {}) {
   if (config !== 'A' && config !== 'B') {
     throw Error(`Unsupported adoption config: ${String(config)} (expected 'A' or 'B')`)
   }
+  let effectiveUsesNodecute = Boolean(usesNodecute)
+  let effectiveUsesReplacedModules = Boolean(usesReplacedModules)
+  if (isPlainObject(buildPlan)) {
+    if (typeof buildPlan.usesNodecute === 'boolean') {
+      effectiveUsesNodecute = buildPlan.usesNodecute
+    }
+    if (Array.isArray(buildPlan.replaced_modules)) {
+      effectiveUsesReplacedModules = buildPlan.replaced_modules.length > 0
+    } else if (Array.isArray(buildPlan.replacedModules)) {
+      effectiveUsesReplacedModules = buildPlan.replacedModules.length > 0
+    }
+  }
+
   const repositories = ['f4ah6o/emoon', 'gpui-mbt/gpui.mbt']
   if (config === 'B') repositories.push('f4ah6o/node.mbt')
-  if (usesNodecute) repositories.push('f4ah6o/nodecute')
+  if (effectiveUsesNodecute) repositories.push('f4ah6o/nodecute')
 
   const checkIds = []
   for (const repo of repositories) {
     checkIds.push(...REQUIRED_CHECKS_BY_REPO[repo])
   }
-  if (usesNodecute && usesReplacedModules) {
+  if (effectiveUsesNodecute && effectiveUsesReplacedModules) {
     checkIds.push('nodecute.modules.diff')
   }
-  return { repositories, checkIds }
+  return {
+    repositories,
+    checkIds,
+    usesNodecute: effectiveUsesNodecute,
+    usesReplacedModules: effectiveUsesReplacedModules,
+  }
 }
 
 /**
  * Aggregate evidence documents across repositories for a single OS/arch/config
  * without last-write-wins overwrites. Enforces exact issuer ownership, unique IDs,
- * exact repository set, per-repo revisions/profiles, artifact hashes, and optional
- * on-disk binary verification.
+ * exact repository set, per-repo revisions/profiles, cross-repo dependency pin
+ * consistency, non-empty PASS evidence references, exact helper path/digest/bytes
+ * identity, mandatory SDK artifact pinning, and optional on-disk binary verification.
+ *
+ * Always returns a structured evaluation object (never throws on malformed input).
  */
-export function evaluateAdoptionEvidence({
-  os,
-  arch,
-  config = 'B',
-  usesNodecute = true,
-  usesReplacedModules = false,
-  expectedRevisions = {},
-  expectedProfiles = {},
-  expectedArtifacts = {},
-  expectedHelperSha256 = '',
-  artifactFiles = {},
-  documents = [],
-}) {
+export function evaluateAdoptionEvidence(rawInput) {
   const errors = []
-  const { repositories: requiredRepos, checkIds: requiredCheckIds } = getAdoptionRequirements({
-    config,
-    usesNodecute,
-    usesReplacedModules,
-  })
+  if (!isPlainObject(rawInput)) {
+    return {
+      ok: false,
+      config: null,
+      os: null,
+      arch: null,
+      missingChecks: [],
+      failedChecks: [],
+      errors: ['adoption evaluation input must be a plain object'],
+    }
+  }
+
+  const {
+    os,
+    arch,
+    config = 'B',
+    usesNodecute = true,
+    usesReplacedModules = false,
+    buildPlan = null,
+    expectedRevisions,
+    expectedProfiles,
+    expectedArtifacts,
+    expectedHelperSha256 = '',
+    expectedHelperBytes = null,
+    artifactFiles = {},
+    requireArtifactFiles = false,
+    documents,
+  } = rawInput
+
+  let reqs
+  try {
+    reqs = getAdoptionRequirements({ config, usesNodecute, usesReplacedModules, buildPlan })
+  } catch (err) {
+    return {
+      ok: false,
+      config,
+      os,
+      arch,
+      missingChecks: [],
+      failedChecks: [],
+      errors: [err.message],
+    }
+  }
+  const { repositories: requiredRepos, checkIds: requiredCheckIds } = reqs
   const requiredRepoSet = new Set(requiredRepos)
 
   if (!VALID_OS.has(os)) errors.push(`invalid target os: ${String(os)}`)
   if (!VALID_ARCH.has(arch)) errors.push(`invalid target arch: ${String(arch)}`)
 
+  if (!isPlainObject(expectedRevisions)) {
+    errors.push('expectedRevisions must be a plain object')
+  }
+  if (!isPlainObject(expectedProfiles)) {
+    errors.push('expectedProfiles must be a plain object')
+  }
+
   for (const repo of requiredRepos) {
-    const rev = expectedRevisions?.[repo]
+    const rev = isPlainObject(expectedRevisions) ? expectedRevisions[repo] : undefined
     if (typeof rev !== 'string' || !HEX_40.test(rev)) {
       errors.push(`missing or invalid expectedRevisions['${repo}']`)
     }
-    const prof = expectedProfiles?.[repo]
+    const prof = isPlainObject(expectedProfiles) ? expectedProfiles[repo] : undefined
     if (typeof prof !== 'string' || !prof.trim()) {
       errors.push(`missing or invalid expectedProfiles['${repo}']`)
     }
   }
+
   if (config === 'B' && (typeof expectedHelperSha256 !== 'string' || !HEX_64.test(expectedHelperSha256))) {
     errors.push('Config B requires a valid 64-char expectedHelperSha256')
   }
+  if (expectedHelperBytes !== null && (!Number.isInteger(expectedHelperBytes) || expectedHelperBytes < 0)) {
+    errors.push('expectedHelperBytes must be a non-negative integer when provided')
+  }
+
+  // Manifest must pin expected SDK artifacts when nodecute is used
+  if (reqs.usesNodecute) {
+    const nodecuteExpected = isPlainObject(expectedArtifacts) ? expectedArtifacts['f4ah6o/nodecute'] : undefined
+    if (!isPlainObject(nodecuteExpected) || Object.keys(nodecuteExpected).length === 0) {
+      errors.push("adoption manifest must pin non-empty expectedArtifacts['f4ah6o/nodecute'] when usesNodecute=true")
+    }
+  } else if (expectedArtifacts !== undefined && !isPlainObject(expectedArtifacts)) {
+    errors.push('expectedArtifacts must be a plain object when provided')
+  }
+
+  if (!Array.isArray(documents)) {
+    errors.push('documents must be an array')
+  }
 
   const seenRepos = new Set()
-  const seenCheckIds = new Map() // checkId -> { repo, status }
+  const docsByRepo = new Map()
+  const seenCheckIds = new Map() // checkId -> { repo, status, evidence }
 
   for (const [idx, doc] of (Array.isArray(documents) ? documents : []).entries()) {
-    const repo = doc?.repository
+    if (!isPlainObject(doc)) {
+      errors.push(`documents[${idx}]: must be a plain object`)
+      continue
+    }
+    const repo = doc.repository
     if (typeof repo !== 'string' || !repo) {
       errors.push(`documents[${idx}]: missing repository`)
       continue
@@ -378,14 +511,24 @@ export function evaluateAdoptionEvidence({
     }
     seenRepos.add(repo)
 
-    const repoArtifactFiles = artifactFiles?.[repo]
+    const repoExpectedArtifacts = isPlainObject(expectedArtifacts) ? expectedArtifacts[repo] : undefined
+    const repoArtifactFiles = isPlainObject(artifactFiles) ? artifactFiles[repo] : undefined
+    if (requireArtifactFiles && isPlainObject(repoExpectedArtifacts)) {
+      for (const artName of Object.keys(repoExpectedArtifacts)) {
+        if (!isPlainObject(repoArtifactFiles) || !repoArtifactFiles[artName]) {
+          errors.push(`${repo}: requireArtifactFiles=true but no on-disk file path provided for '${artName}'`)
+        }
+      }
+    }
+
     const v = validateIntegrationEvidence(doc, {
-      expectedSourceSha: expectedRevisions?.[repo],
-      expectedProfile: expectedProfiles?.[repo],
-      expectedArtifacts: expectedArtifacts?.[repo],
+      expectedSourceSha: isPlainObject(expectedRevisions) ? expectedRevisions[repo] : undefined,
+      expectedProfile: isPlainObject(expectedProfiles) ? expectedProfiles[repo] : undefined,
+      expectedArtifacts: repoExpectedArtifacts,
       artifactFiles: repoArtifactFiles,
       requireMeasured: true,
       forbidDirty: true,
+      requirePassEvidence: true,
     })
     if (!v.ok) {
       errors.push(`${repo}: ${v.errors.join('; ')}`)
@@ -395,12 +538,40 @@ export function evaluateAdoptionEvidence({
       errors.push(`${repo}: platform mismatch (${doc.os}/${doc.arch} != ${os}/${arch})`)
       continue
     }
-    if (config === 'B' && expectedHelperSha256 && (repo === 'f4ah6o/node.mbt' || repo === 'f4ah6o/emoon')) {
-      const helper = doc.artifacts.find(a => a.name === 'node-mbt' || a.name.endsWith('/node-mbt'))
-      if (!helper || helper.sha256 !== expectedHelperSha256) {
-        errors.push(`${repo}: node-mbt helper artifact SHA-256 missing or mismatched`)
+
+    // Non-empty artifact requirement for binary/SDK producers
+    if ((repo === 'f4ah6o/nodecute' || repo === 'f4ah6o/emoon' || repo === 'f4ah6o/node.mbt') && doc.artifacts.length === 0) {
+      errors.push(`${repo}: artifacts must not be empty for adoption`)
+    }
+
+    // Dependency pin cross-checking against expectedRevisions & config boundaries
+    for (const [depKey, depVal] of Object.entries(doc.dependencies)) {
+      const targetRepo = DEPENDENCY_KEY_TO_REPO[depKey]
+      if (!targetRepo) continue
+      if (config === 'A' && targetRepo === 'f4ah6o/node.mbt') {
+        errors.push(`${repo}: Config A must not declare node.mbt dependency ('${depKey}')`)
+        continue
+      }
+      if (requiredRepoSet.has(targetRepo) && isPlainObject(expectedRevisions)) {
+        const expectedDepSha = expectedRevisions[targetRepo]
+        if (expectedDepSha && depVal !== expectedDepSha) {
+          errors.push(`${repo}: stale dependency pin '${depKey}'=${String(depVal)} (expected ${expectedDepSha} for ${targetRepo})`)
+        }
       }
     }
+    if (repo === 'f4ah6o/emoon') {
+      if (reqs.usesNodecute && !Object.hasOwn(doc.dependencies, 'nodecute')) {
+        errors.push("f4ah6o/emoon: missing required dependency pin 'nodecute'")
+      }
+      if (config === 'B') {
+        const hasNodeMbtDep = ['nodeMbt', 'node_mbt', 'node.mbt', 'f4ah6o/node.mbt'].some(k => Object.hasOwn(doc.dependencies, k))
+        if (!hasNodeMbtDep) {
+          errors.push("f4ah6o/emoon: missing required dependency pin 'nodeMbt' for Config B")
+        }
+      }
+    }
+
+    docsByRepo.set(repo, doc)
 
     for (const check of doc.checks) {
       if (seenCheckIds.has(check.id)) {
@@ -409,6 +580,63 @@ export function evaluateAdoptionEvidence({
         continue
       }
       seenCheckIds.set(check.id, { ...check, repository: repo })
+    }
+  }
+
+  // Exact helper artifact resolution & cross-repo byte-length identity
+  if (config === 'A') {
+    const emoonDoc = docsByRepo.get('f4ah6o/emoon')
+    if (emoonDoc) {
+      const strayHelpers = emoonDoc.artifacts.filter(a => isHelperArtifactName(a.name))
+      if (strayHelpers.length > 0) {
+        errors.push(`f4ah6o/emoon: Config A must not include node-mbt helper artifacts (${strayHelpers.map(a => a.name).join(', ')})`)
+      }
+    }
+  } else if (config === 'B') {
+    const helperByRepo = new Map()
+    for (const repo of ['f4ah6o/node.mbt', 'f4ah6o/emoon']) {
+      const doc = docsByRepo.get(repo)
+      if (!doc) continue
+      const helpers = doc.artifacts.filter(a => isHelperArtifactName(a.name))
+      if (helpers.length === 0) {
+        errors.push(`${repo}: node-mbt helper artifact missing`)
+      } else if (helpers.length > 1) {
+        errors.push(`${repo}: multiple conflicting node-mbt helper artifacts (${helpers.map(a => a.name).join(', ')})`)
+      } else {
+        const helper = helpers[0]
+        if (expectedHelperSha256 && helper.sha256 !== expectedHelperSha256) {
+          errors.push(`${repo}: node-mbt helper artifact SHA-256 mismatch (got ${helper.sha256}, expected ${expectedHelperSha256})`)
+        }
+        if (expectedHelperBytes !== null && helper.bytes !== expectedHelperBytes) {
+          errors.push(`${repo}: node-mbt helper artifact bytes mismatch (got ${helper.bytes}, expected ${expectedHelperBytes})`)
+        }
+        helperByRepo.set(repo, helper)
+      }
+    }
+    if (helperByRepo.has('f4ah6o/node.mbt') && helperByRepo.has('f4ah6o/emoon')) {
+      const nodeHelper = helperByRepo.get('f4ah6o/node.mbt')
+      const emoonHelper = helperByRepo.get('f4ah6o/emoon')
+      if (nodeHelper.sha256 !== emoonHelper.sha256) {
+        errors.push(`helper digest mismatch between f4ah6o/node.mbt (${nodeHelper.sha256}) and f4ah6o/emoon (${emoonHelper.sha256})`)
+      }
+      if (nodeHelper.bytes !== emoonHelper.bytes) {
+        errors.push(`helper byte length mismatch between f4ah6o/node.mbt (${nodeHelper.bytes}B) and f4ah6o/emoon (${emoonHelper.bytes}B)`)
+      }
+    }
+  }
+
+  // Cross-repo SDK artifact byte-length & digest consistency (nodecute vs emoon)
+  if (reqs.usesNodecute && docsByRepo.has('f4ah6o/nodecute') && docsByRepo.has('f4ah6o/emoon')) {
+    const nodecuteArts = new Map(docsByRepo.get('f4ah6o/nodecute').artifacts.map(a => [normalizeArtifactPath(a.name), a]))
+    const emoonArts = new Map(docsByRepo.get('f4ah6o/emoon').artifacts.map(a => [normalizeArtifactPath(a.name), a]))
+    for (const [normName, sdkArt] of nodecuteArts.entries()) {
+      const emoonArt = emoonArts.get(normName)
+      if (!emoonArt) continue
+      if (sdkArt.sha256 !== emoonArt.sha256 || sdkArt.bytes !== emoonArt.bytes) {
+        errors.push(
+          `SDK artifact '${normName}' mismatch between f4ah6o/nodecute (${sdkArt.sha256}/${sdkArt.bytes}B) and f4ah6o/emoon (${emoonArt.sha256}/${emoonArt.bytes}B)`,
+        )
+      }
     }
   }
 
@@ -429,6 +657,8 @@ export function evaluateAdoptionEvidence({
       errors.push(`check '${id}' owned by '${expectedOwner}' was issued by '${c.repository}'`)
     } else if (c.status !== 'PASS') {
       failedChecks.push(`${id}=${c.status}`)
+    } else if (!hasNonEmptyEvidence(c.evidence)) {
+      errors.push(`required check '${id}' passed without a non-empty evidence reference`)
     }
   }
   if (missingChecks.length > 0) {
@@ -453,4 +683,57 @@ export function writeIntegrationEvidence(outPath, doc) {
   const v = validateIntegrationEvidence(doc)
   if (!v.ok) throw Error(`Refusing to write invalid evidence: ${v.errors.join('; ')}`)
   writeFileSync(resolve(outPath), JSON.stringify(doc, null, 2) + '\n')
+}
+
+function runCli(argv) {
+  const [cmd, ...rest] = argv
+  if (cmd === 'validate') {
+    const file = rest[0]
+    if (!file) {
+      console.error('Usage: integration_evidence.mjs validate <evidence.json>')
+      process.exit(2)
+    }
+    const doc = JSON.parse(readFileSync(resolve(file), 'utf8'))
+    const res = validateIntegrationEvidence(doc, { requirePassEvidence: true })
+    console.log(JSON.stringify(res, null, 2))
+    process.exit(res.ok ? 0 : 1)
+  }
+  if (cmd === 'evaluate') {
+    let manifestPath = ''
+    let outPath = ''
+    let requireFiles = false
+    const evidencePaths = []
+    for (let i = 0; i < rest.length; i++) {
+      const a = rest[i]
+      if (a === '--manifest') manifestPath = rest[++i] ?? ''
+      else if (a === '--evidence') evidencePaths.push(rest[++i] ?? '')
+      else if (a === '--out') outPath = rest[++i] ?? ''
+      else if (a === '--require-files') requireFiles = true
+      else {
+        console.error(`Unknown argument: ${a}`)
+        process.exit(2)
+      }
+    }
+    if (!manifestPath) {
+      console.error('Usage: integration_evidence.mjs evaluate --manifest <manifest.json> --evidence <file.json>... [--require-files] [--out <out.json>]')
+      process.exit(2)
+    }
+    const manifest = JSON.parse(readFileSync(resolve(manifestPath), 'utf8'))
+    const documents = evidencePaths.map(p => JSON.parse(readFileSync(resolve(p), 'utf8')))
+    const res = evaluateAdoptionEvidence({
+      ...manifest,
+      requireArtifactFiles: requireFiles || Boolean(manifest.requireArtifactFiles),
+      documents,
+    })
+    const payload = JSON.stringify(res, null, 2) + '\n'
+    if (outPath) writeFileSync(resolve(outPath), payload)
+    console.log(payload.trim())
+    process.exit(res.ok ? 0 : 1)
+  }
+  console.error('Usage: integration_evidence.mjs <validate|evaluate> ...')
+  process.exit(2)
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  runCli(process.argv.slice(2))
 }

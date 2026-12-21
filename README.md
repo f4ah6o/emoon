@@ -65,8 +65,12 @@ moon test --target native \
   -p f4ah6o/emoon/packed/platform \
   -p f4ah6o/emoon/cmd/emoon
 
-# Run D05 model/child-exit, runtime staging, and 4-repo integration-evidence unit tests
+# Run D05 model/child-exit (Config A & B), runtime staging, and 4-repo integration-evidence unit tests
 node --test scripts/vrt/d05.test.mjs targets/deepseek-harness/stage_runtime.test.mjs scripts/integration_evidence.test.mjs
+
+# Validate or evaluate 4-repo integration-evidence.json against a pinned adoption manifest
+node scripts/integration_evidence.mjs validate path/to/emoon-integration-evidence.json
+node scripts/integration_evidence.mjs evaluate --manifest path/to/manifest.json --evidence node.json --evidence gpui.json --evidence nodecute.json --evidence emoon.json --require-files
 
 # Build release cmd/emoon & run headless self-test / acceptance suite
 moon build --target native --release cmd/emoon
@@ -93,9 +97,10 @@ moon run scripts/build_libnode.mbtx --target native -- \
 moon run scripts/build_libnode.mbtx --target native -- \
   --nodecute-dir /path/to/nodecute --profile cute-emoon
 
-# Link emoon_node_shim + cmd/emoon and run symbol & capability verification
+# Link emoon_node_shim + cmd/emoon and run process-isolated real-libnode whitebox verification (rejects stub & 0-match)
 moon run scripts/link_with_libnode.mbtx --target native -- \
   third_party/libnode-v26.15.0-nodecute-cute-emoon-linux-x64
+node scripts/verify_real_libnode_wbtest.mjs --smoke native/libnode_shim/build/emoon_node_smoke --report-out /tmp/real-libnode-wbtest-report.json
 ```
 
 ### 3. Linux Single-File Packed Runtime (Config A / Opt-In Config B)

@@ -1,12 +1,14 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import {
   buildIntegrationEvidence,
   describeArtifactFile,
   evaluateAdoptionEvidence,
+  getAdoptionRequirements,
   mapNodecuteStatusToEvidence,
   validateIntegrationEvidence,
 } from './integration_evidence.mjs'
@@ -118,19 +120,25 @@ test('integration-evidence binds artifact binary content on disk and catches sil
   const dir = mkdtempSync(join(tmpdir(), 'emoon-ev-'))
   try {
     const helperPath = join(dir, 'node-mbt')
+    const libnodePath = join(dir, 'libnode.a')
     writeFileSync(helperPath, 'helper-bytes')
+    writeFileSync(libnodePath, 'libnode-archive-bytes')
     const art = describeArtifactFile(helperPath)
+    const libArt = describeArtifactFile(libnodePath, 'lib/libnode.a')
     assert.equal(art.name, 'node-mbt')
     assert.equal(art.bytes, 12)
     assert.equal(art.sha256.length, 64)
 
     const bundle = makeValid4RepoBundle()
     bundle.nodeDoc.artifacts = [art]
+    bundle.nodecuteDoc.artifacts = [libArt]
     bundle.emoonDoc.artifacts = [
       { name: 'dist/dsh', sha256: HASH_EMOON, bytes: 200 },
       art,
-      { name: 'lib/libnode.a', sha256: HASH_LIBNODE, bytes: 500 },
+      libArt,
     ]
+    bundle.expectedArtifacts['f4ah6o/nodecute']['lib/libnode.a'] = libArt.sha256
+    bundle.expectedArtifacts['f4ah6o/emoon']['lib/libnode.a'] = libArt.sha256
     bundle.expectedArtifacts['f4ah6o/emoon']['node-mbt'] = art.sha256
 
     const okRes = evaluateAdoptionEvidence({
@@ -141,10 +149,31 @@ test('integration-evidence binds artifact binary content on disk and catches sil
       expectedProfiles: bundle.expectedProfiles,
       expectedArtifacts: bundle.expectedArtifacts,
       expectedHelperSha256: art.sha256,
-      artifactFiles: { 'f4ah6o/node.mbt': { 'node-mbt': helperPath } },
+      requireArtifactFiles: true,
+      artifactFiles: {
+        'f4ah6o/node.mbt': { 'node-mbt': helperPath },
+        'f4ah6o/nodecute': { 'lib/libnode.a': libnodePath },
+        'f4ah6o/emoon': { 'lib/libnode.a': libnodePath, 'node-mbt': helperPath },
+      },
       documents: [bundle.nodeDoc, bundle.gpuiDoc, bundle.nodecuteDoc, bundle.emoonDoc],
     })
     assert.equal(okRes.ok, true, okRes.errors.join('; '))
+
+    // Missing on-disk file path when requireArtifactFiles=true -> MUST reject
+    const missingDiskRes = evaluateAdoptionEvidence({
+      os: 'linux',
+      arch: 'x64',
+      config: 'B',
+      expectedRevisions: bundle.expectedRevisions,
+      expectedProfiles: bundle.expectedProfiles,
+      expectedArtifacts: bundle.expectedArtifacts,
+      expectedHelperSha256: art.sha256,
+      requireArtifactFiles: true,
+      artifactFiles: { 'f4ah6o/node.mbt': { 'node-mbt': helperPath } },
+      documents: [bundle.nodeDoc, bundle.gpuiDoc, bundle.nodecuteDoc, bundle.emoonDoc],
+    })
+    assert.equal(missingDiskRes.ok, false)
+    assert.ok(missingDiskRes.errors.some(e => e.includes('requireArtifactFiles=true')))
 
     // Replace binary on disk after evidence creation -> MUST reject
     writeFileSync(helperPath, 'tampered-bin')
@@ -167,7 +196,6 @@ test('integration-evidence binds artifact binary content on disk and catches sil
 })
 
 test('integration-evidence rejects gpui #318 string toolchain / missing measured, and maps nodecute SKIPPED/EXCLUDED to SKIP', () => {
-  // Exact shape of gpui #318 old output (string toolchain, missing measured)
   const gpui318Old = {
     schemaVersion: 1,
     repository: 'gpui-mbt/gpui.mbt',
@@ -189,7 +217,6 @@ test('integration-evidence rejects gpui #318 string toolchain / missing measured
   assert.ok(v.errors.some(e => e.includes('measured')))
   assert.ok(v.errors.some(e => e.includes('toolchain')))
 
-  // Explicit measured required in builder
   assert.throws(() => buildIntegrationEvidence({
     repository: 'f4ah6o/emoon',
     sourceSha: SHA_EMOON,
@@ -200,7 +227,6 @@ test('integration-evidence rejects gpui #318 string toolchain / missing measured
     profile: 'config-b',
   }), /measured must be an explicit boolean/)
 
-  // nodecute SKIPPED / EXCLUDED conversion -> SKIP (cannot satisfy PASS)
   const skipped = mapNodecuteStatusToEvidence('SKIPPED', 'not built')
   assert.equal(skipped.status, 'SKIP')
   assert.ok(skipped.detail.includes('[nodecute:SKIPPED]'))
@@ -217,7 +243,10 @@ test('evaluateAdoptionEvidence passes 4-repo Config B (normal & reverse order) a
     config: 'B',
     expectedRevisions: { ...b.expectedRevisions },
     expectedProfiles: { ...b.expectedProfiles },
-    expectedArtifacts: { ...b.expectedArtifacts },
+    expectedArtifacts: {
+      'f4ah6o/nodecute': { ...b.expectedArtifacts['f4ah6o/nodecute'] },
+      'f4ah6o/emoon': { ...b.expectedArtifacts['f4ah6o/emoon'] },
+    },
     expectedHelperSha256: HASH_HELPER,
     documents: [b.nodeDoc, b.gpuiDoc, b.nodecuteDoc, b.emoonDoc],
   })
@@ -328,8 +357,17 @@ test('evaluateAdoptionEvidence passes 4-repo Config B (normal & reverse order) a
   assert.equal(dirtyRes.ok, false)
   assert.ok(dirtyRes.errors.some(e => e.includes('dirty working tree')))
 
-  // 10. Config A valid bundle (3 repos, no node.mbt) passes cleanly
-  const configARes = evaluateAdoptionEvidence({
+  // 10. Clean Config A bundle (3 repos, no node.mbt dependency/artifact, pinned SDK) passes cleanly
+  const cleanEmoonA = {
+    ...b.emoonDoc,
+    profile: 'config-a',
+    dependencies: { nodecute: SHA_NODECUTE, gpui: SHA_GPUI },
+    artifacts: [
+      { name: 'dist/dsh', sha256: HASH_EMOON, bytes: 200 },
+      { name: 'lib/libnode.a', sha256: HASH_LIBNODE, bytes: 500 },
+    ],
+  }
+  const configAArgs = {
     os: 'linux',
     arch: 'x64',
     config: 'A',
@@ -343,11 +381,146 @@ test('evaluateAdoptionEvidence passes 4-repo Config B (normal & reverse order) a
       'gpui-mbt/gpui.mbt': 'x11-egl',
       'f4ah6o/nodecute': 'cute-emoon',
     },
-    documents: [
-      b.gpuiDoc,
-      b.nodecuteDoc,
-      { ...b.emoonDoc, profile: 'config-a' },
-    ],
-  })
+    expectedArtifacts: {
+      'f4ah6o/nodecute': { 'lib/libnode.a': HASH_LIBNODE },
+      'f4ah6o/emoon': { 'lib/libnode.a': HASH_LIBNODE },
+    },
+    documents: [b.gpuiDoc, b.nodecuteDoc, cleanEmoonA],
+  }
+  const configARes = evaluateAdoptionEvidence(configAArgs)
   assert.equal(configARes.ok, true, configARes.errors.join('; '))
+
+  // 11. Config A contaminated with node.mbt dependency or helper artifact -> MUST reject
+  const taintedConfigA = evaluateAdoptionEvidence({
+    ...configAArgs,
+    documents: [b.gpuiDoc, b.nodecuteDoc, { ...b.emoonDoc, profile: 'config-a' }],
+  })
+  assert.equal(taintedConfigA.ok, false)
+  assert.ok(taintedConfigA.errors.some(e => e.includes('Config A must not declare node.mbt')))
+  assert.ok(taintedConfigA.errors.some(e => e.includes('Config A must not include node-mbt helper')))
+
+  // 12. BuildPlan with replaced_modules forces nodecute.modules.diff even if caller sets usesReplacedModules=false
+  const reqsFromPlan = getAdoptionRequirements({
+    config: 'A',
+    usesNodecute: true,
+    usesReplacedModules: false,
+    buildPlan: { replaced_modules: ['path', 'string_decoder'] },
+  })
+  assert.ok(reqsFromPlan.checkIds.includes('nodecute.modules.diff'))
+  const missingDiffRes = evaluateAdoptionEvidence({
+    ...configAArgs,
+    buildPlan: { replaced_modules: ['path', 'string_decoder'] },
+  })
+  assert.equal(missingDiffRes.ok, false)
+  assert.ok(missingDiffRes.missingChecks.includes('nodecute.modules.diff'))
+
+  // 13. Malformed inputs return structured failure without throwing
+  const malformedRes = evaluateAdoptionEvidence({
+    os: 'linux',
+    arch: 'x64',
+    config: 'B',
+    expectedRevisions: null,
+    expectedProfiles: null,
+    documents: [null, 'bad-entry', 42],
+  })
+  assert.equal(malformedRes.ok, false)
+  assert.ok(malformedRes.errors.some(e => e.includes('documents[0]: must be a plain object')))
+})
+
+// R3 Appendix: 9 adoption counterexample tests (1 control + 8 strict mutations)
+function r3Bundle() {
+  const b = makeValid4RepoBundle()
+  return {
+    os: 'linux',
+    arch: 'x64',
+    config: 'B',
+    usesNodecute: true,
+    usesReplacedModules: false,
+    expectedRevisions: b.expectedRevisions,
+    expectedProfiles: b.expectedProfiles,
+    expectedArtifacts: b.expectedArtifacts,
+    expectedHelperSha256: HASH_HELPER,
+    documents: [b.nodeDoc, b.gpuiDoc, b.nodecuteDoc, b.emoonDoc],
+  }
+}
+
+test('R3 control: matched metadata accepted', () => {
+  const res = evaluateAdoptionEvidence(r3Bundle())
+  assert.equal(res.ok, true, res.errors.join('; '))
+})
+
+for (const [label, mutate, expectedErrorPart] of [
+  ['stale dependency pin', x => { x.documents[3].dependencies.nodecute = '9'.repeat(40) }, 'stale dependency pin'],
+  ['null evidence on a required PASS', x => { x.documents[1].checks[0].evidence = null }, 'missing/empty evidence reference'],
+  ['same helper digest but conflicting length', x => { x.documents[3].artifacts[1].bytes++ }, 'helper byte length mismatch'],
+  ['two conflicting helper paths', x => {
+    x.documents[3].artifacts.push({ name: 'resources/node-mbt', sha256: '9'.repeat(64), bytes: 99 })
+  }, 'multiple conflicting node-mbt helper artifacts'],
+  ['no expected libnode hash in the adoption manifest', x => { delete x.expectedArtifacts }, "expectedArtifacts['f4ah6o/nodecute']"],
+  ['empty SDK artifacts without external pins', x => {
+    delete x.expectedArtifacts
+    x.documents[2].artifacts = []
+  }, 'artifacts must not be empty'],
+  ['control: wrong expected revision', x => { x.expectedRevisions['f4ah6o/emoon'] = '9'.repeat(40) }, 'stale sourceSha'],
+  ['control: failed check', x => { x.documents[0].checks[0].status = 'FAIL' }, 'non-passing required checks'],
+]) {
+  test('R3 reject: ' + label, () => {
+    const x = r3Bundle()
+    assert.equal(evaluateAdoptionEvidence(x).ok, true)
+    mutate(x)
+    const res = evaluateAdoptionEvidence(x)
+    assert.equal(res.ok, false)
+    assert.ok(
+      res.errors.some(e => e.includes(expectedErrorPart)),
+      `expected error containing '${expectedErrorPart}', got: ${res.errors.join('; ')}`,
+    )
+  })
+}
+
+test('integration_evidence CLI evaluates manifest and returns 0 on pass / 1 on failure', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'emoon-ev-cli-'))
+  try {
+    const b = makeValid4RepoBundle()
+    const files = {
+      node: join(dir, 'node.json'),
+      gpui: join(dir, 'gpui.json'),
+      nodecute: join(dir, 'nodecute.json'),
+      emoon: join(dir, 'emoon.json'),
+      manifest: join(dir, 'manifest.json'),
+    }
+    writeFileSync(files.node, JSON.stringify(b.nodeDoc))
+    writeFileSync(files.gpui, JSON.stringify(b.gpuiDoc))
+    writeFileSync(files.nodecute, JSON.stringify(b.nodecuteDoc))
+    writeFileSync(files.emoon, JSON.stringify(b.emoonDoc))
+    writeFileSync(files.manifest, JSON.stringify({
+      os: 'linux',
+      arch: 'x64',
+      config: 'B',
+      usesNodecute: true,
+      usesReplacedModules: false,
+      expectedRevisions: b.expectedRevisions,
+      expectedProfiles: b.expectedProfiles,
+      expectedArtifacts: b.expectedArtifacts,
+      expectedHelperSha256: HASH_HELPER,
+    }))
+
+    const cli = resolve('scripts/integration_evidence.mjs')
+    const ok = spawnSync(process.execPath, [
+      cli, 'evaluate', '--manifest', files.manifest,
+      '--evidence', files.node, '--evidence', files.gpui,
+      '--evidence', files.nodecute, '--evidence', files.emoon,
+    ], { encoding: 'utf8' })
+    assert.equal(ok.status, 0, ok.stdout + ok.stderr)
+    assert.equal(JSON.parse(ok.stdout).ok, true)
+
+    // Missing nodecute evidence -> exit 1
+    const fail = spawnSync(process.execPath, [
+      cli, 'evaluate', '--manifest', files.manifest,
+      '--evidence', files.node, '--evidence', files.gpui, '--evidence', files.emoon,
+    ], { encoding: 'utf8' })
+    assert.equal(fail.status, 1)
+    assert.equal(JSON.parse(fail.stdout).ok, false)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })
