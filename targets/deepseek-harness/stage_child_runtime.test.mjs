@@ -131,3 +131,99 @@ test('rejects symlinked --node-mbt and empty file', t => {
   assert.equal(existsSync(join(stagedDir, 'resources/runtime/node-mbt')), false);
   assert.equal(existsSync(join(stagedDir, 'resources/emoon-child-runtime.json')), false);
 });
+
+test('rejects symlinked destination directories/files and never writes outside staged tree', t => {
+  const { root, srcBin, sha256, bytes } = makeTempFixture(t);
+  const stagedDir = join(root, 'staged');
+  const outsideDir = join(root, 'outside');
+  mkdirSync(stagedDir, { recursive: true });
+  mkdirSync(outsideDir, { recursive: true });
+
+  // 1. resources symlink pointing outside the staged tree
+  symlinkSync(outsideDir, join(stagedDir, 'resources'));
+  const dirRes = spawnSync(
+    process.execPath,
+    [STAGE_SCRIPT, '--staged-dir', stagedDir, '--node-mbt', srcBin, '--expected-sha256', sha256],
+    { encoding: 'utf8' },
+  );
+  assert.notEqual(dirRes.status, 0);
+  assert.match(dirRes.stderr, /symlinked destination directory/);
+  assert.equal(existsSync(join(outsideDir, 'runtime/node-mbt')), false);
+  assert.equal(existsSync(join(outsideDir, 'emoon-child-runtime.json')), false);
+  rmSync(join(stagedDir, 'resources'), { force: true });
+
+  // 2. helper destination symlink pointing to an existing file
+  mkdirSync(join(stagedDir, 'resources/runtime'), { recursive: true });
+  const outsideFile = join(outsideDir, 'victim');
+  writeFileSync(outsideFile, 'keep');
+  symlinkSync(outsideFile, join(stagedDir, 'resources/runtime/node-mbt'));
+  const helperRes = spawnSync(
+    process.execPath,
+    [STAGE_SCRIPT, '--staged-dir', stagedDir, '--node-mbt', srcBin, '--expected-sha256', sha256],
+    { encoding: 'utf8' },
+  );
+  assert.notEqual(helperRes.status, 0);
+  assert.match(helperRes.stderr, /symlinked destination for staged helper/);
+  assert.equal(readFileSync(outsideFile, 'utf8'), 'keep');
+  assert.equal(existsSync(join(stagedDir, 'resources/emoon-child-runtime.json')), false);
+  rmSync(join(stagedDir, 'resources/runtime/node-mbt'), { force: true });
+
+  // 3. config destination symlink pointing to an existing file
+  const outsideConfig = join(outsideDir, 'victim-config');
+  writeFileSync(outsideConfig, 'keep-config');
+  symlinkSync(outsideConfig, join(stagedDir, 'resources/emoon-child-runtime.json'));
+  const cfgRes = spawnSync(
+    process.execPath,
+    [STAGE_SCRIPT, '--staged-dir', stagedDir, '--node-mbt', srcBin, '--expected-sha256', sha256],
+    { encoding: 'utf8' },
+  );
+  assert.notEqual(cfgRes.status, 0);
+  assert.match(cfgRes.stderr, /symlinked destination for child runtime config/);
+  assert.equal(readFileSync(outsideConfig, 'utf8'), 'keep-config');
+  assert.equal(existsSync(join(stagedDir, 'resources/runtime/node-mbt')), false);
+});
+
+test('re-staging replaces helper and config atomically with the new binary identity', t => {
+  const { root, srcBin, sha256, bytes } = makeTempFixture(t);
+  const stagedDir = join(root, 'staged');
+  mkdirSync(stagedDir, { recursive: true });
+  const first = spawnSync(
+    process.execPath,
+    [STAGE_SCRIPT, '--staged-dir', stagedDir, '--node-mbt', srcBin, '--expected-sha256', sha256, '--expected-bytes', String(bytes)],
+    { encoding: 'utf8' },
+  );
+  assert.equal(first.status, 0, first.stderr);
+
+  const secondBin = join(root, 'node-mbt-normal-v2');
+  const payload = Buffer.from('#!/bin/sh\necho v2\n', 'utf8');
+  writeFileSync(secondBin, payload, { mode: 0o755 });
+  const secondSha = createHash('sha256').update(payload).digest('hex');
+  const second = spawnSync(
+    process.execPath,
+    [STAGE_SCRIPT, '--staged-dir', stagedDir, '--node-mbt', secondBin, '--expected-sha256', secondSha, '--expected-bytes', String(payload.length)],
+    { encoding: 'utf8' },
+  );
+  assert.equal(second.status, 0, second.stderr);
+  const helperDst = join(stagedDir, 'resources/runtime/node-mbt');
+  assert.deepEqual(readFileSync(helperDst), payload);
+  const cfg = JSON.parse(readFileSync(join(stagedDir, 'resources/emoon-child-runtime.json'), 'utf8'));
+  assert.equal(cfg.helperSha256, secondSha);
+  assert.equal(readFileSync(join(stagedDir, 'resources/runtime/node-mbt')).length, payload.length);
+});
+
+test('rejects non-integer --expected-bytes spellings', t => {
+  const { root, srcBin } = makeTempFixture(t);
+  const stagedDir = join(root, 'staged');
+  mkdirSync(stagedDir, { recursive: true });
+  for (const bad of ['1e3', '0', '-1', '12.5', ' 12']) {
+    const res = spawnSync(
+      process.execPath,
+      [STAGE_SCRIPT, '--staged-dir', stagedDir, '--node-mbt', srcBin, `--expected-bytes=${bad}`],
+      { encoding: 'utf8' },
+    );
+    assert.notEqual(res.status, 0, `expected reject for --expected-bytes=${JSON.stringify(bad)}`);
+    assert.match(res.stderr, /Invalid --expected-bytes/);
+  }
+  assert.equal(existsSync(join(stagedDir, 'resources/runtime/node-mbt')), false);
+  assert.equal(existsSync(join(stagedDir, 'resources/emoon-child-runtime.json')), false);
+});
