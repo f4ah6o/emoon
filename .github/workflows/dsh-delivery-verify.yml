@@ -68,8 +68,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        host_runtime: ['libnode', 'node-mbt']
-    if: ${{ github.event_name != 'workflow_dispatch' || github.event.inputs.host_runtime == '' || github.event.inputs.host_runtime == matrix.host_runtime }}
+        host_runtime: ${{ fromJSON(github.event_name == 'workflow_dispatch' && github.event.inputs.host_runtime != '' && format('["{0}"]', github.event.inputs.host_runtime) || '["libnode", "node-mbt"]') }}
     env:
       DSH_REF: ${{ github.event.inputs.dsh_ref || '5cbf6b8d614020bb10f4c1343b0f26c61a40767f' }}
       NODECUTE_PROFILE: ${{ github.event.inputs.nodecute_profile || 'cute-emoon' }}

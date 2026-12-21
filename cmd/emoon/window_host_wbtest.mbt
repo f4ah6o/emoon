@@ -150,8 +150,6 @@ test "renderer DOM shim supports compareDocumentPosition, marginTop, and cancela
   let vfs = @assets.Vfs::new().add_utf8("motion.html", page)
   with_runtime(vfs, rt => {
     assert_eq(dispatch_window(rt, "[\"create\",\"motion\",320,240]"), 1)
-    assert_eq(dispatch_window(rt, "[\"loadFile\",1,\"motion.html\",null]"), 1)
-    guard rt.windows.get(1UL) is Some(win) else { fail("missing window") }
     let check =
       #|(() => {
       #|  const a = document.getElementById('a');
@@ -171,9 +169,14 @@ test "renderer DOM shim supports compareDocumentPosition, marginTop, and cancela
       #|  return { sorted, contained, disconnected, marginTop, rafIsNum: typeof rafId === 'number', firedCanceled };
       #|})()
     if is_stub_shim() {
-      // shim-stub has no linked V8 engine and must report unsupported cleanly.
+      // shim-stub has no linked V8 engine: loadFile returns -7 (renderer script failed)
+      // and direct eval_json must report unsupported (None) cleanly.
+      assert_eq(dispatch_window(rt, "[\"loadFile\",1,\"motion.html\",null]"), -7)
+      guard rt.windows.get(1UL) is Some(win) else { fail("missing window") }
       assert_eq(win.renderer_ctx.eval_json(check, "motion-regression"), None)
     } else {
+      assert_eq(dispatch_window(rt, "[\"loadFile\",1,\"motion.html\",null]"), 1)
+      guard rt.windows.get(1UL) is Some(win) else { fail("missing window") }
       assert_eq(
         win.renderer_ctx.eval_json(check, "motion-regression"),
         Some("{\"sorted\":[\"a\",\"b\"],\"contained\":true,\"disconnected\":true,\"marginTop\":\"0px\",\"rafIsNum\":true,\"firedCanceled\":false}"),
