@@ -10,7 +10,7 @@
 
 import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
-import { readFileSync, statSync, writeFileSync } from 'node:fs'
+import { lstatSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { basename, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { evaluateQuitOutcome } from './vrt/d05-host-child.mjs'
@@ -95,8 +95,17 @@ export function sha256Buffer(buf) {
   return createHash('sha256').update(buf).digest('hex')
 }
 
-export function describeArtifactFile(filePath, name = basename(filePath)) {
+export function describeArtifactFile(filePath, name = basename(filePath), opts = {}) {
   const abs = resolve(filePath)
+  if (opts.rejectSymlink) {
+    const lst = lstatSync(abs)
+    if (lst.isSymbolicLink()) {
+      throw Error(`refusing symlink artifact file: ${abs}`)
+    }
+    if (!lst.isFile()) {
+      throw Error(`artifact path is not a regular file: ${abs}`)
+    }
+  }
   const data = readFileSync(abs)
   return {
     name,
@@ -107,14 +116,21 @@ export function describeArtifactFile(filePath, name = basename(filePath)) {
 
 export function collectGitState(repoDir = process.cwd()) {
   const sourceSha = execFileSync('git', ['-C', repoDir, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim()
-  const statusOut = execFileSync('git', ['-C', repoDir, 'status', '--porcelain'], { encoding: 'utf8' }).trim()
-  const dirty = statusOut.length > 0
+  const statusOut = execFileSync('git', ['-C', repoDir, 'status', '--porcelain'], { encoding: 'utf8' }).trimEnd()
+  const dirtyLines = statusOut ? statusOut.split('\n').filter(Boolean) : []
+  const dirty = dirtyLines.length > 0
   let diffDigest = null
   if (dirty) {
     const diffOut = execFileSync('git', ['-C', repoDir, 'diff', 'HEAD'], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
-    diffDigest = sha256Buffer(Buffer.from(`${statusOut}\n${diffOut}`, 'utf8'))
+    diffDigest = sha256Buffer(Buffer.from(`${statusOut.trim()}\n${diffOut}`, 'utf8'))
   }
-  return { sourceSha, dirty, diffDigest }
+  return {
+    sourceSha,
+    dirty,
+    diffDigest,
+    dirtyFileCount: dirtyLines.length,
+    dirtyFiles: dirtyLines.slice(0, 100),
+  }
 }
 
 /**
@@ -341,7 +357,7 @@ export function validateIntegrationEvidence(doc, opts = {}) {
           continue
         }
         try {
-          const actual = describeArtifactFile(filePath, name)
+          const actual = describeArtifactFile(filePath, name, { rejectSymlink: Boolean(opts.requireRegularFiles) })
           if (actual.sha256 !== found.sha256 || actual.bytes !== found.bytes) {
             errors.push(
               `artifact '${name}' on disk does not match evidence (disk=${actual.sha256}/${actual.bytes}B, evidence=${found.sha256}/${found.bytes}B)`,
@@ -646,6 +662,7 @@ export function evaluateAdoptionEvidence(rawInput) {
       requireMeasured: true,
       forbidDirty: true,
       requirePassEvidence: true,
+      requireRegularFiles: Boolean(requireArtifactFiles),
     })
     if (!v.ok) {
       errors.push(`${repo}: ${v.errors.join('; ')}`)
@@ -751,7 +768,7 @@ export function evaluateAdoptionEvidence(rawInput) {
         } else {
           const dshPath = dshFileEntries[0][1]
           try {
-            const actual = describeArtifactFile(dshPath, 'dist/dsh')
+            const actual = describeArtifactFile(dshPath, 'dist/dsh', { rejectSymlink: true })
             if (actual.sha256 !== dshArt.sha256 || actual.bytes !== dshArt.bytes) {
               errors.push(
                 `f4ah6o/emoon: artifact 'dist/dsh' on disk does not match evidence (disk=${actual.sha256}/${actual.bytes}B, evidence=${dshArt.sha256}/${dshArt.bytes}B)`,
@@ -805,7 +822,7 @@ export function evaluateAdoptionEvidence(rawInput) {
             errors.push(`${repo}: requireArtifactFiles=true but no on-disk file path provided for helper '${helper.name}'`)
           } else {
             try {
-              const actual = describeArtifactFile(helperFilePath, helper.name)
+              const actual = describeArtifactFile(helperFilePath, helper.name, { rejectSymlink: true })
               if (actual.sha256 !== helper.sha256 || actual.bytes !== helper.bytes) {
                 errors.push(
                   `${repo}: helper '${helper.name}' on disk does not match evidence (disk=${actual.sha256}/${actual.bytes}B, evidence=${helper.sha256}/${helper.bytes}B)`,
@@ -1137,32 +1154,99 @@ function runCli(argv) {
     let outPath = ''
     let requireFiles = false
     const evidencePaths = []
+    const cliArtifactFiles = {}
+    const seenArtifactBindings = new Set()
     for (let i = 0; i < rest.length; i++) {
       const a = rest[i]
-      if (a === '--manifest') manifestPath = rest[++i] ?? ''
-      else if (a === '--evidence') evidencePaths.push(rest[++i] ?? '')
-      else if (a === '--out') outPath = rest[++i] ?? ''
-      else if (a === '--require-files') requireFiles = true
-      else {
+      if (a === '--manifest') {
+        if (manifestPath) {
+          console.error('Duplicate --manifest argument')
+          process.exit(2)
+        }
+        manifestPath = rest[++i] ?? ''
+      } else if (a === '--evidence') {
+        const p = rest[++i] ?? ''
+        if (!p) {
+          console.error('Missing path for --evidence')
+          process.exit(2)
+        }
+        evidencePaths.push(p)
+      } else if (a === '--artifact-file') {
+        const spec = rest[++i] ?? ''
+        const eqIdx = spec.indexOf('=')
+        const colonIdx = spec.indexOf(':')
+        if (eqIdx <= 0 || colonIdx <= 0 || colonIdx >= eqIdx) {
+          console.error(`Invalid --artifact-file format (expected <owner/repo>:<artifactName>=<path>): ${spec}`)
+          process.exit(2)
+        }
+        const repo = spec.slice(0, colonIdx).trim()
+        const artName = spec.slice(colonIdx + 1, eqIdx).trim()
+        const filePath = spec.slice(eqIdx + 1).trim()
+        if (!/^[^/\s]+\/[^/\s]+$/.test(repo) || !artName || !filePath) {
+          console.error(`Invalid --artifact-file binding: ${spec}`)
+          process.exit(2)
+        }
+        const normKey = `${repo}:${normalizeArtifactPath(artName)}`
+        if (seenArtifactBindings.has(normKey)) {
+          console.error(`Duplicate --artifact-file binding for ${normKey}`)
+          process.exit(2)
+        }
+        seenArtifactBindings.add(normKey)
+        cliArtifactFiles[repo] ??= {}
+        cliArtifactFiles[repo][artName] = resolve(filePath)
+      } else if (a === '--out') {
+        outPath = rest[++i] ?? ''
+      } else if (a === '--require-files') {
+        requireFiles = true
+      } else {
         console.error(`Unknown argument: ${a}`)
         process.exit(2)
       }
     }
     if (!manifestPath) {
-      console.error('Usage: integration_evidence.mjs evaluate --manifest <manifest.json> --evidence <file.json>... [--require-files] [--out <out.json>]')
+      console.error('Usage: integration_evidence.mjs evaluate --manifest <manifest.json> --evidence <file.json>... [--artifact-file <owner/repo>:<name>=<path>]... [--require-files] [--out <out.json>]')
       process.exit(2)
     }
     const manifest = JSON.parse(readFileSync(resolve(manifestPath), 'utf8'))
+    const mergedArtifactFiles = isPlainObject(manifest.artifactFiles)
+      ? structuredClone(manifest.artifactFiles)
+      : {}
+    const bindErrors = []
+    for (const [repo, entries] of Object.entries(cliArtifactFiles)) {
+      if (mergedArtifactFiles[repo] !== undefined && !isPlainObject(mergedArtifactFiles[repo])) {
+        bindErrors.push(`manifest.artifactFiles['${repo}'] must be a plain object`)
+        continue
+      }
+      mergedArtifactFiles[repo] ??= {}
+      for (const [artName, filePath] of Object.entries(entries)) {
+        const normArt = normalizeArtifactPath(artName)
+        const existingKey = Object.keys(mergedArtifactFiles[repo]).find(k => normalizeArtifactPath(k) === normArt)
+        if (existingKey !== undefined && resolve(String(mergedArtifactFiles[repo][existingKey])) !== filePath) {
+          bindErrors.push(`conflicting artifact-file binding for ${repo}:${artName} (manifest=${String(mergedArtifactFiles[repo][existingKey])}, cli=${filePath})`)
+          continue
+        }
+        mergedArtifactFiles[repo][artName] = filePath
+      }
+    }
     const documents = evidencePaths.map(p => JSON.parse(readFileSync(resolve(p), 'utf8')))
-    const res = evaluateAdoptionEvidence({
+    const evalRes = evaluateAdoptionEvidence({
       ...manifest,
+      artifactFiles: mergedArtifactFiles,
       requireArtifactFiles: requireFiles || Boolean(manifest.requireArtifactFiles),
       documents,
     })
+    const errors = [...bindErrors, ...evalRes.errors]
+    const ok = bindErrors.length === 0 && evalRes.ok
+    const res = {
+      ...evalRes,
+      ok,
+      classification: ok ? 'adoption-approved' : 'adoption-rejected',
+      errors,
+    }
     const payload = JSON.stringify(res, null, 2) + '\n'
     if (outPath) writeFileSync(resolve(outPath), payload)
     console.log(payload.trim())
-    process.exit(res.ok ? 0 : 1)
+    process.exit(ok ? 0 : 1)
   }
   console.error('Usage: integration_evidence.mjs <validate|evaluate|evaluate-d05> ...')
   process.exit(2)

@@ -46,10 +46,12 @@ cmake --build native/libnode_shim/build
 # Build & test native C++ packed-distribution extractor (libemoon_unpack.a)
 make -C native/packed all test
 
+# Bootstrap locked 4-repo MoonBit workspace (emoon/, gpui.mbt/, nodecute/, node.mbt/)
+bash scripts/bootstrap_workspace.sh --mode locked
+
 # Type-check & test all 13 MoonBit packages (including cmd/emoon whitebox tests)
 moon update
 moon check --target native
-moon run scripts/patch_gpui_mbtx.mbtx --target native
 moon test --target native \
   -p f4ah6o/emoon/assets \
   -p f4ah6o/emoon/css_prepare \
@@ -133,7 +135,7 @@ native/packed/build/emoon-pack --runtime "$EMOON" --dir "$DIST" --out "$OUT"
 - **Visual Comparison vs. Chromium 156**: Stretchly v1.22.1 `5.98%` diff (`5.99/255` MAE, exact `#478484` BG, all controls + `<progress>` bar in-viewport); Gitify v8.3.0 compat `7.34%` diff (`3.07/255` MAE, exact `#0d1117` BG, 1–4 px alignment); Gitify real ESM `9.70%` diff (`4.76/255` MAE). See [`docs/visual-comparison.md`](docs/visual-comparison.md).
 
 > **Upstream `f4ah6o/gpui` notes**:
-> 1. Run `moon run scripts/patch_gpui_mbtx.mbtx --target native` before native tests/builds to patch `f4ah6o/gpui`'s prebuild script frontmatter on recent `moon` toolchains.
+> 1. Use `bash scripts/bootstrap_workspace.sh --mode locked` to assemble the 4-repo MoonBit workspace (`emoon/`, `gpui.mbt/`, `nodecute/`, `node.mbt/`) without patching `.mooncakes/`.
 > 2. Building `cmd/emoon` or `display_list_gpui` links `f4ah6o/gpui` (`platform/linux_text`, `headless_egl`, `x11`), which expects `pangoft2 >= 1.50`, `fontconfig`, `x11`, `EGL`/`GLESv2`/`xkbcommon` dev libraries, and uses the repository's `script/linux_text_cc.sh` and `script/ar` wrappers.
 
 ## Documentation

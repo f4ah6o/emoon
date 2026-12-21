@@ -59,8 +59,29 @@ on:
         required: false
         type: boolean
         default: true
-      adoption_manifest_path:
-        description: "Path to pre-pinned cross-repo adoption manifest JSON (for strict evaluate-adoption job)"
+      verify_adoption:
+        description: "Run strict fail-closed evaluate-adoption matrix (Config A and B independently)"
+        required: false
+        type: boolean
+        default: false
+      adoption_manifest_a_path:
+        description: "Path to pre-pinned Config A cross-repo adoption manifest JSON"
+        required: false
+        default: ""
+      adoption_manifest_b_path:
+        description: "Path to pre-pinned Config B cross-repo adoption manifest JSON"
+        required: false
+        default: ""
+      nodecute_evidence_run_id:
+        description: "Optional f4ah6o/nodecute Actions run ID supplying producer evidence + SDK artifacts"
+        required: false
+        default: ""
+      gpui_evidence_path:
+        description: "Optional path to gpui-mbt/gpui.mbt integration-evidence.json"
+        required: false
+        default: ""
+      node_mbt_evidence_run_id:
+        description: "Optional f4ah6o/node.mbt Actions run ID supplying producer evidence + node-mbt helper (Config B only)"
         required: false
         default: ""
 
@@ -90,15 +111,18 @@ jobs:
             emoon/.github/workflows/ci.yml \
             emoon/.github/workflows/nodecute-libnode-verify.yml
 
-      - name: Run bootstrap, evidence, D05, and staging unit tests
+      - name: Run bootstrap, evidence, cache, SDK, D05, and staging unit tests
         working-directory: emoon
         run: |
           node --test \
             scripts/bootstrap_workspace.test.mjs \
             scripts/integration_evidence.test.mjs \
             scripts/resolve_gpui_provenance.test.mjs \
+            scripts/libnode_cache_key.test.mjs \
+            scripts/sdk_inventory.test.mjs \
             scripts/vrt/d05.test.mjs \
-            targets/deepseek-harness/stage_runtime.test.mjs
+            targets/deepseek-harness/stage_runtime.test.mjs \
+            targets/deepseek-harness/stage_child_runtime.test.mjs
 
   pack-and-verify-dsh:
     needs: [workspace-and-unit-tests]
@@ -117,21 +141,29 @@ jobs:
       NODECUTE_REF_INPUT: ${{ github.event.inputs.nodecute_ref || '' }}
       HOST_RUNTIME: ${{ matrix.host_runtime }}
       NODE_MBT_REF_INPUT: ${{ github.event.inputs.node_mbt_ref || '' }}
-      LIBNODE_STAGE_DIR: third_party/libnode-v26.15.0-nodecute-${{ github.event.inputs.nodecute_profile || 'cute-emoon' }}-dsh-linux-x64
+      LIBNODE_STAGE_REL: out/libnode-v26.15.0-nodecute-${{ github.event.inputs.nodecute_profile || 'cute-emoon' }}-dsh-linux-x64
       CCACHE_DIR: /home/runner/.ccache
       PR_HEAD_SHA: ${{ github.event.pull_request.head.sha || '' }}
     steps:
-      - name: Configure work directories outside repo and /tmp
+      - name: Configure work directories outside emoon checkout and /tmp
         working-directory: .
         run: |
           WORK_ROOT="${RUNNER_TEMP}/emoon-dsh-work"
+          CFG_NAME="A"
+          if [ "$HOST_RUNTIME" = "node-mbt" ]; then CFG_NAME="B"; fi
           {
             echo "WORKSPACE_ROOT=${GITHUB_WORKSPACE}"
+            echo "CONFIG_LABEL=${CFG_NAME}"
             echo "GPUI_DIR=${GITHUB_WORKSPACE}/gpui.mbt"
             echo "NODECUTE_DIR=${GITHUB_WORKSPACE}/nodecute"
             echo "NODE_MBT_DIR=${GITHUB_WORKSPACE}/node.mbt"
+            echo "LIBNODE_STAGE_DIR=${GITHUB_WORKSPACE}/${LIBNODE_STAGE_REL}"
             echo "EMOON_EXE=${GITHUB_WORKSPACE}/_build/native/release/build/f4ah6o/emoon/cmd/emoon/emoon.exe"
             echo "DSH_WORK_DIR=${WORK_ROOT}"
+            echo "PACKER_BUILD_DIR=${WORK_ROOT}/packed-build"
+            echo "DSH_OUT_DIR=${WORK_ROOT}/dist"
+            echo "DSH_BIN=${WORK_ROOT}/dist/dsh"
+            echo "DELIVERABLE_STAGE_DIR=${WORK_ROOT}/deliverable-${CFG_NAME}"
             echo "DSH_UPSTREAM_DIR=${WORK_ROOT}/dsh-upstream"
             echo "DSH_STAGED_RAW_DIR=${WORK_ROOT}/dsh-staged-raw"
             echo "DSH_RUNTIME_RAW_DIR=${WORK_ROOT}/dsh-runtime-raw"
@@ -259,7 +291,7 @@ jobs:
         id: cache-libnode
         uses: actions/cache/restore@v4
         with:
-          path: emoon/${{ env.LIBNODE_STAGE_DIR }}
+          path: ${{ env.LIBNODE_STAGE_REL }}
           key: nodecute-libnode-p3-ubuntu2404-${{ env.NODECUTE_PROFILE }}-${{ steps.nodecute-meta.outputs.nodecute_sha }}-${{ steps.nodecute-meta.outputs.plan_sha }}-${{ steps.nodecute-meta.outputs.build_script_sha }}
 
       - name: Build selective static libnode via nodecute (cache miss)
@@ -267,6 +299,7 @@ jobs:
         run: |
           export CC="ccache gcc"
           export CXX="ccache g++"
+          mkdir -p "$(dirname "$LIBNODE_STAGE_DIR")"
           moon run scripts/build_libnode.mbtx --target native -- \
             --plan "${{ steps.nodecute-meta.outputs.plan_path }}" \
             --patches-dir "$NODECUTE_DIR" \
@@ -276,12 +309,13 @@ jobs:
         if: steps.cache-libnode.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
-          path: emoon/${{ env.LIBNODE_STAGE_DIR }}
+          path: ${{ env.LIBNODE_STAGE_REL }}
           key: nodecute-libnode-p3-ubuntu2404-${{ env.NODECUTE_PROFILE }}-${{ steps.nodecute-meta.outputs.nodecute_sha }}-${{ steps.nodecute-meta.outputs.plan_sha }}-${{ steps.nodecute-meta.outputs.build_script_sha }}
 
       - name: Build static-libnode emoon.exe and native v1 emoon-pack
         run: |
-          make -C native/packed
+          mkdir -p "$PACKER_BUILD_DIR"
+          make -C native/packed OUT="$PACKER_BUILD_DIR" all
           moon update
           moon run scripts/link_with_libnode.mbtx --target native -- "$LIBNODE_STAGE_DIR"
           node scripts/verify_real_libnode_wbtest.mjs \
@@ -289,7 +323,7 @@ jobs:
             --libnode-dir "$LIBNODE_STAGE_DIR" \
             --emoon "$EMOON_EXE" \
             --report-out "$REPORT_DIR/real-libnode-wbtest-report.json"
-          ls -lh "$EMOON_EXE" native/packed/build/emoon-pack
+          ls -lh "$EMOON_EXE" "$PACKER_BUILD_DIR/emoon-pack"
 
       - name: Verify node_mode_reentry and child-runtime handoff acceptance
         run: |
@@ -321,21 +355,19 @@ jobs:
             pnpm run build:artifacts && \
             pnpm --filter ./apps/cli --filter ./apps/desktop-host --filter ./apps/desktop build)
           test -z "$(git -C "$DSH_UPSTREAM_DIR" status --porcelain --untracked-files=no)"
-          CONFIG_LABEL="A"
           PIN_KIND="none"
           if [ "$HOST_RUNTIME" = "node-mbt" ]; then
-            CONFIG_LABEL="B"
             if [ "$NODE_MBT_REF" = "de6df78b9ed6fa335a5add875044981c4e09bed6" ]; then
               PIN_KIND="diagnostic-pin-make-verify-rc2"
             else
-              PIN_KIND="unverified-override"
+              PIN_KIND="candidate-lock"
             fi
           fi
           cat <<EOF > "$REPORT_DIR/dsh-env-summary.json"
           {
             "config": "$CONFIG_LABEL",
             "packFormat": "emoon-pack-v1-zstd",
-            "packer": "native/packed/build/emoon-pack",
+            "packer": "$PACKER_BUILD_DIR/emoon-pack",
             "emoonCiCommit": "$(git rev-parse HEAD)",
             "emoonPrHeadCommit": "${PR_HEAD_SHA:-$(git rev-parse HEAD)}",
             "nodecuteCommit": "${{ steps.nodecute-meta.outputs.nodecute_sha }}",
@@ -354,8 +386,8 @@ jobs:
         run: |
           set -euo pipefail
           rm -rf "$DSH_STAGED_RAW_DIR" "$DSH_RUNTIME_RAW_DIR" "$DSH_STAGED_DIR" \
-            "$DSH_WORK_DIR/dsh-host-raw" dist/dsh
-          mkdir -p "$DSH_STAGED_RAW_DIR/resources/app" "$DSH_STAGED_DIR/resources" dist
+            "$DSH_WORK_DIR/dsh-host-raw" "$DSH_OUT_DIR"
+          mkdir -p "$DSH_STAGED_RAW_DIR/resources/app" "$DSH_STAGED_DIR/resources" "$DSH_OUT_DIR"
           (cd "$DSH_UPSTREAM_DIR" && \
             pnpm --config.allow-unused-patches=true \
               --filter @deepseek-ai/dsh-desktop deploy --prod --legacy "$DSH_STAGED_RAW_DIR/resources/app")
@@ -385,6 +417,8 @@ jobs:
             node targets/deepseek-harness/stage_child_runtime.mjs \
               --staged-dir "$DSH_STAGED_DIR" \
               --node-mbt "$NODE_MBT_HELPER_PATH" \
+              --expected-sha256 "$NODE_MBT_HELPER_SHA256" \
+              --expected-bytes "$NODE_MBT_HELPER_BYTES" \
               --prepend-arg=--node-mbt-compat=dsh | tee "$REPORT_DIR/dsh-child-runtime-stage.json"
           fi
 
@@ -394,13 +428,13 @@ jobs:
           du -sh "$DSH_STAGED_DIR"
           echo "staged_file_count=$(find "$DSH_STAGED_DIR" -type f | wc -l)"
 
-          time native/packed/build/emoon-pack \
+          time "$PACKER_BUILD_DIR/emoon-pack" \
             --runtime "$EMOON_EXE" \
             --dir "$DSH_STAGED_DIR" \
             --level 3 \
-            --out dist/dsh
-          chmod +x dist/dsh
-          ls -lh dist/dsh
+            --out "$DSH_BIN"
+          chmod +x "$DSH_BIN"
+          ls -lh "$DSH_BIN"
 
       - name: Verify dist/dsh structure, SHA-256, OS deps, and moved path
         id: verified
@@ -408,15 +442,15 @@ jobs:
           set -euo pipefail
           node targets/deepseek-harness/delivery.mjs \
             --mode all \
-            --binary dist/dsh \
+            --binary "$DSH_BIN" \
             --report-out "$REPORT_DIR/dsh-delivery-report.json"
 
-          node tests/acceptance/node_mode_reentry.mjs dist/dsh
+          node tests/acceptance/node_mode_reentry.mjs "$DSH_BIN"
 
           MOVED_DIR="$DSH_WORK_DIR/検証 スペース dir"
           rm -rf "$MOVED_DIR"
           mkdir -p "$MOVED_DIR"
-          cp dist/dsh "$MOVED_DIR/dsh"
+          cp "$DSH_BIN" "$MOVED_DIR/dsh"
           chmod +x "$MOVED_DIR/dsh"
           node targets/deepseek-harness/delivery.mjs \
             --mode verify-packed \
@@ -522,7 +556,7 @@ jobs:
             export EMOON_EXPECT_HOST_FLAG="--node-mbt-compat=dsh"
           fi
           EMOON_PACKED_MODE=1 \
-            EMOON_BIN="$PWD/dist/dsh" \
+            EMOON_BIN="$DSH_BIN" \
             VRT_XVFB_BIN="$(command -v Xvfb)" \
             D05_RESULT_DIR="$REPORT_DIR" \
             node scripts/vrt/d05.mjs 2>&1 | tee "$REPORT_DIR/dsh-d05-packed.log"
@@ -533,6 +567,15 @@ jobs:
             echo "D05 packed verification failed (packed_rc=$PACKED_RC)" >&2
             exit 1
           fi
+
+      - name: Verify post-build 4-repo lock and clean sibling trees
+        if: always()
+        run: |
+          LOCK_TO_USE="$PWD/integration.lock.json"
+          if [ -f "${RUNNER_TEMP}/override.integration.lock.json" ]; then
+            LOCK_TO_USE="${RUNNER_TEMP}/override.integration.lock.json"
+          fi
+          bash scripts/bootstrap_workspace.sh --mode locked --lock "$LOCK_TO_USE" | tee "$REPORT_DIR/workspace-postbuild.json"
 
       - name: Emit & validate emoon integration-evidence.json
         if: always()
@@ -569,7 +612,7 @@ jobs:
           const addIfPresent = (p, name) => {
             if (p && existsSync(p)) artifacts.push(describeArtifactFile(p, name))
           }
-          addIfPresent(resolve('dist/dsh'), 'dist/dsh')
+          addIfPresent(process.env.DSH_BIN || resolve('dist/dsh'), 'dist/dsh')
           addIfPresent(resolve(process.env.LIBNODE_STAGE_DIR || '', 'lib/libnode.a'), 'lib/libnode.a')
           addIfPresent(resolve(process.env.LIBNODE_STAGE_DIR || '', 'sdk-manifest.json'), 'sdk-manifest.json')
           if (hostRuntime === 'node-mbt' && process.env.NODE_MBT_HELPER_PATH) {
@@ -629,6 +672,8 @@ jobs:
             packFormat: 'v1-zstd',
             dirtyBefore: process.env.GIT_DIRTY_BEFORE === 'true',
             dirtyAfter: git.dirty,
+            dirtyFileCount: git.dirtyFileCount,
+            ...(git.dirty ? { dirtyFiles: git.dirtyFiles } : {}),
             ...(d05Eval.parseError ? { d05ParseError: d05Eval.parseError } : {}),
             ...(d05Eval.outcomeContradiction ? { d05OutcomeContradiction: true } : {}),
             ...(d05Eval.errors.length > 0 ? { d05EvalErrors: d05Eval.errors } : {}),
@@ -692,12 +737,37 @@ jobs:
           EVIDENCE_EOF
           node scripts/integration_evidence.mjs validate "$REPORT_DIR/emoon-integration-evidence.json"
 
+      - name: Stage deliverable files for --require-files verification
+        if: steps.verified.outcome == 'success'
+        run: |
+          set -euo pipefail
+          rm -rf "$DELIVERABLE_STAGE_DIR"
+          mkdir -p "$DELIVERABLE_STAGE_DIR/dist" "$DELIVERABLE_STAGE_DIR/lib"
+          cp "$DSH_BIN" "$DELIVERABLE_STAGE_DIR/dist/dsh"
+          cp "$LIBNODE_STAGE_DIR/lib/libnode.a" "$DELIVERABLE_STAGE_DIR/lib/libnode.a"
+          cp "$LIBNODE_STAGE_DIR/sdk-manifest.json" "$DELIVERABLE_STAGE_DIR/sdk-manifest.json"
+          cp "$REPORT_DIR/nodecute-plan.json" "$DELIVERABLE_STAGE_DIR/nodecute-plan.json"
+          if [ "$HOST_RUNTIME" = "node-mbt" ] && [ -n "${NODE_MBT_HELPER_PATH:-}" ] && [ -f "$NODE_MBT_HELPER_PATH" ]; then
+            cp "$NODE_MBT_HELPER_PATH" "$DELIVERABLE_STAGE_DIR/node-mbt"
+          fi
+          (cd "$DELIVERABLE_STAGE_DIR" && find . -type f | sort | xargs sha256sum) | tee "$REPORT_DIR/deliverables.sha256"
+
       - name: Upload Stage B-E verification reports and logs
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: dsh-delivery-verification-${{ env.NODECUTE_PROFILE }}-${{ env.HOST_RUNTIME }}
           path: ${{ env.REPORT_DIR }}
+
+      - name: Upload Stage B-E deliverable binaries for adoption verification
+        if: steps.verified.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: dsh-deliverable-${{ env.CONFIG_LABEL }}
+          path: ${{ env.DELIVERABLE_STAGE_DIR }}
+          compression-level: 0
+          retention-days: 2
+          if-no-files-found: error
   compare-unpacked-d05:
     needs: [workspace-and-unit-tests]
     runs-on: ubuntu-24.04
@@ -710,10 +780,10 @@ jobs:
       DSH_REF: ${{ github.event.inputs.dsh_ref || '5cbf6b8d614020bb10f4c1343b0f26c61a40767f' }}
       NODECUTE_PROFILE: ${{ github.event.inputs.nodecute_profile || 'cute-emoon' }}
       NODECUTE_REF_INPUT: ${{ github.event.inputs.nodecute_ref || '' }}
-      LIBNODE_STAGE_DIR: third_party/libnode-v26.15.0-nodecute-${{ github.event.inputs.nodecute_profile || 'cute-emoon' }}-dsh-linux-x64
+      LIBNODE_STAGE_REL: out/libnode-v26.15.0-nodecute-${{ github.event.inputs.nodecute_profile || 'cute-emoon' }}-dsh-linux-x64
       CCACHE_DIR: /home/runner/.ccache
     steps:
-      - name: Configure work directories outside repo and /tmp
+      - name: Configure work directories outside emoon checkout and /tmp
         working-directory: .
         run: |
           WORK_ROOT="${RUNNER_TEMP}/emoon-dsh-work-unpacked"
@@ -721,6 +791,7 @@ jobs:
             echo "WORKSPACE_ROOT=${GITHUB_WORKSPACE}"
             echo "GPUI_DIR=${GITHUB_WORKSPACE}/gpui.mbt"
             echo "NODECUTE_DIR=${GITHUB_WORKSPACE}/nodecute"
+            echo "LIBNODE_STAGE_DIR=${GITHUB_WORKSPACE}/${LIBNODE_STAGE_REL}"
             echo "EMOON_EXE=${GITHUB_WORKSPACE}/_build/native/release/build/f4ah6o/emoon/cmd/emoon/emoon.exe"
             echo "DSH_WORK_DIR=${WORK_ROOT}"
             echo "DSH_UPSTREAM_DIR=${WORK_ROOT}/dsh-upstream"
@@ -795,7 +866,7 @@ jobs:
         id: cache-libnode
         uses: actions/cache/restore@v4
         with:
-          path: emoon/${{ env.LIBNODE_STAGE_DIR }}
+          path: ${{ env.LIBNODE_STAGE_REL }}
           key: nodecute-libnode-p3-ubuntu2404-${{ env.NODECUTE_PROFILE }}-${{ steps.nodecute-meta.outputs.nodecute_sha }}-${{ steps.nodecute-meta.outputs.plan_sha }}-${{ steps.nodecute-meta.outputs.build_script_sha }}
 
       - name: Build selective static libnode via nodecute (cache miss)
@@ -803,6 +874,7 @@ jobs:
         run: |
           export CC="ccache gcc"
           export CXX="ccache g++"
+          mkdir -p "$(dirname "$LIBNODE_STAGE_DIR")"
           moon run scripts/build_libnode.mbtx --target native -- \
             --plan "${{ steps.nodecute-meta.outputs.plan_path }}" \
             --patches-dir "$NODECUTE_DIR" \
@@ -1033,12 +1105,16 @@ jobs:
             const report = {
               classification: 'diagnostic-only',
               adoptionAllowed: false,
+              adoptionGate: 'NOT_RUN (separate from diagnostic PR run; invoke workflow_dispatch with verify_adoption=true and per-config manifests)',
               config: cfg,
               emoonSourceSha: doc.sourceSha,
+              dirty: doc.dirty,
+              dirtyFileCount: doc.metrics?.dirtyFileCount ?? null,
+              dirtyFiles: doc.metrics?.dirtyFiles ?? [],
               checks: doc.checks,
               dependencies: doc.dependencies,
               missingProducerEvidence: missingRepos,
-              note: 'Single-repo schema validation only. Real adoption requires evaluate-adoption with a pre-pinned manifest and --require-files.',
+              note: 'Single-repo schema validation only. Real adoption requires evaluate-adoption matrix (A/B separately) with pre-pinned manifests, producer evidence, and --require-files.',
             }
             writeFileSync(outPath, JSON.stringify(report, null, 2) + '\n')
             console.log(JSON.stringify(report, null, 2))
@@ -1059,9 +1135,20 @@ jobs:
   evaluate-adoption:
     runs-on: ubuntu-24.04
     needs: [pack-and-verify-dsh]
-    if: always()
+    if: ${{ always() && github.event_name == 'workflow_dispatch' && (github.event.inputs.verify_adoption == 'true' || github.event.inputs.adoption_manifest_a_path != '' || github.event.inputs.adoption_manifest_b_path != '') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        config: ['A', 'B']
     env:
-      ADOPTION_MANIFEST_PATH: ${{ github.event.inputs.adoption_manifest_path || '' }}
+      ADOPTION_CONFIG: ${{ matrix.config }}
+      NODECUTE_PROFILE: ${{ github.event.inputs.nodecute_profile || 'cute-emoon' }}
+      ADOPTION_MANIFEST_A_PATH: ${{ github.event.inputs.adoption_manifest_a_path || '' }}
+      ADOPTION_MANIFEST_B_PATH: ${{ github.event.inputs.adoption_manifest_b_path || '' }}
+      NODECUTE_EVIDENCE_RUN_ID: ${{ github.event.inputs.nodecute_evidence_run_id || '' }}
+      GPUI_EVIDENCE_PATH: ${{ github.event.inputs.gpui_evidence_path || '' }}
+      NODE_MBT_EVIDENCE_RUN_ID: ${{ github.event.inputs.node_mbt_evidence_run_id || '' }}
+      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
 
@@ -1070,56 +1157,137 @@ jobs:
         with:
           node-version: "24"
 
-      - name: Download delivery verification artifacts
-        uses: actions/download-artifact@v4
-        with:
-          pattern: dsh-delivery-verification-*
-          path: ${{ runner.temp }}/delivery-artifacts
-
-      - name: Enforce strict cross-repo adoption gate (--require-files)
+      - name: Download Config ${{ matrix.config }} emoon report and deliverable files
+        continue-on-error: true
         run: |
           set -euo pipefail
-          OUT_DIR="${{ runner.temp }}/evidence-adoption"
-          mkdir -p "$OUT_DIR"
-          if [ -z "$ADOPTION_MANIFEST_PATH" ]; then
-            {
-              echo "{"
-              echo '  "ok": false,'
-              echo '  "classification": "adoption-incomplete",'
-              echo '  "missingInputs": ['
-              echo '    "adoption_manifest_path (pre-pinned manifest with expectedRevisions, expectedProfiles, expectedArtifacts incl. dist/dsh)",'
-              echo '    "f4ah6o/nodecute evidence + SDK artifacts (lib/libnode.a, sdk-manifest.json)",'
-              echo '    "gpui-mbt/gpui.mbt evidence (x11-egl-xvfb-mesa-software: lifecycle/readback/ime)",'
-              echo '    "f4ah6o/node.mbt evidence + node-mbt helper (Config B only)"'
-              echo "  ]"
-              echo "}"
-            } | tee "$OUT_DIR/adoption-gate-result.json"
-            echo "ERROR: strict adoption gate requires a pre-pinned adoption manifest and cross-repo producer evidence + files." >&2
-            exit 1
-          fi
-          if [ ! -f "$ADOPTION_MANIFEST_PATH" ]; then
-            echo "ERROR: ADOPTION_MANIFEST_PATH not found: $ADOPTION_MANIFEST_PATH" >&2
-            exit 1
-          fi
-          EVIDENCE_ARGS=()
-          for ev in "${{ runner.temp }}"/delivery-artifacts/*/emoon-integration-evidence.json; do
-            [ -f "$ev" ] || continue
-            EVIDENCE_ARGS+=(--evidence "$ev")
-          done
-          if [ "${#EVIDENCE_ARGS[@]}" -eq 0 ]; then
-            echo "ERROR: no emoon-integration-evidence.json files found for adoption gate" >&2
-            exit 1
-          fi
-          # Non-zero exit from evaluate --require-files intentionally fails this job.
-          node scripts/integration_evidence.mjs evaluate \
-            --manifest "$ADOPTION_MANIFEST_PATH" \
-            --require-files \
-            "${EVIDENCE_ARGS[@]}" \
-            --out "$OUT_DIR/adoption-gate-result.json"
+          HOST_RUNTIME="libnode"
+          if [ "$ADOPTION_CONFIG" = "B" ]; then HOST_RUNTIME="node-mbt"; fi
+          mkdir -p "${{ runner.temp }}/emoon-report-${ADOPTION_CONFIG}" "${{ runner.temp }}/emoon-deliverable-${ADOPTION_CONFIG}"
+          gh run download "${{ github.run_id }}" \
+            -R "${{ github.repository }}" \
+            -n "dsh-delivery-verification-${NODECUTE_PROFILE}-${HOST_RUNTIME}" \
+            -D "${{ runner.temp }}/emoon-report-${ADOPTION_CONFIG}"
+          gh run download "${{ github.run_id }}" \
+            -R "${{ github.repository }}" \
+            -n "dsh-deliverable-${ADOPTION_CONFIG}" \
+            -D "${{ runner.temp }}/emoon-deliverable-${ADOPTION_CONFIG}"
 
-      - name: Upload strict adoption gate report
+      - name: Download optional cross-repo producer evidence and artifacts
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          if [ -n "$NODECUTE_EVIDENCE_RUN_ID" ]; then
+            mkdir -p "${{ runner.temp }}/producer-nodecute"
+            gh run download "$NODECUTE_EVIDENCE_RUN_ID" \
+              -R "f4ah6o/nodecute" \
+              -D "${{ runner.temp }}/producer-nodecute"
+          fi
+          if [ "$ADOPTION_CONFIG" = "B" ] && [ -n "$NODE_MBT_EVIDENCE_RUN_ID" ]; then
+            mkdir -p "${{ runner.temp }}/producer-node-mbt"
+            gh run download "$NODE_MBT_EVIDENCE_RUN_ID" \
+              -R "f4ah6o/node.mbt" \
+              -D "${{ runner.temp }}/producer-node-mbt"
+          fi
+
+      - name: Enforce strict independent Config ${{ matrix.config }} adoption gate (--require-files)
+        run: |
+          set -euo pipefail
+          OUT_DIR="${{ runner.temp }}/evidence-adoption-${ADOPTION_CONFIG}"
+          mkdir -p "$OUT_DIR"
+
+          MANIFEST_PATH="$ADOPTION_MANIFEST_A_PATH"
+          if [ "$ADOPTION_CONFIG" = "B" ]; then MANIFEST_PATH="$ADOPTION_MANIFEST_B_PATH"; fi
+
+          EMOON_EV="${{ runner.temp }}/emoon-report-${ADOPTION_CONFIG}/emoon-integration-evidence.json"
+          DELIV_DIR="${{ runner.temp }}/emoon-deliverable-${ADOPTION_CONFIG}"
+
+          MISSING=()
+          if [ -z "$MANIFEST_PATH" ]; then
+            MISSING+=("adoption_manifest_$(echo "$ADOPTION_CONFIG" | tr 'A-Z' 'a-z')_path")
+          elif [ ! -f "$MANIFEST_PATH" ]; then
+            MISSING+=("manifest file not found: $MANIFEST_PATH")
+          fi
+          if [ ! -f "$EMOON_EV" ]; then
+            MISSING+=("f4ah6o/emoon Config $ADOPTION_CONFIG evidence JSON ($EMOON_EV)")
+          fi
+          if [ ! -f "$DELIV_DIR/dist/dsh" ]; then
+            MISSING+=("f4ah6o/emoon Config $ADOPTION_CONFIG dist/dsh file")
+          fi
+
+          NC_EV="$(find "${{ runner.temp }}/producer-nodecute" -name '*integration-evidence*.json' 2>/dev/null | head -n 1 || true)"
+          if [ -z "$NC_EV" ]; then
+            MISSING+=("f4ah6o/nodecute producer integration-evidence.json (via nodecute_evidence_run_id)")
+          fi
+
+          if [ -z "$GPUI_EVIDENCE_PATH" ] || [ ! -f "$GPUI_EVIDENCE_PATH" ]; then
+            MISSING+=("gpui-mbt/gpui.mbt producer integration-evidence.json (via gpui_evidence_path)")
+          fi
+
+          NM_EV=""
+          NM_BIN=""
+          if [ "$ADOPTION_CONFIG" = "B" ]; then
+            NM_EV="$(find "${{ runner.temp }}/producer-node-mbt" -name '*integration-evidence*.json' 2>/dev/null | head -n 1 || true)"
+            NM_BIN="$(find "${{ runner.temp }}/producer-node-mbt" -type f -name 'node-mbt' 2>/dev/null | head -n 1 || true)"
+            if [ -z "$NM_EV" ]; then
+              MISSING+=("f4ah6o/node.mbt producer integration-evidence.json (via node_mbt_evidence_run_id)")
+            fi
+            if [ -z "$NM_BIN" ]; then
+              MISSING+=("f4ah6o/node.mbt node-mbt helper file (via node_mbt_evidence_run_id)")
+            fi
+          fi
+
+          if [ "${#MISSING[@]}" -gt 0 ]; then
+            node --input-type=module - "$ADOPTION_CONFIG" "$OUT_DIR/adoption-gate-result.json" "${MISSING[@]}" << 'MISS_EOF'
+            import { writeFileSync } from 'node:fs'
+            const [config, outPath, ...missingInputs] = process.argv.slice(2)
+            const report = {
+              ok: false,
+              config,
+              classification: 'adoption-incomplete',
+              missingInputs,
+            }
+            writeFileSync(outPath, JSON.stringify(report, null, 2) + '\n')
+            console.log(JSON.stringify(report, null, 2))
+          MISS_EOF
+            echo "ERROR: Config $ADOPTION_CONFIG adoption gate incomplete; failing closed." >&2
+            exit 1
+          fi
+
+          ARGS=(
+            --manifest "$MANIFEST_PATH"
+            --require-files
+            --evidence "$EMOON_EV"
+            --evidence "$NC_EV"
+            --evidence "$GPUI_EVIDENCE_PATH"
+            --artifact-file "f4ah6o/emoon:dist/dsh=$DELIV_DIR/dist/dsh"
+            --artifact-file "f4ah6o/emoon:lib/libnode.a=$DELIV_DIR/lib/libnode.a"
+            --artifact-file "f4ah6o/emoon:sdk-manifest.json=$DELIV_DIR/sdk-manifest.json"
+          )
+
+          NC_LIB="$(find "${{ runner.temp }}/producer-nodecute" -path '*/lib/libnode.a' -type f 2>/dev/null | head -n 1 || true)"
+          NC_SDK="$(find "${{ runner.temp }}/producer-nodecute" -name 'sdk-manifest.json' -type f 2>/dev/null | head -n 1 || true)"
+          if [ -n "$NC_LIB" ]; then
+            ARGS+=(--artifact-file "f4ah6o/nodecute:lib/libnode.a=$NC_LIB")
+          fi
+          if [ -n "$NC_SDK" ]; then
+            ARGS+=(--artifact-file "f4ah6o/nodecute:sdk-manifest.json=$NC_SDK")
+          fi
+
+          if [ "$ADOPTION_CONFIG" = "B" ]; then
+            ARGS+=(
+              --evidence "$NM_EV"
+              --artifact-file "f4ah6o/node.mbt:node-mbt=$NM_BIN"
+              --artifact-file "f4ah6o/emoon:node-mbt=$DELIV_DIR/node-mbt"
+            )
+          fi
+
+          # Non-zero exit from evaluate --require-files intentionally fails this Config matrix job.
+          node scripts/integration_evidence.mjs evaluate "${ARGS[@]}" --out "$OUT_DIR/adoption-gate-result.json"
+
+      - name: Upload strict Config ${{ matrix.config }} adoption gate report
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: dsh-adoption-evidence-evaluation
-          path: ${{ runner.temp }}/evidence-adoption
+          name: dsh-adoption-evidence-evaluation-${{ matrix.config }}
+          path: ${{ runner.temp }}/evidence-adoption-${{ matrix.config }}

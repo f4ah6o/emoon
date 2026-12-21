@@ -196,3 +196,18 @@ test('bootstrap_workspace: rejects different remote, missing member, hand-edited
     rmSync(fx.root, { recursive: true, force: true })
   }
 })
+
+test('no direct .mooncakes patch_gpui_mbtx.mbtx dependency remains', async () => {
+  const { existsSync } = await import('node:fs')
+  assert.equal(existsSync(resolve('scripts/patch_gpui_mbtx.mbtx')), false, 'scripts/patch_gpui_mbtx.mbtx must remain deleted')
+  for (const rel of [
+    'README.md',
+    '.github/workflows/ci.yml',
+    '.github/workflows/dsh-delivery-verify.yml',
+    '.github/workflows/nodecute-libnode-verify.yml',
+    'scripts/run_all_tests.mbtx',
+  ]) {
+    const content = readFileSync(resolve(rel), 'utf8')
+    assert.equal(content.includes('patch_gpui_mbtx'), false, `${rel} must not reference patch_gpui_mbtx`)
+  }
+})

@@ -888,3 +888,189 @@ test('Neon A2: evaluateD05Summary rejects missing/corrupt/contradicting summarie
   assert.equal(rReusedParent.ok, false)
   assert.ok(rReusedParent.errors.some(e => e.includes('reused initial parentPid')), rReusedParent.errors.join('; '))
 })
+
+test('Neon A integration: independent Config A/B rejection of A+B mix, cross-config dist/dsh swap, symlink files, and CLI --artifact-file bindings', async () => {
+  const { symlinkSync } = await import('node:fs')
+  const { collectGitState } = await import('./integration_evidence.mjs')
+  const dir = mkdtempSync(join(tmpdir(), 'emoon-int-neg-'))
+  try {
+    const dshAPath = join(dir, 'dsh-a')
+    const dshBPath = join(dir, 'dsh-b')
+    const dshLinkPath = join(dir, 'dsh-link')
+    const libPath = join(dir, 'libnode.a')
+    const sdkManifestPath = join(dir, 'sdk-manifest.json')
+    const helperPath = join(dir, 'node-mbt')
+    writeFileSync(dshAPath, 'config-a-binary-bytes')
+    writeFileSync(dshBPath, 'config-b-binary-bytes-with-host')
+    symlinkSync(dshAPath, dshLinkPath)
+    writeFileSync(libPath, 'libnode-archive-bytes')
+    writeFileSync(sdkManifestPath, '{"schemaVersion":1}\n')
+    writeFileSync(helperPath, 'node-mbt-helper-bytes')
+
+    const dshAArt = describeArtifactFile(dshAPath, 'dist/dsh')
+    const dshBArt = describeArtifactFile(dshBPath, 'dist/dsh')
+    const libArt = describeArtifactFile(libPath, 'lib/libnode.a')
+    const sdkArt = describeArtifactFile(sdkManifestPath, 'sdk-manifest.json')
+    const helperArt = describeArtifactFile(helperPath, 'node-mbt')
+
+    const base = makeValid4RepoBundle()
+    base.nodecuteDoc.artifacts = [libArt, sdkArt]
+    base.nodeDoc.artifacts = [helperArt]
+    const emoonA = {
+      ...base.emoonDoc,
+      profile: 'config-a',
+      dependencies: { nodecute: SHA_NODECUTE, gpui: SHA_GPUI },
+      artifacts: [dshAArt, libArt, sdkArt],
+    }
+    const emoonB = {
+      ...base.emoonDoc,
+      profile: 'config-b',
+      dependencies: { nodecute: SHA_NODECUTE, gpui: SHA_GPUI, nodeMbt: SHA_NODE },
+      artifacts: [dshBArt, libArt, sdkArt, helperArt],
+    }
+
+    const manifestA = {
+      os: 'linux',
+      arch: 'x64',
+      config: 'A',
+      usesNodecute: true,
+      usesReplacedModules: false,
+      expectedRevisions: {
+        'f4ah6o/emoon': SHA_EMOON,
+        'gpui-mbt/gpui.mbt': SHA_GPUI,
+        'f4ah6o/nodecute': SHA_NODECUTE,
+      },
+      expectedProfiles: {
+        'f4ah6o/emoon': 'config-a',
+        'gpui-mbt/gpui.mbt': 'x11-egl',
+        'f4ah6o/nodecute': 'cute-emoon',
+      },
+      expectedArtifacts: {
+        'f4ah6o/nodecute': { 'lib/libnode.a': libArt.sha256, 'sdk-manifest.json': sdkArt.sha256 },
+        'f4ah6o/emoon': {
+          'dist/dsh': { sha256: dshAArt.sha256, bytes: dshAArt.bytes },
+          'lib/libnode.a': libArt.sha256,
+          'sdk-manifest.json': sdkArt.sha256,
+        },
+      },
+    }
+
+    // 1. Passing both Config A and Config B emoon evidence into one evaluate call -> duplicate repo rejected
+    const mixRes = evaluateAdoptionEvidence({
+      ...manifestA,
+      requireArtifactFiles: true,
+      artifactFiles: {
+        'f4ah6o/nodecute': { 'lib/libnode.a': libPath, 'sdk-manifest.json': sdkManifestPath },
+        'f4ah6o/emoon': { 'dist/dsh': dshAPath, 'lib/libnode.a': libPath, 'sdk-manifest.json': sdkManifestPath },
+      },
+      documents: [base.gpuiDoc, base.nodecuteDoc, emoonA, emoonB],
+    })
+    assert.equal(mixRes.ok, false)
+    assert.ok(mixRes.errors.some(e => e.includes("duplicate evidence document for repository 'f4ah6o/emoon'")), mixRes.errors.join('; '))
+
+    // 2. Swapped Config B dist/dsh file supplied against Config A manifest -> rejected
+    const swappedRes = evaluateAdoptionEvidence({
+      ...manifestA,
+      requireArtifactFiles: true,
+      artifactFiles: {
+        'f4ah6o/nodecute': { 'lib/libnode.a': libPath, 'sdk-manifest.json': sdkManifestPath },
+        'f4ah6o/emoon': { 'dist/dsh': dshBPath, 'lib/libnode.a': libPath, 'sdk-manifest.json': sdkManifestPath },
+      },
+      documents: [base.gpuiDoc, base.nodecuteDoc, emoonA],
+    })
+    assert.equal(swappedRes.ok, false)
+    assert.ok(swappedRes.errors.some(e => e.includes("artifact 'dist/dsh' on disk does not match evidence")), swappedRes.errors.join('; '))
+
+    // 3. Symlink deliverable file supplied with requireArtifactFiles=true -> rejected
+    const symRes = evaluateAdoptionEvidence({
+      ...manifestA,
+      requireArtifactFiles: true,
+      artifactFiles: {
+        'f4ah6o/nodecute': { 'lib/libnode.a': libPath, 'sdk-manifest.json': sdkManifestPath },
+        'f4ah6o/emoon': { 'dist/dsh': dshLinkPath, 'lib/libnode.a': libPath, 'sdk-manifest.json': sdkManifestPath },
+      },
+      documents: [base.gpuiDoc, base.nodecuteDoc, emoonA],
+    })
+    assert.equal(symRes.ok, false)
+    assert.ok(symRes.errors.some(e => e.includes('refusing symlink artifact file')), symRes.errors.join('; '))
+
+    // 4. CLI --artifact-file happy path + duplicate/tamper/invalid rejection
+    const mAPath = join(dir, 'manifest-a.json')
+    const evGpui = join(dir, 'gpui.json')
+    const evNc = join(dir, 'nodecute.json')
+    const evEmA = join(dir, 'emoon-a.json')
+    writeFileSync(mAPath, JSON.stringify(manifestA))
+    writeFileSync(evGpui, JSON.stringify(base.gpuiDoc))
+    writeFileSync(evNc, JSON.stringify(base.nodecuteDoc))
+    writeFileSync(evEmA, JSON.stringify(emoonA))
+
+    const cli = resolve('scripts/integration_evidence.mjs')
+    const okCli = spawnSync(process.execPath, [
+      cli, 'evaluate',
+      '--manifest', mAPath,
+      '--require-files',
+      '--evidence', evGpui,
+      '--evidence', evNc,
+      '--evidence', evEmA,
+      '--artifact-file', `f4ah6o/nodecute:lib/libnode.a=${libPath}`,
+      '--artifact-file', `f4ah6o/nodecute:sdk-manifest.json=${sdkManifestPath}`,
+      '--artifact-file', `f4ah6o/emoon:dist/dsh=${dshAPath}`,
+      '--artifact-file', `f4ah6o/emoon:lib/libnode.a=${libPath}`,
+      '--artifact-file', `f4ah6o/emoon:sdk-manifest.json=${sdkManifestPath}`,
+    ], { encoding: 'utf8' })
+    assert.equal(okCli.status, 0, okCli.stdout + okCli.stderr)
+    const okParsed = JSON.parse(okCli.stdout)
+    assert.equal(okParsed.ok, true)
+    assert.equal(okParsed.classification, 'adoption-approved')
+
+    // Duplicate --artifact-file binding rejected with exit 2
+    const dupCli = spawnSync(process.execPath, [
+      cli, 'evaluate',
+      '--manifest', mAPath,
+      '--require-files',
+      '--evidence', evGpui,
+      '--evidence', evNc,
+      '--evidence', evEmA,
+      '--artifact-file', `f4ah6o/emoon:dist/dsh=${dshAPath}`,
+      '--artifact-file', `f4ah6o/emoon:./dist/dsh=${dshAPath}`,
+    ], { encoding: 'utf8' })
+    assert.equal(dupCli.status, 2)
+    assert.ok(dupCli.stderr.includes('Duplicate --artifact-file'))
+
+    // Missing dist/dsh file binding -> exit 1 + adoption-rejected
+    const missCli = spawnSync(process.execPath, [
+      cli, 'evaluate',
+      '--manifest', mAPath,
+      '--require-files',
+      '--evidence', evGpui,
+      '--evidence', evNc,
+      '--evidence', evEmA,
+      '--artifact-file', `f4ah6o/nodecute:lib/libnode.a=${libPath}`,
+      '--artifact-file', `f4ah6o/nodecute:sdk-manifest.json=${sdkManifestPath}`,
+      '--artifact-file', `f4ah6o/emoon:lib/libnode.a=${libPath}`,
+      '--artifact-file', `f4ah6o/emoon:sdk-manifest.json=${sdkManifestPath}`,
+    ], { encoding: 'utf8' })
+    assert.equal(missCli.status, 1)
+    const missParsed = JSON.parse(missCli.stdout)
+    assert.equal(missParsed.classification, 'adoption-rejected')
+    assert.ok(missParsed.errors.some(e => e.includes("no on-disk file path provided for 'dist/dsh'")))
+
+    // 5. collectGitState reports exact dirtyFiles
+    const gitDir = join(dir, 'repo')
+    spawnSync('git', ['init', gitDir], { encoding: 'utf8' })
+    spawnSync('git', ['-C', gitDir, 'config', 'user.email', 'test@example.com'], { encoding: 'utf8' })
+    spawnSync('git', ['-C', gitDir, 'config', 'user.name', 'Test'], { encoding: 'utf8' })
+    writeFileSync(join(gitDir, 'tracked.txt'), 'v1\n')
+    spawnSync('git', ['-C', gitDir, 'add', 'tracked.txt'], { encoding: 'utf8' })
+    spawnSync('git', ['-C', gitDir, 'commit', '-m', 'init'], { encoding: 'utf8' })
+    assert.equal(collectGitState(gitDir).dirty, false)
+    assert.deepEqual(collectGitState(gitDir).dirtyFiles, [])
+    writeFileSync(join(gitDir, 'untracked.mbti'), 'pkg\n')
+    const dirtyState = collectGitState(gitDir)
+    assert.equal(dirtyState.dirty, true)
+    assert.equal(dirtyState.dirtyFileCount, 1)
+    assert.ok(dirtyState.dirtyFiles[0].includes('untracked.mbti'))
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

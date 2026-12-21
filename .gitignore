@@ -4,4 +4,6 @@ target/
 *.exe
 native/libnode_shim/build/
 native/gpui_ffi/target/
+native/packed/build/
+dist/
 third_party/

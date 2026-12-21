@@ -86,6 +86,11 @@ async function reference({ env, run }, step) {
   const electron = await _electron.launch({ executablePath: electronBin, chromiumSandbox: true, env, cwd: env.HOME,
     args: ['--disable-gpu', '--force-device-scale-factor=1', '--ozone-platform=x11', app], timeout: 45000 })
   const proc = electron.process()
+  const procStderr = []
+  proc.stderr?.on('data', chunk => {
+    procStderr.push(String(chunk))
+    while (procStderr.join('').length > 4096 && procStderr.length > 1) procStderr.shift()
+  })
   let skipped = false
   const page = await step('Workspace', () => until('Workspace', async () => {
     const windows = electron.windows()
@@ -98,7 +103,32 @@ async function reference({ env, run }, step) {
     return windows.find(w => w.url().startsWith('dsh-app://app/'))
   }))
   const pageErrors = []
+  const consoleIssues = []
+  const wsStatusFrames = []
   page.on('pageerror', err => { pageErrors.push(String(err?.message ?? err).slice(0, 200)) })
+  page.on('console', msg => {
+    const t = msg.type()
+    if (t === 'error' || t === 'warning') {
+      consoleIssues.push({ type: t, text: msg.text().slice(0, 240) })
+      if (consoleIssues.length > 40) consoleIssues.shift()
+    }
+  })
+  page.on('websocket', ws => {
+    ws.on('framereceived', frame => {
+      const payload = typeof frame.payload === 'string' ? frame.payload : ''
+      if (payload.includes('api-session/status') || payload.includes('session/cancel') || payload.includes('"running"')) {
+        wsStatusFrames.push({ t: Math.round(performance.now()), dir: 'rx', payload: payload.slice(0, 320) })
+        if (wsStatusFrames.length > 40) wsStatusFrames.shift()
+      }
+    })
+    ws.on('framesent', frame => {
+      const payload = typeof frame.payload === 'string' ? frame.payload : ''
+      if (payload.includes('session/cancel') || payload.includes('api-session')) {
+        wsStatusFrames.push({ t: Math.round(performance.now()), dir: 'tx', payload: payload.slice(0, 320) })
+        if (wsStatusFrames.length > 40) wsStatusFrames.shift()
+      }
+    })
+  })
   const window = await electron.browserWindow(page)
   await window.evaluate((win, size) => win.setContentSize(...size), [width, height])
   const editor = page.locator('[contenteditable=true]').first()
@@ -176,7 +206,21 @@ async function reference({ env, run }, step) {
   }).catch(() => {})
   await page.evaluate(() => {
     globalThis.__d05EscLog = []
+    globalThis.__d05ResetLog = []
     globalThis.__d05DesktopKeyboardLog = []
+    const recordReset = (kind, e) => {
+      globalThis.__d05ResetLog.push({
+        t: Math.round(performance.now()),
+        kind,
+        targetTag: e?.target?.tagName ?? null,
+        key: e?.key ?? null,
+      })
+      if (globalThis.__d05ResetLog.length > 80) globalThis.__d05ResetLog.shift()
+    }
+    for (const kind of ['compositionstart', 'compositionend', 'focusin', 'pointerdown']) {
+      document.addEventListener(kind, e => recordReset(kind, e), true)
+    }
+    globalThis.addEventListener('blur', e => recordReset('window.blur', e))
     if (typeof globalThis.dshDesktop?.keyboard?.subscribe === 'function') {
       try {
         globalThis.dshDesktop.keyboard.subscribe(evt => {
@@ -225,12 +269,15 @@ async function reference({ env, run }, step) {
       const mainPanel = document.querySelector('[class*=_mainPanel]')
       const sessionRows = [...document.querySelectorAll('[class*=_sessionRow]')].map(n => (n.textContent ?? '').trim().slice(0, 80))
       const modalNodes = [...document.querySelectorAll('[role="dialog"][aria-modal="true"], [data-menu-popup], [role="menu"]')]
-      const buttons = [...document.querySelectorAll('button')].map(b => ({
+      const allButtons = [...document.querySelectorAll('button')].map(b => ({
         text: (b.textContent ?? '').trim().slice(0, 40),
         ariaLabel: b.getAttribute('aria-label') ?? null,
         title: b.getAttribute('title') ?? null,
         disabled: b.disabled,
-      })).filter(b => /停止|Stop|Cancel|中断|Esc/i.test(`${b.text} ${b.ariaLabel ?? ''} ${b.title ?? ''}`)).slice(0, 8)
+        sending: b.getAttribute('data-sending'),
+        cls: String(b.className ?? '').slice(0, 48),
+      }))
+      const buttons = allButtons.filter(b => /停止|Stop|Cancel|中断|Esc/i.test(`${b.text} ${b.ariaLabel ?? ''} ${b.title ?? ''}`)).slice(0, 8)
       return {
         platform: document.documentElement.dataset.platform ?? null,
         hasFocus: document.hasFocus(),
@@ -250,14 +297,22 @@ async function reference({ env, run }, step) {
         modals: modalNodes.length,
         modalSamples: modalNodes.slice(0, 4).map(n => n.outerHTML.slice(0, 120)),
         stopButtons: buttons,
+        allButtons: allButtons.slice(0, 30),
         escLog: globalThis.__d05EscLog ?? [],
+        resetLog: (globalThis.__d05ResetLog ?? []).slice(-30),
         desktopKeyboardLog: globalThis.__d05DesktopKeyboardLog ?? [],
         pageErrors: errs.slice(-10),
         sessionRows,
         panelTail: (mainPanel?.innerText ?? '').slice(-512),
       }
     }, pageErrors).catch(() => null)
-      return pageDiag ? { ...pageDiag, beforeInputLog } : { beforeInputLog }
+      const extras = {
+        beforeInputLog,
+        consoleIssues: consoleIssues.slice(-20),
+        wsStatusFrames: wsStatusFrames.slice(-20),
+        procStderrTail: procStderr.join('').slice(-1024),
+      }
+      return pageDiag ? { ...pageDiag, ...extras } : extras
     },
     project: () => page.locator('[class*=_projectRow]').first().innerText({ timeout: 3000 }),
     text: () => panel.innerText({ timeout: 3000 }),
@@ -554,6 +609,25 @@ async function exercise(ctx, engine, step, model, workspace, summary) {
   await delay(250)
   if (model.failed || model.disconnected) {
     throw Error('Premature turn-2 disconnect during pre-Escape dwell')
+  }
+  if (engine === 'Electron' && ui.diagnostics) {
+    const preEscDiag = await ui.diagnostics()
+    console.log('D05_PRE_ESC_DIAG', engine, JSON.stringify({
+      hasFocus: preEscDiag?.hasFocus ?? null,
+      activeTag: preEscDiag?.activeTag ?? null,
+      activeEditable: preEscDiag?.activeEditable ?? null,
+      inSession: preEscDiag?.inSession ?? null,
+      inRegion: preEscDiag?.inRegion ?? null,
+      occContainsReg: preEscDiag?.occContainsReg ?? null,
+      sessionId: preEscDiag?.sessionId ?? null,
+      region: preEscDiag?.region ?? null,
+      blockedAncestor: preEscDiag?.blockedAncestor ?? null,
+      modals: preEscDiag?.modals ?? null,
+      stopButtons: preEscDiag?.stopButtons ?? [],
+      allButtons: preEscDiag?.allButtons ?? [],
+      wsStatusFrames: preEscDiag?.wsStatusFrames ?? [],
+      consoleIssues: preEscDiag?.consoleIssues ?? [],
+    }))
   }
   const escMeta = await step('stop via Esc Esc', () => ui.doubleEscape(1, {
     onStart: seq => model.recordEscapeStart(seq, { attempt: 1 }),
