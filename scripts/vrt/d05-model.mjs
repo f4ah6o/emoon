@@ -21,22 +21,132 @@ export function fixture(id) {
     state.trace.push({ tMs, event: name, ...extra })
     return tMs
   }
-  const state = { first: `hello${id}`, second: `pause${id}`, folder: `folder${id}`,
-    partial: `partial${id}`, final: `finished${id}`, held: `holding${id}`,
-    turns: 0, requests: 0, disconnected: false, stopping: false, failed: false,
-    abortKeys: [], abortRequestedAt: null,
-    trace: [], mark }
-  state.recordEscape = (seq) => {
-    const tMs = mark(`abort_key_${seq}`, { seq })
-    state.abortKeys.push({ seq, tMs })
-    if (state.abortKeys.length >= 2) {
+  const state = {
+    first: `hello${id}`,
+    second: `pause${id}`,
+    folder: `folder${id}`,
+    partial: `partial${id}`,
+    final: `finished${id}`,
+    held: `holding${id}`,
+    turns: 0,
+    requests: 0,
+    heldWritten: false,
+    turn2Closed: false,
+    turn2ClosedDuringEsc2Send: false,
+    turn2WritableEnded: false,
+    disconnected: false,
+    stopping: false,
+    failed: false,
+    abortKeys: [],
+    abortDeliveredKeys: [],
+    abortAttempt: null,
+    abortPendingSeq: null,
+    abortDeliveredSeq: 0,
+    abortSequenceInvalid: false,
+    abortStartAt: null,
+    abortRequestedAt: null,
+    trace: [],
+    mark,
+  }
+
+  function rejectEscape(seq, attempt, reason) {
+    const tMs = mark('abort_key_rejected', { seq, attempt, reason })
+    if (attempt === 1) {
+      state.abortSequenceInvalid = true
+    }
+    return tMs
+  }
+
+  state.recordEscapeStart = (seq, opts = {}) => {
+    const attempt = opts.attempt ?? 1
+    if (attempt !== 1) {
+      return mark('abort_retry_key_start', { seq, attempt })
+    }
+    if (!state.heldWritten) {
+      return rejectEscape(seq, attempt, 'before_held_response')
+    }
+    if (state.turn2Closed) {
+      return rejectEscape(seq, attempt, 'after_turn2_close')
+    }
+    if (state.abortSequenceInvalid) {
+      return rejectEscape(seq, attempt, 'sequence_already_invalid')
+    }
+    if (seq !== 1 && seq !== 2) {
+      return rejectEscape(seq, attempt, 'invalid_seq')
+    }
+    if (state.abortPendingSeq !== null) {
+      return rejectEscape(seq, attempt, 'overlapping_send')
+    }
+    if (seq === 1) {
+      if (state.abortDeliveredSeq !== 0) {
+        return rejectEscape(seq, attempt, 'duplicate_seq_1')
+      }
+      state.abortAttempt = attempt
+      state.abortPendingSeq = 1
+      const tMs = mark('abort_key_1', { seq: 1, attempt, phase: 'start' })
+      state.abortStartAt = tMs
+      state.abortKeys.push({ seq: 1, attempt, startMs: tMs, deliveredMs: null })
+      return tMs
+    }
+    // seq === 2
+    if (state.abortDeliveredSeq !== 1 || state.abortAttempt !== attempt) {
+      return rejectEscape(seq, attempt, 'out_of_order_seq_2')
+    }
+    state.abortPendingSeq = 2
+    const tMs = mark('abort_key_2', { seq: 2, attempt, phase: 'start' })
+    state.abortKeys.push({ seq: 2, attempt, startMs: tMs, deliveredMs: null })
+    return tMs
+  }
+
+  state.recordEscapeDelivered = (seq, opts = {}) => {
+    const attempt = opts.attempt ?? 1
+    const ok = opts.ok ?? true
+    if (attempt !== 1) {
+      return mark('abort_retry_key_delivered', { seq, attempt, ok })
+    }
+    if (!ok) {
+      state.abortPendingSeq = null
+      return rejectEscape(seq, attempt, 'delivery_failed')
+    }
+    if (state.abortSequenceInvalid || state.abortPendingSeq !== seq) {
+      return rejectEscape(seq, attempt, 'unexpected_delivery')
+    }
+    const tMs = mark(`abort_key_${seq}_delivered`, { seq, attempt, phase: 'delivered' })
+    state.abortPendingSeq = null
+    state.abortDeliveredSeq = seq
+    const entry = state.abortKeys.at(-1)
+    if (entry && entry.seq === seq && entry.deliveredMs === null) {
+      entry.deliveredMs = tMs
+    }
+    state.abortDeliveredKeys.push({ seq, attempt, tMs })
+    if (seq === 2) {
       state.stopping = true
       if (state.abortRequestedAt === null) {
-        state.abortRequestedAt = mark('abort_requested', { abortKeyCount: state.abortKeys.length })
+        state.abortRequestedAt = mark('abort_requested', {
+          attempt,
+          abortKeyCount: state.abortDeliveredKeys.length,
+        })
+      }
+      // If the unfinished turn-2 SSE closed while Esc 2 was actively in flight,
+      // confirm disconnect only now that Esc 2 delivery itself succeeded.
+      if (state.turn2ClosedDuringEsc2Send && !state.turn2WritableEnded && !state.abortSequenceInvalid) {
+        state.disconnected = true
+        state.failed = false
+        mark('sse_turn2_disconnect_confirmed_after_send', {
+          turn: 2,
+          abortRequestedAt: state.abortRequestedAt,
+        })
       }
     }
     return tMs
   }
+
+  // Convenience helper for single-step recording (equivalent to start + delivered).
+  state.recordEscape = (seq, opts = {}) => {
+    state.recordEscapeStart(seq, opts)
+    return state.recordEscapeDelivered(seq, opts)
+  }
+
   state.respond = (body, res) => {
     state.requests++
     if (!body.tools?.length) {
@@ -69,17 +179,39 @@ export function fixture(id) {
       }
     } else {
       begin(res, state.held)
+      state.heldWritten = true
       mark('sse_turn2_held_written', { turn: 2 })
       res.once('close', () => {
-        const ordered = state.stopping && state.abortKeys.length >= 2 && state.abortRequestedAt !== null
-        state.disconnected = ordered && !res.writableEnded
+        state.turn2Closed = true
+        state.turn2WritableEnded = Boolean(res.writableEnded)
+        const deliveredOrdered =
+          state.heldWritten &&
+          state.stopping &&
+          !state.abortSequenceInvalid &&
+          state.abortDeliveredSeq === 2 &&
+          state.abortAttempt === 1 &&
+          state.abortRequestedAt !== null
+        const inFlightEsc2 =
+          state.heldWritten &&
+          !state.abortSequenceInvalid &&
+          state.abortAttempt === 1 &&
+          state.abortDeliveredSeq === 1 &&
+          state.abortPendingSeq === 2
+        if (inFlightEsc2 && !res.writableEnded) {
+          state.turn2ClosedDuringEsc2Send = true
+        }
+        state.disconnected = deliveredOrdered && !res.writableEnded
         mark('sse_turn2_close', {
           turn: 2,
           stopping: state.stopping,
-          abortKeyCount: state.abortKeys.length,
+          abortDeliveredSeq: state.abortDeliveredSeq,
+          abortPendingSeq: state.abortPendingSeq,
+          abortSequenceInvalid: state.abortSequenceInvalid,
+          abortKeyCount: state.abortDeliveredKeys.length,
           abortRequestedAt: state.abortRequestedAt,
           writableEnded: Boolean(res.writableEnded),
           disconnected: state.disconnected,
+          closedDuringEsc2Send: state.turn2ClosedDuringEsc2Send,
         })
         if (!state.disconnected) state.failed = true
       })
@@ -104,6 +236,8 @@ export async function listen(state) {
   await new Promise((resolve, reject) => {
     server.once('error', reject).listen(0, '127.0.0.1', resolve)
   })
-  return { url: `http://127.0.0.1:${server.address().port}`,
-    close() { server.close(); server.closeAllConnections() } }
+  return {
+    url: `http://127.0.0.1:${server.address().port}`,
+    close() { server.close(); server.closeAllConnections() },
+  }
 }

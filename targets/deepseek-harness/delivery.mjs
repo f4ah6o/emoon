@@ -472,6 +472,7 @@ function verifyPackedBinary(binPath, requireDsh) {
     bytes,
     sha256,
     formatVersion: pack.formatVersion,
+    packFormatLabel: pack.formatVersion === 1 ? 'emoon-pack-v1-zstd' : 'emoon-pack-v2',
     runtimeBytes: pack.runtimeBytes,
     imageSize: pack.imageSize,
     payloadSize: pack.payloadSize,

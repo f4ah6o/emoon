@@ -45,6 +45,7 @@ const report = {
     applied_patches: manifest.applied_patches,
     js2c_excludes_count: (manifest.js2c_excludes ?? []).length,
     moonbit_replacements: replacedModuleIds,
+    path_replacement_provenance: manifest.path_replacement_provenance ?? null,
     excluded_capabilities: manifest.excluded_capabilities,
   },
   checks: {},
@@ -212,10 +213,24 @@ for (const mod of excludedMods) {
 const moonbitVerified = []
 if (replacedModules.includes('path')) {
   const pathMod = req('node:path')
+  // Module identity & separators (strict: win32 must never alias posix)
+  assert.notEqual(pathMod.win32, pathMod.posix, 'path.win32 must not alias path.posix')
+  assert.equal(pathMod.posix.sep, '/')
+  assert.equal(pathMod.posix.delimiter, ':')
+  assert.equal(pathMod.win32.sep, '\\\\')
+  assert.equal(pathMod.win32.delimiter, ';')
+  assert.equal(pathMod.posix.win32, pathMod.win32)
+  assert.equal(pathMod.win32.posix, pathMod.posix)
+  // POSIX semantics
   assert.equal(pathMod.posix.join('/a', 'b', '..', 'c'), '/a/c')
   assert.equal(pathMod.posix.normalize('/a/b/../c/'), '/a/c/')
   assert.equal(pathMod.posix.parse('/home/user/dir/file.txt').base, 'file.txt')
+  // Win32 absolute, drive-relative, and UNC semantics
   assert.equal(pathMod.win32.join('C:\\\\foo', 'bar'), 'C:\\\\foo\\\\bar')
+  assert.equal(pathMod.win32.normalize('C:\\\\foo\\\\bar\\\\..\\\\baz'), 'C:\\\\foo\\\\baz')
+  assert.equal(pathMod.win32.join('C:foo', 'bar'), 'C:foo\\\\bar')
+  assert.equal(pathMod.win32.join('\\\\\\\\server\\\\share', 'dir', 'file.txt'), '\\\\\\\\server\\\\share\\\\dir\\\\file.txt')
+  assert.equal(pathMod.win32.parse('C:\\\\Users\\\\dev\\\\file.txt').root, 'C:\\\\')
   moonbitVerified.push('path')
 }
 if (replacedModules.includes('punycode')) {

@@ -7,6 +7,7 @@ import { performance } from 'node:perf_hooks'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fixture, listen } from './d05-model.mjs'
 import { diffPixels, hasDisplayDelta } from './d05-diag.mjs'
+import { evaluateQuitOutcome, parseChildExitLine, verifyHostChildLifecycle, verifyHostChildSnapshot } from './d05-host-child.mjs'
 import { verifyIsolation } from './d05-isolation.mjs'
 import { frame, prepare, until, withDisplay } from './desktop.mjs'
 
@@ -40,14 +41,13 @@ function sha256File(path) {
   return h
 }
 
-function inspectHostChild(phase, engine) {
+function inspectHostChild(phase, engine, expectedParentPid = null) {
   if (!expectHostSha || engine === 'Electron') return null
   const pids = live()
+  const candidates = []
   for (const pid of pids) {
     try {
       const cmdline = readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0').filter(Boolean)
-      const entry = cmdline.find(a => a.endsWith('/dsh-desktop-host/lib/index.js') || a.endsWith('/desktop-host/lib/index.js'))
-      if (!entry) continue
       const status = readFileSync(`/proc/${pid}/status`, 'utf8')
       const ppidMatch = /^PPid:\s+(\d+)/m.exec(status)
       const ppid = ppidMatch ? Number(ppidMatch[1]) : -1
@@ -55,35 +55,31 @@ function inspectHostChild(phase, engine) {
       const exeSha256 = sha256File(exe)
       const parentExe = ppid > 0 ? readlinkSync(`/proc/${ppid}/exe`) : ''
       const parentSha256 = parentExe ? sha256File(parentExe) : ''
-      const hasFlag = expectHostFlag ? cmdline.includes(expectHostFlag) : true
-      const proof = {
-        phase,
-        parentPid: ppid,
+      candidates.push({
+        pid: Number(pid),
+        ppid,
+        exe,
+        exeSha256,
         parentExe,
         parentSha256,
-        hostPid: Number(pid),
-        hostExe: exe,
-        hostExeSha256: exeSha256,
-        hostEntry: entry,
-        hasCompatFlag: hasFlag,
-      }
-      if (exeSha256 !== expectHostSha) {
-        throw Error(`Host helper SHA-256 mismatch at ${phase}: got ${exeSha256}, expected ${expectHostSha}`)
-      }
-      if (parentSha256 === expectHostSha) {
-        throw Error(`Parent Main process unexpectedly running helper binary at ${phase}`)
-      }
-      if (!hasFlag) {
-        throw Error(`Host cmdline missing expected flag ${expectHostFlag} at ${phase}`)
-      }
-      console.log('D05_HOST_PROOF', engine, JSON.stringify(proof))
-      return proof
+        cmdline,
+      })
     } catch (e) {
       if (e.code === 'ENOENT' || e.code === 'ESRCH') continue
       throw e
     }
   }
-  throw Error(`No live Desktop Host child process found matching desktop-host/lib/index.js at ${phase}`)
+  const expectedParentSha256 = bin ? sha256File(bin) : ''
+  const proof = verifyHostChildSnapshot({
+    phase,
+    expectedParentPid,
+    expectedParentSha256,
+    expectedHostSha256: expectHostSha,
+    expectedHostFlag: expectHostFlag ?? '',
+    candidates,
+  })
+  console.log('D05_HOST_PROOF', engine, JSON.stringify(proof))
+  return proof
 }
 
 async function reference({ env, run }, step) {
@@ -157,8 +153,37 @@ async function reference({ env, run }, step) {
   }
   await step('editable composer', () => editor.waitFor())
   const panel = page.locator('[class*=_mainPanel]').first()
+  await electron.evaluate(({ BrowserWindow }) => {
+    globalThis.__d05BeforeInputLog = []
+    for (const win of BrowserWindow.getAllWindows()) {
+      win.webContents.on('before-input-event', (_event, input) => {
+        if (input && (input.key === 'Escape' || input.code === 'Escape')) {
+          globalThis.__d05BeforeInputLog.push({
+            t: Date.now(),
+            type: input.type,
+            key: input.key,
+            code: input.code,
+            isAutoRepeat: Boolean(input.isAutoRepeat),
+            isComposing: Boolean(input.isComposing),
+            shift: Boolean(input.shift),
+            control: Boolean(input.control),
+            alt: Boolean(input.alt),
+            meta: Boolean(input.meta),
+          })
+        }
+      })
+    }
+  }).catch(() => {})
   await page.evaluate(() => {
     globalThis.__d05EscLog = []
+    globalThis.__d05DesktopKeyboardLog = []
+    if (typeof globalThis.dshDesktop?.keyboard?.subscribe === 'function') {
+      try {
+        globalThis.dshDesktop.keyboard.subscribe(evt => {
+          globalThis.__d05DesktopKeyboardLog.push({ t: Math.round(performance.now()), evt })
+        })
+      } catch {}
+    }
     const recordEsc = (phase, e) => {
       if (e.code === 'Escape' || e.key === 'Escape') {
         const el = e.target instanceof Element ? e.target : document.activeElement
@@ -191,7 +216,9 @@ async function reference({ env, run }, step) {
     globalThis.addEventListener('keydown', e => recordEsc('bubble', e), false)
   }).catch(() => {})
   return { proc,
-    diagnostics: async () => page.evaluate((errs) => {
+    diagnostics: async () => {
+      const beforeInputLog = await electron.evaluate(() => globalThis.__d05BeforeInputLog ?? []).catch(() => [])
+      const pageDiag = await page.evaluate((errs) => {
       const el = document.activeElement
       const occ = el?.closest?.('[data-conversation-session]')
       const reg = el?.closest?.('[data-conversation-region]')
@@ -224,48 +251,53 @@ async function reference({ env, run }, step) {
         modalSamples: modalNodes.slice(0, 4).map(n => n.outerHTML.slice(0, 120)),
         stopButtons: buttons,
         escLog: globalThis.__d05EscLog ?? [],
+        desktopKeyboardLog: globalThis.__d05DesktopKeyboardLog ?? [],
         pageErrors: errs.slice(-10),
         sessionRows,
         panelTail: (mainPanel?.innerText ?? '').slice(-512),
       }
-    }, pageErrors).catch(() => null),
+    }, pageErrors).catch(() => null)
+      return pageDiag ? { ...pageDiag, beforeInputLog } : { beforeInputLog }
+    },
     project: () => page.locator('[class*=_projectRow]').first().innerText({ timeout: 3000 }),
     text: () => panel.innerText({ timeout: 3000 }),
     draft: () => editor.innerText({ timeout: 3000 }),
     async type(text) { await editor.click(); await page.keyboard.type(text) },
     key: key => page.keyboard.press(key),
-    async doubleEscape(attempt = 1, onKey = null) {
+    async doubleEscape(attempt = 1, hooks = null) {
+      const sendKey = async (seq, fn) => {
+        hooks?.onStart?.(seq)
+        try {
+          await fn()
+          hooks?.onDelivered?.(seq, true)
+        } catch (err) {
+          hooks?.onDelivered?.(seq, false)
+          throw err
+        }
+      }
       await window.evaluate(win => win.focus()).catch(() => {})
       if (attempt === 1) {
         await editor.click()
-        onKey?.(1)
-        await page.keyboard.press('Escape')
+        await sendKey(1, () => page.keyboard.press('Escape'))
         await delay(120)
-        onKey?.(2)
-        await page.keyboard.press('Escape')
+        await sendKey(2, () => page.keyboard.press('Escape'))
       } else if (attempt === 2) {
         await editor.focus()
-        onKey?.(1)
-        await page.keyboard.press('Escape')
+        await sendKey(1, () => page.keyboard.press('Escape'))
         await delay(120)
-        onKey?.(2)
-        await page.keyboard.press('Escape')
+        await sendKey(2, () => page.keyboard.press('Escape'))
       } else {
         await editor.focus()
         const wins = run('xdotool', 'search', '--onlyvisible', '--pid', String(proc.pid)).toString().trim().split('\n').filter(Boolean)
         const winId = wins.at(-1)
         if (winId) {
-          onKey?.(1)
-          run('xdotool', 'windowfocus', winId, 'key', 'Escape')
+          await sendKey(1, () => run('xdotool', 'windowfocus', winId, 'key', 'Escape'))
           await delay(120)
-          onKey?.(2)
-          run('xdotool', 'windowfocus', winId, 'key', 'Escape')
+          await sendKey(2, () => run('xdotool', 'windowfocus', winId, 'key', 'Escape'))
         } else {
-          onKey?.(1)
-          await page.keyboard.press('Escape')
+          await sendKey(1, () => page.keyboard.press('Escape'))
           await delay(120)
-          onKey?.(2)
-          await page.keyboard.press('Escape')
+          await sendKey(2, () => page.keyboard.press('Escape'))
         }
       }
     },
@@ -283,7 +315,7 @@ async function reference({ env, run }, step) {
 }
 
 async function candidate({ env, run, start }, step) {
-  Object.assign(env, { EMOON_TEST_LAYOUT: '1', EMOON_TEST_CLASS_TEXT: '1',
+  Object.assign(env, { EMOON_TEST_LAYOUT: '1', EMOON_TEST_CLASS_TEXT: '1', EMOON_TEST_CHILD_EXIT: '1',
     EMOON_TEST_CLASS_SUFFIXES: '_mainPanel,_sessionRow,_projectRow', EMOON_COLOR_SCHEME: 'light' })
   const cmdArgs = packedMode ? ['-oL', '-eL', bin] : ['-oL', '-eL', bin, '--app-dir', app]
   if (packedMode) delete env.DSH_ROOT
@@ -292,8 +324,14 @@ async function candidate({ env, run, start }, step) {
   const proc = start('stdbuf', cmdArgs, chunk => { errors = (errors + chunk).slice(-4096) })
   let rows = [], welcome = [], main
   let layoutCount = 0, lastLayoutMs = -1, lastLayoutLineLen = 0
+  const childExits = new Map()
   const prefix = 'emoon: layout '
   createInterface({ input: proc.stdout }).on('line', line => {
+    const childExit = parseChildExitLine(line)
+    if (childExit) {
+      childExits.set(childExit.pid, childExit)
+      return
+    }
     if (!line.startsWith(prefix)) return
     const boxes = JSON.parse(line.slice(prefix.length))
     if (boxes.some(r => ['api-key','skip-key'].includes(r.id))) welcome = boxes
@@ -325,7 +363,7 @@ async function candidate({ env, run, start }, step) {
     main = window(`${width}x${height}`)
     return main && find('@editor') && frame(run, main, width, height)
   }))
-  return { proc,
+  return { proc, childExits,
     diagnostics: () => {
       const panelBox = find('@class:_mainPanel')
       return {
@@ -352,12 +390,18 @@ async function candidate({ env, run, start }, step) {
     draft: () => find('@editor')?.text ?? '',
     type(text) { click(main, find('@editor')); x('type','--delay','30',text) },
     key: k => x('windowfocus',main,'key',k === 'Enter' ? 'Return' : k.replace('Control+', 'ctrl+')),
-    async doubleEscape(_attempt = 1, onKey = null) {
-      onKey?.(1)
-      x('windowfocus', main, 'key', 'Escape')
-      await delay(120)
-      onKey?.(2)
-      x('windowfocus', main, 'key', 'Escape')
+    async doubleEscape(_attempt = 1, hooks = null) {
+      for (const seq of [1, 2]) {
+        if (seq === 2) await delay(120)
+        hooks?.onStart?.(seq)
+        try {
+          x('windowfocus', main, 'key', 'Escape')
+          hooks?.onDelivered?.(seq, true)
+        } catch (err) {
+          hooks?.onDelivered?.(seq, false)
+          throw err
+        }
+      }
     },
     async reopen(hint) {
       const row = await until('saved session row', () => {
@@ -384,15 +428,35 @@ async function exercise(ctx, engine, step, model, workspace) {
     if (model.failed || ui.proc.exitCode !== null || ui.proc.signalCode) throw Error()
     return check()
   }, 30000))
-  async function quit() {
+  async function quit(hostProof = null) {
     await step('Ctrl+Q', () => ui.key('Control+q'))
+    let hostChildExit = null
     try {
       await step('normal exit', () => until('exit', () => ui.proc.exitCode !== null || ui.proc.signalCode, 15000))
       await step('no live descendants', () => until('drain', () => !remaining().length, 5000))
+      if (hostProof && ui.childExits) {
+        hostChildExit = ui.childExits.get(hostProof.hostPid) ?? null
+      }
     } finally {
-      console.log(engine, { exit: ui.proc.exitCode, signal: ui.proc.signalCode, liveBeforeCleanup: remaining().length })
+      console.log(engine, {
+        exit: ui.proc.exitCode,
+        signal: ui.proc.signalCode,
+        liveBeforeCleanup: remaining().length,
+        hostChildExit,
+      })
     }
-    if (ui.proc.exitCode !== 0) throw Error()
+    const outcome = evaluateQuitOutcome({
+      parentExitCode: ui.proc.exitCode,
+      parentSignal: ui.proc.signalCode,
+      liveDescendants: remaining().length,
+      requireHostChildExit: Boolean(hostProof),
+      expectedParentPid: ui.proc.pid,
+      expectedHostPid: hostProof?.hostPid ?? null,
+      hostChildExit,
+    })
+    if (!outcome.ok) {
+      throw Error(`Quit verification failed: ${outcome.failures.join('; ')}`)
+    }
   }
   async function send(n, prompt) {
     await step(`type ${n}`, () => ui.type(prompt))
@@ -439,16 +503,19 @@ async function exercise(ctx, engine, step, model, workspace) {
     }
   }
   ui = await step('startup', () => launch(ctx, step))
+  let startupHostProof = null
   if (expectHostSha && engine !== 'Electron') {
-    await step('verify host runtime (startup)', () => inspectHostChild('startup', engine))
+    startupHostProof = await step('verify host runtime (startup)', () => inspectHostChild('startup', engine, ui.proc.pid))
   }
   const initial = ui.paint?.()
   await send(1, model.first)
   const project = await step('workspace label', () => ui.project())
   if (!project.trim()) throw Error()
   await display('partial rendered before release', model.partial, initial)
+  let conversationHostProof = null
   if (expectHostSha && engine !== 'Electron') {
-    await step('verify host runtime (conversation)', () => inspectHostChild('conversation', engine))
+    conversationHostProof = await step('verify host runtime (conversation)', () => inspectHostChild('conversation', engine, ui.proc.pid))
+    verifyHostChildLifecycle({ startupProof: startupHostProof, conversationProof: conversationHostProof })
   }
   const partial = ui.paint?.()
   if ((await ui.text()).includes(model.final)) throw Error()
@@ -472,15 +539,21 @@ async function exercise(ctx, engine, step, model, workspace) {
   if (model.failed || model.disconnected) {
     throw Error('Premature turn-2 disconnect during pre-Escape dwell')
   }
-  await step('stop via Esc Esc', () => ui.doubleEscape(1, seq => model.recordEscape(seq)))
+  await step('stop via Esc Esc', () => ui.doubleEscape(1, {
+    onStart: seq => model.recordEscapeStart(seq, { attempt: 1 }),
+    onDelivered: (seq, ok) => model.recordEscapeDelivered(seq, { attempt: 1, ok }),
+  }))
   try {
     await wait('mock disconnected', () => model.disconnected)
   } catch (error) {
-    // Diagnostic-only retries: never convert a failed primary abort into a pass.
+    // Diagnostic-only retries: isolated from primary abort state so they never convert a failed primary abort into a pass.
     const retryDiag = []
     for (let attempt = 2; attempt <= 3; attempt++) {
       try {
-        await ui.doubleEscape(attempt, seq => model.recordEscape(seq))
+        await ui.doubleEscape(attempt, {
+          onStart: seq => model.recordEscapeStart(seq, { attempt }),
+          onDelivered: (seq, ok) => model.recordEscapeDelivered(seq, { attempt, ok }),
+        })
         const waitUntil = Date.now() + 3000
         while (Date.now() < waitUntil) {
           if (model.disconnected || model.failed || ui.proc.exitCode !== null || ui.proc.signalCode) break
@@ -539,11 +612,13 @@ async function exercise(ctx, engine, step, model, workspace) {
   })
   await step('edit after stop', () => ui.type('ready'))
   await wait('draft after stop', async () => (await ui.draft()).trim() === 'ready')
-  await quit()
+  await quit(conversationHostProof ?? startupHostProof)
   const count = model.requests
   ui = await step('restart', () => launch(ctx, step))
+  let restartHostProof = null
   if (expectHostSha && engine !== 'Electron') {
-    await step('verify host runtime (restart)', () => inspectHostChild('restart', engine))
+    restartHostProof = await step('verify host runtime (restart)', () => inspectHostChild('restart', engine, ui.proc.pid))
+    verifyHostChildLifecycle({ startupProof: startupHostProof, conversationProof: conversationHostProof, restartProof: restartHostProof })
   }
   const restored = async () => {
     const text = await ui.text()
@@ -571,7 +646,7 @@ async function exercise(ctx, engine, step, model, workspace) {
     if (await ui.project() !== project) throw Error()
     if (!statSync(workspace).isDirectory() || readFileSync(join(workspace, 'AGENTS.md'), 'utf8') !== model.folder) throw Error()
   })
-  await quit()
+  await quit(restartHostProof)
   await step('no replay', () => { if (model.requests !== count || model.failed) throw Error() })
 }
 
