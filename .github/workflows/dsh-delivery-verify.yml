@@ -512,24 +512,53 @@ jobs:
           const d05JsonPath = resolve(reportDir, 'd05-emoon-packed.json')
           const d05Log = resolve(reportDir, 'dsh-d05-packed.log')
           let d05Summary = null
+          let d05ParseError = null
           if (existsSync(d05JsonPath)) {
-            try { d05Summary = JSON.parse(readFileSync(d05JsonPath, 'utf8')) } catch {}
+            try {
+              const parsed = JSON.parse(readFileSync(d05JsonPath, 'utf8'))
+              if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || typeof parsed.ok !== 'boolean' || typeof parsed.childExitOk !== 'boolean') {
+                d05ParseError = 'invalid D05 summary schema (expected boolean ok and childExitOk)'
+              } else {
+                d05Summary = parsed
+              }
+            } catch (err) {
+              d05ParseError = `corrupt D05 JSON: ${err.message}`
+            }
           }
-          const d05Status = d05Summary
-            ? (d05Summary.ok ? 'PASS' : 'FAIL')
-            : (d05Outcome === 'success' ? 'PASS' : (d05Outcome === 'failure' ? 'FAIL' : 'NOT_RUN'))
-          const childExitStatus = d05Summary
-            ? (d05Summary.childExitOk ? 'PASS' : 'FAIL')
-            : (d05Outcome === 'success' ? 'PASS' : (d05Outcome === 'failure' ? 'FAIL' : 'NOT_RUN'))
+          const d05Contradiction = d05Summary
+            ? ((d05Outcome === 'success' && !d05Summary.ok) || (d05Outcome === 'failure' && d05Summary.ok))
+            : false
+          const d05Status = d05ParseError || d05Contradiction
+            ? 'FAIL'
+            : d05Summary
+              ? (d05Summary.ok ? 'PASS' : 'FAIL')
+              : (d05Outcome === 'success' ? 'FAIL' : (d05Outcome === 'failure' ? 'FAIL' : 'NOT_RUN'))
+          const childExitStatus = d05ParseError || d05Contradiction
+            ? 'FAIL'
+            : d05Summary
+              ? (d05Summary.childExitOk ? 'PASS' : 'FAIL')
+              : (d05Outcome === 'success' ? 'FAIL' : (d05Outcome === 'failure' ? 'FAIL' : 'NOT_RUN'))
           const d05Evidence = existsSync(d05JsonPath)
             ? 'd05-emoon-packed.json'
             : (existsSync(d05Log) ? 'dsh-d05-packed.log' : null)
 
-          let gpuiVersion = null
+          // Parse declared f4ah6o/gpui version from moon.mod DSL (not JSON)
+          let gpuiDeclaredVersion = null
           try {
-            const moonMod = JSON.parse(readFileSync(resolve('moon.mod'), 'utf8'))
-            gpuiVersion = moonMod?.deps?.['f4ah6o/gpui'] ?? null
+            const moonModText = readFileSync(resolve('moon.mod'), 'utf8')
+            const m = /"f4ah6o\/gpui@([^"]+)"/.exec(moonModText)
+            if (m) gpuiDeclaredVersion = m[1]
           } catch {}
+
+          // Resolve actual GPUI Git SHA from explicit path or sibling workspace checkout
+          let gpuiResolvedSha = null
+          const gpuiCandidateDir = process.env.GPUI_DIR || resolve('..', 'gpui.mbt')
+          if (existsSync(gpuiCandidateDir)) {
+            try {
+              const gpuiGit = collectGitState(gpuiCandidateDir)
+              if (/^[0-9a-f]{40}$/.test(gpuiGit.sourceSha)) gpuiResolvedSha = gpuiGit.sourceSha
+            } catch {}
+          }
 
           const isDiagnosticNodeMbtPin =
             hostRuntime === 'node-mbt' &&
@@ -538,7 +567,7 @@ jobs:
           const dependencies = {
             ...(process.env.NODECUTE_PINNED_SHA ? { nodecute: process.env.NODECUTE_PINNED_SHA } : {}),
             ...(hostRuntime === 'node-mbt' && process.env.NODE_MBT_REF ? { nodeMbt: process.env.NODE_MBT_REF } : {}),
-            ...(gpuiVersion ? { gpuiVersion } : {}),
+            ...(gpuiResolvedSha ? { gpui: gpuiResolvedSha } : {}),
           }
           const metrics = {
             baseNodecuteProfile: baseProfile,
@@ -546,7 +575,10 @@ jobs:
             packFormat: 'v1-zstd',
             dirtyBefore: process.env.GIT_DIRTY_BEFORE === 'true',
             dirtyAfter: git.dirty,
-            ...(gpuiVersion ? { gpuiVersion } : {}),
+            ...(d05ParseError ? { d05ParseError } : {}),
+            ...(d05Contradiction ? { d05OutcomeContradiction: true } : {}),
+            ...(gpuiDeclaredVersion ? { gpuiDeclaredVersion } : {}),
+            ...(gpuiResolvedSha ? { gpuiResolvedSha } : {}),
             ...(process.env.NODE_MBT_HELPER_BYTES ? { nodeMbtHelperBytes: Number(process.env.NODE_MBT_HELPER_BYTES) } : {}),
             ...(isDiagnosticNodeMbtPin ? { classification: 'diagnostic-only', adoptionAllowed: false } : {}),
             ...(process.env.NODECUTE_PLAN_SHA ? { buildPlanSha256: process.env.NODECUTE_PLAN_SHA } : {}),

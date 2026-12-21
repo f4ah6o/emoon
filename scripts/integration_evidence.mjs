@@ -56,6 +56,16 @@ const DEPENDENCY_KEY_TO_REPO = Object.freeze({
 
 const HEX_40 = /^[0-9a-f]{40}$/
 const HEX_64 = /^[0-9a-f]{64}$/
+const ZERO_40 = '0'.repeat(40)
+const ZERO_64 = '0'.repeat(64)
+
+function isValidSha40(v) {
+  return typeof v === 'string' && HEX_40.test(v) && v !== ZERO_40
+}
+
+function isValidSha64(v) {
+  return typeof v === 'string' && HEX_64.test(v) && v !== ZERO_64
+}
 
 function isPlainObject(v) {
   return v !== null && typeof v === 'object' && !Array.isArray(v)
@@ -176,13 +186,13 @@ export function validateIntegrationEvidence(doc, opts = {}) {
   if (typeof doc.repository !== 'string' || !/^[^/\s]+\/[^/\s]+$/.test(doc.repository)) {
     errors.push('repository must be in owner/repo format')
   }
-  if (typeof doc.sourceSha !== 'string' || !HEX_40.test(doc.sourceSha)) {
-    errors.push('sourceSha must be a 40-char lowercase hex git SHA')
+  if (!isValidSha40(doc.sourceSha)) {
+    errors.push('sourceSha must be a non-zero 40-char lowercase hex git SHA')
   }
   if (typeof doc.dirty !== 'boolean') {
     errors.push('dirty must be a boolean')
-  } else if (doc.dirty && (typeof doc.diffDigest !== 'string' || !HEX_64.test(doc.diffDigest))) {
-    errors.push('dirty evidence must include a 64-char sha256 diffDigest')
+  } else if (doc.dirty && !isValidSha64(doc.diffDigest)) {
+    errors.push('dirty evidence must include a non-zero 64-char sha256 diffDigest')
   }
   if (!Object.hasOwn(doc, 'measured') || typeof doc.measured !== 'boolean') {
     errors.push('measured must be an explicit boolean')
@@ -228,8 +238,8 @@ export function validateIntegrationEvidence(doc, opts = {}) {
           artifactsByNorm.set(norm, a)
         }
       }
-      if (typeof a.sha256 !== 'string' || !HEX_64.test(a.sha256)) {
-        errors.push(`artifacts[${i}].sha256 must be 64-char hex`)
+      if (!isValidSha64(a.sha256)) {
+        errors.push(`artifacts[${i}].sha256 must be non-zero 64-char hex`)
       }
       if (!Number.isInteger(a.bytes) || a.bytes < 0) {
         errors.push(`artifacts[${i}].bytes must be a non-negative integer`)
@@ -505,7 +515,7 @@ export function evaluateAdoptionEvidence(rawInput) {
 
   for (const repo of requiredRepos) {
     const rev = isPlainObject(expectedRevisions) ? expectedRevisions[repo] : undefined
-    if (typeof rev !== 'string' || !HEX_40.test(rev)) {
+    if (!isValidSha40(rev)) {
       errors.push(`missing or invalid expectedRevisions['${repo}']`)
     }
     const prof = isPlainObject(expectedProfiles) ? expectedProfiles[repo] : undefined
@@ -514,18 +524,22 @@ export function evaluateAdoptionEvidence(rawInput) {
     }
   }
 
-  if (config === 'B' && (typeof expectedHelperSha256 !== 'string' || !HEX_64.test(expectedHelperSha256))) {
-    errors.push('Config B requires a valid 64-char expectedHelperSha256')
+  if (config === 'B' && !isValidSha64(expectedHelperSha256)) {
+    errors.push('Config B requires a valid non-zero 64-char expectedHelperSha256')
   }
   if (expectedHelperBytes !== null && (!Number.isInteger(expectedHelperBytes) || expectedHelperBytes < 0)) {
     errors.push('expectedHelperBytes must be a non-negative integer when provided')
   }
 
-  if (expectedBuildPlanSha256 && (typeof expectedBuildPlanSha256 !== 'string' || !HEX_64.test(expectedBuildPlanSha256))) {
-    errors.push('expectedBuildPlanSha256 must be a valid 64-char sha256 when provided')
+  if (expectedBuildPlanSha256 && !isValidSha64(expectedBuildPlanSha256)) {
+    errors.push('expectedBuildPlanSha256 must be a valid non-zero 64-char sha256 when provided')
   }
-  if (expectedBuildPlanSha256 && isPlainObject(buildPlan) && typeof buildPlan.planSha256 === 'string' && buildPlan.planSha256 !== expectedBuildPlanSha256) {
-    errors.push(`buildPlan.planSha256 mismatch: got ${buildPlan.planSha256}, expected ${expectedBuildPlanSha256}`)
+  if (expectedBuildPlanSha256 && isPlainObject(buildPlan)) {
+    if (!isValidSha64(buildPlan.planSha256)) {
+      errors.push(`buildPlan.planSha256 missing or invalid when expectedBuildPlanSha256 is set (expected ${expectedBuildPlanSha256})`)
+    } else if (buildPlan.planSha256 !== expectedBuildPlanSha256) {
+      errors.push(`buildPlan.planSha256 mismatch: got ${buildPlan.planSha256}, expected ${expectedBuildPlanSha256}`)
+    }
   }
 
   // Manifest must pin expected SDK artifacts when nodecute is used
@@ -603,9 +617,14 @@ export function evaluateAdoptionEvidence(rawInput) {
     }
     if (expectedBuildPlanSha256 && (repo === 'f4ah6o/nodecute' || repo === 'f4ah6o/emoon')) {
       const actualPlanSha = doc.metrics?.buildPlanSha256
-      if (actualPlanSha !== undefined && actualPlanSha !== expectedBuildPlanSha256) {
+      if (!isValidSha64(actualPlanSha)) {
+        errors.push(`${repo}: missing or invalid metrics.buildPlanSha256 (expected ${expectedBuildPlanSha256})`)
+      } else if (actualPlanSha !== expectedBuildPlanSha256) {
         errors.push(`${repo}: buildPlanSha256 mismatch (got ${String(actualPlanSha)}, expected ${expectedBuildPlanSha256})`)
       }
+    }
+    if (repo === 'f4ah6o/nodecute' && typeof doc.metrics?.fail === 'number' && doc.metrics.fail > 0) {
+      errors.push(`f4ah6o/nodecute: metrics.fail=${doc.metrics.fail} > 0 cannot be used for adoption`)
     }
 
     // Non-empty artifact requirement for binary/SDK producers

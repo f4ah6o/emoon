@@ -1,0 +1,60 @@
+{
+  "schemaVersion": 1,
+  "status": "candidate",
+  "note": "Candidate integration lock for 4-repo MoonBit workspace. emoon's own SHA is recorded by CI at runtime rather than pinned inside this file.",
+  "workspaceMembers": [
+    "./emoon",
+    "./gpui.mbt",
+    "./nodecute",
+    "./node.mbt"
+  ],
+  "repositories": {
+    "gpui": {
+      "name": "gpui-mbt/gpui.mbt",
+      "module": "f4ah6o/gpui",
+      "dir": "gpui.mbt",
+      "url": "https://github.com/gpui-mbt/gpui.mbt.git",
+      "sha": "abab8f072e0b24f9b27fba5b5614f7e5a99e78fe"
+    },
+    "nodecute": {
+      "name": "f4ah6o/nodecute",
+      "module": "f4ah6o/nodecute",
+      "dir": "nodecute",
+      "url": "https://github.com/f4ah6o/nodecute.git",
+      "sha": "e5d758029e192f13b2deebab36750ceba7d5f1b6"
+    },
+    "nodeMbt": {
+      "name": "f4ah6o/node.mbt",
+      "module": "f4ah6o/node",
+      "dir": "node.mbt",
+      "url": "https://github.com/f4ah6o/node.mbt.git",
+      "sha": "72ecef9e23d20c7b3c56570ead7a959838c0cd02"
+    }
+  },
+  "upstream": {
+    "dsh": {
+      "url": "https://github.com/deepseek-ai/deepseek-harness.git",
+      "ref": "5cbf6b8d614020bb10f4c1343b0f26c61a40767f"
+    },
+    "nodejs": {
+      "tag": "v26.15.0",
+      "commit": "d818f1a89471e73fe9d139b743784b7a9d24224c"
+    }
+  },
+  "toolchain": {
+    "os": "linux",
+    "arch": "x64",
+    "nodeMajor": "24"
+  },
+  "profiles": {
+    "emoonConfigA": "config-a",
+    "emoonConfigB": "config-b",
+    "nodecute": "cute-emoon-dsh",
+    "gpui": "x11-egl-xvfb-mesa-software",
+    "nodeMbt": "desktop-host-dsh-compat"
+  },
+  "gpuiPrebuild": {
+    "source": "gpui.mbt/script/macos_text_prebuild.mbtx",
+    "dest": "script/macos_text_prebuild.mbtx"
+  }
+}

@@ -614,3 +614,71 @@ test('integration_evidence CLI evaluates manifest and returns 0 on pass / 1 on f
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('Neon A reject: expectedBuildPlanSha256 rejects missing buildPlan.planSha256 and missing metrics.buildPlanSha256', () => {
+  const b = makeValid4RepoBundle()
+  const expectedPlanSha = '9'.repeat(64)
+  const res = evaluateAdoptionEvidence({
+    os: 'linux',
+    arch: 'x64',
+    config: 'B',
+    buildPlan: { usesNodecute: true, moonbit_replacements: [] },
+    expectedBuildPlanSha256: expectedPlanSha,
+    expectedRevisions: b.expectedRevisions,
+    expectedProfiles: b.expectedProfiles,
+    expectedArtifacts: b.expectedArtifacts,
+    expectedHelperSha256: HASH_HELPER,
+    documents: [b.nodeDoc, b.gpuiDoc, b.nodecuteDoc, b.emoonDoc],
+  })
+  assert.equal(res.ok, false)
+  assert.ok(res.errors.some(e => e.includes('buildPlan.planSha256 missing')), res.errors.join('; '))
+  assert.ok(res.errors.some(e => e.includes('f4ah6o/nodecute: missing or invalid metrics.buildPlanSha256')), res.errors.join('; '))
+  assert.ok(res.errors.some(e => e.includes('f4ah6o/emoon: missing or invalid metrics.buildPlanSha256')), res.errors.join('; '))
+
+  // Matching hashes on buildPlan and both repos -> PASS
+  b.nodecuteDoc.metrics.buildPlanSha256 = expectedPlanSha
+  b.emoonDoc.metrics.buildPlanSha256 = expectedPlanSha
+  const okRes = evaluateAdoptionEvidence({
+    os: 'linux',
+    arch: 'x64',
+    config: 'B',
+    buildPlan: { usesNodecute: true, moonbit_replacements: [], planSha256: expectedPlanSha },
+    expectedBuildPlanSha256: expectedPlanSha,
+    expectedRevisions: b.expectedRevisions,
+    expectedProfiles: b.expectedProfiles,
+    expectedArtifacts: b.expectedArtifacts,
+    expectedHelperSha256: HASH_HELPER,
+    documents: [b.nodeDoc, b.gpuiDoc, b.nodecuteDoc, b.emoonDoc],
+  })
+  assert.equal(okRes.ok, true, okRes.errors.join('; '))
+})
+
+test('Neon A reject: all-zero SHAs and nodecute metrics.fail > 0 are rejected', () => {
+  const b = makeValid4RepoBundle()
+  const zeroDoc = structuredClone(b.emoonDoc)
+  zeroDoc.sourceSha = '0'.repeat(40)
+  const vZero = validateIntegrationEvidence(zeroDoc)
+  assert.equal(vZero.ok, false)
+  assert.ok(vZero.errors.some(e => e.includes('non-zero 40-char')), vZero.errors.join('; '))
+
+  const zeroArtDoc = structuredClone(b.emoonDoc)
+  zeroArtDoc.artifacts[0].sha256 = '0'.repeat(64)
+  const vZeroArt = validateIntegrationEvidence(zeroArtDoc)
+  assert.equal(vZeroArt.ok, false)
+  assert.ok(vZeroArt.errors.some(e => e.includes('non-zero 64-char')), vZeroArt.errors.join('; '))
+
+  b.nodecuteDoc.metrics.fail = 1
+  const failRes = evaluateAdoptionEvidence({
+    os: 'linux',
+    arch: 'x64',
+    config: 'B',
+    expectedRevisions: b.expectedRevisions,
+    expectedProfiles: b.expectedProfiles,
+    expectedArtifacts: b.expectedArtifacts,
+    expectedHelperSha256: HASH_HELPER,
+    documents: [b.nodeDoc, b.gpuiDoc, b.nodecuteDoc, b.emoonDoc],
+  })
+  assert.equal(failRes.ok, false)
+  assert.ok(failRes.errors.some(e => e.includes('metrics.fail=1 > 0')), failRes.errors.join('; '))
+})
+
