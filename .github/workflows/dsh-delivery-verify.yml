@@ -204,7 +204,7 @@ jobs:
           echo "node_mbt_ref=$NODE_MBT_LOCKED_SHA" >> "$GITHUB_OUTPUT"
           echo "NODE_MBT_REF=$NODE_MBT_LOCKED_SHA" >> "$GITHUB_ENV"
 
-      - name: Build sibling f4ah6o/node.mbt helper (Config B/D)
+      - name: Build sibling f4ah6o/node.mbt helper in isolated standalone dir (Config B/D)
         if: env.HOST_RUNTIME == 'node-mbt'
         run: |
           set -euo pipefail
@@ -215,16 +215,23 @@ jobs:
             exit 1
           fi
           test -z "$(git -C "$NODE_MBT_DIR" status --porcelain)"
+          # Build outside the 4-repo moon.work workspace because node.mbt/Makefile assumes standalone _build layout.
+          NODE_MBT_BUILD_DIR="$DSH_WORK_DIR/node-mbt-standalone"
+          rm -rf "$NODE_MBT_BUILD_DIR"
+          git clone --no-hardlinks "$NODE_MBT_DIR" "$NODE_MBT_BUILD_DIR"
+          git -C "$NODE_MBT_BUILD_DIR" checkout --detach "$NODE_MBT_SHA"
+          test "$(git -C "$NODE_MBT_BUILD_DIR" rev-parse HEAD)" = "$NODE_MBT_SHA"
           echo "NODE_MBT_SHA=$NODE_MBT_SHA" >> "$GITHUB_ENV"
-          make -C "$NODE_MBT_DIR" -j"$(nproc)" all
-          env -i PATH=/nonexistent LANG=C.UTF-8 TZ=UTC "$NODE_MBT_DIR/dist/node-mbt" -p '2 ** 10' | grep -qx '1024'
-          NODE_MBT_HELPER_SHA256="$(sha256sum "$NODE_MBT_DIR/dist/node-mbt" | awk '{print $1}')"
-          NODE_MBT_HELPER_BYTES="$(stat -c '%s' "$NODE_MBT_DIR/dist/node-mbt")"
-          echo "NODE_MBT_HELPER_PATH=$NODE_MBT_DIR/dist/node-mbt" >> "$GITHUB_ENV"
+          make -C "$NODE_MBT_BUILD_DIR" -j"$(nproc)" all
+          HELPER_BIN="$NODE_MBT_BUILD_DIR/dist/node-mbt"
+          env -i PATH=/nonexistent LANG=C.UTF-8 TZ=UTC "$HELPER_BIN" -p '2 ** 10' | grep -qx '1024'
+          NODE_MBT_HELPER_SHA256="$(sha256sum "$HELPER_BIN" | awk '{print $1}')"
+          NODE_MBT_HELPER_BYTES="$(stat -c '%s' "$HELPER_BIN")"
+          echo "NODE_MBT_HELPER_PATH=$HELPER_BIN" >> "$GITHUB_ENV"
           echo "NODE_MBT_HELPER_SHA256=$NODE_MBT_HELPER_SHA256" >> "$GITHUB_ENV"
           echo "NODE_MBT_HELPER_BYTES=$NODE_MBT_HELPER_BYTES" >> "$GITHUB_ENV"
-          sha256sum "$NODE_MBT_DIR/dist/node-mbt" | tee "$REPORT_DIR/node-mbt.sha256"
-          ldd "$NODE_MBT_DIR/dist/node-mbt" | tee "$REPORT_DIR/node-mbt.ldd.txt"
+          sha256sum "$HELPER_BIN" | tee "$REPORT_DIR/node-mbt.sha256"
+          ldd "$HELPER_BIN" | tee "$REPORT_DIR/node-mbt.ldd.txt"
 
       - name: Resolve build plan from sibling f4ah6o/nodecute
         id: nodecute-meta
@@ -291,7 +298,7 @@ jobs:
           if [ "$HOST_RUNTIME" = "node-mbt" ]; then
             node tests/acceptance/child_runtime_handoff.mjs \
               "$EMOON_EXE" \
-              "$NODE_MBT_DIR/dist/node-mbt" \
+              "$NODE_MBT_HELPER_PATH" \
               --node-mbt-compat=dsh | tee "$REPORT_DIR/child-runtime-handoff.log"
           fi
 
@@ -377,7 +384,7 @@ jobs:
           if [ "$HOST_RUNTIME" = "node-mbt" ]; then
             node targets/deepseek-harness/stage_child_runtime.mjs \
               --staged-dir "$DSH_STAGED_DIR" \
-              --node-mbt "$NODE_MBT_DIR/dist/node-mbt" \
+              --node-mbt "$NODE_MBT_HELPER_PATH" \
               --prepend-arg=--node-mbt-compat=dsh | tee "$REPORT_DIR/dsh-child-runtime-stage.json"
           fi
 

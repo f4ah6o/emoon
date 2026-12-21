@@ -110,7 +110,7 @@ fn main {
   println("=== 7. Running Gate 2 Host Process IPC & A02 Crash Recovery on distribution binary emoon.exe (B03) ===")
   run_or_die("node targets/deepseek-harness/gate2_host_ipc.mjs '" + emoon_exe + "'")
   run_or_die("node tests/acceptance/host_crash_recovery.mjs '" + emoon_exe + "'")
-  run_or_die("node tests/acceptance/run_suite.mjs")
+  run_or_die("node tests/acceptance/run_suite.mjs '" + emoon_exe + "'")
 
   if is_nodecute {
     println("=== 8. Verifying nodecute selective build against DeepSeek Harness contract ===")
