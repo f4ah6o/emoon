@@ -10,7 +10,7 @@
 
 import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
-import { lstatSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { basename, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { evaluateQuitOutcome } from './vrt/d05-host-child.mjs'
@@ -512,6 +512,7 @@ export function getAdoptionRequirements({
  */
 export function evaluateAdoptionEvidence(rawInput) {
   const errors = []
+  const caveats = []
   if (!isPlainObject(rawInput)) {
     return {
       ok: false,
@@ -799,6 +800,38 @@ export function evaluateAdoptionEvidence(rawInput) {
       errors.push(`${repo}: ${v.errors.join('; ')}`)
       continue
     }
+    // Record scope caveats explicitly instead of presenting a scoped PASS as a
+    // fully verified one. In particular gpui's IME check may PASS for the
+    // deterministic adapter/Ubuntu-protocol/X11-direct-text scope while the
+    // real physical keyboard / OS IME path is NOT_RUN.
+    if (repo === 'gpui-mbt/gpui.mbt') {
+      for (const check of doc.checks) {
+        if (check.id !== 'gpui.text.ime' || check.status !== 'PASS') continue
+        let text = String(check.detail ?? '')
+        const repoFiles = isPlainObject(artifactFiles) ? artifactFiles[repo] : undefined
+        if (isPlainObject(repoFiles)) {
+          const evidencePath = Object.entries(repoFiles).find(
+            ([k]) => normalizeArtifactPath(k) === normalizeArtifactPath(check.evidence),
+          )?.[1]
+          if (typeof evidencePath === 'string' && evidencePath && existsSync(evidencePath)) {
+            try {
+              text += `\n${readFileSync(evidencePath, 'utf8')}`
+            } catch {}
+          }
+        }
+        const realImeNotRun =
+          /real[ _-]?physical[^.;\n]*IME[^.;\n]*NOT_RUN/i.test(text) ||
+          /real_physical_ime\s*=\s*NOT_RUN/i.test(text)
+        if (realImeNotRun) {
+          caveats.push({
+            check: 'gpui.text.ime',
+            scope: 'deterministic adapter/Ubuntu protocol/X11 direct-text',
+            realPhysicalIme: 'NOT_RUN',
+            note: 'gpui.text.ime PASS does not verify a real physical/OS IME; real physical IME is NOT_RUN and must be reported as unverified.',
+          })
+        }
+      }
+    }
     if (doc.os !== os || doc.arch !== arch) {
       errors.push(`${repo}: platform mismatch (${doc.os}/${doc.arch} != ${os}/${arch})`)
       continue
@@ -1054,6 +1087,7 @@ export function evaluateAdoptionEvidence(rawInput) {
     missingChecks,
     failedChecks,
     errors,
+    caveats,
     revisions: Object.fromEntries(revisions.entries()),
   }
 }

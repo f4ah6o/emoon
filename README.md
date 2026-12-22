@@ -139,6 +139,7 @@ Adoption manifest notes (`workflow_dispatch` `adoption_manifest_a_path` / `adopt
 - `expectedRevisions` must pin the real heads (PR head, not a temporary merge commit); `expectedProfiles['f4ah6o/nodecute']` is `cute-emoon-dsh`, `f4ah6o/emoon` is `config-a`/`config-b`, `gpui-mbt/gpui.mbt` is `x11-egl-xvfb-mesa-software`, and Config B `f4ah6o/node.mbt` is `desktop-host-dsh-compat`.
 - Required pins (`{ "sha256": "...", "bytes": N }`): `f4ah6o/emoon` → `dist/dsh`, `lib/libnode.a`, `sdk-manifest.json` (Config B also `node-mbt`); `f4ah6o/nodecute` → `lib/libnode.a`, `sdk-manifest.json`; Config B `f4ah6o/node.mbt` → `dist/node-mbt` (or `node-mbt`) plus `expectedHelperSha256`/`expectedHelperBytes`.
 - `expectedBuildPlanSha256` should be the sha256 of the producer's `build-plan.json`. Producer-only report/evidence files belong under `f4ah6o/nodecute`; SDK-root files consumed by emoon are recorded under both `f4ah6o/nodecute` and `f4ah6o/emoon` (the evaluator cross-checks their sha256/bytes).
+- Scoped PASS evidence is reported with caveats: when `gpui.text.ime` passes deterministic adapter/Ubuntu protocol/X11 direct-text tests while the real physical/OS IME is `NOT_RUN`, the adoption result includes `caveats[].realPhysicalIme="NOT_RUN"` and never presents that as a real physical IME pass.
 
 ## Verified Baselines
 

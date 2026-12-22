@@ -1374,4 +1374,19 @@ test('Neon A4: PR merge-commit sourceSha and prHeadSha stay distinct during adop
   noPr.documents[0].prHeadSha = null
   r = evaluateAdoptionEvidence(noPr)
   assert.equal(r.ok, true, r.errors.join('; '))
+
+  // D's clean gpui evidence marks gpui.text.ime PASS for the deterministic
+  // adapter/protocol/X11-direct scope while the real physical/OS IME is
+  // NOT_RUN. Adoption must record that scope caveat, not present it as a real
+  // IME pass.
+  const scopedIme = base()
+  const imeCheck = scopedIme.documents
+    .find(d => d.repository === 'gpui-mbt/gpui.mbt')
+    .checks.find(c => c.id === 'gpui.text.ime')
+  imeCheck.detail = 'deterministic adapter/text tests; real physical-keyboard/OS IME = NOT_RUN'
+  r = evaluateAdoptionEvidence(scopedIme)
+  assert.equal(r.ok, true, r.errors.join('; '))
+  assert.equal(r.caveats.length, 1)
+  assert.equal(r.caveats[0].check, 'gpui.text.ime')
+  assert.equal(r.caveats[0].realPhysicalIme, 'NOT_RUN')
 })
