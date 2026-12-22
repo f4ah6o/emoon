@@ -1,5 +1,71 @@
 ///|
-/// Map X11 KeySyms, never hardware keycodes. Ignore unmapped modifiers.
+/// Decision for one native X11 key event before any renderer JavaScript is
+/// evaluated. Keeping this boundary pure makes composing Enter/Escape and
+/// plain Enter/Escape (including DSH's Esc x 2 shortcut) separately testable.
+#derive(Eq)
+enum NativeKeyAction {
+  CommitPreedit
+  CancelPreedit
+  DispatchKey(String)
+  IgnoreKey
+}
+
+///|
+fn native_key_name(sym : Int) -> String? {
+  match sym {
+    0xff08 => Some("Backspace")
+    0xff09 => Some("Tab")
+    0xff0d | 0xff8d => Some("Enter")
+    0xff1b => Some("Escape")
+    0xff50 => Some("Home")
+    0xff51 => Some("ArrowLeft")
+    0xff52 => Some("ArrowUp")
+    0xff53 => Some("ArrowRight")
+    0xff54 => Some("ArrowDown")
+    0xff57 => Some("End")
+    0xffff => Some("Delete")
+    _ if sym >= 32 && sym <= 126 =>
+      match sym.to_char() {
+        Some(ch) => Some(ch.to_string())
+        None => None
+      }
+    _ => None
+  }
+}
+
+///|
+/// Map X11 KeySyms, never hardware keycodes. While composing, Enter confirms
+/// the active preedit and Escape cancels it; neither may leak a plain JS key
+/// event. After composition ends, the next plain Enter/Escape is dispatched
+/// normally, so two plain Escapes remain two distinct shortcut key events.
+fn plan_native_key(composing : Bool, sym : Int) -> NativeKeyAction {
+  if composing {
+    if sym == 0xff0d || sym == 0xff8d {
+      return CommitPreedit
+    }
+    if sym == 0xff1b {
+      return CancelPreedit
+    }
+  }
+  match native_key_name(sym) {
+    Some(key) => DispatchKey(key)
+    None => IgnoreKey
+  }
+}
+
+///|
+fn native_key_action_label(action : NativeKeyAction) -> String {
+  match action {
+    CommitPreedit => "commit_preedit"
+    CancelPreedit => "cancel_preedit"
+    DispatchKey(key) => "dispatch:" + key
+    IgnoreKey => "ignore"
+  }
+}
+
+///|
+/// Route one native key event through the composing guard and, only for a
+/// `DispatchKey` plan, deliver the key to the renderer DOM shim.
 fn dispatch_native_key(
   rt : @electron_v2.ElectronV2Runtime,
   id : UInt64,
@@ -7,45 +73,30 @@ fn dispatch_native_key(
 ) -> Bool {
   guard rt.windows.get(id) is Some(win) else { return false }
   guard win.document_started else { return false }
-  if win.dom_ime.is_composing() {
-    match sym {
-      0xff0d | 0xff8d => {
-        // Confirm active preedit without leaking a plain submit Enter to JS;
-        // the subsequent plain Enter arrives with is_composing() == false.
-        win.dom_ime.composition_end(win.dom_ime.preedit)
+  match plan_native_key(win.dom_ime.is_composing(), sym) {
+    CommitPreedit => {
+      // Confirm active preedit without leaking a plain submit Enter to JS;
+      // the subsequent plain Enter arrives with is_composing() == false.
+      win.dom_ime.composition_end(win.dom_ime.preedit)
+      false
+    }
+    CancelPreedit => {
+      // Cancel composition only so it cannot collide with plain Esc shortcuts (e.g. Esc x 2).
+      win.dom_ime.composition_end("")
+      false
+    }
+    IgnoreKey => false
+    DispatchKey(key) => {
+      let script = "typeof __emoonDispatchKey === 'function' && (__emoonDispatchKey(" +
+        Json::string(key).stringify() +
+        "), true)"
+      guard win.renderer_ctx.eval_json(script, "<key>") == Some("true") else {
         return false
       }
-      0xff1b => {
-        // Cancel composition only so it cannot collide with plain Esc shortcuts (e.g. Esc x 2).
-        win.dom_ime.composition_end("")
-        return false
-      }
-      _ => ()
+      ignore(win.isolate.perform_microtask_checkpoint())
+      true
     }
   }
-  let key = match sym {
-    0xff08 => "Backspace"
-    0xff09 => "Tab"
-    0xff0d | 0xff8d => "Enter"
-    0xff1b => "Escape"
-    0xff50 => "Home"
-    0xff51 => "ArrowLeft"
-    0xff52 => "ArrowUp"
-    0xff53 => "ArrowRight"
-    0xff54 => "ArrowDown"
-    0xff57 => "End"
-    0xffff => "Delete"
-    _ if sym >= 32 && sym <= 126 => sym.to_char().unwrap().to_string()
-    _ => return false
-  }
-  let script = "typeof __emoonDispatchKey === 'function' && (__emoonDispatchKey(" +
-    Json::string(key).stringify() +
-    "), true)"
-  guard win.renderer_ctx.eval_json(script, "<key>") == Some("true") else {
-    return false
-  }
-  ignore(win.isolate.perform_microtask_checkpoint())
-  true
 }
 
 ///|

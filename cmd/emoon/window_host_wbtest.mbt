@@ -355,6 +355,27 @@ test "dispatch_native_key commits Enter once without submit, cancels composing E
 }
 
 ///|
+test "native_key plan separates IME confirm/cancel from plain Enter and DSH Esc x 2" {
+  // Composing Enter confirms the preedit without dispatching a plain Enter.
+  assert_eq(native_key_action_label(plan_native_key(true, 0xff0d)), "commit_preedit")
+  assert_eq(native_key_action_label(plan_native_key(true, 0xff8d)), "commit_preedit")
+  // Composing Escape only cancels composition, never a plain Escape shortcut.
+  assert_eq(native_key_action_label(plan_native_key(true, 0xff1b)), "cancel_preedit")
+  // After composition ends, the next Enter is a plain submit key.
+  assert_eq(native_key_action_label(plan_native_key(false, 0xff0d)), "dispatch:Enter")
+  assert_eq(native_key_action_label(plan_native_key(false, 0xff8d)), "dispatch:Enter")
+  // DSH's Esc x 2 shortcut stays two independent plain Escape dispatches.
+  let first_escape = plan_native_key(false, 0xff1b)
+  let second_escape = plan_native_key(false, 0xff1b)
+  assert_true(first_escape is DispatchKey("Escape"))
+  assert_true(second_escape is DispatchKey("Escape"))
+  assert_eq(native_key_action_label(first_escape), "dispatch:Escape")
+  assert_eq(native_key_action_label(second_escape), "dispatch:Escape")
+  assert_eq(native_key_action_label(plan_native_key(false, 0x61)), "dispatch:a")
+  assert_true(plan_native_key(false, 0x1000) is IgnoreKey)
+}
+
+///|
 test "window_host asymmetric button hit-test, overlap, scroll, resize, and 2-window pixel isolation" {
   let vfs = @assets.Vfs::new().add_utf8("index.html", "<html><body></body></html>")
   with_runtime(vfs, rt => {

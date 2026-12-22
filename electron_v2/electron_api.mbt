@@ -854,6 +854,19 @@ fn ElectronV2Runtime::resume_redraw(
 }
 
 ///|
+/// Present the window immediately, recording backpressure so a later
+/// FrameCompleted can resume it. Used for resize and scroll-driven redraws.
+fn ElectronV2Runtime::redraw_window(
+  self : ElectronV2Runtime,
+  win : ManagedWindow,
+) -> Unit {
+  match self.window_render_to_gpui(win.id) {
+    Ok(_) => ()
+    Err(e) => println("emoon: immediate redraw id=\{win.id} failed: \{e}")
+  }
+}
+
+///|
 /// Non-blocking poll for the next actionable native window/input event.
 pub fn ElectronV2Runtime::poll_event(self : ElectronV2Runtime) -> NativeEvent? {
   if self.shutting_down {
@@ -914,11 +927,23 @@ pub fn ElectronV2Runtime::poll_event(self : ElectronV2Runtime) -> NativeEvent? {
               y: 0.0,
               button: 0,
             })
+          Input(Scroll(position~, delta~, ..)) => {
+            ignore(position)
+            match self.windows.get(win_id) {
+              Some(win) => {
+                let next_x = win.dom_ime.scroll_x + delta.x()
+                let next_y = win.dom_ime.scroll_y + delta.y()
+                ignore(self.window_set_scroll(win_id, next_x, next_y))
+                self.redraw_window(win)
+              }
+              None => ()
+            }
+          }
           Resized(width~, height~) =>
             match self.windows.get(win_id) {
               Some(win) => {
                 win.layout.set_viewport(width, height)
-                self.resume_redraw(win)
+                self.redraw_window(win)
               }
               None => ()
             }
@@ -969,8 +994,14 @@ pub fn ElectronV2Runtime::window_ime_update(
     Some(win) => {
       win.dom_ime.composition_update(preedit)
       let h = if cursor_h > 0.0 { cursor_h } else { 1.0 }
+      // Candidate placement is advisory: a backend without a candidate window
+      // (e.g. X11) must not discard the accepted preedit composition state.
       match @primitives.Rect::new(cursor_x, cursor_y, 1.0, h) {
-        Ok(rect) => self.gpui_host.set_candidate_rect(win.gpui_window, rect)
+        Ok(rect) =>
+          match self.gpui_host.set_candidate_rect(win.gpui_window, rect) {
+            Ok(_) => Ok(())
+            Err(_) => Ok(())
+          }
         Err(_) => Ok(())
       }
     }
