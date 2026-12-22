@@ -123,9 +123,9 @@ fn main {
   run_or_die("rm -f _build/native/release/build/cmd/emoon/emoon.exe _build/native/release/build/f4ah6o/emoon/cmd/emoon/emoon.exe ../_build/native/release/build/f4ah6o/emoon/cmd/emoon/emoon.exe")
   run_or_die("make -C native/packed all")
   run_or_die(
-    "PATH='" +
+    "EMOON_REAL_CC=\"$(command -v cc)\" && export EMOON_REAL_CC && PATH='" +
     wrap_dir +
-    "':\"$PATH\" EMOON_REAL_CC=\"$(command -v cc)\" moon build --target native --release cmd/emoon",
+    "':\"$PATH\" moon build --target native --release cmd/emoon",
   )
   let emoon_exe = if @fs.path_exists("../moon.work") {
     "../_build/native/release/build/f4ah6o/emoon/cmd/emoon/emoon.exe"

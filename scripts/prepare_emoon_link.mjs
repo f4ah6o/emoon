@@ -23,6 +23,8 @@ import {
   mkdirSync,
   readFileSync,
   realpathSync,
+  symlinkSync,
+  unlinkSync,
   writeFileSync,
 } from 'node:fs'
 import { join, resolve, sep } from 'node:path'
@@ -243,6 +245,18 @@ exec "$real_cc" "\${args[@]}"
   const wrapperPath = join(dir, 'cc')
   writeFileSync(wrapperPath, wrapper, { encoding: 'utf8', mode: 0o755 })
   chmodSync(wrapperPath, 0o755)
+  // MoonBit resolves the native archiver next to the selected C compiler; a
+  // wrapper directory that only has `cc` makes the build fail with
+  // "failed to resolve native archiver executable .../ar".
+  for (const tool of ['ar', 'ranlib']) {
+    const src = process.env[tool.toUpperCase()] || `/usr/bin/${tool}`
+    if (!existsSync(src)) continue
+    const dst = join(dir, tool)
+    try {
+      unlinkSync(dst)
+    } catch {}
+    symlinkSync(src, dst)
+  }
   return { wrapperPath, compileFlagsFile: join(dir, 'compile-flags.txt') }
 }
 
