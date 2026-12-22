@@ -78,3 +78,34 @@ test('writeEmoonSdkInventory rejects corrupted archive against issuer manifest',
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('writeEmoonSdkInventory reads node_version.h from flat or nested include layout', () => {
+  const { dir } = makeFakeSdk()
+  try {
+    // Producer nodecute SDKs stage headers directly under include/.
+    rmSync(join(dir, 'include/node'), { recursive: true, force: true })
+    writeFileSync(
+      join(dir, 'include/node_version.h'),
+      '#define NODE_MAJOR_VERSION 26\n#define NODE_MINOR_VERSION 15\n#define NODE_PATCH_VERSION 0\n',
+    )
+    const { inventory } = writeEmoonSdkInventory(dir)
+    assert.equal(inventory.nodeVersion, '26.15.0')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('writeEmoonSdkInventory rejects schemaVersion=1 manifest archive without relative_path', () => {
+  const { dir, manifestPath, arSha } = makeFakeSdk()
+  try {
+    const legacy = {
+      schemaVersion: 1,
+      profile: 'cute-emoon-dsh',
+      archives: [{ name: 'lib/libnode.a', sha256: arSha, bytes: Buffer.byteLength('!<arch>\nfake-libnode\n') }],
+    }
+    writeFileSync(manifestPath, JSON.stringify(legacy, null, 2) + '\n')
+    assert.throws(() => writeEmoonSdkInventory(dir), /missing relative_path/)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

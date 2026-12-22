@@ -162,8 +162,16 @@ function parseArgs(argv) {
 }
 
 function readHeaderNodeVersion(libnodeDir) {
-  const headerPath = join(resolve(libnodeDir), 'include/node/node_version.h')
-  if (!existsSync(headerPath)) return null
+  // nodecute's standalone SDK stages node_version.h directly under include/,
+  // while emoon's legacy staging nests headers under include/node/. Accept
+  // both layouts so the version check is based on the real header shipped
+  // with the SDK (not silently skipped for one layout).
+  const root = resolve(libnodeDir)
+  const headerPath = [
+    join(root, 'include/node/node_version.h'),
+    join(root, 'include/node_version.h'),
+  ].find((p) => existsSync(p))
+  if (!headerPath) return null
   const text = readFileSync(headerPath, 'utf8')
   const major = /#define\s+NODE_MAJOR_VERSION\s+(\d+)/.exec(text)?.[1]
   const minor = /#define\s+NODE_MINOR_VERSION\s+(\d+)/.exec(text)?.[1]
@@ -302,9 +310,33 @@ export function verifySdkManifest(libnodeDir, { requireManifest = false } = {}) 
 
   const exportList = verifyExportList(sdkRoot, manifest)
 
+  // When the manifest points at its BuildPlan snapshot, verify the exact bytes
+  // too; a relabelled or stale build-plan.json must not validate an SDK.
+  if (manifest.build_plan_path !== undefined) {
+    const planAbs = assertSafeRegularFileInsideRoot(sdkRoot, manifest.build_plan_path, 'build_plan_path')
+    const planBuf = readFileSync(planAbs)
+    const planSha = createHash('sha256').update(planBuf).digest('hex')
+    if (manifest.build_plan_sha256 !== undefined) {
+      if (!isValidNonZeroSha256(manifest.build_plan_sha256) || planSha !== manifest.build_plan_sha256) {
+        throw Error(
+          `sdk-manifest.json build plan sha256 mismatch for '${manifest.build_plan_path}': disk=${planSha} manifest=${manifest.build_plan_sha256}`,
+        )
+      }
+    }
+    if (manifest.build_plan_bytes !== undefined) {
+      if (!Number.isInteger(manifest.build_plan_bytes) || planBuf.length !== manifest.build_plan_bytes) {
+        throw Error(
+          `sdk-manifest.json build plan bytes mismatch for '${manifest.build_plan_path}': disk=${planBuf.length}B manifest=${manifest.build_plan_bytes}B`,
+        )
+      }
+    }
+  }
+
   return {
     present: true,
     schemaVersion: manifest.schemaVersion ?? null,
+    profile: manifest.profile ?? null,
+    buildPlanPath: manifest.build_plan_path ?? null,
     archiveCount: manifest.archives.length,
     totalBytes,
     linkOrderCount,

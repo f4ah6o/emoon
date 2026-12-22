@@ -186,7 +186,6 @@ fn stage_libnode_artifacts(src_dir : String, out_dir : String) -> Unit {
   )
   run_or_die("cp -rf '" + src_dir + "/deps/v8/include/'* '" + out_dir + "/include/node/'")
   run_or_die("cp -rf '" + src_dir + "/deps/uv/include/'* '" + out_dir + "/include/node/'")
-  run_or_die("node scripts/sdk_inventory.mjs inventory '" + out_dir + "'")
 }
 
 ///|
@@ -207,6 +206,7 @@ fn build_stock_libnode(jobs : String) -> Unit {
     "cd '" + src_dir + "' && ./configure --enable-static --without-npm --without-corepack --without-node-snapshot --with-intl=small-icu && make -j" + jobs,
   )
   stage_libnode_artifacts(src_dir, out_dir)
+  run_or_die("node scripts/sdk_inventory.mjs inventory '" + out_dir + "'")
   println("Static libnode v" + node_ver + " staged in " + out_dir)
   run_or_die("ls -lh '" + out_dir + "/lib/' | head -n 60")
 }
@@ -279,6 +279,7 @@ fn build_nodecute_libnode(
   )
   let included_caps = json_str_list(obj, "included_capabilities")
   let excluded_caps = json_str_list(obj, "excluded_capabilities")
+  let compile_flags = json_opt_str_list(obj, "compile_flags")
   let strip_binary = json_bool(obj, "strip_binary", true)
 
   for repl in moonbit_replacements {
@@ -542,8 +543,26 @@ fn build_nodecute_libnode(
   }
 
   println("Configuring & building selective static libnode...")
-  run_or_die("cd '" + src_dir + "' && python3 ./configure.py " + flags_joined + extra_js2c_flag + " && make -j" + jobs)
+  let compile_flags_joined = compile_flags.join(" ")
+  let compile_env = if compile_flags_joined != "" {
+    "CFLAGS=\"${CFLAGS:-} " + compile_flags_joined + "\" CXXFLAGS=\"${CXXFLAGS:-} " + compile_flags_joined + "\" "
+  } else {
+    ""
+  }
+  if compile_flags_joined != "" {
+    println("Applying BuildPlan compile_flags: " + compile_flags_joined)
+  }
+  run_or_die(
+    "cd '" + src_dir + "' && " + compile_env + "python3 ./configure.py " + flags_joined + extra_js2c_flag + " && " + compile_env + "make -j" + jobs,
+  )
   stage_libnode_artifacts(src_dir, out_dir)
+  // Emit a formal nodecute-format SDK manifest from the staged files so the
+  // stage is consumable by both emoon's own link path and adoption tooling.
+  // Never overwrites an issuer sdk-manifest.json (see emoon_sdk_manifest.mjs).
+  run_or_die(
+    "node scripts/emoon_sdk_manifest.mjs --sdk-dir '" + out_dir + "' --plan '" + plan_file + "'",
+  )
+  run_or_die("node scripts/sdk_inventory.mjs inventory '" + out_dir + "'")
 
   let manifest_path = out_dir + "/nodecute-manifest.json"
   try {
