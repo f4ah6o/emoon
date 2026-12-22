@@ -275,6 +275,20 @@ fn main {
     }
   }
 
+  // Opt-in native X11 integration probe. Driven by scripts/run_emoon_x11_integration.sh
+  // with real X11 click/wheel/resize/keyboard events; never used for normal launches.
+  match @env.get_env_var("EMOON_X11_PROBE") {
+    Some(mode) if mode != "" => {
+      let ok = run_x11_probe(rt, mode)
+      let _ = rt.shutdown()
+      if !ok {
+        c_exit(1)
+      }
+      return
+    }
+    _ => ()
+  }
+
   // Headless self-test / RGBA dump path (renders embedded VFS index.html or --html-file)
   if self_test || dump_rgba_path != "" {
     let w = dump_width

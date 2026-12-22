@@ -1,0 +1,652 @@
+----
+import {
+  "moonbitlang/core/env",
+  "moonbitlang/x/fs",
+}
+----
+
+///|
+struct ProbeSummary {
+  errors : Array[String]
+  w1 : String
+  w2 : String
+}
+
+///|
+fn pv_kv(line : String, key : String) -> String? {
+  let prefix = key + "="
+  for token_view in line.split(" ") {
+    let token = token_view.to_owned()
+    if token.has_prefix(prefix) {
+      return Some(token[prefix.length():].to_owned())
+    }
+  }
+  None
+}
+
+///|
+fn pv_expect_kv(
+  errors : Array[String],
+  line : String,
+  key : String,
+  expected : String,
+  context : String,
+) -> Unit {
+  match pv_kv(line, key) {
+    Some(actual) =>
+      if actual != expected {
+        errors.push(context + ": " + key + "=" + actual + " expected=" + expected)
+      }
+    None => errors.push(context + ": missing " + key)
+  }
+}
+
+///|
+fn pv_int(raw : String) -> Int? {
+  if raw.length() == 0 {
+    return None
+  }
+  let mut acc = 0
+  for ch in raw {
+    let code = ch.to_int()
+    if code < 48 || code > 57 {
+      return None
+    }
+    acc = acc * 10 + (code - 48)
+  }
+  Some(acc)
+}
+
+///|
+fn pv_positive_kv(
+  errors : Array[String],
+  line : String,
+  key : String,
+  context : String,
+) -> String? {
+  match pv_kv(line, key) {
+    Some(raw) =>
+      match pv_int(raw) {
+        Some(v) if v > 0 => Some(raw)
+        _ => {
+          errors.push(context + ": non-positive " + key + "=" + raw)
+          None
+        }
+      }
+    None => {
+      errors.push(context + ": missing " + key)
+      None
+    }
+  }
+}
+
+///|
+/// Verify a structured emoon X11 integration probe log. This requires a clean
+/// exit, no leftover process-group members, exact counted click/key/preedit/
+/// scroll/resize observations, a final matching PASS record, and no failure
+/// text that merely quotes the success marker.
+fn verify_probe_log(
+  log_text : String,
+  exit_code : Int,
+  leftover : Int,
+) -> ProbeSummary {
+  let errors : Array[String] = []
+  let mut w1 = ""
+  let mut w2 = ""
+  let mut saw_windows = false
+  let mut saw_ready = false
+  let mut saw_busy_w1 = false
+  let mut saw_busy_w2 = false
+  let mut saw_recovered_w1 = false
+  let mut saw_recovered_w2 = false
+  let mut saw_pass = false
+  let mut saw_fail = false
+  let mut click_send_initial = 0
+  let mut click_overlay = 0
+  let mut click_editor_initial = 0
+  let mut click_editor_scrolled = 0
+  let mut click_send_scrolled = 0
+  let mut click_w2 = 0
+  let mut click_old_send_scrolled = 0
+  let mut click_unknown = 0
+  let mut key_commit = 0
+  let mut key_enter_plain = 0
+  let mut key_cancel = 0
+  let mut key_escape_plain = 0
+  let mut key_w2_enter = 0
+  let mut key_unknown = 0
+  let mut preedit_phase1 = 0
+  let mut preedit_phase2 = 0
+  let mut preedit_phase3 = 0
+  let mut scroll_lines = 0
+  let mut resize_lines = 0
+  let mut total_clicks = 0
+  let mut total_keys = 0
+
+  if exit_code != 0 {
+    errors.push("process exited with non-zero code \{exit_code}")
+  }
+  if leftover != 0 {
+    errors.push("leftover processes detected: \{leftover}")
+  }
+
+  for raw_line in log_text.split("\n") {
+    let line = raw_line.trim().to_owned()
+    if line.length() == 0 {
+      continue
+    }
+    if line.contains("PROBE_PASS") &&
+      !line.has_prefix("EMOON_X11_PROBE_PASS ") {
+      errors.push("success marker quoted outside structured pass record: " + line)
+      continue
+    }
+    if !line.has_prefix("EMOON_X11_PROBE") {
+      continue
+    }
+    if saw_pass {
+      errors.push("unexpected probe line after PASS: " + line)
+      continue
+    }
+    if line.has_prefix("EMOON_X11_PROBE fail ") {
+      saw_fail = true
+      errors.push("failure reported: " + line)
+    } else if line.has_prefix("EMOON_X11_PROBE_PASS ") {
+      saw_pass = true
+      if pv_kv(line, "w1").unwrap_or("") != w1 ||
+        pv_kv(line, "w2").unwrap_or("") != w2 || w1 == "" {
+        errors.push("PASS window ids do not match started line")
+      }
+      pv_expect_kv(errors, line, "send_click", "1", "PASS")
+      pv_expect_kv(errors, line, "overlay_click", "1", "PASS")
+      pv_expect_kv(errors, line, "editor_click", "3", "PASS")
+      pv_expect_kv(errors, line, "preedit_phases", "3", "PASS")
+      pv_expect_kv(errors, line, "commit_enter", "1", "PASS")
+      pv_expect_kv(errors, line, "plain_enter", "1", "PASS")
+      pv_expect_kv(errors, line, "cancel_escape", "1", "PASS")
+      pv_expect_kv(errors, line, "plain_escape", "2", "PASS")
+      pv_expect_kv(errors, line, "w2_key", "1", "PASS")
+      pv_expect_kv(errors, line, "scroll_y", "40", "PASS")
+      pv_expect_kv(errors, line, "scroll_click", "1", "PASS")
+      pv_expect_kv(errors, line, "old_click", "1", "PASS")
+      pv_expect_kv(errors, line, "resize", "420x280", "PASS")
+      pv_expect_kv(errors, line, "resize_click", "1", "PASS")
+      pv_expect_kv(errors, line, "w2_click", "1", "PASS")
+      pv_expect_kv(errors, line, "committed_utf8", "9", "PASS")
+      pv_expect_kv(errors, line, "scale", "1", "PASS")
+    } else if line.has_prefix("EMOON_X11_PROBE windows ") {
+      if saw_windows {
+        errors.push("duplicate windows line")
+      }
+      saw_windows = true
+      match (pv_positive_kv(errors, line, "w1", "windows"), pv_positive_kv(errors, line, "w2", "windows")) {
+        (Some(a), Some(b)) => {
+          if a == b {
+            errors.push("window ids are not distinct")
+          }
+          w1 = a
+          w2 = b
+        }
+        _ => ()
+      }
+    } else if line.has_prefix("EMOON_X11_PROBE ready ") {
+      if saw_ready {
+        errors.push("duplicate ready line")
+      }
+      saw_ready = true
+      if pv_kv(line, "w1").unwrap_or("") != w1 || pv_kv(line, "w2").unwrap_or("") != w2 {
+        errors.push("ready window ids mismatch")
+      }
+      pv_expect_kv(errors, line, "send", "96,50", "ready")
+      pv_expect_kv(errors, line, "overlay", "140,60", "ready")
+      pv_expect_kv(errors, line, "editor", "138,104", "ready")
+      pv_expect_kv(errors, line, "send2", "70,45", "ready")
+      pv_expect_kv(errors, line, "bg", "360x240", "ready.scale1")
+      pv_expect_kv(errors, line, "scale", "1", "ready")
+    } else if line.has_prefix("EMOON_X11_PROBE busy ") {
+      let win = pv_kv(line, "window").unwrap_or("")
+      if win == w1 {
+        saw_busy_w1 = true
+      } else if win == w2 {
+        saw_busy_w2 = true
+      } else {
+        errors.push("busy line for unknown window: " + line)
+      }
+      pv_expect_kv(errors, line, "pending", "true", "busy")
+    } else if line.has_prefix("EMOON_X11_PROBE recovered ") {
+      let win = pv_kv(line, "window").unwrap_or("")
+      if win == w1 {
+        saw_recovered_w1 = true
+      } else if win == w2 {
+        saw_recovered_w2 = true
+      } else {
+        errors.push("recovered line for unknown window: " + line)
+      }
+      pv_expect_kv(errors, line, "pending", "false", "recovered")
+    } else if line.has_prefix("EMOON_X11_PROBE preedit ") {
+      pv_expect_kv(errors, line, "window", w1, "preedit")
+      pv_expect_kv(errors, line, "composing", "true", "preedit")
+      let phase = pv_kv(line, "phase").unwrap_or("")
+      if phase == "1" {
+        preedit_phase1 += 1
+        pv_expect_kv(errors, line, "utf8_bytes", "12", "preedit.1")
+      } else if phase == "2" {
+        preedit_phase2 += 1
+        pv_expect_kv(errors, line, "utf8_bytes", "9", "preedit.2")
+      } else if phase == "3" {
+        preedit_phase3 += 1
+        pv_expect_kv(errors, line, "utf8_bytes", "12", "preedit.3")
+      } else {
+        errors.push("unknown preedit phase: " + line)
+      }
+    } else if line.has_prefix("EMOON_X11_PROBE click ") {
+      total_clicks += 1
+      let win = pv_kv(line, "window").unwrap_or("")
+      let x = pv_kv(line, "x").unwrap_or("")
+      let y = pv_kv(line, "y").unwrap_or("")
+      let target = pv_kv(line, "target").unwrap_or("")
+      let scroll_y = pv_kv(line, "scroll_y").unwrap_or("")
+      if win == w1 && target == "send" && scroll_y == "0" && x == "96" && y == "50" {
+        click_send_initial += 1
+      } else if win == w1 && target == "overlay" && scroll_y == "0" && x == "140" && y == "60" {
+        click_overlay += 1
+      } else if win == w1 && target == "editor" && scroll_y == "0" && x == "138" && y == "104" {
+        click_editor_initial += 1
+      } else if win == w1 && target == "send" && scroll_y == "40" && x == "96" && y == "10" {
+        click_send_scrolled += 1
+      } else if win == w1 && target == "editor" && scroll_y == "40" && x == "96" && y == "50" {
+        // Clicking the pre-scroll button location must hit the element that
+        // scrolled into that position instead of the old button.
+        click_editor_scrolled += 1
+      } else if win == w1 && target == "send" && scroll_y == "40" && x == "96" && y == "50" {
+        click_old_send_scrolled += 1
+      } else if win == w2 && target == "send2" && scroll_y == "0" && x == "70" && y == "45" {
+        click_w2 += 1
+      } else {
+        click_unknown += 1
+        errors.push("unexpected click record: " + line)
+      }
+    } else if line.has_prefix("EMOON_X11_PROBE key ") {
+      total_keys += 1
+      let win = pv_kv(line, "window").unwrap_or("")
+      let sym = pv_kv(line, "sym").unwrap_or("")
+      let plan = pv_kv(line, "plan").unwrap_or("")
+      let before = pv_kv(line, "composing_before").unwrap_or("")
+      let after = pv_kv(line, "composing_after").unwrap_or("")
+      let committed = pv_kv(line, "committed_utf8").unwrap_or("")
+      let preedit = pv_kv(line, "preedit_utf8").unwrap_or("")
+      if win == w1 && plan == "commit_preedit" && sym == "65293" &&
+        before == "true" && after == "false" && committed == "9" &&
+        preedit == "0" {
+        key_commit += 1
+        pv_expect_kv(errors, line, "dispatched", "false", "commit_preedit")
+      } else if win == w1 && plan == "cancel_preedit" && sym == "65307" &&
+        before == "true" && after == "false" && committed == "9" &&
+        preedit == "0" {
+        key_cancel += 1
+        pv_expect_kv(errors, line, "dispatched", "false", "cancel_preedit")
+      } else if win == w1 && plan == "dispatch:Enter" && sym == "65293" &&
+        before == "false" && after == "false" && committed == "9" {
+        key_enter_plain += 1
+      } else if win == w1 && plan == "dispatch:Escape" && sym == "65307" &&
+        before == "false" && after == "false" && committed == "9" {
+        key_escape_plain += 1
+      } else if win == w2 && plan == "dispatch:Enter" && sym == "65293" &&
+        before == "false" && after == "false" && committed == "0" &&
+        preedit == "0" {
+        key_w2_enter += 1
+      } else {
+        key_unknown += 1
+        errors.push("unexpected key record: " + line)
+      }
+    } else if line.has_prefix("EMOON_X11_PROBE scroll ") {
+      scroll_lines += 1
+      pv_expect_kv(errors, line, "window", w1, "scroll")
+      pv_expect_kv(errors, line, "previous_y", "0", "scroll")
+      pv_expect_kv(errors, line, "y", "40", "scroll")
+    } else if line.has_prefix("EMOON_X11_PROBE resized ") {
+      resize_lines += 1
+      pv_expect_kv(errors, line, "window", w1, "resized")
+      pv_expect_kv(errors, line, "width", "420", "resized")
+      pv_expect_kv(errors, line, "height", "280", "resized")
+      pv_expect_kv(errors, line, "scroll_y", "40", "resized")
+    } else if line.has_prefix("EMOON_X11_PROBE ") {
+      errors.push("unknown probe record: " + line)
+    } else if line.has_prefix("EMOON_X11_PROBE_PASS") {
+      errors.push("malformed pass record: " + line)
+    }
+  }
+
+  if !saw_windows {
+    errors.push("missing windows line")
+  }
+  if !saw_ready {
+    errors.push("missing ready line")
+  }
+  if !saw_busy_w1 || !saw_busy_w2 || !saw_recovered_w1 || !saw_recovered_w2 {
+    errors.push("missing two-window Busy/recovery records")
+  }
+  if preedit_phase1 != 1 || preedit_phase2 != 1 || preedit_phase3 != 1 {
+    errors.push(
+      "preedit phase counts=" +
+      preedit_phase1.to_string() +
+      "," +
+      preedit_phase2.to_string() +
+      "," +
+      preedit_phase3.to_string(),
+    )
+  }
+  if click_send_initial != 1 {
+    errors.push("initial send click count=" + click_send_initial.to_string())
+  }
+  if click_overlay != 1 {
+    errors.push("overlay click count=" + click_overlay.to_string())
+  }
+  if click_editor_initial != 2 {
+    errors.push("initial editor click count=" + click_editor_initial.to_string())
+  }
+  if click_editor_scrolled != 1 {
+    errors.push("scrolled stale-coordinate click count=" + click_editor_scrolled.to_string())
+  }
+  if click_send_scrolled != 2 {
+    errors.push("scrolled/resized send click count=" + click_send_scrolled.to_string())
+  }
+  if click_w2 != 1 {
+    errors.push("second-window click count=" + click_w2.to_string())
+  }
+  if click_old_send_scrolled != 0 {
+    errors.push("stale pre-scroll coordinate still hit the old button")
+  }
+  if click_unknown != 0 || total_clicks != 8 {
+    errors.push(
+      "click totals unknown=" + click_unknown.to_string() + " total=" + total_clicks.to_string(),
+    )
+  }
+  if key_commit != 1 {
+    errors.push("composing Enter commit count=" + key_commit.to_string())
+  }
+  if key_cancel != 1 {
+    errors.push("composing Escape cancel count=" + key_cancel.to_string())
+  }
+  if key_enter_plain != 1 {
+    errors.push("plain Enter count=" + key_enter_plain.to_string())
+  }
+  if key_escape_plain != 2 {
+    errors.push("plain Escape count=" + key_escape_plain.to_string())
+  }
+  if key_w2_enter != 1 {
+    errors.push("w2 Enter count=" + key_w2_enter.to_string())
+  }
+  if key_unknown != 0 || total_keys != 6 {
+    errors.push(
+      "key totals unknown=" + key_unknown.to_string() + " total=" + total_keys.to_string(),
+    )
+  }
+  if scroll_lines != 1 {
+    errors.push("scroll records=" + scroll_lines.to_string())
+  }
+  if resize_lines != 1 {
+    errors.push("resize records=" + resize_lines.to_string())
+  }
+  if !saw_pass && !saw_fail {
+    errors.push("missing EMOON_X11_PROBE_PASS line")
+  }
+  { errors, w1, w2 }
+}
+
+///|
+fn pv_sample_valid_log() -> String {
+  let text =
+    #|EMOON_X11_PROBE windows w1=1 w2=2
+    #|EMOON_X11_PROBE busy window=1 pending=true
+    #|EMOON_X11_PROBE recovered window=1 pending=false
+    #|EMOON_X11_PROBE busy window=2 pending=true
+    #|EMOON_X11_PROBE recovered window=2 pending=false
+    #|EMOON_X11_PROBE ready w1=1 w2=2 send=96,50 overlay=140,60 editor=138,104 send2=70,45 bg=360x240 scale=1
+    #|EMOON_X11_PROBE click window=1 x=96 y=50 target=send scroll_y=0
+    #|EMOON_X11_PROBE click window=1 x=140 y=60 target=overlay scroll_y=0
+    #|EMOON_X11_PROBE click window=1 x=138 y=104 target=editor scroll_y=0
+    #|EMOON_X11_PROBE preedit window=1 phase=1 composing=true utf8_bytes=12
+    #|EMOON_X11_PROBE preedit window=1 phase=2 composing=true utf8_bytes=9
+    #|EMOON_X11_PROBE key window=2 sym=65293 plan=dispatch:Enter composing_before=false composing_after=false dispatched=false committed_utf8=0 preedit_utf8=0
+    #|EMOON_X11_PROBE key window=1 sym=65293 plan=commit_preedit composing_before=true composing_after=false dispatched=false committed_utf8=9 preedit_utf8=0
+    #|EMOON_X11_PROBE key window=1 sym=65293 plan=dispatch:Enter composing_before=false composing_after=false dispatched=false committed_utf8=9 preedit_utf8=0
+    #|EMOON_X11_PROBE click window=1 x=138 y=104 target=editor scroll_y=0
+    #|EMOON_X11_PROBE preedit window=1 phase=3 composing=true utf8_bytes=12
+    #|EMOON_X11_PROBE key window=1 sym=65307 plan=cancel_preedit composing_before=true composing_after=false dispatched=false committed_utf8=9 preedit_utf8=0
+    #|EMOON_X11_PROBE key window=1 sym=65307 plan=dispatch:Escape composing_before=false composing_after=false dispatched=false committed_utf8=9 preedit_utf8=0
+    #|EMOON_X11_PROBE key window=1 sym=65307 plan=dispatch:Escape composing_before=false composing_after=false dispatched=false committed_utf8=9 preedit_utf8=0
+    #|EMOON_X11_PROBE scroll window=1 previous_y=0 y=40
+    #|EMOON_X11_PROBE click window=1 x=96 y=50 target=editor scroll_y=40
+    #|EMOON_X11_PROBE click window=1 x=96 y=10 target=send scroll_y=40
+    #|EMOON_X11_PROBE resized window=1 width=420 height=280 scroll_y=40
+    #|EMOON_X11_PROBE click window=1 x=96 y=10 target=send scroll_y=40
+    #|EMOON_X11_PROBE click window=2 x=70 y=45 target=send2 scroll_y=0
+    #|EMOON_X11_PROBE_PASS w1=1 w2=2 send_click=1 overlay_click=1 editor_click=3 preedit_phases=3 commit_enter=1 plain_enter=1 cancel_escape=1 plain_escape=2 w2_key=1 scroll_y=40 scroll_click=1 old_click=1 resize=420x280 resize_click=1 w2_click=1 committed_utf8=9 scale=1
+  text
+}
+
+///|
+fn pv_case(
+  cases : Ref[Int],
+  name : String,
+  log_text : String,
+  exit_code : Int,
+  leftover : Int,
+  should_pass : Bool,
+) -> Unit {
+  let summary = verify_probe_log(log_text, exit_code, leftover)
+  let passed = summary.errors.length() == 0
+  if passed != should_pass {
+    abort(
+      "self-test " + name + " expected pass=" + should_pass.to_string() + " errors=" + summary.errors.join("; "),
+    )
+  }
+  cases.val += 1
+}
+
+///|
+fn pv_self_tests() -> Unit {
+  let cases : Ref[Int] = Ref(0)
+  let valid = pv_sample_valid_log()
+  pv_case(cases, "valid", valid, 0, 0, true)
+  pv_case(cases, "empty", "", 0, 0, false)
+  pv_case(cases, "nonzero_exit", valid, 1, 0, false)
+  pv_case(cases, "leftover", valid, 0, 1, false)
+  pv_case(cases, "quoted_marker", "FAIL: expected PROBE_PASS\n" + valid, 0, 0, false)
+  pv_case(
+    cases,
+    "quoted_marker_suffix",
+    valid + "\nFAIL: EMOON_X11_PROBE_PASS was quoted\n",
+    0,
+    0,
+    false,
+  )
+  // Stale pre-scroll coordinate hitting the old button must fail.
+  pv_case(
+    cases,
+    "stale_coordinate_hits_old_button",
+    valid.replace_all(
+      old="click window=1 x=96 y=50 target=editor scroll_y=40",
+      new="click window=1 x=96 y=50 target=send scroll_y=40",
+    ),
+    0,
+    0,
+    false,
+  )
+  // Duplicate composing Enter must fail (commit exactly once).
+  pv_case(
+    cases,
+    "duplicate_commit",
+    valid.replace_all(
+      old="EMOON_X11_PROBE key window=1 sym=65293 plan=commit_preedit composing_before=true composing_after=false dispatched=false committed_utf8=9 preedit_utf8=0",
+      new="EMOON_X11_PROBE key window=1 sym=65293 plan=commit_preedit composing_before=true composing_after=false dispatched=false committed_utf8=9 preedit_utf8=0\nEMOON_X11_PROBE key window=1 sym=65293 plan=commit_preedit composing_before=true composing_after=false dispatched=false committed_utf8=9 preedit_utf8=0",
+    ),
+    0,
+    0,
+    false,
+  )
+  // Missing the second plain Escape fails (DSH Esc x 2 distinction).
+  pv_case(
+    cases,
+    "missing_second_plain_escape",
+    valid.replace_all(
+      old="EMOON_X11_PROBE key window=1 sym=65307 plan=dispatch:Escape composing_before=false composing_after=false dispatched=false committed_utf8=9 preedit_utf8=0\nEMOON_X11_PROBE key window=1 sym=65307 plan=dispatch:Escape composing_before=false composing_after=false dispatched=false committed_utf8=9 preedit_utf8=0",
+      new="EMOON_X11_PROBE key window=1 sym=65307 plan=dispatch:Escape composing_before=false composing_after=false dispatched=false committed_utf8=9 preedit_utf8=0",
+    ),
+    0,
+    0,
+    false,
+  )
+  // Other-window Enter contaminating committed text must fail.
+  pv_case(
+    cases,
+    "w2_commit_contamination",
+    valid.replace_all(
+      old="key window=2 sym=65293 plan=dispatch:Enter composing_before=false composing_after=false dispatched=false committed_utf8=0 preedit_utf8=0",
+      new="key window=2 sym=65293 plan=dispatch:Enter composing_before=false composing_after=false dispatched=false committed_utf8=9 preedit_utf8=0",
+    ),
+    0,
+    0,
+    false,
+  )
+  // Wrong resize record fails.
+  pv_case(
+    cases,
+    "wrong_resize",
+    valid.replace_all(
+      old="resized window=1 width=420 height=280 scroll_y=40",
+      new="resized window=1 width=360 height=240 scroll_y=40",
+    ),
+    0,
+    0,
+    false,
+  )
+  // Missing scroll fails.
+  pv_case(
+    cases,
+    "missing_scroll",
+    valid.replace_all(
+      old="EMOON_X11_PROBE scroll window=1 previous_y=0 y=40\n",
+      new="",
+    ),
+    0,
+    0,
+    false,
+  )
+  // Missing Busy/recovery fails.
+  pv_case(
+    cases,
+    "missing_busy_recovery",
+    valid.replace_all(
+      old="EMOON_X11_PROBE busy window=2 pending=true\nEMOON_X11_PROBE recovered window=2 pending=false\n",
+      new="",
+    ),
+    0,
+    0,
+    false,
+  )
+  // Failure line in otherwise complete log fails.
+  pv_case(
+    cases,
+    "fail_line",
+    valid.replace_all(
+      old="EMOON_X11_PROBE windows",
+      new="EMOON_X11_PROBE fail injected",
+    ),
+    0,
+    0,
+    false,
+  )
+  // Trailing line after PASS fails.
+  pv_case(
+    cases,
+    "trailing_after_pass",
+    valid + "\nEMOON_X11_PROBE click window=1 x=1 y=1 target=bg scroll_y=0\n",
+    0,
+    0,
+    false,
+  )
+  // Wrong negative: composing Enter must not dispatch to JS.
+  pv_case(
+    cases,
+    "commit_dispatch_leak",
+    valid.replace_all(
+      old="plan=commit_preedit composing_before=true composing_after=false dispatched=false",
+      new="plan=commit_preedit composing_before=true composing_after=false dispatched=true",
+    ),
+    0,
+    0,
+    false,
+  )
+  println("EMOON_X11_VERIFIER_SELF_TEST_PASS cases=" + cases.val.to_string())
+}
+
+///|
+fn main {
+  let args = @env.args()
+  if args.length() >= 2 && args[1] == "--self-test" {
+    pv_self_tests()
+    return
+  }
+  let mut log_path : String? = None
+  let mut exit_code : Int? = None
+  let mut leftover : Int? = None
+  let mut i = 1
+  while i < args.length() {
+    match args[i] {
+      "--log" => {
+        if i + 1 >= args.length() {
+          abort("missing value for --log")
+        }
+        log_path = Some(args[i + 1])
+        i += 2
+      }
+      "--exit-code" => {
+        if i + 1 >= args.length() {
+          abort("missing value for --exit-code")
+        }
+        match pv_int(args[i + 1]) {
+          Some(v) => exit_code = Some(v)
+          None => abort("invalid integer for --exit-code: " + args[i + 1])
+        }
+        i += 2
+      }
+      "--leftover" => {
+        if i + 1 >= args.length() {
+          abort("missing value for --leftover")
+        }
+        match pv_int(args[i + 1]) {
+          Some(v) => leftover = Some(v)
+          None => abort("invalid integer for --leftover: " + args[i + 1])
+        }
+        i += 2
+      }
+      other => abort("unknown argument: " + other)
+    }
+  }
+  let path = match log_path {
+    Some(p) => p
+    None => abort("usage: moon run scripts/verify_emoon_x11_integration.mbtx -- --log <file> --exit-code <N> --leftover <N>")
+  }
+  let ec = match exit_code {
+    Some(v) => v
+    None => abort("missing required --exit-code <N>")
+  }
+  let lo = match leftover {
+    Some(v) => v
+    None => abort("missing required --leftover <N>")
+  }
+  let log_text = @fs.read_file_to_string(path) catch {
+    _ => abort("failed to read \{path}")
+  }
+  let summary = verify_probe_log(log_text, ec, lo)
+  if summary.errors.length() > 0 {
+    for err in summary.errors {
+      println("FAIL: " + err)
+    }
+    abort("emoon X11 integration verification failed")
+  }
+  println(
+    "EMOON_X11_INTEGRATION_VERIFIER_PASS w1=\{summary.w1} w2=\{summary.w2} clicks=8 keys=6 preedit_phases=3 commit_enter=1 plain_enter=1 cancel_escape=1 plain_escape=2 scroll_y=40 resize=420x280 exit_code=\{ec} leftover=\{lo} scope=x11-integration-programmatic-ime-preedit",
+  )
+}
