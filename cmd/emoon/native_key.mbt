@@ -76,13 +76,33 @@ fn dispatch_native_key(
   match plan_native_key(win.dom_ime.is_composing(), sym) {
     CommitPreedit => {
       // Confirm active preedit without leaking a plain submit Enter to JS;
-      // the subsequent plain Enter arrives with is_composing() == false.
-      win.dom_ime.composition_end(win.dom_ime.preedit)
+      // the subsequent plain Enter arrives with is_composing() == false. The
+      // committed text is forwarded to the renderer DOM once as compositionend
+      // plus insertText, so the focused editor (e.g. DSH composer) actually
+      // receives the Japanese text while this Enter does not submit.
+      let preedit = win.dom_ime.preedit
+      win.dom_ime.composition_end(preedit)
+      let script = "typeof __emoonImeCommit === 'function' && __emoonImeCommit(" +
+        Json::string(preedit).stringify() +
+        ")"
+      ignore(win.renderer_ctx.eval_json(script, "<ime-commit>"))
+      ignore(win.isolate.perform_microtask_checkpoint())
+      if @env.get_env_var("EMOON_TEST_IME_DIAGNOSTICS") == Some("1") {
+        println(
+          "emoon: test-ime event=commit id=\{id} utf8_bytes=\{@utf8.encode(preedit).length()}",
+        )
+      }
       false
     }
     CancelPreedit => {
       // Cancel composition only so it cannot collide with plain Esc shortcuts (e.g. Esc x 2).
       win.dom_ime.composition_end("")
+      let script = "typeof __emoonImeCancel === 'function' && __emoonImeCancel()"
+      ignore(win.renderer_ctx.eval_json(script, "<ime-cancel>"))
+      ignore(win.isolate.perform_microtask_checkpoint())
+      if @env.get_env_var("EMOON_TEST_IME_DIAGNOSTICS") == Some("1") {
+        println("emoon: test-ime event=cancel id=\{id} utf8_bytes=0")
+      }
       false
     }
     IgnoreKey => false

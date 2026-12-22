@@ -1166,11 +1166,48 @@ fn pump_ui(rt : @electron_v2.ElectronV2Runtime) -> Unit {
             if event.button == 0 || event.button == 1 {
               dispatch_pointer_click(rt, event.window_id, event.x, event.y)
             }
-          3 =>
-            if dispatch_native_key(rt, event.window_id, event.button) {
-              pending = Some(event.window_id)
-              batch_size = batch_size + 1
+          3 => {
+            // Opt-in deterministic IME ingress for real-window tests: a
+            // PageUp key injects the configured preedit/conversion through the
+            // same public window_ime_update path a future OS IME would use.
+            let test_preedit = @env.get_env_var("EMOON_TEST_IME_PREEDIT")
+            if event.button == 0xff55 && test_preedit is Some(preedit) && preedit != "" {
+              let _ = rt.window_ime_update(event.window_id, preedit, 12.0, 16.0, 18.0)
+              let conversion = @env.get_env_var("EMOON_TEST_IME_CONVERSION")
+              if conversion is Some(candidate) && candidate != "" {
+                let _ = rt.window_ime_update(event.window_id, candidate, 12.0, 16.0, 18.0)
+              }
+              if @env.get_env_var("EMOON_TEST_IME_DIAGNOSTICS") == Some("1") {
+                let conversion_bytes = match conversion {
+                  Some(candidate) => @utf8.encode(candidate).length()
+                  None => 0
+                }
+                println(
+                  "emoon: test-ime event=inject id=\{event.window_id} preedit_utf8=\{@utf8.encode(preedit).length()} conversion_utf8=\{conversion_bytes}",
+                )
+              }
+              ignore(sync_renderer_dom(rt, event.window_id))
+            } else {
+              let sync_after_ime = match rt.windows.get(event.window_id) {
+                Some(win) =>
+                  match
+                    plan_native_key(
+                      win.dom_ime.is_composing(),
+                      event.button,
+                    ) {
+                    CommitPreedit | CancelPreedit => true
+                    _ => false
+                  }
+                None => false
+              }
+              if dispatch_native_key(rt, event.window_id, event.button) {
+                pending = Some(event.window_id)
+                batch_size = batch_size + 1
+              } else if sync_after_ime {
+                ignore(sync_renderer_dom(rt, event.window_id))
+              }
             }
+          }
           4 => {
             ignore(@libnode_ffi.post_window_close(event.window_id))
           }
