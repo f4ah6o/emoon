@@ -103,7 +103,7 @@ test('emoon_sdk_manifest emits a formal nodecute SDK manifest from staged files'
   }
 })
 
-test('prepare_emoon_link applies plan export/GC/compile flags and wrapper removes -rdynamic', () => {
+test('prepare_emoon_link defaults to DSH-compatible keep-rdynamic + gc-sections and keeps strict export opt-in', () => {
   const dir = mkdtempSync(join(tmpdir(), 'emoon-link-plan-'))
   try {
     const planPath = writePlan(dir)
@@ -117,19 +117,33 @@ test('prepare_emoon_link applies plan export/GC/compile flags and wrapper remove
     assert.equal(plan.exportPolicy, 'napi-only')
     assert.equal(plan.gcSections, true)
     assert.deepEqual(plan.compileFlags, ['-ffunction-sections', '-fdata-sections'])
-    assert.equal(plan.removeRdynamic, true)
+    // DSH compatibility default: -rdynamic is kept and the dynamic-list is not
+    // applied, so V8 current-context symbols stay available to real addons.
+    assert.equal(plan.removeRdynamic, false)
+    assert.equal(plan.strictExport, false)
+    assert.equal(plan.dshCompatKeepRdynamic, true)
     assert.ok(plan.linkFlags.includes('-Wl,--gc-sections'))
     const exportAbs = resolve(sdk, 'lib/nodecute-napi.dynamic-list')
-    assert.ok(plan.linkFlags.includes(`-Wl,--dynamic-list=${exportAbs}`))
+    assert.ok(!plan.linkFlags.some((f) => f.startsWith('-Wl,--dynamic-list=')))
+
+    // Strict export restriction is an opt-in diagnostic mode.
+    const strict = resolveEmoonLinkPlan({ sdkDir: sdk, env: { EMOON_LINK_STRICT_EXPORT: '1' } })
+    assert.equal(strict.removeRdynamic, true)
+    assert.equal(strict.strictExport, true)
+    assert.ok(strict.linkFlags.includes('-Wl,--gc-sections'))
+    assert.ok(strict.linkFlags.includes(`-Wl,--dynamic-list=${exportAbs}`))
     // Producer artifacts also carry a report copy of the export list at the
     // SDK root; identical content must resolve to the manifest's lib/ file.
     const rootCopy = join(sdk, 'nodecute-napi.dynamic-list')
     writeFileSync(rootCopy, readFileSync(exportAbs))
-    const producerLayout = resolveEmoonLinkPlan({ sdkDir: sdk, env: {} })
+    const producerLayout = resolveEmoonLinkPlan({
+      sdkDir: sdk,
+      env: { EMOON_LINK_STRICT_EXPORT: '1' },
+    })
     assert.ok(producerLayout.linkFlags.includes(`-Wl,--dynamic-list=${exportAbs}`))
     writeFileSync(rootCopy, readFileSync(exportAbs, 'utf8') + '/* stale */\n')
     assert.throws(
-      () => resolveEmoonLinkPlan({ sdkDir: sdk, env: {} }),
+      () => resolveEmoonLinkPlan({ sdkDir: sdk, env: { EMOON_LINK_STRICT_EXPORT: '1' } }),
       /content does not match sdk-manifest export_list_path/,
     )
     writeFileSync(rootCopy, readFileSync(exportAbs))
@@ -141,20 +155,21 @@ test('prepare_emoon_link applies plan export/GC/compile flags and wrapper remove
     })
     assert.equal(noGc.gcSections, false)
     assert.ok(!noGc.linkFlags.includes('-Wl,--gc-sections'))
-    const keepRdynamic = resolveEmoonLinkPlan({
+    const strictKeepRdynamic = resolveEmoonLinkPlan({
       sdkDir: sdk,
-      env: { EMOON_LINK_KEEP_RDYNAMIC: '1' },
+      env: { EMOON_LINK_STRICT_EXPORT: '1', EMOON_LINK_KEEP_RDYNAMIC: '1' },
     })
-    assert.equal(keepRdynamic.removeRdynamic, false)
+    assert.equal(strictKeepRdynamic.removeRdynamic, false)
+    assert.ok(strictKeepRdynamic.linkFlags.includes(`-Wl,--dynamic-list=${exportAbs}`))
     const noList = resolveEmoonLinkPlan({
       sdkDir: sdk,
-      env: { EMOON_LINK_DISABLE_DYNAMIC_LIST: '1' },
+      env: { EMOON_LINK_STRICT_EXPORT: '1', EMOON_LINK_DISABLE_DYNAMIC_LIST: '1' },
     })
     assert.ok(!noList.linkFlags.some((f) => f.startsWith('-Wl,--dynamic-list=')))
 
     // Exercise the generated cc wrapper with a fake compiler.
     const wrapDir = join(dir, 'wrap')
-    const { wrapperPath } = writeLinkWrapper({ wrapDir, plan })
+    const { wrapperPath } = writeLinkWrapper({ wrapDir, plan: strict })
     const fakeCc = join(dir, 'fake-cc.sh')
     writeFileSync(fakeCc, '#!/usr/bin/env bash\nprintf "%s\\n" "$@"\nexit 0\n')
     chmodSync(fakeCc, 0o755)
@@ -177,6 +192,20 @@ test('prepare_emoon_link applies plan export/GC/compile flags and wrapper remove
     assert.ok(linkArgs.includes('-Wl,--gc-sections'))
     assert.ok(linkArgs.includes(`-Wl,--dynamic-list=${exportAbs}`))
     assert.ok(!linkArgs.includes('-ffunction-sections'))
+
+    // Default DSH-compatible wrapper keeps -rdynamic, keeps gc-sections, and
+    // does not apply a dynamic-list.
+    const compatWrapDir = join(dir, 'wrap-compat')
+    const { wrapperPath: compatWrapper } = writeLinkWrapper({ wrapDir: compatWrapDir, plan })
+    const compatLink = spawnSync(compatWrapper, ['-rdynamic', '-o', 'emoon', 'emoon.o'], {
+      env: { ...process.env, EMOON_REAL_CC: fakeCc },
+      encoding: 'utf8',
+    })
+    assert.equal(compatLink.status, 0)
+    const compatArgs = compatLink.stdout.trim().split('\n')
+    assert.ok(compatArgs.includes('-rdynamic'))
+    assert.ok(compatArgs.includes('-Wl,--gc-sections'))
+    assert.ok(!compatArgs.some((a) => a.startsWith('-Wl,--dynamic-list=')))
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
