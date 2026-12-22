@@ -144,6 +144,8 @@ jobs:
             scripts/resolve_gpui_provenance.test.mjs \
             scripts/libnode_cache_key.test.mjs \
             scripts/sdk_inventory.test.mjs \
+            scripts/emoon_sdk_manifest.test.mjs \
+            scripts/verify_real_libnode_wbtest.test.mjs \
             scripts/vrt/d05.test.mjs \
             targets/deepseek-harness/stage_runtime.test.mjs \
             targets/deepseek-harness/stage_child_runtime.test.mjs \
