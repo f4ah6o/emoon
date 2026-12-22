@@ -27,6 +27,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from 'node:fs'
+import { createHash } from 'node:crypto'
 import { join, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { verifySdkManifest } from './verify_real_libnode_wbtest.mjs'
@@ -148,23 +149,21 @@ export function resolveEmoonLinkPlan({ sdkDir, env = process.env }) {
       if (!rel) throw Error('empty --dynamic-list path in SDK link_flags')
       // BuildPlans name the export list as a linker-relative file
       // (nodecute-napi.dynamic-list), while the SDK stages it under lib/ and
-      // records that path in export_list_path. Resolve both forms, but never
-      // accept a different file than the manifest's verified export list.
+      // records that path in export_list_path. Producer artifacts also keep a
+      // report copy at the SDK root, so compare file *content* (not path) and
+      // always link the manifest-verified export list.
       const candidates = [rel, `lib/${rel}`]
       if (dynamicListAbs) {
-        const chosen = candidates.some((c) => existsSync(resolve(sdkRoot, c)))
-          ? resolveSdkFile(
-              sdkRoot,
-              candidates.find((c) => existsSync(resolve(sdkRoot, c))),
-              'link_flags dynamic-list',
+        const found = candidates.find((c) => existsSync(resolve(sdkRoot, c)))
+        if (found) {
+          const chosen = resolveSdkFile(sdkRoot, found, 'link_flags dynamic-list')
+          const sha = (p) => createHash('sha256').update(readFileSync(p)).digest('hex')
+          if (sha(chosen) !== sha(dynamicListAbs)) {
+            throw Error(
+              `link_flags dynamic-list '${rel}' content does not match sdk-manifest export_list_path '${exportListRel}'`,
             )
-          : dynamicListAbs
-        if (realpathSync(dynamicListAbs) !== realpathSync(chosen)) {
-          throw Error(
-            `link_flags dynamic-list '${rel}' does not match sdk-manifest export_list_path '${exportListRel}'`,
-          )
+          }
         }
-        dynamicListAbs = chosen
       } else {
         const found = candidates.find((c) => existsSync(resolve(sdkRoot, c)))
         if (!found) throw Error(`link_flags dynamic-list missing in SDK: ${rel}`)

@@ -121,6 +121,18 @@ test('prepare_emoon_link applies plan export/GC/compile flags and wrapper remove
     assert.ok(plan.linkFlags.includes('-Wl,--gc-sections'))
     const exportAbs = resolve(sdk, 'lib/nodecute-napi.dynamic-list')
     assert.ok(plan.linkFlags.includes(`-Wl,--dynamic-list=${exportAbs}`))
+    // Producer artifacts also carry a report copy of the export list at the
+    // SDK root; identical content must resolve to the manifest's lib/ file.
+    const rootCopy = join(sdk, 'nodecute-napi.dynamic-list')
+    writeFileSync(rootCopy, readFileSync(exportAbs))
+    const producerLayout = resolveEmoonLinkPlan({ sdkDir: sdk, env: {} })
+    assert.ok(producerLayout.linkFlags.includes(`-Wl,--dynamic-list=${exportAbs}`))
+    writeFileSync(rootCopy, readFileSync(exportAbs, 'utf8') + '/* stale */\n')
+    assert.throws(
+      () => resolveEmoonLinkPlan({ sdkDir: sdk, env: {} }),
+      /content does not match sdk-manifest export_list_path/,
+    )
+    writeFileSync(rootCopy, readFileSync(exportAbs))
 
     // Measurement overrides isolate export/GC/RDYNAMIC variants.
     const noGc = resolveEmoonLinkPlan({
