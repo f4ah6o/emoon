@@ -451,7 +451,7 @@ jobs:
           mkdir -p "$PACKER_BUILD_DIR"
           make -C native/packed OUT="$PACKER_BUILD_DIR" all
           moon update
-          moon run scripts/link_with_libnode.mbtx --target native -- "$LIBNODE_STAGE_DIR"
+          EMOON_LINK_ENABLE_GC_SECTIONS=1 moon run scripts/link_with_libnode.mbtx --target native -- "$LIBNODE_STAGE_DIR"
           node scripts/verify_real_libnode_wbtest.mjs \
             --smoke native/libnode_shim/build/emoon_node_smoke \
             --libnode-dir "$LIBNODE_STAGE_DIR" \
