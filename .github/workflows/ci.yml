@@ -74,6 +74,7 @@ jobs:
           node tests/acceptance/react19_v8_vertical_slice.mjs
           node tests/acceptance/v8_crater_gpui_e2e.mjs
           node tests/acceptance/host_crash_recovery.mjs
+          node tests/acceptance/ime_bridge.mjs
           node targets/deepseek-harness/gate2_host_ipc.mjs --oracle-node
           node targets/deepseek-harness/audit_api_coverage.mjs
           node targets/deepseek-harness/delivery.mjs --mode check-baseline
