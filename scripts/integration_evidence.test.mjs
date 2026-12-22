@@ -556,6 +556,14 @@ for (const [label, mutate, expectedErrorPart] of [
   ['R4d-class: diagnostic-only producer (classification=diagnostic-only)', x => {
     x.documents[0].metrics.classification = 'diagnostic-only'
   }, 'diagnostic-only evidence'],
+  ['R4d-emoon: source-rebuilt Config B helper marked diagnostic-only is not adoption evidence', x => {
+    x.documents[3].metrics = {
+      ...x.documents[3].metrics,
+      nodeMbtHelperSource: 'source-rebuild',
+      classification: 'diagnostic-only',
+      adoptionAllowed: false,
+    }
+  }, 'diagnostic-only evidence'],
 ]) {
   test('R4 reject: ' + label, () => {
     const x = r3Bundle()
