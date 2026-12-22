@@ -139,6 +139,7 @@ jobs:
             scripts/adoption_artifact_bindings.test.mjs \
             scripts/select_producer_evidence.test.mjs \
             scripts/stage_producer_sdk.test.mjs \
+            scripts/stage_producer_node_mbt.test.mjs \
             scripts/unpacked_parity.test.mjs \
             scripts/resolve_gpui_provenance.test.mjs \
             scripts/libnode_cache_key.test.mjs \
@@ -167,6 +168,7 @@ jobs:
       NODE_MBT_REF_INPUT: ${{ github.event.inputs.node_mbt_ref || '' }}
       NODECUTE_EVIDENCE_RUN_ID: ${{ github.event.inputs.nodecute_evidence_run_id || '' }}
       NODECUTE_EVIDENCE_ARTIFACT: ${{ github.event.inputs.nodecute_evidence_artifact || '' }}
+      NODE_MBT_EVIDENCE_RUN_ID: ${{ github.event.inputs.node_mbt_evidence_run_id || '' }}
       LIBNODE_STAGE_REL: out/libnode-v26.15.0-nodecute-${{ github.event.inputs.nodecute_profile || 'cute-emoon' }}-dsh-linux-x64
       CCACHE_DIR: /home/runner/.ccache
       PR_HEAD_SHA: ${{ github.event.pull_request.head.sha || '' }}
@@ -264,7 +266,7 @@ jobs:
           echo "NODE_MBT_REF=$NODE_MBT_LOCKED_SHA" >> "$GITHUB_ENV"
 
       - name: Build sibling f4ah6o/node.mbt helper in isolated standalone dir (Config B/D)
-        if: env.HOST_RUNTIME == 'node-mbt'
+        if: env.HOST_RUNTIME == 'node-mbt' && env.NODE_MBT_EVIDENCE_RUN_ID == ''
         run: |
           set -euo pipefail
           mkdir -p "$REPORT_DIR"
@@ -289,6 +291,42 @@ jobs:
           echo "NODE_MBT_HELPER_PATH=$HELPER_BIN" >> "$GITHUB_ENV"
           echo "NODE_MBT_HELPER_SHA256=$NODE_MBT_HELPER_SHA256" >> "$GITHUB_ENV"
           echo "NODE_MBT_HELPER_BYTES=$NODE_MBT_HELPER_BYTES" >> "$GITHUB_ENV"
+          echo "NODE_MBT_HELPER_SOURCE=source-rebuild" >> "$GITHUB_ENV"
+          sha256sum "$HELPER_BIN" | tee "$REPORT_DIR/node-mbt.sha256"
+          ldd "$HELPER_BIN" | tee "$REPORT_DIR/node-mbt.ldd.txt"
+
+      - name: Stage producer node.mbt helper artifact (Config B, adoption)
+        if: env.HOST_RUNTIME == 'node-mbt' && env.NODE_MBT_EVIDENCE_RUN_ID != ''
+        run: |
+          set -euo pipefail
+          mkdir -p "$REPORT_DIR"
+          NODE_MBT_SHA="$(git -C "$NODE_MBT_DIR" rev-parse HEAD)"
+          if [ "$NODE_MBT_SHA" != "$NODE_MBT_REF" ]; then
+            echo "ERROR: sibling node.mbt HEAD ($NODE_MBT_SHA) != locked ($NODE_MBT_REF)" >&2
+            exit 1
+          fi
+          test -z "$(git -C "$NODE_MBT_DIR" status --porcelain)"
+          NODE_MBT_PROFILE="$(jq -r '.profiles.nodeMbt // "desktop-host-dsh-compat"' integration.lock.json)"
+          PRODUCER_DIR="$DSH_WORK_DIR/node-mbt-producer"
+          rm -rf "$PRODUCER_DIR"
+          mkdir -p "$PRODUCER_DIR"
+          gh run download "$NODE_MBT_EVIDENCE_RUN_ID" \
+            -R f4ah6o/node.mbt \
+            -D "$PRODUCER_DIR"
+          node scripts/stage_producer_node_mbt.mjs \
+            --artifact-dir "$PRODUCER_DIR" \
+            --expected-revision "$NODE_MBT_SHA" \
+            --expected-profile "$NODE_MBT_PROFILE" \
+            --out "$REPORT_DIR/node-mbt-producer-helper.json" \
+            | tee "$REPORT_DIR/node-mbt-producer-helper-stdout.json"
+          HELPER_BIN="$(jq -r '.path' "$REPORT_DIR/node-mbt-producer-helper.json")"
+          NODE_MBT_HELPER_SHA256="$(jq -r '.sha256' "$REPORT_DIR/node-mbt-producer-helper.json")"
+          NODE_MBT_HELPER_BYTES="$(jq -r '.bytes' "$REPORT_DIR/node-mbt-producer-helper.json")"
+          echo "NODE_MBT_SHA=$NODE_MBT_SHA" >> "$GITHUB_ENV"
+          echo "NODE_MBT_HELPER_PATH=$HELPER_BIN" >> "$GITHUB_ENV"
+          echo "NODE_MBT_HELPER_SHA256=$NODE_MBT_HELPER_SHA256" >> "$GITHUB_ENV"
+          echo "NODE_MBT_HELPER_BYTES=$NODE_MBT_HELPER_BYTES" >> "$GITHUB_ENV"
+          echo "NODE_MBT_HELPER_SOURCE=producer-artifact" >> "$GITHUB_ENV"
           sha256sum "$HELPER_BIN" | tee "$REPORT_DIR/node-mbt.sha256"
           ldd "$HELPER_BIN" | tee "$REPORT_DIR/node-mbt.ldd.txt"
 
@@ -792,6 +830,12 @@ jobs:
           const isDiagnosticNodeMbtPin =
             hostRuntime === 'node-mbt' &&
             process.env.NODE_MBT_REF === 'de6df78b9ed6fa335a5add875044981c4e09bed6'
+          // A Config B helper rebuilt from source in emoon CI is not guaranteed
+          // to be byte-identical to the node.mbt producer evidence binary. Only
+          // a helper taken from the producer run may be adoption evidence.
+          const nodeMbtHelperSource = process.env.NODE_MBT_HELPER_SOURCE || null
+          const isDiagnosticNodeMbtSource =
+            hostRuntime === 'node-mbt' && nodeMbtHelperSource !== 'producer-artifact'
 
           const dependencies = {
             ...(process.env.NODECUTE_PINNED_SHA ? { nodecute: process.env.NODECUTE_PINNED_SHA } : {}),
@@ -827,7 +871,8 @@ jobs:
             ...(gpuiProv.dirty !== null ? { gpuiDirty: gpuiProv.dirty } : {}),
             ...(gpuiProv.errors.length > 0 ? { gpuiProvenanceErrors: gpuiProv.errors } : {}),
             ...(process.env.NODE_MBT_HELPER_BYTES ? { nodeMbtHelperBytes: Number(process.env.NODE_MBT_HELPER_BYTES) } : {}),
-            ...(isDiagnosticNodeMbtPin || !gpuiProv.ok ? { classification: 'diagnostic-only', adoptionAllowed: false } : {}),
+            ...(nodeMbtHelperSource ? { nodeMbtHelperSource } : {}),
+            ...(isDiagnosticNodeMbtPin || isDiagnosticNodeMbtSource || !gpuiProv.ok ? { classification: 'diagnostic-only', adoptionAllowed: false } : {}),
             ...(process.env.NODECUTE_PLAN_SHA ? { buildPlanSha256: process.env.NODECUTE_PLAN_SHA } : {}),
           }
           const tomlPath = resolve(reportDir, 'dsh.toml')

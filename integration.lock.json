@@ -21,14 +21,14 @@
       "module": "f4ah6o/nodecute",
       "dir": "nodecute",
       "url": "https://github.com/f4ah6o/nodecute.git",
-      "sha": "e5d758029e192f13b2deebab36750ceba7d5f1b6"
+      "sha": "d4ffbe27da12f80779bd60da19ec2196e5b80b5f"
     },
     "nodeMbt": {
       "name": "f4ah6o/node.mbt",
       "module": "f4ah6o/node",
       "dir": "node.mbt",
       "url": "https://github.com/f4ah6o/node.mbt.git",
-      "sha": "72ecef9e23d20c7b3c56570ead7a959838c0cd02"
+      "sha": "bffcad988d48d9991154fd33631dbe79fff1dc2e"
     }
   },
   "upstream": {
