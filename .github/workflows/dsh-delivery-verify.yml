@@ -266,6 +266,22 @@ jobs:
           echo "gpui_expected_sha=$GPUI_LOCKED_SHA" >> "$GITHUB_OUTPUT"
           echo "node_mbt_ref=$NODE_MBT_LOCKED_SHA" >> "$GITHUB_OUTPUT"
           echo "NODE_MBT_REF=$NODE_MBT_LOCKED_SHA" >> "$GITHUB_ENV"
+          # Candidate lock can pin the producer run that supplies the exact
+          # node.mbt helper / nodecute SDK bytes. Explicit inputs and ref
+          # overrides always win; otherwise PR runs also consume those pinned
+          # producer artifacts instead of a non-identical source rebuild.
+          if [ -z "$NODE_MBT_EVIDENCE_RUN_ID" ] && [ -z "$NODE_MBT_REF_INPUT" ]; then
+            LOCK_NM_RUN="$(jq -r '.producers.nodeMbt.runId // empty' "$LOCK_TO_USE")"
+            if [ -n "$LOCK_NM_RUN" ]; then
+              echo "NODE_MBT_EVIDENCE_RUN_ID=$LOCK_NM_RUN" >> "$GITHUB_ENV"
+            fi
+          fi
+          if [ -z "$NODECUTE_EVIDENCE_RUN_ID" ] && [ -z "$NODECUTE_REF_INPUT" ]; then
+            LOCK_NC_RUN="$(jq -r '.producers.nodecute.runId // empty' "$LOCK_TO_USE")"
+            if [ -n "$LOCK_NC_RUN" ]; then
+              echo "NODECUTE_EVIDENCE_RUN_ID=$LOCK_NC_RUN" >> "$GITHUB_ENV"
+            fi
+          fi
 
       - name: Build sibling f4ah6o/node.mbt helper in isolated standalone dir (Config B/D)
         if: env.HOST_RUNTIME == 'node-mbt' && env.NODE_MBT_EVIDENCE_RUN_ID == ''
@@ -1361,6 +1377,22 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: "24"
+
+      - name: Resolve producer run IDs from inputs or integration.lock.json
+        run: |
+          set -euo pipefail
+          if [ -z "$NODECUTE_EVIDENCE_RUN_ID" ]; then
+            LOCK_NC_RUN="$(jq -r '.producers.nodecute.runId // empty' integration.lock.json)"
+            if [ -n "$LOCK_NC_RUN" ]; then
+              echo "NODECUTE_EVIDENCE_RUN_ID=$LOCK_NC_RUN" >> "$GITHUB_ENV"
+            fi
+          fi
+          if [ -z "$NODE_MBT_EVIDENCE_RUN_ID" ]; then
+            LOCK_NM_RUN="$(jq -r '.producers.nodeMbt.runId // empty' integration.lock.json)"
+            if [ -n "$LOCK_NM_RUN" ]; then
+              echo "NODE_MBT_EVIDENCE_RUN_ID=$LOCK_NM_RUN" >> "$GITHUB_ENV"
+            fi
+          fi
 
       - name: Download Config ${{ matrix.config }} emoon report and deliverable files
         continue-on-error: true

@@ -56,5 +56,12 @@
   "gpuiPrebuild": {
     "source": "gpui.mbt/script/macos_text_prebuild.mbtx",
     "dest": "script/macos_text_prebuild.mbtx"
+  },
+  "producers": {
+    "nodeMbt": {
+      "runId": "50929483600",
+      "headSha": "bffcad988d48d9991154fd33631dbe79fff1dc2e",
+      "artifact": "node-mbt-binary"
+    }
   }
 }
