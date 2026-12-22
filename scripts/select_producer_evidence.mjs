@@ -86,7 +86,11 @@ export function selectProducerEvidence({ manifest, repo, root = null, file = nul
     candidates.push(candidate)
     const revisionOk = candidate.effectiveRevision === expectedRevision
     const profileOk = candidate.profile === expectedProfile
-    const planOk = !expectedPlanSha || candidate.buildPlanSha256 === expectedPlanSha
+    // expectedBuildPlanSha256 is the nodecute static-libnode plan; only repos
+    // that publish that plan (nodecute/emoon) are subject to it. Applying it to
+    // node.mbt or gpui evidence would reject every producer run.
+    const planApplies = Boolean(expectedPlanSha) && (repo === 'f4ah6o/nodecute' || repo === 'f4ah6o/emoon')
+    const planOk = !planApplies || candidate.buildPlanSha256 === expectedPlanSha
     if (revisionOk && profileOk && planOk) matches.push(candidate)
   }
 

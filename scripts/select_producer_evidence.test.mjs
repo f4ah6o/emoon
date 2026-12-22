@@ -146,3 +146,30 @@ test('selectProducerEvidence --file validates a supplied evidence path and CLI e
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('selectProducerEvidence does not apply the nodecute build-plan pin to node.mbt/gpui evidence', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'emoon-select-nonnodecute-'))
+  try {
+    mkdirSync(join(dir, 'node'), { recursive: true })
+    writeFileSync(join(dir, 'node', 'integration-evidence.json'), JSON.stringify({
+      schemaVersion: 1,
+      repository: 'f4ah6o/node.mbt',
+      sourceSha: HEAD,
+      profile: 'desktop-host-dsh-compat',
+      metrics: { buildPlanSha256: null },
+    }))
+    const res = selectProducerEvidence({
+      manifest: {
+        expectedRevisions: { 'f4ah6o/node.mbt': HEAD },
+        expectedProfiles: { 'f4ah6o/node.mbt': 'desktop-host-dsh-compat' },
+        expectedBuildPlanSha256: PLAN,
+      },
+      repo: 'f4ah6o/node.mbt',
+      root: dir,
+    })
+    assert.equal(res.ok, true, res.errors.join('; '))
+    assert.ok(res.path.endsWith('integration-evidence.json'))
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
