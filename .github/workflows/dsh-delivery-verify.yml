@@ -87,6 +87,10 @@ on:
         description: "Optional f4ah6o/nodecute Actions run ID supplying producer evidence + SDK artifacts"
         required: false
         default: ""
+      nodecute_evidence_artifact:
+        description: "Optional artifact name inside nodecute_evidence_run_id containing the producer SDK + evidence (default: moonbit-runtime-verify-<base profile>-dsh)"
+        required: false
+        default: ""
       gpui_evidence_path:
         description: "Optional path to gpui-mbt/gpui.mbt integration-evidence.json"
         required: false
@@ -134,6 +138,7 @@ jobs:
             scripts/integration_evidence.test.mjs \
             scripts/adoption_artifact_bindings.test.mjs \
             scripts/select_producer_evidence.test.mjs \
+            scripts/stage_producer_sdk.test.mjs \
             scripts/unpacked_parity.test.mjs \
             scripts/resolve_gpui_provenance.test.mjs \
             scripts/libnode_cache_key.test.mjs \
@@ -160,9 +165,12 @@ jobs:
       NODECUTE_REF_INPUT: ${{ github.event.inputs.nodecute_ref || '' }}
       HOST_RUNTIME: ${{ matrix.host_runtime }}
       NODE_MBT_REF_INPUT: ${{ github.event.inputs.node_mbt_ref || '' }}
+      NODECUTE_EVIDENCE_RUN_ID: ${{ github.event.inputs.nodecute_evidence_run_id || '' }}
+      NODECUTE_EVIDENCE_ARTIFACT: ${{ github.event.inputs.nodecute_evidence_artifact || '' }}
       LIBNODE_STAGE_REL: out/libnode-v26.15.0-nodecute-${{ github.event.inputs.nodecute_profile || 'cute-emoon' }}-dsh-linux-x64
       CCACHE_DIR: /home/runner/.ccache
       PR_HEAD_SHA: ${{ github.event.pull_request.head.sha || '' }}
+      GH_TOKEN: ${{ github.token }}
     steps:
       - name: Configure work directories outside emoon checkout and /tmp
         working-directory: .
@@ -284,6 +292,44 @@ jobs:
           sha256sum "$HELPER_BIN" | tee "$REPORT_DIR/node-mbt.sha256"
           ldd "$HELPER_BIN" | tee "$REPORT_DIR/node-mbt.ldd.txt"
 
+      - name: Stage producer nodecute SDK artifact without rebuilding (adoption)
+        if: env.NODECUTE_EVIDENCE_RUN_ID != ''
+        run: |
+          set -euo pipefail
+          mkdir -p "$REPORT_DIR"
+          EXPECTED_PROFILE="$NODECUTE_PROFILE"
+          case "$EXPECTED_PROFILE" in
+            *-dsh) ;;
+            *) EXPECTED_PROFILE="${EXPECTED_PROFILE}-dsh" ;;
+          esac
+          ARTIFACT_NAME="$NODECUTE_EVIDENCE_ARTIFACT"
+          if [ -z "$ARTIFACT_NAME" ]; then
+            ARTIFACT_NAME="moonbit-runtime-verify-${EXPECTED_PROFILE}"
+          fi
+          PRODUCER_SDK_DIR="$DSH_WORK_DIR/nodecute-producer-sdk"
+          rm -rf "$PRODUCER_SDK_DIR"
+          mkdir -p "$PRODUCER_SDK_DIR"
+          echo "producer_artifact_name=$ARTIFACT_NAME" | tee "$REPORT_DIR/nodecute-producer-artifact.txt"
+          gh run download "$NODECUTE_EVIDENCE_RUN_ID" \
+            -R f4ah6o/nodecute \
+            -n "$ARTIFACT_NAME" \
+            -D "$PRODUCER_SDK_DIR"
+          NODECUTE_SHA="$(git -C "$NODECUTE_DIR" rev-parse HEAD)"
+          test -z "$(git -C "$NODECUTE_DIR" status --porcelain)"
+          node scripts/stage_producer_sdk.mjs \
+            --artifact-dir "$PRODUCER_SDK_DIR" \
+            --stage-dir "$LIBNODE_STAGE_DIR" \
+            --expected-profile "$EXPECTED_PROFILE" \
+            --expected-revision "$NODECUTE_SHA" \
+            --out "$REPORT_DIR/nodecute-producer-sdk.json" \
+            | tee "$REPORT_DIR/nodecute-producer-sdk-stdout.json"
+          PLAN_PATH="$(jq -r '.planPath' "$REPORT_DIR/nodecute-producer-sdk.json")"
+          echo "PRODUCER_SDK_PLAN_PATH=$PLAN_PATH" >> "$GITHUB_ENV"
+          echo "PRODUCER_SDK_PLAN_SHA=$(sha256sum "$PLAN_PATH" | awk '{print $1}')" >> "$GITHUB_ENV"
+          echo "PRODUCER_SDK_PROFILE=$EXPECTED_PROFILE" >> "$GITHUB_ENV"
+          echo "PRODUCER_SDK_ARTIFACT=$ARTIFACT_NAME" >> "$GITHUB_ENV"
+          echo "PRODUCER_SDK_MODE=producer-artifact" >> "$GITHUB_ENV"
+
       - name: Resolve build plan from sibling f4ah6o/nodecute
         id: nodecute-meta
         run: |
@@ -292,12 +338,18 @@ jobs:
           NODECUTE_SHA="$(git -C "$NODECUTE_DIR" rev-parse HEAD)"
           test -z "$(git -C "$NODECUTE_DIR" status --porcelain)"
           python3 targets/deepseek-harness/dsh_profile.py "$NODECUTE_DIR/profiles" "$NODECUTE_PROFILE" > "$REPORT_DIR/dsh.toml"
-          PLAN_PATH="${RUNNER_TEMP}/nodecute-plan.json"
-          (cd "$NODECUTE_DIR" && moon update && moon run --target native cmd/cute -- plan-toml "$(cat "$REPORT_DIR/dsh.toml")" > "$PLAN_PATH")
+          if [ -n "$NODECUTE_EVIDENCE_RUN_ID" ]; then
+            # Adoption consumes the producer's real BuildPlan bytes; never
+            # regenerate a plan for a producer SDK.
+            PLAN_PATH="$PRODUCER_SDK_PLAN_PATH"
+          else
+            PLAN_PATH="${RUNNER_TEMP}/nodecute-plan.json"
+            (cd "$NODECUTE_DIR" && moon update && moon run --target native cmd/cute -- plan-toml "$(cat "$REPORT_DIR/dsh.toml")" > "$PLAN_PATH")
+          fi
           jq -e '(.included_capabilities | index("zstd") != null) and
             (.excluded_capabilities | index("zstd") == null) and
             (.configure_flags | index("--without-zstd") == null)' "$PLAN_PATH"
-          cp "$PLAN_PATH" "$REPORT_DIR/"
+          cp "$PLAN_PATH" "$REPORT_DIR/nodecute-plan.json"
           PLAN_SHA="$(sha256sum "$PLAN_PATH" | awk '{print $1}')"
           BUILD_SCRIPT_SHA="$(sha256sum scripts/build_libnode.mbtx | awk '{print $1}')"
           echo "nodecute_sha=$NODECUTE_SHA" >> "$GITHUB_OUTPUT"
@@ -308,13 +360,14 @@ jobs:
 
       - name: Restore staged nodecute static libnode cache
         id: cache-libnode
+        if: env.NODECUTE_EVIDENCE_RUN_ID == ''
         uses: actions/cache/restore@v4
         with:
           path: ${{ env.LIBNODE_STAGE_REL }}
           key: nodecute-libnode-p3-ubuntu2404-${{ env.NODECUTE_PROFILE }}-${{ steps.nodecute-meta.outputs.nodecute_sha }}-${{ steps.nodecute-meta.outputs.plan_sha }}-${{ steps.nodecute-meta.outputs.build_script_sha }}
 
       - name: Build selective static libnode via nodecute (cache miss)
-        if: steps.cache-libnode.outputs.cache-hit != 'true'
+        if: env.NODECUTE_EVIDENCE_RUN_ID == '' && steps.cache-libnode.outputs.cache-hit != 'true'
         run: |
           export CC="ccache gcc"
           export CXX="ccache g++"
@@ -325,7 +378,7 @@ jobs:
             --out "$LIBNODE_STAGE_DIR"
 
       - name: Save staged nodecute static libnode cache
-        if: steps.cache-libnode.outputs.cache-hit != 'true'
+        if: env.NODECUTE_EVIDENCE_RUN_ID == '' && steps.cache-libnode.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: ${{ env.LIBNODE_STAGE_REL }}
@@ -650,7 +703,7 @@ jobs:
           mkdir -p "$REPORT_DIR"
           node --input-type=module - << 'EVIDENCE_EOF'
           import { execFileSync } from 'node:child_process'
-          import { existsSync, readFileSync } from 'node:fs'
+          import { existsSync, readdirSync, readFileSync } from 'node:fs'
           import { resolve } from 'node:path'
           import {
             buildIntegrationEvidence,
@@ -675,8 +728,25 @@ jobs:
             if (p && existsSync(p)) artifacts.push(describeArtifactFile(p, name))
           }
           addIfPresent(process.env.DSH_BIN || resolve('dist/dsh'), 'dist/dsh')
-          addIfPresent(resolve(process.env.LIBNODE_STAGE_DIR || '', 'lib/libnode.a'), 'lib/libnode.a')
-          addIfPresent(resolve(process.env.LIBNODE_STAGE_DIR || '', 'sdk-manifest.json'), 'sdk-manifest.json')
+          // Record every SDK file actually consumed (producer artifact bytes or
+          // CI-built SDK) so adoption can pin and cross-check the full set:
+          // lib/libnode.a, link-order archives, headers, export list,
+          // sdk-manifest.json, build-plan.json and reports.
+          const sdkRoot = resolve(process.env.LIBNODE_STAGE_DIR || '')
+          if (process.env.LIBNODE_STAGE_DIR && existsSync(sdkRoot)) {
+            const walkSdk = (dir, prefix = '') => {
+              for (const entry of readdirSync(dir, { withFileTypes: true })) {
+                const abs = resolve(dir, entry.name)
+                const rel = prefix ? `${prefix}/${entry.name}` : entry.name
+                if (entry.isSymbolicLink()) {
+                  throw Error(`refusing symlink inside SDK artifact tree: ${rel}`)
+                }
+                if (entry.isDirectory()) walkSdk(abs, rel)
+                else if (entry.isFile()) addIfPresent(abs, rel)
+              }
+            }
+            walkSdk(sdkRoot)
+          }
           if (hostRuntime === 'node-mbt' && process.env.NODE_MBT_HELPER_PATH) {
             addIfPresent(process.env.NODE_MBT_HELPER_PATH, 'node-mbt')
           }
@@ -768,9 +838,14 @@ jobs:
           if (existsSync(sdkManifestPath)) {
             try {
               const sdkManifest = JSON.parse(readFileSync(sdkManifestPath, 'utf8'))
-              metrics.sdkArchiveCount = sdkManifest.archiveCount
-              metrics.sdkTotalBytes = sdkManifest.totalBytes
-              metrics.sdkNodeVersion = sdkManifest.nodeVersion
+              metrics.sdkArchiveCount = Array.isArray(sdkManifest.archives)
+                ? sdkManifest.archives.length
+                : sdkManifest.archiveCount
+              metrics.sdkTotalBytes = Array.isArray(sdkManifest.archives)
+                ? sdkManifest.archives.reduce((sum, a) => sum + (Number.isInteger(a.bytes) ? a.bytes : 0), 0)
+                : sdkManifest.totalBytes
+              metrics.sdkNodeVersion = sdkManifest.nodeVersion ?? sdkManifest.upstream_tag ?? null
+              metrics.sdkManifestProfile = sdkManifest.profile ?? null
             } catch {}
           }
 
@@ -819,6 +894,12 @@ jobs:
           cp "$LIBNODE_STAGE_DIR/lib/libnode.a" "$DELIVERABLE_STAGE_DIR/lib/libnode.a"
           cp "$LIBNODE_STAGE_DIR/sdk-manifest.json" "$DELIVERABLE_STAGE_DIR/sdk-manifest.json"
           cp "$REPORT_DIR/nodecute-plan.json" "$DELIVERABLE_STAGE_DIR/nodecute-plan.json"
+          if [ -f "$LIBNODE_STAGE_DIR/build-plan.json" ]; then
+            cp "$LIBNODE_STAGE_DIR/build-plan.json" "$DELIVERABLE_STAGE_DIR/build-plan.json"
+          fi
+          if [ -f "$LIBNODE_STAGE_DIR/lib/nodecute-napi.dynamic-list" ]; then
+            cp "$LIBNODE_STAGE_DIR/lib/nodecute-napi.dynamic-list" "$DELIVERABLE_STAGE_DIR/lib/nodecute-napi.dynamic-list"
+          fi
           if [ "$HOST_RUNTIME" = "node-mbt" ] && [ -n "${NODE_MBT_HELPER_PATH:-}" ] && [ -f "$NODE_MBT_HELPER_PATH" ]; then
             cp "$NODE_MBT_HELPER_PATH" "$DELIVERABLE_STAGE_DIR/node-mbt"
           fi
@@ -1096,7 +1177,7 @@ jobs:
               reasons: ['xvfb-preflight-failed'],
               errors: ['Xvfb preflight failed to stay alive'],
             }, null, 2) + '\n')
-            XVFB_EOF
+          XVFB_EOF
             exit 1
           fi
           kill -TERM "$XVFB_CHECK_PID" 2>/dev/null || true
@@ -1386,6 +1467,11 @@ jobs:
           )
           if [ -d "${{ runner.temp }}/producer-nodecute" ]; then
             RESOLVER_ARGS+=(--root "f4ah6o/nodecute=${{ runner.temp }}/producer-nodecute")
+            # The adopted SDK bytes consumed by emoon are the producer artifact's
+            # bytes; allow emoon's pinned SDK entries to bind to that same
+            # producer tree (identity is still proven by sha256 + bytes and the
+            # cross-repo evidence comparison).
+            RESOLVER_ARGS+=(--root "f4ah6o/emoon=${{ runner.temp }}/producer-nodecute")
           fi
           if [ "$ADOPTION_CONFIG" = "B" ] && [ -d "${{ runner.temp }}/producer-node-mbt" ]; then
             RESOLVER_ARGS+=(--root "f4ah6o/node.mbt=${{ runner.temp }}/producer-node-mbt")
