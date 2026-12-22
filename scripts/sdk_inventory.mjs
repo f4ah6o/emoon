@@ -50,8 +50,13 @@ export function writeEmoonSdkInventory(libnodeDir, outPath = '') {
     const { sha256, bytes } = sha256File(p)
     return { name: `lib/${f}`, sha256, bytes }
   })
-  const hdrPath = join(dir, 'include/node/node_version.h')
-  const hdr = existsSync(hdrPath) ? readFileSync(hdrPath, 'utf8') : ''
+  // nodecute standalone SDKs stage headers under include/, emoon's own legacy
+  // staging used include/node/. Read whichever real header is present.
+  const hdrPath = [
+    join(dir, 'include/node/node_version.h'),
+    join(dir, 'include/node_version.h'),
+  ].find((p) => existsSync(p))
+  const hdr = hdrPath ? readFileSync(hdrPath, 'utf8') : ''
   const maj = /NODE_MAJOR_VERSION\s+(\d+)/.exec(hdr)?.[1] || null
   const min = /NODE_MINOR_VERSION\s+(\d+)/.exec(hdr)?.[1] || null
   const pat = /NODE_PATCH_VERSION\s+(\d+)/.exec(hdr)?.[1] || null
@@ -62,7 +67,18 @@ export function writeEmoonSdkInventory(libnodeDir, outPath = '') {
     if (Array.isArray(issuer.archives)) {
       const diskByName = new Map(archives.map((a) => [a.name, a]))
       for (const entry of issuer.archives) {
-        const rel = entry.relative_path || entry.name
+        // Formal nodecute manifests use relative_path. Legacy entry.name-only
+        // manifests are rejected for schemaVersion=1 so a stale emoon-style
+        // manifest cannot masquerade as the issuer's SDK.
+        const rel =
+          issuer.schemaVersion === 1
+            ? entry.relative_path
+            : entry.relative_path || entry.name
+        if (typeof rel !== 'string' || !rel) {
+          throw new Error(
+            `issuer sdk-manifest.json archive entry missing relative_path: ${JSON.stringify(entry)}`,
+          )
+        }
         const disk = diskByName.get(rel)
         if (!disk) {
           throw new Error(`issuer sdk-manifest.json archive missing on disk: ${rel}`)

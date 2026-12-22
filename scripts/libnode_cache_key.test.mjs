@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -90,12 +90,44 @@ test('computeLibnodeCacheKey hits on identical inputs and misses on every single
   }
 })
 
-test('verifyCachedSdk accepts valid archives and rejects key mismatch or corrupted archive', () => {
+test('computeLibnodeCacheKey hashes sibling nodecuteDir replacement modules (e.g. diagnostics_channel)', () => {
+  const { dir, basePlan, fixedToolchain, cleanGit } = makeFixture()
+  try {
+    mkdirSync(join(dir, 'modules/diagnostics_channel'), { recursive: true })
+    writeFileSync(join(dir, 'modules/diagnostics_channel/diagnostics_channel.mbt'), 'pub fn v() -> Int { 1 }\n')
+    const dcPlanPath = join(dir, 'plan-dc.json')
+    writeFileSync(
+      dcPlanPath,
+      JSON.stringify({
+        ...basePlan,
+        profile: 'cute-moonbit-diagnostics',
+        moonbit_replacements: [
+          {
+            module: 'diagnostics_channel',
+            upstream_path: 'lib/diagnostics_channel.js',
+            moonbit_package: 'modules/diagnostics_channel',
+            artifact_path: 'dist/modules/diagnostics_channel.js',
+          },
+        ],
+      }),
+    )
+    const k1 = computeLibnodeCacheKey({ planPath: dcPlanPath, nodecuteDir: dir, toolchain: fixedToolchain, gitStateOverride: cleanGit })
+    writeFileSync(join(dir, 'modules/diagnostics_channel/diagnostics_channel.mbt'), 'pub fn v() -> Int { 2 }\n')
+    const k2 = computeLibnodeCacheKey({ planPath: dcPlanPath, nodecuteDir: dir, toolchain: fixedToolchain, gitStateOverride: cleanGit })
+    assert.notEqual(k1.cacheKey, k2.cacheKey)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('verifyCachedSdk accepts valid archives and rejects key mismatch, corrupted archive, traversal, symlink, duplicate, and legacy name', () => {
   const sdk = mkdtempSync(join(tmpdir(), 'emoon-sdk-cache-'))
+  const outside = mkdtempSync(join(tmpdir(), 'emoon-sdk-out-'))
   try {
     mkdirSync(join(sdk, 'lib'), { recursive: true })
     const data = Buffer.from('!<arch>\nvalid-content\n')
     writeFileSync(join(sdk, 'lib/libnode.a'), data)
+    writeFileSync(join(outside, 'evil.a'), data)
     const sha = createHash('sha256').update(data).digest('hex')
     writeFileSync(join(sdk, 'cache-key.json'), JSON.stringify({ cacheKey: 'key-1' }))
     writeFileSync(
@@ -105,11 +137,58 @@ test('verifyCachedSdk accepts valid archives and rejects key mismatch or corrupt
     assert.equal(verifyCachedSdk(sdk, 'key-1').ok, true)
     assert.equal(verifyCachedSdk(sdk, 'key-2').ok, false)
 
+    // Legacy entry.name-only sdk-manifest.json rejected
+    writeFileSync(
+      join(sdk, 'sdk-manifest.json'),
+      JSON.stringify({ archives: [{ name: 'lib/libnode.a', sha256: sha, bytes: data.length }] }),
+    )
+    assert.ok(verifyCachedSdk(sdk, 'key-1').errors.some((e) => e.includes('missing relative_path')))
+
+    // Traversal rejected
+    writeFileSync(
+      join(sdk, 'sdk-manifest.json'),
+      JSON.stringify({ archives: [{ relative_path: '../evil.a', sha256: sha, bytes: data.length }] }),
+    )
+    assert.ok(verifyCachedSdk(sdk, 'key-1').errors.some((e) => e.includes('invalid relative archive path')))
+
+    // Absolute path rejected
+    writeFileSync(
+      join(sdk, 'sdk-manifest.json'),
+      JSON.stringify({ archives: [{ relative_path: join(outside, 'evil.a'), sha256: sha, bytes: data.length }] }),
+    )
+    assert.ok(verifyCachedSdk(sdk, 'key-1').errors.some((e) => e.includes('invalid relative archive path')))
+
+    // Symlink rejected
+    symlinkSync(join(outside, 'evil.a'), join(sdk, 'lib/sym.a'))
+    writeFileSync(
+      join(sdk, 'sdk-manifest.json'),
+      JSON.stringify({ archives: [{ relative_path: 'lib/sym.a', sha256: sha, bytes: data.length }] }),
+    )
+    assert.ok(verifyCachedSdk(sdk, 'key-1').errors.some((e) => e.includes('symlink')))
+
+    // Duplicate entry rejected
+    writeFileSync(
+      join(sdk, 'sdk-manifest.json'),
+      JSON.stringify({
+        archives: [
+          { relative_path: 'lib/libnode.a', sha256: sha, bytes: data.length },
+          { relative_path: 'lib/libnode.a', sha256: sha, bytes: data.length },
+        ],
+      }),
+    )
+    assert.ok(verifyCachedSdk(sdk, 'key-1').errors.some((e) => e.includes('duplicate')))
+
+    // Corrupted archive rejected
+    writeFileSync(
+      join(sdk, 'sdk-manifest.json'),
+      JSON.stringify({ archives: [{ relative_path: 'lib/libnode.a', sha256: sha, bytes: data.length }] }),
+    )
     writeFileSync(join(sdk, 'lib/libnode.a'), Buffer.from('!<arch>\ntampered!!!!\n'))
     const bad = verifyCachedSdk(sdk, 'key-1')
     assert.equal(bad.ok, false)
     assert.ok(bad.errors.some((e) => e.includes('corrupted')))
   } finally {
     rmSync(sdk, { recursive: true, force: true })
+    rmSync(outside, { recursive: true, force: true })
   }
 })
