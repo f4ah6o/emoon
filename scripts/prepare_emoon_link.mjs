@@ -11,16 +11,20 @@
  *
  * Why a compiler wrapper: cmd/emoon/moon.pkg hard-codes `-rdynamic` and the
  * MoonBit native linker flags are not driven by the stage manifest. The wrapper
- * injects `--gc-sections` and, in the opt-in strict-export diagnostic mode,
- * may remove `-rdynamic` and pass `--dynamic-list=<sdk export list>`.
+ * applies the DSH compatibility link policy and, in opt-in diagnostic modes,
+ * can inject `--gc-sections`, remove `-rdynamic`, and pass
+ * `--dynamic-list=<sdk export list>`.
  *
  * DeepSeek Harness compatibility default: the DSH desktop-host loads the
  * `node-addon-require-builtin` addon, which resolves V8 current-context symbols
  * via dlsym at runtime. Restricting dynamic exports makes that addon fail with
- * `Unsupported/no-context`, so the emoon/DSH link keeps `-rdynamic` and only
- * applies `--gc-sections`. Set `EMOON_LINK_STRICT_EXPORT=1` only for A/B
- * diagnostics (and `EMOON_LINK_KEEP_RDYNAMIC=1` / `EMOON_LINK_DISABLE_GC_SECTIONS=1`
- * / `EMOON_LINK_DISABLE_DYNAMIC_LIST=1` to isolate variants).
+ * `Unsupported/no-context`, and H7 showed that `--gc-sections` still correlated
+ * with a DSH Workspace SIGSEGV after the welcome click. Until real DSH proves
+ * otherwise, the emoon/DSH link keeps `-rdynamic` and does NOT apply
+ * `--gc-sections` or an export list. Diagnostics opt in with
+ * `EMOON_LINK_ENABLE_GC_SECTIONS=1`, `EMOON_LINK_STRICT_EXPORT=1`,
+ * `EMOON_LINK_KEEP_RDYNAMIC=1`, `EMOON_LINK_DISABLE_GC_SECTIONS=1`, or
+ * `EMOON_LINK_DISABLE_DYNAMIC_LIST=1`.
  */
 
 import {
@@ -141,7 +145,12 @@ export function resolveEmoonLinkPlan({ sdkDir, env = process.env }) {
   if (ltoEnabled && !appliedCompile.some((f) => f.startsWith('-flto'))) pushUnique(appliedCompile, '-flto')
 
   const gcRequested = gcSections || linkFlags.includes('-Wl,--gc-sections')
-  let applyGc = gcRequested && env.EMOON_LINK_DISABLE_GC_SECTIONS !== '1'
+  // DSH compatibility default: keep every section; GC is diagnostic opt-in
+  // (`-rdynamic` is kept and no export list is applied by default).
+  let applyGc =
+    gcRequested &&
+    env.EMOON_LINK_ENABLE_GC_SECTIONS === '1' &&
+    env.EMOON_LINK_DISABLE_GC_SECTIONS !== '1'
   let dynamicListAbs = null
   if (exportListRel) {
     dynamicListAbs = resolveSdkFile(sdkRoot, exportListRel, 'export_list_path')
@@ -219,6 +228,7 @@ export function resolveEmoonLinkPlan({ sdkDir, env = process.env }) {
     removeRdynamic,
     strictExport,
     dshCompatKeepRdynamic: exportRestricted && !strictExport,
+    dshCompatGcDisabled: gcRequested && !applyGc,
     exportListPath: exportListRel,
     exportListAbs: dynamicListAbs,
     sdkManifestVerified,
