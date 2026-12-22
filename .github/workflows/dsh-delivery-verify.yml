@@ -981,6 +981,23 @@ jobs:
           name: dsh-delivery-verification-${{ env.NODECUTE_PROFILE }}-${{ env.HOST_RUNTIME }}
           path: ${{ env.REPORT_DIR }}
 
+      - name: Upload D05 and cold-launch diagnostics (always)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dsh-d05-diagnostics-${{ env.NODECUTE_PROFILE }}-${{ env.HOST_RUNTIME }}
+          path: |
+            ${{ env.REPORT_DIR }}/dsh-d05-packed.log
+            ${{ env.REPORT_DIR }}/dsh-d05-status.txt
+            ${{ env.REPORT_DIR }}/d05-emoon-packed.json
+            ${{ env.REPORT_DIR }}/dsh-cold-warm.txt
+            ${{ env.REPORT_DIR }}/dsh-moved-cold.log
+            ${{ env.REPORT_DIR }}/dsh-moved-warm.log
+            ${{ env.REPORT_DIR }}/verify-packed-child-runtime.json
+            ${{ env.REPORT_DIR }}/verify-packed-child-runtime-extracted.json
+          if-no-files-found: ignore
+          retention-days: 7
+
       - name: Upload Stage B-E deliverable binaries for adoption verification
         if: steps.verified.outcome == 'success'
         uses: actions/upload-artifact@v4

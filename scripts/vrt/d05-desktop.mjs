@@ -399,21 +399,37 @@ async function candidate({ env, run, start }, step) {
   const click = (win, b) => x('windowfocus', win, 'mousemove', '--window', win,
     String(Math.round(b.x+b.width/2)), String(Math.round(b.y+b.height/2)), 'click', '1')
   let skipped = false
-  await step('Workspace', () => until('Workspace', async () => {
-    if (proc.exitCode !== null || proc.signalCode) throw Error()
-    const wins = x('search', '--onlyvisible', '--pid', String(proc.pid)).split('\n').filter(Boolean)
-    const window = size => wins.find(w => x('getwindowgeometry', w).includes(`Geometry: ${size}`))
-    const intro = window('600x700')
-    if (intro && !skipped) {
-      for (const id of ['api-key','skip-key']) {
-        const box = await until(id, () => welcome.find(r => r.id === id && r.width > 0 && r.height > 0))
-        click(intro, box)
+  try {
+    await step('Workspace', () => until('Workspace', async () => {
+      if (proc.exitCode !== null || proc.signalCode) throw Error()
+      const wins = x('search', '--onlyvisible', '--pid', String(proc.pid)).split('\n').filter(Boolean)
+      const window = size => wins.find(w => x('getwindowgeometry', w).includes(`Geometry: ${size}`))
+      const intro = window('600x700')
+      if (intro && !skipped) {
+        for (const id of ['api-key','skip-key']) {
+          const box = await until(id, () => welcome.find(r => r.id === id && r.width > 0 && r.height > 0))
+          click(intro, box)
+        }
+        skipped = true
       }
-      skipped = true
+      main = window(`${width}x${height}`)
+      return main && find('@editor') && frame(run, main, width, height)
+    }))
+  } catch (error) {
+    // Preserve the child's stderr (e.g. DesktopHostFatalError) in the D05 log
+    // and summary so a startup failure is diagnosable from uploaded artifacts.
+    const stderrTail = errors.slice(-2048)
+    console.error('D05_DIAG', 'emoon-packed', JSON.stringify({
+      stage: 'Workspace',
+      stderrTail,
+      procExit: proc.exitCode,
+      procSignal: proc.signalCode,
+    }))
+    if (!error.message) {
+      error.message = stderrTail || `process exited without a workspace window (code=${proc.exitCode}, signal=${proc.signalCode})`
     }
-    main = window(`${width}x${height}`)
-    return main && find('@editor') && frame(run, main, width, height)
-  }))
+    throw error
+  }
   return { proc, childExits, stdoutClosed,
     diagnostics: () => {
       const panelBox = find('@class:_mainPanel')
