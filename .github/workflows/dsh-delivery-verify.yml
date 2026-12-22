@@ -609,7 +609,7 @@ jobs:
               --mode config-b \
               --expected-sha256 "$NODE_MBT_HELPER_SHA256" \
               --expected-bytes "$NODE_MBT_HELPER_BYTES" \
-              --expect-prepend-arg "--node-mbt-compat=dsh" \
+              --expect-prepend-arg=--node-mbt-compat=dsh \
               --report-out "$REPORT_DIR/verify-packed-child-runtime.json"
           else
             node targets/deepseek-harness/verify_packed_child_runtime.mjs \
@@ -707,7 +707,7 @@ jobs:
               --mode config-b \
               --expected-sha256 "$NODE_MBT_HELPER_SHA256" \
               --expected-bytes "$NODE_MBT_HELPER_BYTES" \
-              --expect-prepend-arg "--node-mbt-compat=dsh" \
+              --expect-prepend-arg=--node-mbt-compat=dsh \
               --extracted-helper "$EXTRACTED_HELPER" \
               --report-out "$REPORT_DIR/verify-packed-child-runtime-extracted.json"
           else

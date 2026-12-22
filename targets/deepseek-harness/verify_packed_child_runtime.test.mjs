@@ -366,3 +366,35 @@ test('CLI exits 0 for verified config-b and 1 for config-a helper injection', t 
   assert.equal(badJson.ok, false);
   assert.ok(badJson.errors.some(e => e.includes('config-a control pack must not contain')));
 });
+
+test('CLI accepts --expect-prepend-arg=--node-mbt-compat=dsh (space form is ambiguous in util.parseArgs)', t => {
+  const root = mkdtempSync(join(tmpdir(), 'child-runtime-cli-prepend-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const fixture = makeConfigBFixture();
+  const binPath = join(root, 'dsh-b');
+  writeFileSync(binPath, fixture.data, { mode: 0o755 });
+  const baseArgs = [
+    SCRIPT,
+    '--binary', binPath,
+    '--mode', 'config-b',
+    '--expected-sha256', fixture.helperSha,
+    '--expected-bytes', String(fixture.helperBytes),
+  ];
+  const ok = spawnSync(
+    process.execPath,
+    [...baseArgs, '--expect-prepend-arg=--node-mbt-compat=dsh'],
+    { encoding: 'utf8' },
+  );
+  assert.equal(ok.status, 0, ok.stderr + ok.stdout);
+  assert.equal(JSON.parse(ok.stdout).ok, true);
+
+  // A separate value token beginning with "--" is rejected by Node's
+  // parseArgs as an ambiguous option value; callers must use the equals form.
+  const spaceForm = spawnSync(
+    process.execPath,
+    [...baseArgs, '--expect-prepend-arg', '--node-mbt-compat=dsh'],
+    { encoding: 'utf8' },
+  );
+  assert.notEqual(spaceForm.status, 0);
+  assert.match(spaceForm.stderr, /ERR_PARSE_ARGS_INVALID_OPTION_VALUE|ambiguous/);
+});
