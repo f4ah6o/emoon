@@ -21,7 +21,7 @@
       "module": "f4ah6o/nodecute",
       "dir": "nodecute",
       "url": "https://github.com/f4ah6o/nodecute.git",
-      "sha": "d4ffbe27da12f80779bd60da19ec2196e5b80b5f"
+      "sha": "4fb094f6709981d65aa72b7f0f8e76f4ef593dd2"
     },
     "nodeMbt": {
       "name": "f4ah6o/node.mbt",
@@ -64,9 +64,13 @@
       "artifact": "node-mbt-binary"
     },
     "nodecute": {
-      "runId": "50933789153",
-      "headSha": "d4ffbe27da12f80779bd60da19ec2196e5b80b5f",
-      "artifact": "moonbit-runtime-verify-cute-emoon-dsh"
+      "runId": "50960777653",
+      "headSha": "4fb094f6709981d65aa72b7f0f8e76f4ef593dd2",
+      "artifact": "moonbit-runtime-verify-cute-emoon-dsh",
+      "artifactZipSha256": "3b42a536278deba90d606139b8b78ba829b6ed20f8707ed0dc15e3eda82134a0",
+      "artifactBytes": 64356613,
+      "evidence": "integration-evidence-cute-emoon-dsh.json",
+      "evidenceSha256": "b4658e0d44c29509c3678809ed094c605279ce53a6955634d46e5f90a0bd134f"
     }
   }
 }
