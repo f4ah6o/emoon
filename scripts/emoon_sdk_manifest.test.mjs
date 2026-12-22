@@ -103,7 +103,7 @@ test('emoon_sdk_manifest emits a formal nodecute SDK manifest from staged files'
   }
 })
 
-test('prepare_emoon_link defaults to DSH-compatible keep-rdynamic + gc-sections and keeps strict export opt-in', () => {
+test('prepare_emoon_link defaults to DSH-compatible keep-rdynamic without GC/export restriction and keeps diagnostics opt-in', () => {
   const dir = mkdtempSync(join(tmpdir(), 'emoon-link-plan-'))
   try {
     const planPath = writePlan(dir)
@@ -115,19 +115,30 @@ test('prepare_emoon_link defaults to DSH-compatible keep-rdynamic + gc-sections 
     assert.equal(plan.sdkManifestVerified, true)
     assert.equal(plan.profile, 'cute-emoon-dsh')
     assert.equal(plan.exportPolicy, 'napi-only')
-    assert.equal(plan.gcSections, true)
+    assert.equal(plan.gcSections, false)
     assert.deepEqual(plan.compileFlags, ['-ffunction-sections', '-fdata-sections'])
-    // DSH compatibility default: -rdynamic is kept and the dynamic-list is not
-    // applied, so V8 current-context symbols stay available to real addons.
+    // DSH compatibility default: -rdynamic is kept, GC is disabled and the
+    // dynamic-list is not applied, so V8 current-context symbols and all code
+    // used by real addons/DSH paths stay available.
     assert.equal(plan.removeRdynamic, false)
     assert.equal(plan.strictExport, false)
     assert.equal(plan.dshCompatKeepRdynamic, true)
-    assert.ok(plan.linkFlags.includes('-Wl,--gc-sections'))
+    assert.equal(plan.dshCompatGcDisabled, true)
+    assert.deepEqual(plan.linkFlags, [])
     const exportAbs = resolve(sdk, 'lib/nodecute-napi.dynamic-list')
-    assert.ok(!plan.linkFlags.some((f) => f.startsWith('-Wl,--dynamic-list=')))
 
-    // Strict export restriction is an opt-in diagnostic mode.
-    const strict = resolveEmoonLinkPlan({ sdkDir: sdk, env: { EMOON_LINK_STRICT_EXPORT: '1' } })
+    // GC and strict export restriction are opt-in diagnostic modes.
+    const gcOnly = resolveEmoonLinkPlan({
+      sdkDir: sdk,
+      env: { EMOON_LINK_ENABLE_GC_SECTIONS: '1' },
+    })
+    assert.equal(gcOnly.gcSections, true)
+    assert.equal(gcOnly.removeRdynamic, false)
+    assert.deepEqual(gcOnly.linkFlags, ['-Wl,--gc-sections'])
+    const strict = resolveEmoonLinkPlan({
+      sdkDir: sdk,
+      env: { EMOON_LINK_STRICT_EXPORT: '1', EMOON_LINK_ENABLE_GC_SECTIONS: '1' },
+    })
     assert.equal(strict.removeRdynamic, true)
     assert.equal(strict.strictExport, true)
     assert.ok(strict.linkFlags.includes('-Wl,--gc-sections'))
@@ -138,12 +149,16 @@ test('prepare_emoon_link defaults to DSH-compatible keep-rdynamic + gc-sections 
     writeFileSync(rootCopy, readFileSync(exportAbs))
     const producerLayout = resolveEmoonLinkPlan({
       sdkDir: sdk,
-      env: { EMOON_LINK_STRICT_EXPORT: '1' },
+      env: { EMOON_LINK_STRICT_EXPORT: '1', EMOON_LINK_ENABLE_GC_SECTIONS: '1' },
     })
     assert.ok(producerLayout.linkFlags.includes(`-Wl,--dynamic-list=${exportAbs}`))
     writeFileSync(rootCopy, readFileSync(exportAbs, 'utf8') + '/* stale */\n')
     assert.throws(
-      () => resolveEmoonLinkPlan({ sdkDir: sdk, env: { EMOON_LINK_STRICT_EXPORT: '1' } }),
+      () =>
+        resolveEmoonLinkPlan({
+          sdkDir: sdk,
+          env: { EMOON_LINK_STRICT_EXPORT: '1', EMOON_LINK_ENABLE_GC_SECTIONS: '1' },
+        }),
       /content does not match sdk-manifest export_list_path/,
     )
     writeFileSync(rootCopy, readFileSync(exportAbs))
@@ -151,19 +166,30 @@ test('prepare_emoon_link defaults to DSH-compatible keep-rdynamic + gc-sections 
     // Measurement overrides isolate export/GC/RDYNAMIC variants.
     const noGc = resolveEmoonLinkPlan({
       sdkDir: sdk,
-      env: { EMOON_LINK_DISABLE_GC_SECTIONS: '1' },
+      env: {
+        EMOON_LINK_ENABLE_GC_SECTIONS: '1',
+        EMOON_LINK_DISABLE_GC_SECTIONS: '1',
+      },
     })
     assert.equal(noGc.gcSections, false)
     assert.ok(!noGc.linkFlags.includes('-Wl,--gc-sections'))
     const strictKeepRdynamic = resolveEmoonLinkPlan({
       sdkDir: sdk,
-      env: { EMOON_LINK_STRICT_EXPORT: '1', EMOON_LINK_KEEP_RDYNAMIC: '1' },
+      env: {
+        EMOON_LINK_STRICT_EXPORT: '1',
+        EMOON_LINK_ENABLE_GC_SECTIONS: '1',
+        EMOON_LINK_KEEP_RDYNAMIC: '1',
+      },
     })
     assert.equal(strictKeepRdynamic.removeRdynamic, false)
     assert.ok(strictKeepRdynamic.linkFlags.includes(`-Wl,--dynamic-list=${exportAbs}`))
     const noList = resolveEmoonLinkPlan({
       sdkDir: sdk,
-      env: { EMOON_LINK_STRICT_EXPORT: '1', EMOON_LINK_DISABLE_DYNAMIC_LIST: '1' },
+      env: {
+        EMOON_LINK_STRICT_EXPORT: '1',
+        EMOON_LINK_ENABLE_GC_SECTIONS: '1',
+        EMOON_LINK_DISABLE_DYNAMIC_LIST: '1',
+      },
     })
     assert.ok(!noList.linkFlags.some((f) => f.startsWith('-Wl,--dynamic-list=')))
 
@@ -193,7 +219,7 @@ test('prepare_emoon_link defaults to DSH-compatible keep-rdynamic + gc-sections 
     assert.ok(linkArgs.includes(`-Wl,--dynamic-list=${exportAbs}`))
     assert.ok(!linkArgs.includes('-ffunction-sections'))
 
-    // Default DSH-compatible wrapper keeps -rdynamic, keeps gc-sections, and
+    // Default DSH-compatible wrapper keeps -rdynamic, omits gc-sections, and
     // does not apply a dynamic-list.
     const compatWrapDir = join(dir, 'wrap-compat')
     const { wrapperPath: compatWrapper } = writeLinkWrapper({ wrapDir: compatWrapDir, plan })
@@ -204,8 +230,22 @@ test('prepare_emoon_link defaults to DSH-compatible keep-rdynamic + gc-sections 
     assert.equal(compatLink.status, 0)
     const compatArgs = compatLink.stdout.trim().split('\n')
     assert.ok(compatArgs.includes('-rdynamic'))
-    assert.ok(compatArgs.includes('-Wl,--gc-sections'))
+    assert.ok(!compatArgs.includes('-Wl,--gc-sections'))
     assert.ok(!compatArgs.some((a) => a.startsWith('-Wl,--dynamic-list=')))
+
+    // Diagnostic gc-only wrapper keeps -rdynamic, adds gc-sections, and still
+    // does not apply a dynamic-list.
+    const gcWrapDir = join(dir, 'wrap-gc')
+    const { wrapperPath: gcWrapper } = writeLinkWrapper({ wrapDir: gcWrapDir, plan: gcOnly })
+    const gcLink = spawnSync(gcWrapper, ['-rdynamic', '-o', 'emoon', 'emoon.o'], {
+      env: { ...process.env, EMOON_REAL_CC: fakeCc },
+      encoding: 'utf8',
+    })
+    assert.equal(gcLink.status, 0)
+    const gcArgs = gcLink.stdout.trim().split('\n')
+    assert.ok(gcArgs.includes('-rdynamic'))
+    assert.ok(gcArgs.includes('-Wl,--gc-sections'))
+    assert.ok(!gcArgs.some((a) => a.startsWith('-Wl,--dynamic-list=')))
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
