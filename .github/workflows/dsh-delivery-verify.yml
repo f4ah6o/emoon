@@ -360,6 +360,12 @@ jobs:
           esac
           ARTIFACT_NAME="$NODECUTE_EVIDENCE_ARTIFACT"
           if [ -z "$ARTIFACT_NAME" ]; then
+            LOCK_NC_RUN="$(jq -r '.producers.nodecute.runId // empty' integration.lock.json)"
+            if [ "$NODECUTE_EVIDENCE_RUN_ID" = "$LOCK_NC_RUN" ]; then
+              ARTIFACT_NAME="$(jq -r '.producers.nodecute.artifact // empty' integration.lock.json)"
+            fi
+          fi
+          if [ -z "$ARTIFACT_NAME" ]; then
             ARTIFACT_NAME="moonbit-runtime-verify-${EXPECTED_PROFILE}"
           fi
           PRODUCER_SDK_DIR="$DSH_WORK_DIR/nodecute-producer-sdk"

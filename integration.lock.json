@@ -62,6 +62,11 @@
       "runId": "50929483600",
       "headSha": "bffcad988d48d9991154fd33631dbe79fff1dc2e",
       "artifact": "node-mbt-binary"
+    },
+    "nodecute": {
+      "runId": "50933789153",
+      "headSha": "d4ffbe27da12f80779bd60da19ec2196e5b80b5f",
+      "artifact": "moonbit-runtime-verify-cute-emoon-dsh"
     }
   }
 }
