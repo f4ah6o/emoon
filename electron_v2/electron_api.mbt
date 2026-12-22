@@ -980,6 +980,28 @@ pub fn ElectronV2Runtime::window_set_scroll(
 }
 
 ///|
+/// Forward accepted preedit state to the renderer DOM shim as composition
+/// events. A renderer without the shim (older fixture/stub) is ignored.
+fn ManagedWindow::sync_ime_preedit(self : ManagedWindow, preedit : String) -> Unit {
+  let script = "typeof __emoonImeUpdate === 'function' && __emoonImeUpdate(" +
+    Json::string(preedit).stringify() +
+    ")"
+  ignore(self.renderer_ctx.eval_json(script, "<ime-update>"))
+  ignore(self.isolate.perform_microtask_checkpoint())
+}
+
+///|
+/// Forward the committed IME text to the renderer DOM shim so the active
+/// editable element receives compositionend plus one text insertion.
+fn ManagedWindow::sync_ime_commit(self : ManagedWindow, committed : String) -> Unit {
+  let script = "typeof __emoonImeCommit === 'function' && __emoonImeCommit(" +
+    Json::string(committed).stringify() +
+    ")"
+  ignore(self.renderer_ctx.eval_json(script, "<ime-commit>"))
+  ignore(self.isolate.perform_microtask_checkpoint())
+}
+
+///|
 /// Update active IME preedit text and sync cursor rect with `gpui.mbt`.
 pub fn ElectronV2Runtime::window_ime_update(
   self : ElectronV2Runtime,
@@ -993,6 +1015,7 @@ pub fn ElectronV2Runtime::window_ime_update(
     None => Err("unknown BrowserWindow id")
     Some(win) => {
       win.dom_ime.composition_update(preedit)
+      win.sync_ime_preedit(preedit)
       let h = if cursor_h > 0.0 { cursor_h } else { 1.0 }
       // Candidate placement is advisory: a backend without a candidate window
       // (e.g. X11) must not discard the accepted preedit composition state.
@@ -1019,6 +1042,7 @@ pub fn ElectronV2Runtime::window_ime_commit(
     None => Err("unknown BrowserWindow id")
     Some(win) => {
       win.dom_ime.composition_end(committed)
+      win.sync_ime_commit(committed)
       Ok(win.dom_ime.text())
     }
   }
