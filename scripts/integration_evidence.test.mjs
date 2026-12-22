@@ -1279,6 +1279,30 @@ test('Neon A3: adoption rejects partial nodecute omission, missing byte pins, re
   }
   r = evaluateAdoptionEvidence(distNamed)
   assert.equal(r.ok, true, r.errors.join('; '))
+
+  // Producer-only report pinned under f4ah6o/nodecute travels in the same
+  // artifact but must not be required to appear in emoon's evidence.
+  const producerReport = baseB()
+  const reportSha = 'a'.repeat(64)
+  producerReport.documents.find(d => d.repository === 'f4ah6o/nodecute').artifacts.push({
+    name: 'verify-report-cute-emoon-dsh.json', sha256: reportSha, bytes: 10,
+  })
+  producerReport.expectedArtifacts['f4ah6o/nodecute']['verify-report-cute-emoon-dsh.json'] = {
+    sha256: reportSha, bytes: 10,
+  }
+  r = evaluateAdoptionEvidence(producerReport)
+  assert.equal(r.ok, true, r.errors.join('; '))
+
+  // An SDK archive published by nodecute must still be mirrored by emoon.
+  const missingMirror = baseB()
+  const uvSha = 'b'.repeat(64)
+  missingMirror.documents.find(d => d.repository === 'f4ah6o/nodecute').artifacts.push({
+    name: 'lib/libuv.a', sha256: uvSha, bytes: 20,
+  })
+  missingMirror.expectedArtifacts['f4ah6o/nodecute']['lib/libuv.a'] = { sha256: uvSha, bytes: 20 }
+  r = evaluateAdoptionEvidence(missingMirror)
+  assert.equal(r.ok, false)
+  assert.ok(r.errors.some(e => e.includes("missing required SDK artifact 'lib/libuv.a'")), r.errors.join('; '))
 })
 
 test('Neon A4: PR merge-commit sourceSha and prHeadSha stay distinct during adoption pinning', () => {

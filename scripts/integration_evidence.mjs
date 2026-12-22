@@ -992,13 +992,20 @@ export function evaluateAdoptionEvidence(rawInput) {
   if (reqs.usesNodecute && docsByRepo.has('f4ah6o/nodecute') && docsByRepo.has('f4ah6o/emoon')) {
     const nodecuteArts = new Map(docsByRepo.get('f4ah6o/nodecute').artifacts.map(a => [normalizeArtifactPath(a.name), a]))
     const emoonArts = new Map(docsByRepo.get('f4ah6o/emoon').artifacts.map(a => [normalizeArtifactPath(a.name), a]))
-    const pinnedSdkNames = isPlainObject(expectedArtifacts) && isPlainObject(expectedArtifacts['f4ah6o/nodecute'])
-      ? new Set(Object.keys(expectedArtifacts['f4ah6o/nodecute']).map(normalizeArtifactPath))
-      : new Set()
+    // Only SDK files actually consumed by emoon must be mirrored in its
+    // evidence. Producer-only reports (verification logs, embedded evidence,
+    // telemetry, ...) stay pinned under f4ah6o/nodecute and are not required in
+    // the emoon document even though they travel in the same artifact.
+    const isConsumedSdkArtifact = normName =>
+      normName.endsWith('.a') ||
+      normName === 'sdk-manifest.json' ||
+      normName === 'build-plan.json' ||
+      normName.startsWith('lib/') ||
+      normName.startsWith('include/')
     for (const [normName, sdkArt] of nodecuteArts.entries()) {
       const emoonArt = emoonArts.get(normName)
       if (!emoonArt) {
-        if (pinnedSdkNames.has(normName) || normName.endsWith('.a') || normName === 'sdk-manifest.json') {
+        if (isConsumedSdkArtifact(normName)) {
           errors.push(`f4ah6o/emoon: missing required SDK artifact '${normName}' published by f4ah6o/nodecute`)
         }
         continue
