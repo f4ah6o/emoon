@@ -1007,6 +1007,16 @@ jobs:
           compression-level: 0
           retention-days: 2
           if-no-files-found: error
+
+      - name: Upload failed-run dist/dsh for real DSH reproduction (diagnostic)
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dsh-failed-dist-${{ env.CONFIG_LABEL }}
+          path: ${{ env.DSH_BIN }}
+          compression-level: 0
+          retention-days: 2
+          if-no-files-found: ignore
   compare-unpacked-d05:
     needs: [workspace-and-unit-tests]
     runs-on: ubuntu-24.04
