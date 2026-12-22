@@ -11,9 +11,16 @@
  *
  * Why a compiler wrapper: cmd/emoon/moon.pkg hard-codes `-rdynamic` and the
  * MoonBit native linker flags are not driven by the stage manifest. The wrapper
- * removes `-rdynamic` for napi-only SDKs and injects `--gc-sections` /
- * `--dynamic-list=<sdk export list>`, matching the verified nodecute consumer
- * link contract without editing shared MoonBit package metadata.
+ * injects `--gc-sections` and, in the opt-in strict-export diagnostic mode,
+ * may remove `-rdynamic` and pass `--dynamic-list=<sdk export list>`.
+ *
+ * DeepSeek Harness compatibility default: the DSH desktop-host loads the
+ * `node-addon-require-builtin` addon, which resolves V8 current-context symbols
+ * via dlsym at runtime. Restricting dynamic exports makes that addon fail with
+ * `Unsupported/no-context`, so the emoon/DSH link keeps `-rdynamic` and only
+ * applies `--gc-sections`. Set `EMOON_LINK_STRICT_EXPORT=1` only for A/B
+ * diagnostics (and `EMOON_LINK_KEEP_RDYNAMIC=1` / `EMOON_LINK_DISABLE_GC_SECTIONS=1`
+ * / `EMOON_LINK_DISABLE_DYNAMIC_LIST=1` to isolate variants).
  */
 
 import {
@@ -186,15 +193,16 @@ export function resolveEmoonLinkPlan({ sdkDir, env = process.env }) {
   if (ltoEnabled) pushUnique(appliedLink, '-flto')
 
   const exportRestricted = exportPolicy === 'napi-only' || Boolean(dynamicListAbs)
-  const removeRdynamic = exportRestricted && env.EMOON_LINK_KEEP_RDYNAMIC !== '1'
+  // DSH compatibility default: keep -rdynamic and do not restrict exports.
+  // Strict export restriction is a measured diagnostic opt-in only.
+  const strictExport = exportRestricted && env.EMOON_LINK_STRICT_EXPORT === '1'
+  const removeRdynamic = strictExport && env.EMOON_LINK_KEEP_RDYNAMIC !== '1'
   if (exportPolicy === 'napi-only') {
     if (!dynamicListAbs) {
       throw Error('export_policy=napi-only requires an export list in the SDK')
     }
-    if (env.EMOON_LINK_DISABLE_DYNAMIC_LIST !== '1') {
-      pushUnique(appliedLink, `-Wl,--dynamic-list=${dynamicListAbs}`)
-    }
-  } else if (dynamicListAbs && env.EMOON_LINK_DISABLE_DYNAMIC_LIST !== '1') {
+  }
+  if (strictExport && dynamicListAbs && env.EMOON_LINK_DISABLE_DYNAMIC_LIST !== '1') {
     pushUnique(appliedLink, `-Wl,--dynamic-list=${dynamicListAbs}`)
   }
 
@@ -209,6 +217,8 @@ export function resolveEmoonLinkPlan({ sdkDir, env = process.env }) {
     compileFlags: appliedCompile,
     linkFlags: appliedLink,
     removeRdynamic,
+    strictExport,
+    dshCompatKeepRdynamic: exportRestricted && !strictExport,
     exportListPath: exportListRel,
     exportListAbs: dynamicListAbs,
     sdkManifestVerified,
