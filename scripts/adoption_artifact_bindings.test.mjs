@@ -87,10 +87,11 @@ test('adoption artifact bindings bind exact-path and renamed-same-bytes producer
   }
 })
 
-test('adoption artifact bindings reject rebuilt file with same name and different bytes', () => {
+test('a byte-identical backup cannot mask a rebuilt canonical file', () => {
   const f = fixture()
   try {
     writeFileSync(join(f.emoonDir, 'lib/libnode.a'), 'rebuilt-libnode-archive-bytes')
+    writeFileSync(join(f.emoonDir, 'backup.a'), 'libnode-archive-bytes')
     const res = resolveArtifactBindings({ manifest: f.manifest, roots: f.roots })
     assert.equal(res.ok, false)
     assert.ok(

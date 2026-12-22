@@ -1,0 +1,67 @@
+{
+  "expectedRevisions": {
+    "f4ah6o/emoon": "c51bdd91e2d5b411827d78f07d4fc0e4fdb170ef",
+    "f4ah6o/nodecute": "4fb094f6709981d65aa72b7f0f8e76f4ef593dd2",
+    "gpui-mbt/gpui.mbt": "ef7fd8fe98858e8219c8b3fab9ceaf579126ace3"
+  },
+  "expectedProfiles": {
+    "f4ah6o/emoon": "config-a",
+    "f4ah6o/nodecute": "cute-emoon-dsh",
+    "gpui-mbt/gpui.mbt": "x11-egl-xvfb-mesa-software"
+  },
+  "expectedBuildPlanSha256": "ebd0d4a613b3b90ce21a0629d09f119a05fb6b15a9f9645a087eb4afd9ad6be4",
+  "expectedArtifacts": {
+    "f4ah6o/nodecute": {
+      "lib/libnode.a": {
+        "sha256": "bc6b4a1c8a1c2371f0c130a4ae4863789e01e8c55c33c5d60197637493dc5a75",
+        "bytes": 1680
+      },
+      "sdk-manifest.json": {
+        "sha256": "3c67f8cac75851ddce78f317e618fab75bf0dc6ccf54bac58e389eefa10c47e1",
+        "bytes": 12576
+      },
+      "build-plan.json": {
+        "sha256": "ebd0d4a613b3b90ce21a0629d09f119a05fb6b15a9f9645a087eb4afd9ad6be4",
+        "bytes": 2095
+      },
+      "lib/nodecute-napi.dynamic-list": {
+        "sha256": "5eb42191d4dd42b3054901c97e015c5636887157b336abe11a0e4b8d5c05cf38",
+        "bytes": 258
+      }
+    },
+    "f4ah6o/emoon": {
+      "lib/libnode.a": {
+        "sha256": "bc6b4a1c8a1c2371f0c130a4ae4863789e01e8c55c33c5d60197637493dc5a75",
+        "bytes": 1680
+      },
+      "sdk-manifest.json": {
+        "sha256": "3c67f8cac75851ddce78f317e618fab75bf0dc6ccf54bac58e389eefa10c47e1",
+        "bytes": 12576
+      },
+      "build-plan.json": {
+        "sha256": "ebd0d4a613b3b90ce21a0629d09f119a05fb6b15a9f9645a087eb4afd9ad6be4",
+        "bytes": 2095
+      },
+      "lib/nodecute-napi.dynamic-list": {
+        "sha256": "5eb42191d4dd42b3054901c97e015c5636887157b336abe11a0e4b8d5c05cf38",
+        "bytes": 258
+      },
+      "dist/dsh": {
+        "sha256": "08970718238c19b5d4b6d86815f2e33a0cb8b07c309c7fd7ddffe1435b5fd036",
+        "bytes": 408801100
+      }
+    }
+  },
+  "os": "linux",
+  "arch": "x64",
+  "config": "A",
+  "producerRunIds": {
+    "gpui-mbt/gpui.mbt": 50931787689,
+    "f4ah6o/nodecute": 50960777653
+  },
+  "expectedEvidenceSha256": {
+    "f4ah6o/emoon": "89286ef757685ed4f10b567ac480def09e0fe4682ba5b218bcb3a33b4778cccc",
+    "gpui-mbt/gpui.mbt": "10546e42675e23739a345076ba9e2cf40187f51a4a3b12bb3413d895f50a5008",
+    "f4ah6o/nodecute": "b4658e0d44c29509c3678809ed094c605279ce53a6955634d46e5f90a0bd134f"
+  }
+}

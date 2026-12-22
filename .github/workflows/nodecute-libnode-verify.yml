@@ -4,6 +4,8 @@ on:
   pull_request:
     paths:
       - "moon.mod"
+      - "integration.lock.json"
+      - "scripts/emoon_sdk_manifest.mjs"
       - "nodecute_libnode/**"
       - "scripts/build_libnode.mbtx"
       - "scripts/link_with_libnode.mbtx"
@@ -19,9 +21,8 @@ on:
         required: false
         default: "cute-moonbit-libnode"
       nodecute_ref:
-        description: "Optional f4ah6o/nodecute git commit SHA (defaults to pinned e5d758029e192f13b2deebab36750ceba7d5f1b6)"
+        description: "Optional nodecute ref (defaults to integration.lock.json)"
         required: false
-        default: "e5d758029e192f13b2deebab36750ceba7d5f1b6"
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -33,7 +34,7 @@ jobs:
     timeout-minutes: 240
     env:
       NODECUTE_PROFILE: ${{ github.event.inputs.profile || 'cute-moonbit-libnode' }}
-      NODECUTE_REF: ${{ github.event.inputs.nodecute_ref || 'e5d758029e192f13b2deebab36750ceba7d5f1b6' }}
+      NODECUTE_REF: ${{ github.event.inputs.nodecute_ref }}
       LIBNODE_STAGE_DIR: third_party/libnode-v26.15.0-nodecute-${{ github.event.inputs.profile || 'cute-moonbit-libnode' }}-linux-x64
       CCACHE_DIR: /home/runner/.ccache
     steps:
@@ -58,6 +59,10 @@ jobs:
         id: nodecute-meta
         run: |
           set -euo pipefail
+          if [ -z "$NODECUTE_REF" ]; then
+            NODECUTE_REF="$(node -p 'require("./integration.lock.json").repositories.nodecute.sha')"
+            [[ "$NODECUTE_REF" =~ ^[0-9a-f]{40}$ ]] || { echo 'Invalid nodecute lock pin' >&2; exit 1; }
+          fi
           rm -rf /tmp/nodecute
           mkdir -p /tmp/nodecute
           git -C /tmp/nodecute init
@@ -73,6 +78,8 @@ jobs:
             fi
           fi
           (cd /tmp/nodecute && moon update && moon run --target native cmd/cute -- plan "$NODECUTE_PROFILE" > /tmp/nodecute-plan.json)
+          # Fail before the long native build if a ref predates SDK export policies.
+          node -e 'if (!["full", "napi-only"].includes(require("/tmp/nodecute-plan.json").export_policy)) throw Error("Unsupported or missing BuildPlan export_policy")'
           PLAN_SHA="$(sha256sum /tmp/nodecute-plan.json | awk '{print $1}')"
           BUILD_SCRIPT_SHA="$(sha256sum scripts/build_libnode.mbtx | awk '{print $1}')"
           echo "nodecute_sha=$NODECUTE_SHA" >> "$GITHUB_OUTPUT"

@@ -5,7 +5,7 @@
  * Every expectedArtifacts entry must pin sha256 and bytes. A file is bound only
  * when its actual sha256 AND bytes match the pinned values:
  *   1. first by its exact workspace-relative path (dist/dsh, lib/libnode.a, ...)
- *   2. otherwise by content anywhere under the repo's artifact root, which lets
+ *   2. for absent producer paths only, by content under the producer root, which lets
  *      producer uploads use a suffixed report filename while still proving the
  *      exact same bytes were delivered.
  * A same-named file with different bytes is reported as a rebuild/mismatch and
@@ -126,7 +126,8 @@ export function resolveArtifactBindings({ manifest, roots = {} } = {}) {
 
       // 2. content match anywhere under the repo artifact roots (renamed upload
       //    of the exact same bytes, e.g. sdk-manifest-<profile>.json)
-      if (!bound) {
+      // A renamed upload is only a fallback for an absent canonical file.
+      if (repo !== 'f4ah6o/emoon' && !bound && nameMismatches.length === 0) {
         for (const { files } of filesByRoot) {
           for (const f of files) {
             const h = hashFileCached(f.path, cache)

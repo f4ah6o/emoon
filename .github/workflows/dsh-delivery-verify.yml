@@ -16,6 +16,10 @@ on:
       - "scripts/link_with_libnode.mbtx"
       - "scripts/build_linux_runtime.sh"
       - "scripts/integration_evidence*.mjs"
+      - "scripts/adoption_artifact_bindings*.mjs"
+      - "scripts/select_producer_evidence*.mjs"
+      - "scripts/replay_adoption*.mjs"
+      - "adoption/**"
       - "scripts/resolve_gpui_provenance*.mjs"
       - "cmd/emoon/**"
       - "libnode_ffi/**"
@@ -137,6 +141,7 @@ jobs:
             scripts/bootstrap_workspace.test.mjs \
             scripts/integration_evidence.test.mjs \
             scripts/adoption_artifact_bindings.test.mjs \
+            scripts/replay_adoption.test.mjs \
             scripts/select_producer_evidence.test.mjs \
             scripts/stage_producer_sdk.test.mjs \
             scripts/stage_producer_node_mbt.test.mjs \
@@ -1579,14 +1584,10 @@ jobs:
           )
           if [ -d "${{ runner.temp }}/producer-nodecute" ]; then
             RESOLVER_ARGS+=(--root "f4ah6o/nodecute=${{ runner.temp }}/producer-nodecute")
-            # The adopted SDK bytes consumed by emoon are the producer artifact's
-            # bytes; allow emoon's pinned SDK entries to bind to that same
-            # producer tree (identity is still proven by sha256 + bytes and the
-            # cross-repo evidence comparison).
-            RESOLVER_ARGS+=(--root "f4ah6o/emoon=${{ runner.temp }}/producer-nodecute")
           fi
+          # Producer files cannot stand in for missing files in the deliverable.
           if [ "$ADOPTION_CONFIG" = "B" ] && [ -d "${{ runner.temp }}/producer-node-mbt" ]; then
-            RESOLVER_ARGS+=(--root "f4ah6o/node.mbt=${{ runner.temp }}/producer-node-mbt")
+            RESOLVER_ARGS+=(--root "f4ah6o/node.mbt=${{ runner.temp }}/producer-node-mbt/node-mbt-binary")
           fi
           if [ -n "$GPUI_ROOT" ] && [ -d "$GPUI_ROOT" ]; then
             RESOLVER_ARGS+=(--root "gpui-mbt/gpui.mbt=$GPUI_ROOT")
