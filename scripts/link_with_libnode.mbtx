@@ -118,7 +118,7 @@ fn main {
 
   println("=== 6. Hermetically bundling static libnode.a (isolating simdutf from MoonBit runtime) & linking cmd/emoon ===")
   run_or_die(
-    "SHIM_OBJ=\"$(find '" + build_dir + "/CMakeFiles/emoon_node_shim.dir' -name 'emoon_node_shim*.o' | head -n 1)\" && test -n \"$SHIM_OBJ\" && ld -r --force-group-allocation -o '" + build_dir + "/emoon_node_bundled.o' \"$SHIM_OBJ\" --start-group '" + libnode_dir + "'/lib/*.a --end-group && objcopy -w -L '*simdutf*' '" + build_dir + "/emoon_node_bundled.o' && rm -f '" + build_dir + "/libemoon_node_shim.a' && ar rcs '" + build_dir + "/libemoon_node_shim.a' '" + build_dir + "/emoon_node_bundled.o' && echo '' > '" + build_dir + "/libnode.rsp'",
+    "SHIM_OBJ=\"$(find '" + build_dir + "/CMakeFiles/emoon_node_shim.dir' -name 'emoon_node_shim*.o' | head -n 1)\" && test -n \"$SHIM_OBJ\" && node scripts/bundle_libnode_archives.mjs --sdk-dir '" + libnode_dir + "' --shim-obj \"$SHIM_OBJ\" --out '" + build_dir + "/emoon_node_bundled.o' --map-out '" + build_dir + "/libnode-bundle.map' --report-out '" + libnode_dir + "/emoon-libnode-bundle-report.json' && rm -f '" + build_dir + "/libemoon_node_shim.a' && ar rcs '" + build_dir + "/libemoon_node_shim.a' '" + build_dir + "/emoon_node_bundled.o' && echo '' > '" + build_dir + "/libnode.rsp'",
   )
   run_or_die("rm -f _build/native/release/build/cmd/emoon/emoon.exe _build/native/release/build/f4ah6o/emoon/cmd/emoon/emoon.exe ../_build/native/release/build/f4ah6o/emoon/cmd/emoon/emoon.exe")
   run_or_die("make -C native/packed all")
