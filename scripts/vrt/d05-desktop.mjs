@@ -370,6 +370,7 @@ async function candidate({ env, run, start }, step) {
   if (packedMode) delete env.DSH_ROOT
   const t0 = performance.now()
   let errors = ''
+  let stdoutTail = ''
   const proc = start('stdbuf', cmdArgs, chunk => { errors = (errors + chunk).slice(-4096) })
   let rows = [], welcome = [], main
   let layoutCount = 0, lastLayoutMs = -1, lastLayoutLineLen = 0
@@ -378,6 +379,7 @@ async function candidate({ env, run, start }, step) {
   const rl = createInterface({ input: proc.stdout })
   const stdoutClosed = new Promise(resolve => rl.once('close', resolve))
   rl.on('line', line => {
+    stdoutTail = (stdoutTail + line + '\n').slice(-4096)
     const childExit = parseChildExitLine(line)
     if (childExit) {
       childExits.push(childExit)
@@ -422,6 +424,7 @@ async function candidate({ env, run, start }, step) {
     console.error('D05_DIAG', 'emoon-packed', JSON.stringify({
       stage: 'Workspace',
       stderrTail,
+      stdoutTail,
       procExit: proc.exitCode,
       procSignal: proc.signalCode,
     }))
@@ -435,6 +438,7 @@ async function candidate({ env, run, start }, step) {
       const panelBox = find('@class:_mainPanel')
       return {
         errors: errors.slice(-1024),
+        stdoutTail: stdoutTail.slice(-1024),
         layoutCount,
         lastLayoutMs,
         lastLayoutLineLen,
