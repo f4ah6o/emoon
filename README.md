@@ -134,6 +134,12 @@ native/packed/build/emoon-pack --runtime "$EMOON" --dir "$DIST" --out "$OUT"
 - The strict adoption gate runs only on `workflow_dispatch` (`verify_adoption=true`, per-config manifests, and producer evidence/artifact run IDs). `adoption_config` selects `both` (default), `A`, or `B` so Config A and Config B adoption remain independent decisions. PR runs only emit a diagnostic-only audit with `adoptionAllowed=false`.
 - Config R (unpacked upstream Electron comparison) is an opt-in diagnostic (`workflow_dispatch` input `run_config_r=true`). It is never part of the PR/mandatory gate and can never approve adoption, but when it runs its result is written to `unpacked-parity.json` (`classification: diagnostic-only`, `parityStatus`/`diagnosticStatus`) and the job stays red on Electron or emoon failures instead of hiding them.
 
+Adoption manifest notes (`workflow_dispatch` `adoption_manifest_a_path` / `adoption_manifest_b_path` are repository-relative paths available on the runner):
+
+- `expectedRevisions` must pin the real heads (PR head, not a temporary merge commit); `expectedProfiles['f4ah6o/nodecute']` is `cute-emoon-dsh`, `f4ah6o/emoon` is `config-a`/`config-b`, `gpui-mbt/gpui.mbt` is `x11-egl-xvfb-mesa-software`, and Config B `f4ah6o/node.mbt` is `desktop-host-dsh-compat`.
+- Required pins (`{ "sha256": "...", "bytes": N }`): `f4ah6o/emoon` → `dist/dsh`, `lib/libnode.a`, `sdk-manifest.json` (Config B also `node-mbt`); `f4ah6o/nodecute` → `lib/libnode.a`, `sdk-manifest.json`; Config B `f4ah6o/node.mbt` → `dist/node-mbt` (or `node-mbt`) plus `expectedHelperSha256`/`expectedHelperBytes`.
+- `expectedBuildPlanSha256` should be the sha256 of the producer's `build-plan.json`. Producer-only report/evidence files belong under `f4ah6o/nodecute`; SDK-root files consumed by emoon are recorded under both `f4ah6o/nodecute` and `f4ah6o/emoon` (the evaluator cross-checks their sha256/bytes).
+
 ## Verified Baselines
 
 - **CI (`emoon CI` on `ubuntu-24.04` & `macos-15`)**: Builds and verifies native C++ `libnode_shim` + smoke test (reporting real `NODE_VERSION_STRING` when linked), `libemoon_unpack.a`, all 13 MoonBit packages on `f4ah6o/gpui` (including `cmd/emoon` whitebox tests), release `cmd/emoon` RGBA capture, Pure MoonBit `emoon-pack` v2 acceptance and real-runtime v1 differential, acceptance & isolation suites, DeepSeek Harness Host IPC / API audits, `vlmkit_diff.mbtx`, VRT / `integration_evidence.test.mjs` unit tests, and the macOS `native/macos_dialog/` open-dialog helper.
