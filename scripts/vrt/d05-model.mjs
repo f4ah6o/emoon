@@ -192,7 +192,7 @@ export function fixture(id, opts = {}) {
         finish(res)
         mark('sse_turn1_final_written', { turn: 1, writableEnded: Boolean(res.writableEnded) })
       }
-    } else {
+    } else if (n === 2) {
       begin(res, state.held)
       state.heldWritten = true
       mark('sse_turn2_held_written', { turn: 2 })
