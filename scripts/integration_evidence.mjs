@@ -1007,7 +1007,7 @@ export function evaluateAdoptionEvidence(rawInput) {
       }
     }
 
-    if (isPlainObject(expectedEvidenceSha256) && isValidSha64(expectedEvidenceSha256[repo])) {
+    if (isPlainObject(expectedEvidenceSha256) && typeof expectedEvidenceSha256[repo] === 'string' && expectedEvidenceSha256[repo].trim()) {
       const actualDigest = isPlainObject(evidenceDigests) ? evidenceDigests[repo] : undefined
       if (!isValidSha64(actualDigest)) {
         errors.push(`${repo}: expectedEvidenceSha256 requires raw evidence sha256 digest verification`)
