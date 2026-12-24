@@ -5,6 +5,15 @@ extern "C" fn c_exit(code : Int) -> Unit = "exit"
 extern "C" fn distribution_root() -> Bytes = "emoon_distribution_root"
 
 ///|
+#borrow(phase, detail)
+extern "C" fn c_perf_trace_event(phase : Bytes, detail : Bytes) -> Unit = "emoon_perf_trace_event"
+
+///|
+fn perf_trace(phase : String, detail : String) -> Unit {
+  c_perf_trace_event(@utf8.encode(phase), @utf8.encode(detail))
+}
+
+///|
 fn parse_positive_int(s : String, fallback : Int) -> Int {
   let mut acc = 0
   let mut seen = false
@@ -131,10 +140,13 @@ fn parent_directory(path : String) -> String {
 fn main {
   let args = @env.args()
   if @libnode_ffi.should_run_as_node() {
+    perf_trace("main.start", "run_as_node")
     maybe_handoff_child_runtime(args)
+    perf_trace("main.run_as_node_cli", "libnode")
     let code = @libnode_ffi.run_as_node_cli(args)
     c_exit(code)
   }
+  perf_trace("main.start", "desktop")
 
   let mut self_test = false
   let mut dump_rgba_path = ""
@@ -187,7 +199,9 @@ fn main {
   }
   let mut packaged = false
   if args.length() == 1 {
+    perf_trace("main.unpack.start", "")
     let root = distribution_root()
+    perf_trace("main.unpack.done", "root_len=" + root.length().to_string())
     if root.length() > 0 {
       let path = @utf8.decode_lossy(root[:])
       if !path.has_prefix("/") || @utf8.encode(path) != root {
@@ -208,7 +222,9 @@ fn main {
   }
 
   // B04: Load real embedded read-only VFS generated at build time (zero external app dir needed)
+  perf_trace("main.vfs.start", "")
   let vfs = build_embedded_vfs()
+  perf_trace("main.vfs.done", "")
 
   if verify_manifest_path != "" {
     let manifest_text = try {
@@ -260,6 +276,7 @@ fn main {
   let native_window = !self_test &&
     dump_rgba_path == "" &&
     @env.get_env_var("EMOON_DISABLE_WINDOW_HOST") != Some("1")
+  perf_trace("main.runtime.start", "native_window=" + native_window.to_string())
   let rt = match
     @electron_v2.ElectronV2Runtime::start(
       vfs,
@@ -274,6 +291,7 @@ fn main {
       abort("unreachable")
     }
   }
+  perf_trace("main.runtime.done", "")
 
   // Opt-in native X11 integration probe. Driven by scripts/run_emoon_x11_integration.sh
   // with real X11 click/wheel/resize/keyboard events; never used for normal launches.
@@ -470,6 +488,7 @@ fn main {
   } else {
     main_bootstrap(vfs, app_manifest, user_data_dir)
   }
+  perf_trace("main.node_env.start", app_manifest.main_entry)
   let node_env = match @libnode_ffi.node_env_start(
     exec_path, app_manifest.main_entry, user_data_dir, bootstrap,
   ) {
@@ -481,6 +500,7 @@ fn main {
       abort("unreachable")
     }
   }
+  perf_trace("main.node_env.done", "")
   let status = if @env.get_env_var("EMOON_DISABLE_WINDOW_HOST") == Some("1") {
     node_env.wait()
   } else {

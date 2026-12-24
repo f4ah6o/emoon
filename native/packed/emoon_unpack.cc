@@ -13,6 +13,7 @@
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/types.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -37,6 +38,45 @@ bool fail(std::string* error, const std::string& message) {
     *error = message;
   }
   return false;
+}
+
+double monotonic_ms() {
+  struct timespec ts {};
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return static_cast<double>(ts.tv_sec) * 1000.0 +
+         static_cast<double>(ts.tv_nsec) / 1000000.0;
+}
+
+void perf_trace(const char* phase, double dur_ms, const std::string& extra = "") {
+  const char* target = getenv("EMOON_PERF_TRACE");
+  if (target == nullptr || target[0] == '\0') {
+    return;
+  }
+  char line[1024];
+  int n = 0;
+  if (extra.empty()) {
+    n = snprintf(line, sizeof(line),
+                 "{\"pid\":%ld,\"ts_ms\":%.3f,\"phase\":\"%s\",\"dur_ms\":%.3f}\n",
+                 static_cast<long>(getpid()), monotonic_ms(), phase, dur_ms);
+  } else {
+    n = snprintf(line, sizeof(line),
+                 "{\"pid\":%ld,\"ts_ms\":%.3f,\"phase\":\"%s\",\"dur_ms\":%.3f,%s}\n",
+                 static_cast<long>(getpid()), monotonic_ms(), phase, dur_ms, extra.c_str());
+  }
+  if (n <= 0) {
+    return;
+  }
+  const std::size_t len = static_cast<std::size_t>(
+      n < static_cast<int>(sizeof(line)) ? n : static_cast<int>(sizeof(line)) - 1);
+  if (std::strcmp(target, "stderr") == 0) {
+    (void)write(STDERR_FILENO, line, len);
+    return;
+  }
+  const int fd = open(target, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0600);
+  if (fd >= 0) {
+    (void)write(fd, line, len);
+    close(fd);
+  }
 }
 
 class Fd {
@@ -1190,6 +1230,7 @@ bool unpack_container(int executable_fd,
                                        : cache_base + "/emoon/packed-v1";
   const std::string final_path = cache_prefix + "/" + final_name;
 
+  const double t_cache_start = monotonic_ms();
   bool final_exists = false;
   bool final_valid = false;
   Fd final_directory(openat(packed_directory.get(), final_name.c_str(),
@@ -1202,14 +1243,21 @@ bool unpack_container(int executable_fd,
   } else if (errno != ENOENT) {
     final_exists = true;
   }
+  perf_trace("unpack.cache_validate", monotonic_ms() - t_cache_start,
+             std::string("\"exists\":") + (final_exists ? "true" : "false") +
+                 ",\"valid\":" + (final_valid ? "true" : "false") +
+                 ",\"entries\":" + std::to_string(container.entries.size()));
 
   if (final_valid) {
+    const double t_hash_start = monotonic_ms();
     Sha256Digest actual{};
     if (!sha256_fd_range(executable_fd, container.footer.payload_offset,
                          container.footer.payload_length, &actual, error) ||
         !digest_equal(actual, container.footer.payload_sha256)) {
       return fail(error, "cached payload SHA-256 mismatch");
     }
+    perf_trace("unpack.warm_payload_sha256", monotonic_ms() - t_hash_start,
+               "\"payload_bytes\":" + std::to_string(container.footer.payload_length));
     *distribution_root = final_path;
     return true;
   }
@@ -1226,10 +1274,15 @@ bool unpack_container(int executable_fd,
   }
   StagingCleanup cleanup{packed_directory.get(), staging_name, true};
 
+  const double t_extract_start = monotonic_ms();
   if (!extract_all(executable_fd, container, staging.get(), error)) {
     return false;
   }
+  perf_trace("unpack.extract_all", monotonic_ms() - t_extract_start,
+             "\"entries\":" + std::to_string(container.entries.size()) +
+                 ",\"payload_bytes\":" + std::to_string(container.footer.payload_length));
 
+  const double t_pub_start = monotonic_ms();
   std::string publish_error;
   if (renameat(packed_directory.get(), staging_name.c_str(),
                packed_directory.get(), final_name.c_str()) != 0) {
@@ -1247,6 +1300,7 @@ bool unpack_container(int executable_fd,
   if (!fsync_fd(packed_directory.get(), "fsync cache publish directory", error)) {
     return false;
   }
+  perf_trace("unpack.publish", monotonic_ms() - t_pub_start);
 
   *distribution_root = final_path;
   return true;
@@ -1258,11 +1312,13 @@ int unpack_self_impl(char* root, std::size_t capacity) {
   }
   root[0] = '\0';
 
+  const double t_total_start = monotonic_ms();
   Fd executable(open("/proc/self/exe", O_RDONLY | O_CLOEXEC));
   if (!executable) {
     return -1;
   }
 
+  const double t_load_start = monotonic_ms();
   Container container;
   std::string error;
   const LoadResult load_result = load_container(executable.get(), &container, &error);
@@ -1272,11 +1328,15 @@ int unpack_self_impl(char* root, std::size_t capacity) {
   if (load_result == LoadResult::invalid) {
     return -1;
   }
+  perf_trace("unpack.load_container", monotonic_ms() - t_load_start,
+             "\"entries\":" + std::to_string(container.entries.size()) +
+                 ",\"manifest_bytes\":" + std::to_string(container.footer.manifest_length));
 
   std::string distribution_root;
   if (!unpack_container(executable.get(), container, &distribution_root, &error)) {
     return -1;
   }
+  perf_trace("unpack.total", monotonic_ms() - t_total_start);
   if (distribution_root.size() + 1 > capacity) {
     return -1;
   }

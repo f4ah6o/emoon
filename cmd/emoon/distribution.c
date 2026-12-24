@@ -8,6 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 #if defined(__APPLE__)
 #include <CommonCrypto/CommonDigest.h>
@@ -207,4 +208,38 @@ int32_t emoon_execv_handoff(
   free(argv);
   free(copy);
   return 127;
+}
+
+// Opt-in monotonic JSONL performance trace event. Zero-cost when EMOON_PERF_TRACE is unset.
+void emoon_perf_trace_event(moonbit_bytes_t phase, moonbit_bytes_t detail) {
+  const char *target = getenv("EMOON_PERF_TRACE");
+  if (!target || target[0] == '\0') return;
+  struct timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  double ts_ms = (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec / 1000000.0;
+  size_t plen = Moonbit_array_length(phase);
+  size_t dlen = Moonbit_array_length(detail);
+  char pbuf[128];
+  char dbuf[256];
+  if (plen >= sizeof(pbuf)) plen = sizeof(pbuf) - 1;
+  if (dlen >= sizeof(dbuf)) dlen = sizeof(dbuf) - 1;
+  memcpy(pbuf, phase, plen);
+  pbuf[plen] = '\0';
+  memcpy(dbuf, detail, dlen);
+  dbuf[dlen] = '\0';
+  char line[512];
+  int n = snprintf(line, sizeof(line),
+                   "{\"pid\":%ld,\"ts_ms\":%.3f,\"phase\":\"%s\",\"detail\":\"%s\"}\n",
+                   (long)getpid(), ts_ms, pbuf, dbuf);
+  if (n <= 0) return;
+  size_t len = (size_t)(n < (int)sizeof(line) ? n : (int)sizeof(line) - 1);
+  if (strcmp(target, "stderr") == 0) {
+    (void)write(STDERR_FILENO, line, len);
+    return;
+  }
+  int fd = open(target, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0600);
+  if (fd >= 0) {
+    (void)write(fd, line, len);
+    close(fd);
+  }
 }

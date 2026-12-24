@@ -391,6 +391,7 @@ fn maybe_handoff_child_runtime(args : Array[String]) -> Unit {
     Some(e) => e
     None => return
   }
+  perf_trace("child.handoff.start", entry)
   let packed_policy = match
     parse_packed_policy_bytes(c_packed_child_runtime_config()) {
     Ok(p) => p
@@ -404,6 +405,7 @@ fn maybe_handoff_child_runtime(args : Array[String]) -> Unit {
       None
     }
   }
+  perf_trace("child.handoff.policy", "")
   let resolved_entry = @libnode_ffi.real_path(entry)
   let packed_required = match packed_policy {
     Some(p) =>
@@ -430,6 +432,7 @@ fn maybe_handoff_child_runtime(args : Array[String]) -> Unit {
       return
     }
   }
+  perf_trace("child.handoff.config", cfg_path)
   let cfg_text = try {
     @fs.read_file_to_string(cfg_path)
   } catch {
@@ -495,6 +498,7 @@ fn maybe_handoff_child_runtime(args : Array[String]) -> Unit {
     )
     c_exit(127)
   }
+  perf_trace("child.handoff.execv", helper_abs)
 
   let handoff_argv : Array[String] = [helper_abs]
   for pre in cfg.prepend_args {
