@@ -339,9 +339,18 @@ export function sampleProcessTree(rootPid, tMs = Date.now(), opts = {}) {
       smapsError === 'EACCES' ||
       smapsError === 'EPERM' ||
       statBefore.code === 'EACCES' ||
-      statBefore.code === 'EPERM'
+      statBefore.code === 'EPERM' ||
+      statAfter.code === 'EACCES' ||
+      statAfter.code === 'EPERM'
     ) {
       sampleStatus = 'permission_denied'
+      if (!smapsError) smapsError = statAfter.code || statBefore.code
+    } else if (!statBefore.ok || !statAfter.ok) {
+      sampleStatus = 'read_error'
+      if (!smapsError) smapsError = statAfter.code || statBefore.code || 'STAT_READ_ERROR'
+    } else if (statBefore.stat.startTimeTicks === null || statAfter.stat.startTimeTicks === null) {
+      sampleStatus = 'measurement_loss'
+      if (!smapsError) smapsError = 'MISSING_START_TIME_TICKS'
     } else if (smapsError === 'MISSING_PSS_FIELD') {
       sampleStatus = 'measurement_loss'
     } else if (smapsError !== null) {

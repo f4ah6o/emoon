@@ -432,10 +432,14 @@ jobs:
           HELPER_BIN="$(jq -r '.path' "$REPORT_DIR/node-mbt-producer-helper.json")"
           NODE_MBT_HELPER_SHA256="$(jq -r '.sha256' "$REPORT_DIR/node-mbt-producer-helper.json")"
           NODE_MBT_HELPER_BYTES="$(jq -r '.bytes' "$REPORT_DIR/node-mbt-producer-helper.json")"
+          NODE_MBT_HELPER_MODE="$(jq -r '.mode // "unknown"' "$REPORT_DIR/node-mbt-producer-helper.json")"
+          NODE_MBT_ADOPTION_ELIGIBLE="$(jq -r '.adoptionEligible // false' "$REPORT_DIR/node-mbt-producer-helper.json")"
           echo "NODE_MBT_SHA=$NODE_MBT_SHA" >> "$GITHUB_ENV"
           echo "NODE_MBT_HELPER_PATH=$HELPER_BIN" >> "$GITHUB_ENV"
           echo "NODE_MBT_HELPER_SHA256=$NODE_MBT_HELPER_SHA256" >> "$GITHUB_ENV"
           echo "NODE_MBT_HELPER_BYTES=$NODE_MBT_HELPER_BYTES" >> "$GITHUB_ENV"
+          echo "NODE_MBT_HELPER_MODE=$NODE_MBT_HELPER_MODE" >> "$GITHUB_ENV"
+          echo "NODE_MBT_ADOPTION_ELIGIBLE=$NODE_MBT_ADOPTION_ELIGIBLE" >> "$GITHUB_ENV"
           echo "NODE_MBT_HELPER_SOURCE=producer-artifact" >> "$GITHUB_ENV"
           sha256sum "$HELPER_BIN" | tee "$REPORT_DIR/node-mbt.sha256"
           ldd "$HELPER_BIN" | tee "$REPORT_DIR/node-mbt.ldd.txt"
@@ -957,8 +961,13 @@ jobs:
           // to be byte-identical to the node.mbt producer evidence binary. Only
           // a helper taken from the producer run may be adoption evidence.
           const nodeMbtHelperSource = process.env.NODE_MBT_HELPER_SOURCE || null
+          const nodeMbtHelperMode = process.env.NODE_MBT_HELPER_MODE || null
+          const nodeMbtAdoptionEligible = process.env.NODE_MBT_ADOPTION_ELIGIBLE === 'true'
           const isDiagnosticNodeMbtSource =
-            hostRuntime === 'node-mbt' && nodeMbtHelperSource !== 'producer-artifact'
+            hostRuntime === 'node-mbt' &&
+            (nodeMbtHelperSource !== 'producer-artifact' ||
+              nodeMbtHelperMode !== 'locked' ||
+              !nodeMbtAdoptionEligible)
 
           const dependencies = {
             ...(process.env.NODECUTE_PINNED_SHA ? { nodecute: process.env.NODECUTE_PINNED_SHA } : {}),
@@ -998,6 +1007,8 @@ jobs:
             ...(gpuiProv.errors.length > 0 ? { gpuiProvenanceErrors: gpuiProv.errors } : {}),
             ...(process.env.NODE_MBT_HELPER_BYTES ? { nodeMbtHelperBytes: Number(process.env.NODE_MBT_HELPER_BYTES) } : {}),
             ...(nodeMbtHelperSource ? { nodeMbtHelperSource } : {}),
+            ...(nodeMbtHelperMode ? { nodeMbtHelperMode } : {}),
+            ...(hostRuntime === 'node-mbt' ? { nodeMbtAdoptionEligible } : {}),
             ...(isDiagnosticNodeMbtPin || isDiagnosticNodeMbtSource || !gpuiProv.ok ? { classification: 'diagnostic-only', adoptionAllowed: false } : {}),
             ...(process.env.NODECUTE_PLAN_SHA ? { buildPlanSha256: process.env.NODECUTE_PLAN_SHA } : {}),
           }

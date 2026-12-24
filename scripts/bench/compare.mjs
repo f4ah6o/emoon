@@ -105,7 +105,7 @@ function detectMismatchedIterationIdentity(baseRuns, candRuns) {
   const idOf = (r) => r?.runId ?? r?.iteration ?? r?.round ?? null
   const bIds = baseRuns.map(idOf)
   const cIds = candRuns.map(idOf)
-  if (bIds.every((x) => x === null) || cIds.every((x) => x === null)) return false
+  if (bIds.every((x) => x === null) && cIds.every((x) => x === null)) return false
   if (bIds.length !== cIds.length) return true
   for (let i = 0; i < bIds.length; i++) {
     if (bIds[i] !== cIds[i]) return true
@@ -182,8 +182,10 @@ export function compareMetric(name, unit, baseValues, candValues, opts = {}) {
     missingSamples: { base: bCls.missingSamples, cand: cCls.missingSamples },
     invalidSamples: { base: bCls.invalidSamples, cand: cCls.invalidSamples },
     coverage,
-    baseCoverage: baseProcCov ?? baseCov,
-    candCoverage: candProcCov ?? candCov,
+    baseCoverage: baseCov,
+    candCoverage: candCov,
+    baseProcCoverage: baseProcCov,
+    candProcCoverage: candProcCov,
     comparable,
     invalidReason,
     base,

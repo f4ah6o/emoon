@@ -782,7 +782,7 @@ async function exercise(ctx, engine, step, model, workspace, summary) {
   }
   const restored = async () => {
     const text = await ui.text()
-    return [model.first, model.partial, model.final, model.second, model.resumed].every(s => text.includes(s))
+    return [model.first, model.partial, model.final, model.second, model.third, model.resumed].every(s => text.includes(s))
   }
   if (!await restored()) await step('open saved session', () => ui.reopen(`title${model.first.slice(5)}`))
   try {
@@ -796,6 +796,7 @@ async function exercise(ctx, engine, step, model, workspace, summary) {
         partial: typeof text === 'string' && text.includes(model.partial),
         final: typeof text === 'string' && text.includes(model.final),
         second: typeof text === 'string' && text.includes(model.second),
+        third: typeof text === 'string' && text.includes(model.third),
         resumed: typeof text === 'string' && text.includes(model.resumed),
       },
       model: { turns: model.turns, requests: model.requests, failed: model.failed },
