@@ -11,6 +11,7 @@ import {
   evaluateD05Summary,
   getAdoptionRequirements,
   mapNodecuteStatusToEvidence,
+  sha256Buffer,
   validateIntegrationEvidence,
 } from './integration_evidence.mjs'
 
@@ -1069,13 +1070,17 @@ test('Neon A integration: independent Config A/B rejection of A+B mix, cross-con
     const evGpui = join(dir, 'gpui.json')
     const evNc = join(dir, 'nodecute.json')
     const evEmA = join(dir, 'emoon-a.json')
+    // Real non-empty check proof files for the positive baseline
+    for (const proof of ['x11.log', 'readback.json', 'ime.log', 'plan.json', 'bootstrap.log', 'link.log', 'd05.log']) {
+      writeFileSync(join(dir, proof), `verified:${proof}\n`)
+    }
     writeFileSync(mAPath, JSON.stringify(manifestA))
     writeFileSync(evGpui, JSON.stringify(base.gpuiDoc))
     writeFileSync(evNc, JSON.stringify(base.nodecuteDoc))
     writeFileSync(evEmA, JSON.stringify(emoonA))
 
     const cli = resolve('scripts/integration_evidence.mjs')
-    const okCli = spawnSync(process.execPath, [
+    const runBoundCase = (extraArgs = []) => spawnSync(process.execPath, [
       cli, 'evaluate',
       '--manifest', mAPath,
       '--require-files',
@@ -1087,11 +1092,94 @@ test('Neon A integration: independent Config A/B rejection of A+B mix, cross-con
       '--artifact-file', `f4ah6o/emoon:dist/dsh=${dshAPath}`,
       '--artifact-file', `f4ah6o/emoon:lib/libnode.a=${libPath}`,
       '--artifact-file', `f4ah6o/emoon:sdk-manifest.json=${sdkManifestPath}`,
+      ...extraArgs,
     ], { encoding: 'utf8' })
+    const okCli = runBoundCase()
     assert.equal(okCli.status, 0, okCli.stdout + okCli.stderr)
     const okParsed = JSON.parse(okCli.stdout)
     assert.equal(okParsed.ok, true)
     assert.equal(okParsed.classification, 'adoption-approved')
+
+    // R6 regression: keep all declared binary bindings correct while mutating
+    // expectedEvidenceSha256, check proof files, run IDs, config, and issuers.
+    const pin = obj => sha256Buffer(Buffer.from(JSON.stringify(obj)))
+    const pins = {
+      'f4ah6o/emoon': pin(emoonA),
+      'f4ah6o/nodecute': pin(base.nodecuteDoc),
+      'gpui-mbt/gpui.mbt': pin(base.gpuiDoc),
+    }
+    const checked = child => {
+      assert.ok([0, 1].includes(child.status), child.stderr)
+      const result = JSON.parse(child.stdout)
+      assert.equal(result.ok, child.status === 0)
+      return result
+    }
+    const withPins = (override = {}, manifestExtra = {}) => writeFileSync(mAPath, JSON.stringify({
+      ...manifestA,
+      ...manifestExtra,
+      expectedEvidenceSha256: { ...pins, ...override },
+    }))
+    withPins({})
+    const pinnedBaseline = checked(runBoundCase()).classification
+    withPins({ 'f4ah6o/emoon': pin({ other: true }) })
+    const wrongEvidenceDigestRes = checked(runBoundCase())
+    const absent = {
+      ...emoonA, checks: emoonA.checks.map(c => ({ ...c, evidence: 'no-such-d05-proof.json' })),
+    }
+    writeFileSync(evEmA, JSON.stringify(absent))
+    withPins({ 'f4ah6o/emoon': pin(absent) })
+    const missingD05ProofRes = checked(runBoundCase())
+
+    // Empty (0-byte) proof file rejected
+    writeFileSync(join(dir, 'empty-d05.log'), '')
+    const emptyProofDoc = {
+      ...emoonA, checks: emoonA.checks.map(c => ({ ...c, evidence: 'empty-d05.log' })),
+    }
+    writeFileSync(evEmA, JSON.stringify(emptyProofDoc))
+    withPins({ 'f4ah6o/emoon': pin(emptyProofDoc) })
+    const emptyProofRes = checked(runBoundCase())
+
+    // Different runId rejected when expectedRunIds is pinned
+    const otherRunDoc = { ...emoonA, metrics: { ...emoonA.metrics, runId: '99999999999', runAttempt: '1' } }
+    writeFileSync(evEmA, JSON.stringify(otherRunDoc))
+    withPins({ 'f4ah6o/emoon': pin(otherRunDoc) }, { expectedRunIds: { 'f4ah6o/emoon': '51002015932' } })
+    const wrongRunRes = checked(runBoundCase())
+
+    // Different config JSON (Config B emoon doc under Config A manifest) rejected
+    writeFileSync(evEmA, JSON.stringify(emoonB))
+    withPins({ 'f4ah6o/emoon': pin(emoonB) })
+    const wrongConfigRes = checked(runBoundCase())
+
+    // Duplicate issuer rejected
+    writeFileSync(evEmA, JSON.stringify(emoonA))
+    withPins({})
+    const dupIssuerRes = checked(runBoundCase(['--evidence', evEmA]))
+
+    writeFileSync(evEmA, JSON.stringify(emoonA))
+    writeFileSync(mAPath, JSON.stringify(manifestA))
+    assert.deepEqual({
+      pinnedBaseline,
+      wrongEvidenceDigest: wrongEvidenceDigestRes.classification,
+      missingD05Proof: missingD05ProofRes.classification,
+      emptyProof: emptyProofRes.classification,
+      wrongRun: wrongRunRes.classification,
+      wrongConfig: wrongConfigRes.classification,
+      dupIssuer: dupIssuerRes.classification,
+    }, {
+      pinnedBaseline: 'adoption-approved',
+      wrongEvidenceDigest: 'adoption-rejected',
+      missingD05Proof: 'adoption-rejected',
+      emptyProof: 'adoption-rejected',
+      wrongRun: 'adoption-rejected',
+      wrongConfig: 'adoption-rejected',
+      dupIssuer: 'adoption-rejected',
+    })
+    assert.ok(wrongEvidenceDigestRes.errors.some(e => e.includes('evidence digest mismatch')))
+    assert.ok(missingD05ProofRes.errors.some(e => e.includes('no-such-d05-proof.json')))
+    assert.ok(emptyProofRes.errors.some(e => e.includes('empty (0 bytes)')))
+    assert.ok(wrongRunRes.errors.some(e => e.includes('runId mismatch')))
+    assert.ok(wrongConfigRes.errors.some(e => e.includes('profile mismatch')))
+    assert.ok(dupIssuerRes.errors.some(e => e.includes("duplicate evidence document for repository 'f4ah6o/emoon'")))
 
     // Duplicate --artifact-file binding rejected with exit 2
     const dupCli = spawnSync(process.execPath, [
@@ -1397,4 +1485,42 @@ test('Neon A4: PR merge-commit sourceSha and prHeadSha stay distinct during adop
   assert.equal(r.caveats.length, 1)
   assert.equal(r.caveats[0].check, 'gpui.text.ime')
   assert.equal(r.caveats[0].realPhysicalIme, 'NOT_RUN')
+})
+
+test('R6: node.verify distinguishes clean rc=0 from known-diff allowance and enforces requireCleanNodeVerifyRc0', () => {
+  const b = makeValid4RepoBundle()
+  const base = () => ({
+    os: 'linux',
+    arch: 'x64',
+    config: 'B',
+    expectedRevisions: { ...b.expectedRevisions },
+    expectedProfiles: { ...b.expectedProfiles },
+    expectedArtifacts: structuredClone(b.expectedArtifacts),
+    expectedHelperSha256: HASH_HELPER,
+    expectedHelperBytes: 100,
+    documents: structuredClone([b.nodeDoc, b.gpuiDoc, b.nodecuteDoc, b.emoonDoc]),
+  })
+
+  // Clean rc=0 baseline
+  const cleanRes = evaluateAdoptionEvidence(base())
+  assert.equal(cleanRes.ok, true, cleanRes.errors.join('; '))
+  assert.equal(cleanRes.nodeVerifyCompatibility.mode, 'clean-rc0')
+  assert.equal(cleanRes.nodeVerifyCompatibility.rawRc, 0)
+
+  // Known-diff tolerated (rawRc=1, 13 known diffs): approved with explicit caveat,
+  // but rejected if requireCleanNodeVerifyRc0=true
+  const tolerated = base()
+  const nodeDoc = tolerated.documents.find(d => d.repository === 'f4ah6o/node.mbt')
+  nodeDoc.metrics = { verifyRawRc: 1, knownDiffCount: 13 }
+  nodeDoc.checks.find(c => c.id === 'node.verify').detail = 'raw_rc=1; 13 known diffs tolerated'
+  const tolRes = evaluateAdoptionEvidence(tolerated)
+  assert.equal(tolRes.ok, true, tolRes.errors.join('; '))
+  assert.equal(tolRes.nodeVerifyCompatibility.mode, 'known-diff-tolerated')
+  assert.equal(tolRes.nodeVerifyCompatibility.rawRc, 1)
+  assert.equal(tolRes.nodeVerifyCompatibility.knownDiffCount, 13)
+  assert.ok(tolRes.caveats.some(c => c.check === 'node.verify' && c.rawRc === 1))
+
+  const strictRes = evaluateAdoptionEvidence({ ...tolerated, requireCleanNodeVerifyRc0: true })
+  assert.equal(strictRes.ok, false)
+  assert.ok(strictRes.errors.some(e => e.includes('requireCleanNodeVerifyRc0=true')))
 })

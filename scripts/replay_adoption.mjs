@@ -4,7 +4,7 @@ import { lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFil
 import { join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import { resolveArtifactBindings } from './adoption_artifact_bindings.mjs'
-import { evaluateAdoptionEvidence, getAdoptionRequirements, sha256Buffer } from './integration_evidence.mjs'
+import { evaluateAdoptionFromDisk, getAdoptionRequirements } from './integration_evidence.mjs'
 import { selectProducerEvidence } from './select_producer_evidence.mjs'
 
 const EMOON = 'f4ah6o/emoon'
@@ -40,30 +40,29 @@ function replay(config, args) {
     throw Error(`Expected ${name} manifest and delivery profile`)
   }
   const roots = { [EMOON]: artifactDirectory(join(args['delivery-root'], `${config}-deliv`)) }
-  const documents = []
+  const evidenceRoots = {}
+  const evidenceFiles = []
   for (const repo of getAdoptionRequirements({ config }).repositories) {
     let root
     if (repo === EMOON) {
       root = artifactDirectory(join(args['delivery-root'], `${config}-report`))
+      evidenceRoots[repo] = [root, roots[EMOON]]
     } else {
       const id = manifest.producerRunIds?.[repo]
       if (!Number.isSafeInteger(id) || id <= 0) throw Error(`Missing or invalid producer run ID: ${repo}`)
       root = artifactDirectory(join(args['producer-root'], producers[repo](id)))
       // Do not bind an incidental helper copy from a diagnostic report.
       roots[repo] = repo === NODE_MBT ? directory(join(root, 'node-mbt-binary')) : root
+      evidenceRoots[repo] = [root, roots[repo]]
     }
     const selected = selectProducerEvidence({ manifest, repo, root })
     if (!selected.ok) throw Error(selected.errors.join('; '))
-    const bytes = readFileSync(selected.path)
-    if (sha256Buffer(bytes) !== manifest.expectedEvidenceSha256?.[repo]) {
-      throw Error(`${repo}: evidence digest mismatch`)
-    }
-    const doc = JSON.parse(bytes)
+    const doc = JSON.parse(readFileSync(selected.path, 'utf8'))
     // These two H10 workflows ran on pull requests, not push refs.
     if ((repo === EMOON || repo === NODECUTE) && doc.prHeadSha !== manifest.expectedRevisions[repo]) {
       throw Error(`${repo}: missing or incorrect PR head`)
     }
-    documents.push(doc)
+    evidenceFiles.push(selected.path)
   }
 
   // The general gate only mandates libnode.a and sdk-manifest.json. H10 also
@@ -89,13 +88,14 @@ function replay(config, args) {
       bindings[EMOON]?.['node-mbt'] !== resolve(roots[EMOON], 'node-mbt'))) {
     throw Error('Expected producer node-mbt-binary/node-mbt and delivered node-mbt')
   }
-  const planBytes = readFileSync(bindings[EMOON]['build-plan.json'])
-  const planSha256 = sha256Buffer(planBytes)
-  if (planSha256 !== manifest.expectedBuildPlanSha256) throw Error('Build plan digest mismatch')
-  const buildPlan = JSON.parse(planBytes)
-  if (!buildPlan || typeof buildPlan !== 'object' || Array.isArray(buildPlan)) throw Error('Expected a build plan object')
-  return evaluateAdoptionEvidence({
-    ...manifest, documents, buildPlan: { ...buildPlan, planSha256 }, artifactFiles: bindings, requireArtifactFiles: true,
+  return evaluateAdoptionFromDisk({
+    manifest,
+    evidenceFiles,
+    evidenceRoots,
+    artifactFiles: bindings,
+    requireArtifactFiles: true,
+    requireCheckEvidenceFiles: true,
+    buildPlanPath: bindings[EMOON]['build-plan.json'],
   })
 }
 

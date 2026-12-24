@@ -10,8 +10,8 @@
 
 import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
-import { existsSync, lstatSync, readFileSync, statSync, writeFileSync } from 'node:fs'
-import { basename, resolve } from 'node:path'
+import { existsSync, lstatSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs'
+import { basename, dirname, isAbsolute, relative, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { evaluateQuitOutcome } from './vrt/d05-host-child.mjs'
 
@@ -89,6 +89,180 @@ function hasNonEmptyEvidence(ev) {
   if (Array.isArray(ev)) return ev.length > 0 && ev.every(item => typeof item === 'string' && item.trim().length > 0)
   if (isPlainObject(ev)) return Object.keys(ev).length > 0
   return false
+}
+
+function normalizeRootDirs(rawRoots) {
+  const list = typeof rawRoots === 'string'
+    ? [rawRoots]
+    : Array.isArray(rawRoots)
+      ? rawRoots
+      : []
+  const seen = new Set()
+  const out = []
+  for (const item of list) {
+    if (typeof item !== 'string' || !item.trim()) continue
+    const abs = resolve(item)
+    if (!seen.has(abs)) {
+      seen.add(abs)
+      out.push(abs)
+    }
+  }
+  return out
+}
+
+function extractEvidenceRefs(ev) {
+  if (typeof ev === 'string') {
+    const trimmed = ev.trim()
+    return trimmed ? [{ ref: trimmed, expectedSha256: null, expectedBytes: null }] : []
+  }
+  if (Array.isArray(ev)) {
+    return ev.flatMap(item => extractEvidenceRefs(item))
+  }
+  if (isPlainObject(ev)) {
+    const pathVal = typeof ev.path === 'string' ? ev.path : typeof ev.file === 'string' ? ev.file : ''
+    const trimmed = pathVal.trim()
+    if (!trimmed) return []
+    return [{
+      ref: trimmed,
+      expectedSha256: typeof ev.sha256 === 'string' ? ev.sha256 : null,
+      expectedBytes: Number.isInteger(ev.bytes) ? ev.bytes : null,
+    }]
+  }
+  return []
+}
+
+export function resolveCheckEvidenceOnDisk({ repo, check, roots } = {}) {
+  const errors = []
+  const files = []
+  const refs = extractEvidenceRefs(check?.evidence)
+  if (refs.length === 0) {
+    return {
+      ok: false,
+      files,
+      errors: [`${repo}: required check '${String(check?.id)}' has no resolvable evidence file reference`],
+    }
+  }
+  const rootDirs = normalizeRootDirs(roots)
+  if (rootDirs.length === 0) {
+    return {
+      ok: false,
+      files,
+      errors: [`${repo}: no evidence root directory configured to verify check '${String(check?.id)}' evidence`],
+    }
+  }
+  for (const entry of refs) {
+    const rawRef = entry.ref
+    if (isAbsolute(rawRef) || rawRef.startsWith('\\') || rawRef.replace(/\\/g, '/').split('/').includes('..')) {
+      errors.push(`${repo}: check '${check.id}' evidence path '${rawRef}' must be a relative path without '..' traversal`)
+      continue
+    }
+    const normRef = normalizeArtifactPath(rawRef)
+    let matched = null
+    let fatalError = null
+    for (const rootDir of rootDirs) {
+      let realRoot
+      try {
+        const rootStat = lstatSync(rootDir)
+        if (!rootStat.isDirectory()) continue
+        realRoot = realpathSync(rootDir)
+      } catch {
+        continue
+      }
+      const candidate = resolve(rootDir, normRef)
+      const relToRoot = relative(rootDir, candidate)
+      if (!relToRoot || relToRoot.startsWith('..') || isAbsolute(relToRoot)) continue
+      let lst
+      try {
+        lst = lstatSync(candidate)
+      } catch {
+        continue
+      }
+      if (lst.isSymbolicLink()) {
+        fatalError = `${repo}: check '${check.id}' evidence '${rawRef}' is a symlink (${candidate})`
+        break
+      }
+      if (!lst.isFile()) {
+        fatalError = `${repo}: check '${check.id}' evidence '${rawRef}' is not a regular file (${candidate})`
+        break
+      }
+      let realCandidate
+      try {
+        realCandidate = realpathSync(candidate)
+      } catch (err) {
+        fatalError = `${repo}: check '${check.id}' evidence '${rawRef}' realpath failed: ${err.message}`
+        break
+      }
+      const realRel = relative(realRoot, realCandidate)
+      if (!realRel || realRel.startsWith('..') || isAbsolute(realRel)) {
+        fatalError = `${repo}: check '${check.id}' evidence '${rawRef}' escapes evidence root via symlink`
+        break
+      }
+      const data = readFileSync(candidate)
+      if (data.length === 0) {
+        fatalError = `${repo}: check '${check.id}' evidence file '${rawRef}' is empty (0 bytes)`
+        break
+      }
+      const sha256 = sha256Buffer(data)
+      if (entry.expectedSha256 !== null && sha256 !== entry.expectedSha256) {
+        fatalError = `${repo}: check '${check.id}' evidence '${rawRef}' sha256 mismatch (disk=${sha256}, expected=${entry.expectedSha256})`
+        break
+      }
+      if (entry.expectedBytes !== null && data.length !== entry.expectedBytes) {
+        fatalError = `${repo}: check '${check.id}' evidence '${rawRef}' bytes mismatch (disk=${data.length}B, expected=${entry.expectedBytes}B)`
+        break
+      }
+      matched = {
+        ref: normRef,
+        path: candidate,
+        sha256,
+        bytes: data.length,
+      }
+      break
+    }
+    if (fatalError) {
+      errors.push(fatalError)
+    } else if (matched) {
+      files.push(matched)
+    } else {
+      errors.push(`${repo}: check '${check.id}' evidence file '${rawRef}' not found on disk`)
+    }
+  }
+  return { ok: errors.length === 0, files, errors }
+}
+
+function inspectNodeVerifyCompatibility(nodeDoc) {
+  const check = Array.isArray(nodeDoc?.checks)
+    ? nodeDoc.checks.find(c => c && c.id === 'node.verify')
+    : null
+  const detail = String(check?.detail ?? '')
+  const metrics = isPlainObject(nodeDoc?.metrics) ? nodeDoc.metrics : {}
+  let rawRc = null
+  if (Number.isInteger(metrics.verifyRawRc)) rawRc = metrics.verifyRawRc
+  else if (Number.isInteger(metrics.rawRc)) rawRc = metrics.rawRc
+  else {
+    const m = detail.match(/(?:raw_?rc|rc)\s*=\s*(-?\d+)/i)
+    if (m) rawRc = Number.parseInt(m[1], 10)
+  }
+  let knownDiffCount = null
+  if (Number.isInteger(metrics.knownDiffCount)) knownDiffCount = metrics.knownDiffCount
+  else if (Number.isInteger(metrics.allowedKnownDiffs)) knownDiffCount = metrics.allowedKnownDiffs
+  else if (Array.isArray(metrics.knownDiffs)) knownDiffCount = metrics.knownDiffs.length
+  else {
+    const m = detail.match(/(\d+)\s+known[- ]?diffs?/i)
+    if (m) knownDiffCount = Number.parseInt(m[1], 10)
+  }
+  let mode = 'unspecified'
+  if (rawRc === 0 && (knownDiffCount === null || knownDiffCount === 0)) {
+    mode = 'clean-rc0'
+  } else if ((rawRc !== null && rawRc !== 0) || (knownDiffCount !== null && knownDiffCount > 0)) {
+    mode = 'known-diff-tolerated'
+  }
+  return {
+    status: check?.status ?? null,
+    rawRc,
+    knownDiffCount,
+    mode,
+  }
 }
 
 export function sha256Buffer(buf) {
@@ -536,10 +710,17 @@ export function evaluateAdoptionEvidence(rawInput) {
     expectedRevisions,
     expectedProfiles,
     expectedArtifacts,
+    expectedEvidenceSha256,
+    evidenceDigests = {},
+    expectedRunIds,
+    expectedRunAttempts,
     expectedHelperSha256 = '',
     expectedHelperBytes = null,
     artifactFiles = {},
+    evidenceRoots = {},
     requireArtifactFiles = false,
+    requireCheckEvidenceFiles = false,
+    requireCleanNodeVerifyRc0 = false,
     documents,
   } = rawInput
 
@@ -596,6 +777,46 @@ export function evaluateAdoptionEvidence(rawInput) {
       errors.push(`buildPlan.planSha256 missing or invalid when expectedBuildPlanSha256 is set (expected ${expectedBuildPlanSha256})`)
     } else if (buildPlan.planSha256 !== expectedBuildPlanSha256) {
       errors.push(`buildPlan.planSha256 mismatch: got ${buildPlan.planSha256}, expected ${expectedBuildPlanSha256}`)
+    }
+  }
+
+  if (expectedEvidenceSha256 !== undefined) {
+    if (!isPlainObject(expectedEvidenceSha256)) {
+      errors.push('expectedEvidenceSha256 must be a plain object when provided')
+    } else {
+      for (const repo of requiredRepos) {
+        if (!isValidSha64(expectedEvidenceSha256[repo])) {
+          errors.push(`missing or invalid expectedEvidenceSha256['${repo}']`)
+        }
+      }
+      for (const repo of Object.keys(expectedEvidenceSha256)) {
+        if (!requiredRepoSet.has(repo)) {
+          errors.push(`unexpected expectedEvidenceSha256 entry for '${repo}' in Config ${config}`)
+        }
+      }
+    }
+  }
+
+  if (expectedRunIds !== undefined) {
+    if (!isPlainObject(expectedRunIds)) {
+      errors.push('expectedRunIds must be a plain object when provided')
+    } else {
+      for (const repo of Object.keys(expectedRunIds)) {
+        if (!requiredRepoSet.has(repo)) {
+          errors.push(`unexpected expectedRunIds entry for '${repo}' in Config ${config}`)
+        }
+      }
+    }
+  }
+  if (expectedRunAttempts !== undefined) {
+    if (!isPlainObject(expectedRunAttempts)) {
+      errors.push('expectedRunAttempts must be a plain object when provided')
+    } else {
+      for (const repo of Object.keys(expectedRunAttempts)) {
+        if (!requiredRepoSet.has(repo)) {
+          errors.push(`unexpected expectedRunAttempts entry for '${repo}' in Config ${config}`)
+        }
+      }
     }
   }
 
@@ -786,6 +1007,34 @@ export function evaluateAdoptionEvidence(rawInput) {
       }
     }
 
+    if (isPlainObject(expectedEvidenceSha256) && isValidSha64(expectedEvidenceSha256[repo])) {
+      const actualDigest = isPlainObject(evidenceDigests) ? evidenceDigests[repo] : undefined
+      if (!isValidSha64(actualDigest)) {
+        errors.push(`${repo}: expectedEvidenceSha256 requires raw evidence sha256 digest verification`)
+      } else if (actualDigest !== expectedEvidenceSha256[repo]) {
+        errors.push(`${repo}: evidence digest mismatch (got ${actualDigest}, expected ${expectedEvidenceSha256[repo]})`)
+      }
+    }
+
+    if (isPlainObject(expectedRunIds) && Object.hasOwn(expectedRunIds, repo)) {
+      const expectedRunId = expectedRunIds[repo]
+      const actualRunId = doc.metrics?.runId ?? doc.runId ?? null
+      if (actualRunId === null || String(actualRunId).trim() === '') {
+        errors.push(`${repo}: missing runId in evidence (expected ${String(expectedRunId)})`)
+      } else if (String(actualRunId) !== String(expectedRunId)) {
+        errors.push(`${repo}: runId mismatch (got ${String(actualRunId)}, expected ${String(expectedRunId)})`)
+      }
+    }
+    if (isPlainObject(expectedRunAttempts) && Object.hasOwn(expectedRunAttempts, repo)) {
+      const expectedAttempt = expectedRunAttempts[repo]
+      const actualAttempt = doc.metrics?.runAttempt ?? doc.runAttempt ?? null
+      if (actualAttempt === null || String(actualAttempt).trim() === '') {
+        errors.push(`${repo}: missing runAttempt in evidence (expected ${String(expectedAttempt)})`)
+      } else if (String(actualAttempt) !== String(expectedAttempt)) {
+        errors.push(`${repo}: runAttempt mismatch (got ${String(actualAttempt)}, expected ${String(expectedAttempt)})`)
+      }
+    }
+
     const v = validateIntegrationEvidence(doc, {
       expectedSourceSha: isPlainObject(expectedRevisions) ? expectedRevisions[repo] : undefined,
       expectedProfile: isPlainObject(expectedProfiles) ? expectedProfiles[repo] : undefined,
@@ -801,9 +1050,9 @@ export function evaluateAdoptionEvidence(rawInput) {
       continue
     }
     // Record scope caveats explicitly instead of presenting a scoped PASS as a
-    // fully verified one. In particular gpui's IME check may PASS for the
-    // deterministic adapter/Ubuntu-protocol/X11-direct-text scope while the
-    // real physical keyboard / OS IME path is NOT_RUN.
+    // fully verified one. In particular gpui's IME check covers deterministic
+    // adapter/Ubuntu-protocol/X11-direct-text scope while the real physical
+    // keyboard / OS Japanese IME path is NOT_RUN unless explicitly verified.
     if (repo === 'gpui-mbt/gpui.mbt') {
       for (const check of doc.checks) {
         if (check.id !== 'gpui.text.ime' || check.status !== 'PASS') continue
@@ -819,15 +1068,15 @@ export function evaluateAdoptionEvidence(rawInput) {
             } catch {}
           }
         }
-        const realImeNotRun =
-          /real[ _-]?physical[^.;\n]*IME[^.;\n]*NOT_RUN/i.test(text) ||
-          /real_physical_ime\s*=\s*NOT_RUN/i.test(text)
-        if (realImeNotRun) {
+        const realImeVerified =
+          /real[ _-]?physical[ _-]?ime\s*=\s*PASS/i.test(text) ||
+          /os[ _-]?ime\s*=\s*PASS/i.test(text)
+        if (!realImeVerified) {
           caveats.push({
             check: 'gpui.text.ime',
             scope: 'deterministic adapter/Ubuntu protocol/X11 direct-text',
             realPhysicalIme: 'NOT_RUN',
-            note: 'gpui.text.ime PASS does not verify a real physical/OS IME; real physical IME is NOT_RUN and must be reported as unverified.',
+            note: 'gpui.text.ime PASS does not verify a real physical/OS IME; real physical/OS Japanese IME is NOT_RUN and must be reported as unverified.',
           })
         }
       }
@@ -1057,8 +1306,28 @@ export function evaluateAdoptionEvidence(rawInput) {
     }
   }
 
+  let nodeVerifyCompatibility = null
+  if (config === 'B' && docsByRepo.has('f4ah6o/node.mbt')) {
+    nodeVerifyCompatibility = inspectNodeVerifyCompatibility(docsByRepo.get('f4ah6o/node.mbt'))
+    if (nodeVerifyCompatibility.mode === 'known-diff-tolerated') {
+      caveats.push({
+        check: 'node.verify',
+        mode: nodeVerifyCompatibility.mode,
+        rawRc: nodeVerifyCompatibility.rawRc,
+        knownDiffCount: nodeVerifyCompatibility.knownDiffCount,
+        note: 'node.verify passed under known-diff allowance; full upstream parity requires raw rc=0 with 0 known diffs.',
+      })
+    }
+    if (requireCleanNodeVerifyRc0 && nodeVerifyCompatibility.mode !== 'clean-rc0') {
+      errors.push(
+        `f4ah6o/node.mbt: requireCleanNodeVerifyRc0=true requires node.verify raw rc=0 with 0 known diffs (got mode=${nodeVerifyCompatibility.mode}, rawRc=${String(nodeVerifyCompatibility.rawRc)}, knownDiffCount=${String(nodeVerifyCompatibility.knownDiffCount)})`,
+      )
+    }
+  }
+
   const missingChecks = []
   const failedChecks = []
+  const checkEvidence = {}
   for (const id of requiredCheckIds) {
     const c = seenCheckIds.get(id)
     const expectedOwner = CHECK_OWNER_BY_ID[id]
@@ -1070,6 +1339,17 @@ export function evaluateAdoptionEvidence(rawInput) {
       failedChecks.push(`${id}=${c.status}`)
     } else if (!hasNonEmptyEvidence(c.evidence)) {
       errors.push(`required check '${id}' passed without a non-empty evidence reference`)
+    } else if (requireCheckEvidenceFiles) {
+      const resolved = resolveCheckEvidenceOnDisk({
+        repo: c.repository,
+        check: c,
+        roots: isPlainObject(evidenceRoots) ? evidenceRoots[c.repository] : undefined,
+      })
+      if (!resolved.ok) {
+        errors.push(...resolved.errors)
+      } else {
+        checkEvidence[id] = resolved.files
+      }
     }
   }
   if (missingChecks.length > 0) {
@@ -1088,7 +1368,139 @@ export function evaluateAdoptionEvidence(rawInput) {
     failedChecks,
     errors,
     caveats,
+    ...(nodeVerifyCompatibility ? { nodeVerifyCompatibility } : {}),
+    ...(Object.keys(checkEvidence).length > 0 ? { checkEvidence } : {}),
     revisions: Object.fromEntries(revisions.entries()),
+  }
+}
+
+/**
+ * Shared disk-backed adoption evaluation used by both `integration_evidence.mjs evaluate`
+ * and `replay_adoption.mjs`. Reads raw evidence bytes to verify `expectedEvidenceSha256`,
+ * reads the actual on-disk `build-plan.json` (ignoring any manifest.buildPlan override),
+ * and verifies required check proof files under each issuer's evidence root(s).
+ */
+export function evaluateAdoptionFromDisk({
+  manifest,
+  evidenceFiles = [],
+  evidenceRoots = {},
+  artifactFiles = {},
+  requireArtifactFiles = false,
+  requireCheckEvidenceFiles = false,
+  buildPlanPath = '',
+} = {}) {
+  const preErrors = []
+  if (!isPlainObject(manifest)) {
+    return {
+      ok: false,
+      classification: 'adoption-rejected',
+      config: null,
+      os: null,
+      arch: null,
+      missingChecks: [],
+      failedChecks: [],
+      errors: ['manifest must be a plain JSON object'],
+      caveats: [],
+      revisions: {},
+    }
+  }
+
+  const mergedEvidenceRoots = {}
+  const addEvidenceRoot = (repo, dirPath) => {
+    if (!repo || typeof dirPath !== 'string' || !dirPath.trim()) return
+    const abs = resolve(dirPath)
+    mergedEvidenceRoots[repo] ??= []
+    if (!mergedEvidenceRoots[repo].includes(abs)) mergedEvidenceRoots[repo].push(abs)
+  }
+  if (isPlainObject(evidenceRoots)) {
+    for (const [repo, dirs] of Object.entries(evidenceRoots)) {
+      for (const dirPath of normalizeRootDirs(dirs)) addEvidenceRoot(repo, dirPath)
+    }
+  }
+
+  const documents = []
+  const evidenceDigests = {}
+  const rejectSymlinks = Boolean(requireArtifactFiles || requireCheckEvidenceFiles)
+  for (const rawPath of evidenceFiles) {
+    const abs = resolve(rawPath)
+    try {
+      if (rejectSymlinks) {
+        const lst = lstatSync(abs)
+        if (lst.isSymbolicLink()) {
+          preErrors.push(`refusing symlink evidence file: ${abs}`)
+          continue
+        }
+        if (!lst.isFile()) {
+          preErrors.push(`evidence path is not a regular file: ${abs}`)
+          continue
+        }
+      }
+      const bytes = readFileSync(abs)
+      const digest = sha256Buffer(bytes)
+      const doc = JSON.parse(bytes.toString('utf8'))
+      documents.push(doc)
+      if (isPlainObject(doc) && typeof doc.repository === 'string' && doc.repository) {
+        if (!Object.hasOwn(evidenceDigests, doc.repository)) {
+          evidenceDigests[doc.repository] = digest
+        }
+        addEvidenceRoot(doc.repository, dirname(abs))
+      }
+    } catch (err) {
+      preErrors.push(`failed to read evidence file '${rawPath}': ${err.message}`)
+    }
+  }
+
+  let effectiveBuildPlan = manifest.buildPlan ?? null
+  const resolvedPlanPath = buildPlanPath
+    || artifactFiles?.['f4ah6o/emoon']?.['build-plan.json']
+    || artifactFiles?.['f4ah6o/nodecute']?.['build-plan.json']
+    || ''
+  if (resolvedPlanPath) {
+    const absPlan = resolve(resolvedPlanPath)
+    try {
+      if (rejectSymlinks) {
+        const lst = lstatSync(absPlan)
+        if (lst.isSymbolicLink()) {
+          preErrors.push(`refusing symlink build-plan.json: ${absPlan}`)
+        } else if (!lst.isFile()) {
+          preErrors.push(`build-plan.json is not a regular file: ${absPlan}`)
+        }
+      }
+      const planBytes = readFileSync(absPlan)
+      const planSha256 = sha256Buffer(planBytes)
+      if (manifest.expectedBuildPlanSha256 && planSha256 !== manifest.expectedBuildPlanSha256) {
+        preErrors.push(
+          `build-plan.json digest mismatch on disk (got ${planSha256}, expected ${manifest.expectedBuildPlanSha256})`,
+        )
+      }
+      const parsedPlan = JSON.parse(planBytes.toString('utf8'))
+      if (!isPlainObject(parsedPlan)) {
+        preErrors.push(`build-plan.json must be a plain JSON object: ${absPlan}`)
+      } else {
+        effectiveBuildPlan = { ...parsedPlan, planSha256 }
+      }
+    } catch (err) {
+      preErrors.push(`failed to read build-plan.json '${resolvedPlanPath}': ${err.message}`)
+    }
+  }
+
+  const evalRes = evaluateAdoptionEvidence({
+    ...manifest,
+    buildPlan: effectiveBuildPlan,
+    evidenceDigests,
+    evidenceRoots: mergedEvidenceRoots,
+    artifactFiles,
+    requireArtifactFiles: Boolean(requireArtifactFiles),
+    requireCheckEvidenceFiles: Boolean(requireCheckEvidenceFiles),
+    documents,
+  })
+  const errors = [...preErrors, ...evalRes.errors]
+  const ok = preErrors.length === 0 && evalRes.ok
+  return {
+    ...evalRes,
+    ok,
+    classification: ok ? 'adoption-approved' : 'adoption-rejected',
+    errors,
   }
 }
 
@@ -1334,9 +1746,11 @@ function runCli(argv) {
   if (cmd === 'evaluate') {
     let manifestPath = ''
     let outPath = ''
+    let buildPlanPath = ''
     let requireFiles = false
     const evidencePaths = []
     const cliArtifactFiles = {}
+    const cliEvidenceRoots = {}
     const seenArtifactBindings = new Set()
     for (let i = 0; i < rest.length; i++) {
       const a = rest[i]
@@ -1353,6 +1767,23 @@ function runCli(argv) {
           process.exit(2)
         }
         evidencePaths.push(p)
+      } else if (a === '--evidence-root') {
+        const spec = rest[++i] ?? ''
+        const eqIdx = spec.indexOf('=')
+        if (eqIdx <= 0) {
+          console.error(`Invalid --evidence-root format (expected <owner/repo>=<dir>): ${spec}`)
+          process.exit(2)
+        }
+        const repo = spec.slice(0, eqIdx).trim()
+        const dirPath = spec.slice(eqIdx + 1).trim()
+        if (!/^[^/\s]+\/[^/\s]+$/.test(repo) || !dirPath) {
+          console.error(`Invalid --evidence-root binding: ${spec}`)
+          process.exit(2)
+        }
+        cliEvidenceRoots[repo] ??= []
+        cliEvidenceRoots[repo].push(resolve(dirPath))
+      } else if (a === '--build-plan') {
+        buildPlanPath = rest[++i] ?? ''
       } else if (a === '--artifact-file') {
         const spec = rest[++i] ?? ''
         const eqIdx = spec.indexOf('=')
@@ -1386,7 +1817,7 @@ function runCli(argv) {
       }
     }
     if (!manifestPath) {
-      console.error('Usage: integration_evidence.mjs evaluate --manifest <manifest.json> --evidence <file.json>... [--artifact-file <owner/repo>:<name>=<path>]... [--require-files] [--out <out.json>]')
+      console.error('Usage: integration_evidence.mjs evaluate --manifest <manifest.json> --evidence <file.json>... [--evidence-root <owner/repo>=<dir>]... [--artifact-file <owner/repo>:<name>=<path>]... [--build-plan <build-plan.json>] [--require-files] [--out <out.json>]')
       process.exit(2)
     }
     const manifest = JSON.parse(readFileSync(resolve(manifestPath), 'utf8'))
@@ -1410,12 +1841,15 @@ function runCli(argv) {
         mergedArtifactFiles[repo][artName] = filePath
       }
     }
-    const documents = evidencePaths.map(p => JSON.parse(readFileSync(resolve(p), 'utf8')))
-    const evalRes = evaluateAdoptionEvidence({
-      ...manifest,
+    const effectiveRequireFiles = requireFiles || Boolean(manifest.requireArtifactFiles)
+    const evalRes = evaluateAdoptionFromDisk({
+      manifest,
+      evidenceFiles: evidencePaths,
+      evidenceRoots: cliEvidenceRoots,
       artifactFiles: mergedArtifactFiles,
-      requireArtifactFiles: requireFiles || Boolean(manifest.requireArtifactFiles),
-      documents,
+      requireArtifactFiles: effectiveRequireFiles,
+      requireCheckEvidenceFiles: effectiveRequireFiles || Boolean(manifest.requireCheckEvidenceFiles),
+      buildPlanPath,
     })
     const errors = [...bindErrors, ...evalRes.errors]
     const ok = bindErrors.length === 0 && evalRes.ok
