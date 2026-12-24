@@ -16,6 +16,26 @@ on:
         description: "Baseline commit SHA for ab-compare (default: PR #48 known-good HEAD)"
         required: false
         default: "73baf673c46cf20192a98355e9b1a89a1e739601"
+      candidate_ref:
+        description: "Optional candidate commit SHA override (empty = workflow HEAD)"
+        required: false
+        default: ""
+      baseline_node_mbt_run_id:
+        description: "Optional node.mbt producer run ID override for baseline (Config B matrix)"
+        required: false
+        default: ""
+      baseline_node_mbt_sha:
+        description: "Optional node.mbt expected SHA override for baseline (Config B matrix)"
+        required: false
+        default: ""
+      candidate_node_mbt_run_id:
+        description: "Optional node.mbt producer run ID override for candidate (Config B matrix)"
+        required: false
+        default: ""
+      candidate_node_mbt_sha:
+        description: "Optional node.mbt expected SHA override for candidate (Config B matrix)"
+        required: false
+        default: ""
       host_runtime:
         description: "Config to benchmark: both (A+B), libnode (A), node-mbt (B)"
         required: false
@@ -62,6 +82,11 @@ jobs:
     env:
       MODE: ${{ inputs.mode || (contains(github.event.head_commit.message, '[bench:ab-compare]') && 'ab-compare' || (contains(github.event.head_commit.message, '[bench:stability]') && 'stability' || 'baseline-profile')) }}
       BASELINE_REF: ${{ inputs.baseline_ref || '73baf673c46cf20192a98355e9b1a89a1e739601' }}
+      CANDIDATE_REF: ${{ inputs.candidate_ref || '' }}
+      BASELINE_NODE_MBT_RUN_ID: ${{ inputs.baseline_node_mbt_run_id || '' }}
+      BASELINE_NODE_MBT_SHA: ${{ inputs.baseline_node_mbt_sha || '' }}
+      CANDIDATE_NODE_MBT_RUN_ID: ${{ inputs.candidate_node_mbt_run_id || '' }}
+      CANDIDATE_NODE_MBT_SHA: ${{ inputs.candidate_node_mbt_sha || '' }}
       HOST_RUNTIME: ${{ matrix.host_runtime }}
       ITERATIONS: ${{ inputs.iterations || (contains(github.event.head_commit.message, '[bench:stability]') && '5' || '3') }}
       PACK_LEVEL: ${{ inputs.pack_level || '' }}
@@ -144,17 +169,35 @@ jobs:
             LOCK_NM_RUN="$(jq -r '.producers.nodeMbt.runId' integration.lock.json)"
             NODE_MBT_SHA="$(git -C "$NODE_MBT_DIR" rev-parse HEAD)"
             NODE_MBT_PROFILE="$(jq -r '.profiles.nodeMbt // "desktop-host-dsh-compat"' integration.lock.json)"
-            PRODUCER_NM_DIR="$WORK_ROOT/node-mbt-producer"
+
+            CAND_NM_RUN="${CANDIDATE_NODE_MBT_RUN_ID:-$LOCK_NM_RUN}"
+            CAND_NM_SHA="${CANDIDATE_NODE_MBT_SHA:-$NODE_MBT_SHA}"
+            PRODUCER_NM_DIR="$WORK_ROOT/node-mbt-producer-cand"
             mkdir -p "$PRODUCER_NM_DIR"
-            gh run download "$LOCK_NM_RUN" -R f4ah6o/node.mbt -D "$PRODUCER_NM_DIR"
+            gh run download "$CAND_NM_RUN" -R f4ah6o/node.mbt -D "$PRODUCER_NM_DIR"
             node scripts/stage_producer_node_mbt.mjs \
               --artifact-dir "$PRODUCER_NM_DIR" \
-              --expected-revision "$NODE_MBT_SHA" \
+              --expected-revision "$CAND_NM_SHA" \
               --expected-profile "$NODE_MBT_PROFILE" \
               --out "$REPORT_DIR/node-mbt-producer-helper.json"
             echo "NODE_MBT_HELPER_PATH=$(jq -r '.path' "$REPORT_DIR/node-mbt-producer-helper.json")" >> "$GITHUB_ENV"
             echo "NODE_MBT_HELPER_SHA256=$(jq -r '.sha256' "$REPORT_DIR/node-mbt-producer-helper.json")" >> "$GITHUB_ENV"
             echo "NODE_MBT_HELPER_BYTES=$(jq -r '.bytes' "$REPORT_DIR/node-mbt-producer-helper.json")" >> "$GITHUB_ENV"
+
+            if [ "$MODE" = "ab-compare" ] && [ -n "$BASELINE_NODE_MBT_RUN_ID" ]; then
+              BASE_NM_SHA="${BASELINE_NODE_MBT_SHA:-$NODE_MBT_SHA}"
+              PRODUCER_NM_BASE_DIR="$WORK_ROOT/node-mbt-producer-base"
+              mkdir -p "$PRODUCER_NM_BASE_DIR"
+              gh run download "$BASELINE_NODE_MBT_RUN_ID" -R f4ah6o/node.mbt -D "$PRODUCER_NM_BASE_DIR"
+              node scripts/stage_producer_node_mbt.mjs \
+                --artifact-dir "$PRODUCER_NM_BASE_DIR" \
+                --expected-revision "$BASE_NM_SHA" \
+                --expected-profile "$NODE_MBT_PROFILE" \
+                --out "$REPORT_DIR/node-mbt-producer-helper-baseline.json"
+              echo "BASE_NODE_MBT_HELPER_PATH=$(jq -r '.path' "$REPORT_DIR/node-mbt-producer-helper-baseline.json")" >> "$GITHUB_ENV"
+              echo "BASE_NODE_MBT_HELPER_SHA256=$(jq -r '.sha256' "$REPORT_DIR/node-mbt-producer-helper-baseline.json")" >> "$GITHUB_ENV"
+              echo "BASE_NODE_MBT_HELPER_BYTES=$(jq -r '.bytes' "$REPORT_DIR/node-mbt-producer-helper-baseline.json")" >> "$GITHUB_ENV"
+            fi
           fi
 
       - name: Checkout, build, and stage unmodified DeepSeek Harness Desktop (once per runner)
@@ -186,6 +229,16 @@ jobs:
             --dst "$DSH_RUNTIME_RAW_DIR" > "$REPORT_DIR/dsh-runtime-materialize-report.json"
           DSH_WORK_DIR="$WORK_ROOT" "$DSH_UPSTREAM_DIR/node_modules/.bin/tsx" targets/deepseek-harness/stage_runtime.mjs
           if [ "$HOST_RUNTIME" = "node-mbt" ]; then
+            if [ -n "${BASE_NODE_MBT_HELPER_PATH:-}" ]; then
+              rm -rf "${DSH_STAGED_DIR}-base"
+              cp -a "$DSH_STAGED_DIR" "${DSH_STAGED_DIR}-base"
+              node targets/deepseek-harness/stage_child_runtime.mjs \
+                --staged-dir "${DSH_STAGED_DIR}-base" \
+                --node-mbt "$BASE_NODE_MBT_HELPER_PATH" \
+                --expected-sha256 "$BASE_NODE_MBT_HELPER_SHA256" \
+                --expected-bytes "$BASE_NODE_MBT_HELPER_BYTES" \
+                --prepend-arg=--node-mbt-compat=dsh > "$REPORT_DIR/dsh-child-runtime-stage-baseline.json"
+            fi
             node targets/deepseek-harness/stage_child_runtime.mjs \
               --staged-dir "$DSH_STAGED_DIR" \
               --node-mbt "$NODE_MBT_HELPER_PATH" \
@@ -199,12 +252,14 @@ jobs:
       - name: Build candidate (and baseline when ab-compare) and run benchmarks
         run: |
           set -euo pipefail
-          CANDIDATE_SHA="$(git rev-parse HEAD)"
-          echo "CANDIDATE_SHA=$CANDIDATE_SHA MODE=$MODE HOST_RUNTIME=$HOST_RUNTIME ITERATIONS=$ITERATIONS"
+          WORKFLOW_HEAD_SHA="$(git rev-parse HEAD)"
+          CANDIDATE_SHA="${CANDIDATE_REF:-$WORKFLOW_HEAD_SHA}"
+          echo "WORKFLOW_HEAD_SHA=$WORKFLOW_HEAD_SHA CANDIDATE_SHA=$CANDIDATE_SHA BASELINE_REF=$BASELINE_REF MODE=$MODE HOST_RUNTIME=$HOST_RUNTIME ITERATIONS=$ITERATIONS"
 
           build_variant() {
             local label="$1"
             local level_override="$2"
+            local staged_dir="$3"
             local pack_dir="$WORK_ROOT/packed-build-$label"
             rm -rf "$pack_dir" native/packed/build native/libnode_shim/build "$WORKSPACE_ROOT/_build"
             mkdir -p "$pack_dir"
@@ -224,7 +279,7 @@ jobs:
             t0="$(date +%s%3N)"
             "$WORK_ROOT/bin/emoon-pack-${label}" \
               --runtime "$WORK_ROOT/bin/emoon-${label}.exe" \
-              --dir "$DSH_STAGED_DIR" \
+              --dir "$staged_dir" \
               "${level_args[@]}" \
               --out "$WORK_ROOT/dist/dsh-${label}"
             t1="$(date +%s%3N)"
@@ -232,8 +287,14 @@ jobs:
             echo "pack_${label}_ms=$((t1 - t0))" | tee -a "$REPORT_DIR/pack-timings.txt"
           }
 
-          # 1. Build candidate (HEAD)
-          build_variant "candidate" "$PACK_LEVEL"
+          # 1. Build candidate
+          if [ "$CANDIDATE_SHA" != "$WORKFLOW_HEAD_SHA" ]; then
+            git checkout --detach "$CANDIDATE_SHA"
+          fi
+          build_variant "candidate" "$PACK_LEVEL" "$DSH_STAGED_DIR"
+          if [ "$CANDIDATE_SHA" != "$WORKFLOW_HEAD_SHA" ]; then
+            git checkout --detach "$WORKFLOW_HEAD_SHA"
+          fi
           node scripts/bench/distribution.mjs \
             --binary "$WORK_ROOT/dist/dsh-candidate" \
             --runtime "$WORK_ROOT/bin/emoon-candidate.exe" \
@@ -242,9 +303,13 @@ jobs:
 
           # 2. If ab-compare, build baseline on the exact same runner
           if [ "$MODE" = "ab-compare" ]; then
+            BASE_STAGED="$DSH_STAGED_DIR"
+            if [ -d "${DSH_STAGED_DIR}-base" ]; then BASE_STAGED="${DSH_STAGED_DIR}-base"; fi
             git checkout --detach "$BASELINE_REF"
-            build_variant "baseline" "3"
-            git checkout --detach "$CANDIDATE_SHA"
+            BASE_LEVEL="3"
+            if [ "$BASELINE_REF" = "$CANDIDATE_SHA" ]; then BASE_LEVEL="${PACK_LEVEL:-9}"; fi
+            build_variant "baseline" "$BASE_LEVEL" "$BASE_STAGED"
+            git checkout --detach "$WORKFLOW_HEAD_SHA"
             node scripts/bench/distribution.mjs \
               --binary "$WORK_ROOT/dist/dsh-baseline" \
               --runtime "$WORK_ROOT/bin/emoon-baseline.exe" \
@@ -310,9 +375,13 @@ jobs:
             # Full D05 with EMOON_PERF_TRACE + smaps_rollup sampler
             local d05_env=()
             if [ "$HOST_RUNTIME" = "node-mbt" ]; then
+              local expect_sha="$NODE_MBT_HELPER_SHA256"
+              if [ "$label" = "baseline" ] && [ -n "${BASE_NODE_MBT_HELPER_SHA256:-}" ]; then
+                expect_sha="$BASE_NODE_MBT_HELPER_SHA256"
+              fi
               d05_env+=(
                 "EMOON_REQUIRE_CHILD_RUNTIME_HANDOFF=/dsh-desktop-host/lib/index.js,/desktop-host/lib/index.js"
-                "EMOON_EXPECT_HOST_HELPER_SHA256=$NODE_MBT_HELPER_SHA256"
+                "EMOON_EXPECT_HOST_HELPER_SHA256=$expect_sha"
                 "EMOON_EXPECT_HOST_FLAG=--node-mbt-compat=dsh"
               )
             fi
@@ -324,7 +393,7 @@ jobs:
               D05_RESULT_DIR="$rdir" \
               node scripts/vrt/d05.mjs > "$rdir/d05.log" 2>&1 &
             local d05_pid=$!
-            node scripts/bench/memory.mjs --pid "$d05_pid" --interval-ms 500 --out "$rdir/memory.json" &
+            node scripts/bench/memory.mjs --pid "$d05_pid" --interval-ms 100 --target-bin "$bin" --out "$rdir/memory.json" &
             local mem_pid=$!
             local d05_rc=0
             wait "$d05_pid" || d05_rc=$?
@@ -342,8 +411,13 @@ jobs:
             run_one_round "candidate" 1
           elif [ "$MODE" = "ab-compare" ]; then
             for i in $(seq 1 "$ITERATIONS"); do
-              run_one_round "baseline" "$i"
-              run_one_round "candidate" "$i"
+              if (( i % 2 == 1 )); then
+                run_one_round "baseline" "$i"
+                run_one_round "candidate" "$i"
+              else
+                run_one_round "candidate" "$i"
+                run_one_round "baseline" "$i"
+              fi
             done
           elif [ "$MODE" = "stability" ]; then
             node tests/acceptance/node_mode_reentry.mjs "$WORK_ROOT/dist/dsh-candidate"

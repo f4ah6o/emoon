@@ -2,23 +2,27 @@
 /**
  * Linux /proc process-tree memory & CPU profiler (RSS, PSS, Private_Dirty, VmHWM, FDs, CPU).
  *
- * Samples a target root PID and all its descendants at a fixed interval until
- * the root PID exits (or --duration-ms elapses), writing a JSON summary +
- * time-series suitable for before/after comparison.
+ * Enforces strict measurement integrity:
+ * - Never substitutes VmRSS for PSS when /proc/<pid>/smaps_rollup is unreadable.
+ * - Never substitutes 0 for missing fields (uses null).
+ * - Tracks process identity as (pid, startTimeTicks) to defeat PID reuse.
+ * - Separates Scope 1 (target emoon/dsh tree), Scope 2 (harness), and Scope 3 (full tree).
+ * - Never sums non-concurrent VmHWM across processes into a tree peak.
+ * - Reports explicit smaps_rollup coverage: "complete" | "partial" | "missing".
  *
  * Usage:
- *   node scripts/bench/memory.mjs --pid <pid> [--interval-ms 250] [--duration-ms 0] --out <file.json>
+ *   node scripts/bench/memory.mjs --pid <pid> [--interval-ms 100] [--duration-ms 0] [--target-bin <path>] --out <file.json>
  */
 
 import { readdirSync, readFileSync, readlinkSync, writeFileSync } from 'node:fs'
-import { resolve } from 'node:path'
+import { basename, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { parseArgs } from 'node:util'
 import { setTimeout as delay } from 'node:timers/promises'
 
 export function parseKbField(text, name) {
   const m = new RegExp(`^${name}:\\s+(\\d+)\\s+kB`, 'm').exec(text)
-  return m ? Number(m[1]) : 0
+  return m ? Number(m[1]) : null
 }
 
 export function parseStatusFields(text) {
@@ -27,8 +31,8 @@ export function parseStatusFields(text) {
   const nameM = /^Name:\s+(.+)$/m.exec(text)
   return {
     name: nameM ? nameM[1].trim() : '',
-    ppid: ppidM ? Number(ppidM[1]) : -1,
-    threads: thrM ? Number(thrM[1]) : 0,
+    ppid: ppidM ? Number(ppidM[1]) : null,
+    threads: thrM ? Number(thrM[1]) : null,
     rssKb: parseKbField(text, 'VmRSS'),
     vmHwmKb: parseKbField(text, 'VmHWM'),
     vmSizeKb: parseKbField(text, 'VmSize'),
@@ -49,24 +53,46 @@ export function parseSmapsRollup(text) {
   }
 }
 
-export function parseProcStatCpuTicks(text) {
+export function parseProcStat(text) {
   const rparen = text.lastIndexOf(')')
-  if (rparen === -1) return { utimeTicks: 0, stimeTicks: 0 }
+  if (rparen === -1) return { utimeTicks: null, stimeTicks: null, startTimeTicks: null }
   const fields = text.slice(rparen + 2).trim().split(/\s+/)
-  // fields[11] = utime (field 14), fields[12] = stime (field 15)
+  // After 'pid (comm) ', fields[0] is state (field 3):
+  // field 14 = utime (fields[11]), field 15 = stime (fields[12]), field 22 = starttime (fields[19])
+  const parseNum = (idx) => {
+    if (fields[idx] === undefined) return null
+    const v = Number(fields[idx])
+    return Number.isFinite(v) ? v : null
+  }
   return {
-    utimeTicks: Number(fields[11] ?? 0) || 0,
-    stimeTicks: Number(fields[12] ?? 0) || 0,
+    utimeTicks: parseNum(11),
+    stimeTicks: parseNum(12),
+    startTimeTicks: parseNum(19),
   }
 }
 
-function listProcessTree(rootPid) {
+export function parseProcStatCpuTicks(text) {
+  const st = parseProcStat(text)
+  return {
+    utimeTicks: st.utimeTicks ?? 0,
+    stimeTicks: st.stimeTicks ?? 0,
+    startTimeTicks: st.startTimeTicks,
+  }
+}
+
+const DEFAULT_PROC_FS = {
+  readdirSync,
+  readFileSync,
+  readlinkSync,
+}
+
+function listProcessTree(rootPid, procFs = DEFAULT_PROC_FS) {
   const all = new Map()
-  for (const name of readdirSync('/proc')) {
+  for (const name of procFs.readdirSync('/proc')) {
     if (!/^\d+$/.test(name)) continue
     const pid = Number(name)
     try {
-      const statusText = readFileSync(`/proc/${pid}/status`, 'utf8')
+      const statusText = procFs.readFileSync(`/proc/${pid}/status`, 'utf8')
       const status = parseStatusFields(statusText)
       all.set(pid, status)
     } catch {
@@ -79,7 +105,7 @@ function listProcessTree(rootPid) {
   while (added) {
     added = false
     for (const [pid, st] of all.entries()) {
-      if (!tree.has(pid) && tree.has(st.ppid)) {
+      if (!tree.has(pid) && st.ppid !== null && tree.has(st.ppid)) {
         tree.add(pid)
         added = true
       }
@@ -88,113 +114,319 @@ function listProcessTree(rootPid) {
   return [...tree].map((pid) => ({ pid, status: all.get(pid) }))
 }
 
-export function sampleProcessTree(rootPid, tMs = Date.now()) {
-  const members = listProcessTree(rootPid)
+function isHarnessName(name) {
+  const lower = (name || '').toLowerCase()
+  return lower === 'node' || lower === 'xvfb' || lower === 'xauth' || lower === 'sh' || lower === 'bash'
+}
+
+export function classifyProcessTree(procs, opts = {}) {
+  const targetBin = opts.targetBin ? resolve(opts.targetBin) : ''
+  const targetBinBase = targetBin ? basename(targetBin) : ''
+  const byPid = new Map(procs.map((p) => [p.pid, p]))
+  const targetRoots = new Set()
+
+  if (opts.rootIsTarget && opts.rootPid !== undefined && byPid.has(opts.rootPid)) {
+    targetRoots.add(opts.rootPid)
+  } else {
+    for (const p of procs) {
+      const exeBase = p.exe ? basename(p.exe) : ''
+      if (targetBin) {
+        if (p.exe === targetBin || (targetBinBase && exeBase === targetBinBase) || (p.cmdline && p.cmdline.includes(targetBin))) {
+          targetRoots.add(p.pid)
+        }
+      } else if (!isHarnessName(p.name) && !isHarnessName(exeBase)) {
+        if (/^(?:dsh-|emoon)/i.test(p.name) || /^(?:dsh-|emoon)/i.test(exeBase)) {
+          targetRoots.add(p.pid)
+        }
+      }
+    }
+  }
+
+  const targetSet = new Set(targetRoots)
+  let added = true
+  while (added) {
+    added = false
+    for (const p of procs) {
+      if (!targetSet.has(p.pid) && p.ppid !== null && targetSet.has(p.ppid)) {
+        targetSet.add(p.pid)
+        added = true
+      }
+    }
+  }
+
+  const target = []
+  const harness = []
+  for (const p of procs) {
+    if (targetSet.has(p.pid)) {
+      p.scope = 'target'
+      target.push(p)
+    } else {
+      p.scope = 'harness'
+      harness.push(p)
+    }
+  }
+  return { target, harness, full: procs }
+}
+
+export function aggregateScope(procs) {
+  if (procs.length === 0) {
+    return {
+      processCount: 0,
+      smapsReadableCount: 0,
+      coverage: 'missing',
+      totalRssKb: null,
+      totalPssKb: null,
+      totalPssAnonKb: null,
+      totalPssFileKb: null,
+      totalPrivateDirtyKb: null,
+      knownPssKb: null,
+      maxProcessVmHwmKb: null,
+      totalThreads: 0,
+      totalFds: 0,
+    }
+  }
+
+  let smapsReadableCount = 0
+  let rssComplete = true
+  let totalRssKb = 0
+  let pssAnonComplete = true
+  let pssFileComplete = true
+  let privateDirtyComplete = true
+  let sumPssKb = 0
+  let sumPssAnonKb = 0
+  let sumPssFileKb = 0
+  let sumPrivateDirtyKb = 0
+  let maxProcessVmHwmKb = null
+  let totalThreads = 0
+  let totalFds = 0
+
+  for (const p of procs) {
+    if (typeof p.rssKb === 'number') totalRssKb += p.rssKb
+    else rssComplete = false
+
+    if (p.pssSource === 'smaps_rollup' && typeof p.pssKb === 'number') {
+      smapsReadableCount += 1
+      sumPssKb += p.pssKb
+    }
+    if (p.pssSource === 'smaps_rollup' && typeof p.pssAnonKb === 'number') sumPssAnonKb += p.pssAnonKb
+    else pssAnonComplete = false
+
+    if (p.pssSource === 'smaps_rollup' && typeof p.pssFileKb === 'number') sumPssFileKb += p.pssFileKb
+    else pssFileComplete = false
+
+    if (p.pssSource === 'smaps_rollup' && typeof p.privateDirtyKb === 'number') sumPrivateDirtyKb += p.privateDirtyKb
+    else privateDirtyComplete = false
+
+    if (typeof p.vmHwmKb === 'number') {
+      maxProcessVmHwmKb = maxProcessVmHwmKb === null ? p.vmHwmKb : Math.max(maxProcessVmHwmKb, p.vmHwmKb)
+    }
+    if (typeof p.threads === 'number') totalThreads += p.threads
+    if (typeof p.fdCount === 'number') totalFds += p.fdCount
+  }
+
+  const coverage = smapsReadableCount === procs.length
+    ? 'complete'
+    : (smapsReadableCount > 0 ? 'partial' : 'missing')
+
+  return {
+    processCount: procs.length,
+    smapsReadableCount,
+    coverage,
+    totalRssKb: rssComplete ? totalRssKb : null,
+    totalPssKb: coverage === 'complete' ? sumPssKb : null,
+    totalPssAnonKb: coverage === 'complete' && pssAnonComplete ? sumPssAnonKb : null,
+    totalPssFileKb: coverage === 'complete' && pssFileComplete ? sumPssFileKb : null,
+    totalPrivateDirtyKb: coverage === 'complete' && privateDirtyComplete ? sumPrivateDirtyKb : null,
+    knownPssKb: smapsReadableCount > 0 ? sumPssKb : null,
+    maxProcessVmHwmKb,
+    totalThreads,
+    totalFds,
+  }
+}
+
+export function sampleProcessTree(rootPid, tMs = Date.now(), opts = {}) {
+  const procFs = opts.procFs ?? DEFAULT_PROC_FS
+  const members = listProcessTree(rootPid, procFs)
   if (members.length === 0) return null
   const procs = []
-  let totalRssKb = 0
-  let totalPssKb = 0
-  let totalPssAnonKb = 0
-  let totalPssFileKb = 0
-  let totalPrivateDirtyKb = 0
-  let totalVmHwmKb = 0
-  let totalFds = 0
-  let totalThreads = 0
 
   for (const { pid, status } of members) {
     let smaps = null
+    let smapsError = null
     try {
-      smaps = parseSmapsRollup(readFileSync(`/proc/${pid}/smaps_rollup`, 'utf8'))
+      smaps = parseSmapsRollup(procFs.readFileSync(`/proc/${pid}/smaps_rollup`, 'utf8'))
+    } catch (err) {
+      smapsError = err?.code || 'UNAVAILABLE'
+    }
+    let stat = { utimeTicks: null, stimeTicks: null, startTimeTicks: null }
+    try {
+      stat = parseProcStat(procFs.readFileSync(`/proc/${pid}/stat`, 'utf8'))
     } catch {}
-    let cpu = { utimeTicks: 0, stimeTicks: 0 }
+    let fdCount = null
     try {
-      cpu = parseProcStatCpuTicks(readFileSync(`/proc/${pid}/stat`, 'utf8'))
-    } catch {}
-    let fdCount = 0
-    try {
-      fdCount = readdirSync(`/proc/${pid}/fd`).length
+      fdCount = procFs.readdirSync(`/proc/${pid}/fd`).length
     } catch {}
     let exe = ''
     try {
-      exe = readlinkSync(`/proc/${pid}/exe`)
+      exe = procFs.readlinkSync(`/proc/${pid}/exe`)
     } catch {}
     let cmdline = ''
     try {
-      cmdline = readFileSync(`/proc/${pid}/cmdline`, 'utf8').replace(/\0/g, ' ').trim().slice(0, 200)
+      cmdline = procFs.readFileSync(`/proc/${pid}/cmdline`, 'utf8').replace(/\0/g, ' ').trim().slice(0, 200)
     } catch {}
 
-    const rssKb = smaps ? smaps.rssKb : status.rssKb
-    const pssKb = smaps ? smaps.pssKb : status.rssKb
-    const pssAnonKb = smaps ? smaps.pssAnonKb : 0
-    const pssFileKb = smaps ? smaps.pssFileKb : 0
-    const privateDirtyKb = smaps ? smaps.privateDirtyKb : 0
+    const hasValidSmapsPss = smaps !== null && typeof smaps.pssKb === 'number'
+    const pssSource = hasValidSmapsPss ? 'smaps_rollup' : 'unavailable'
+    if (!hasValidSmapsPss && !smapsError) smapsError = 'MISSING_PSS_FIELD'
 
-    totalRssKb += rssKb
-    totalPssKb += pssKb
-    totalPssAnonKb += pssAnonKb
-    totalPssFileKb += pssFileKb
-    totalPrivateDirtyKb += privateDirtyKb
-    totalVmHwmKb += status.vmHwmKb
-    totalFds += fdCount
-    totalThreads += status.threads
+    const rssKb = (smaps && typeof smaps.rssKb === 'number') ? smaps.rssKb : status.rssKb
+    const processKey = stat.startTimeTicks !== null ? `${pid}:${stat.startTimeTicks}` : `${pid}:unknown`
 
     procs.push({
       pid,
       ppid: status.ppid,
+      processKey,
+      startTimeTicks: stat.startTimeTicks,
       name: status.name,
       exe,
       cmdline,
       rssKb,
-      pssKb,
-      pssAnonKb,
-      pssFileKb,
-      privateDirtyKb,
+      pssKb: hasValidSmapsPss ? smaps.pssKb : null,
+      pssAnonKb: hasValidSmapsPss ? smaps.pssAnonKb : null,
+      pssFileKb: hasValidSmapsPss ? smaps.pssFileKb : null,
+      pssShmemKb: hasValidSmapsPss ? smaps.pssShmemKb : null,
+      privateDirtyKb: hasValidSmapsPss ? smaps.privateDirtyKb : null,
+      pssSource,
+      smapsError,
       vmHwmKb: status.vmHwmKb,
       threads: status.threads,
       fdCount,
-      utimeTicks: cpu.utimeTicks,
-      stimeTicks: cpu.stimeTicks,
+      utimeTicks: stat.utimeTicks,
+      stimeTicks: stat.stimeTicks,
     })
   }
 
+  const classified = classifyProcessTree(procs, { ...opts, rootPid })
+  const targetAgg = aggregateScope(classified.target)
+  const harnessAgg = aggregateScope(classified.harness)
+  const fullAgg = aggregateScope(classified.full)
+
   return {
     tMs,
-    processCount: procs.length,
-    totalRssKb,
-    totalPssKb,
-    totalPssAnonKb,
-    totalPssFileKb,
-    totalPrivateDirtyKb,
-    totalVmHwmKb,
-    totalThreads,
-    totalFds,
+    processCount: fullAgg.processCount,
+    smapsReadableCount: fullAgg.smapsReadableCount,
+    coverage: fullAgg.coverage,
+    totalRssKb: fullAgg.totalRssKb,
+    totalPssKb: fullAgg.totalPssKb,
+    totalPssAnonKb: fullAgg.totalPssAnonKb,
+    totalPssFileKb: fullAgg.totalPssFileKb,
+    totalPrivateDirtyKb: fullAgg.totalPrivateDirtyKb,
+    knownPssKb: fullAgg.knownPssKb,
+    maxProcessVmHwmKb: fullAgg.maxProcessVmHwmKb,
+    totalThreads: fullAgg.totalThreads,
+    totalFds: fullAgg.totalFds,
+    scopes: {
+      target: targetAgg,
+      harness: harnessAgg,
+      full: fullAgg,
+    },
     procs,
+  }
+}
+
+function summarizeScopeSeries(scopeSamples) {
+  const nonEmpty = scopeSamples.filter((s) => s && s.processCount > 0)
+  if (nonEmpty.length === 0) {
+    return {
+      sampleCount: 0,
+      coverage: 'missing',
+      completeSampleCount: 0,
+      partialSampleCount: 0,
+      missingSampleCount: 0,
+      peakRssKb: null,
+      peakPssKb: null,
+      peakPssAnonKb: null,
+      peakPrivateDirtyKb: null,
+      maxProcessVmHwmKb: null,
+      peakFds: null,
+      maxProcessCount: 0,
+    }
+  }
+  const completeCount = nonEmpty.filter((s) => s.coverage === 'complete').length
+  const partialCount = nonEmpty.filter((s) => s.coverage === 'partial').length
+  const missingCount = nonEmpty.filter((s) => s.coverage === 'missing').length
+  const coverage = completeCount === nonEmpty.length
+    ? 'complete'
+    : ((completeCount + partialCount) > 0 ? 'partial' : 'missing')
+
+  const maxNullable = (vals) => {
+    const nums = vals.filter((v) => typeof v === 'number' && Number.isFinite(v))
+    return nums.length > 0 ? nums.reduce((m, v) => Math.max(m, v), nums[0]) : null
+  }
+
+  return {
+    sampleCount: nonEmpty.length,
+    coverage,
+    completeSampleCount: completeCount,
+    partialSampleCount: partialCount,
+    missingSampleCount: missingCount,
+    peakRssKb: maxNullable(nonEmpty.map((s) => s.totalRssKb)),
+    peakPssKb: coverage === 'complete' ? maxNullable(nonEmpty.map((s) => s.totalPssKb)) : null,
+    peakPssAnonKb: coverage === 'complete' ? maxNullable(nonEmpty.map((s) => s.totalPssAnonKb)) : null,
+    peakPrivateDirtyKb: coverage === 'complete' ? maxNullable(nonEmpty.map((s) => s.totalPrivateDirtyKb)) : null,
+    maxProcessVmHwmKb: maxNullable(nonEmpty.map((s) => s.maxProcessVmHwmKb)),
+    peakFds: maxNullable(nonEmpty.map((s) => s.totalFds)),
+    maxProcessCount: nonEmpty.reduce((m, s) => Math.max(m, s.processCount), 0),
   }
 }
 
 export function summarizeSamples(samples) {
   if (samples.length === 0) {
+    const emptyScope = summarizeScopeSeries([])
     return {
-      sampleCount: 0,
-      peakRssKb: 0,
-      peakPssKb: 0,
-      peakPssAnonKb: 0,
-      peakPrivateDirtyKb: 0,
-      peakVmHwmKb: 0,
-      peakFds: 0,
-      maxProcessCount: 0,
+      ...emptyScope,
+      uniqueProcessKeys: 0,
+      scopes: {
+        target: emptyScope,
+        harness: emptyScope,
+        full: emptyScope,
+      },
     }
   }
-  const maxOf = (fn) => samples.reduce((m, s) => Math.max(m, fn(s)), 0)
+
+  const fullList = samples.map((s) => s.scopes?.full ?? {
+    processCount: s.processCount ?? 0,
+    coverage: s.coverage ?? (typeof s.totalPssKb === 'number' ? 'complete' : 'missing'),
+    totalRssKb: s.totalRssKb ?? null,
+    totalPssKb: s.totalPssKb ?? null,
+    totalPssAnonKb: s.totalPssAnonKb ?? null,
+    totalPrivateDirtyKb: s.totalPrivateDirtyKb ?? null,
+    maxProcessVmHwmKb: s.maxProcessVmHwmKb ?? null,
+    totalFds: s.totalFds ?? null,
+  })
+  const targetList = samples.map((s) => s.scopes?.target ?? null)
+  const harnessList = samples.map((s) => s.scopes?.harness ?? null)
+
+  const fullSummary = summarizeScopeSeries(fullList)
+  const targetSummary = summarizeScopeSeries(targetList)
+  const harnessSummary = summarizeScopeSeries(harnessList)
+
+  const uniqueKeys = new Set()
+  for (const s of samples) {
+    for (const p of (s.procs ?? [])) {
+      if (p.processKey) uniqueKeys.add(p.processKey)
+    }
+  }
+
   return {
+    ...fullSummary,
     sampleCount: samples.length,
-    peakRssKb: maxOf((s) => s.totalRssKb),
-    peakPssKb: maxOf((s) => s.totalPssKb),
-    peakPssAnonKb: maxOf((s) => s.totalPssAnonKb),
-    peakPrivateDirtyKb: maxOf((s) => s.totalPrivateDirtyKb),
-    peakVmHwmKb: maxOf((s) => s.totalVmHwmKb),
-    peakFds: maxOf((s) => s.totalFds),
-    maxProcessCount: maxOf((s) => s.processCount),
+    uniqueProcessKeys: uniqueKeys.size,
+    scopes: {
+      target: targetSummary,
+      harness: harnessSummary,
+      full: fullSummary,
+    },
     lastSample: samples.at(-1),
   }
 }
@@ -203,16 +435,18 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   const { values } = parseArgs({
     options: {
       pid: { type: 'string', default: '' },
-      'interval-ms': { type: 'string', default: '250' },
+      'interval-ms': { type: 'string', default: '100' },
       'duration-ms': { type: 'string', default: '0' },
+      'target-bin': { type: 'string', default: '' },
+      'root-is-target': { type: 'boolean', default: false },
       out: { type: 'string', default: '' },
     },
   })
   const rootPid = Number(values.pid)
-  const intervalMs = Math.max(50, Number(values['interval-ms']) || 250)
+  const intervalMs = Math.max(50, Number(values['interval-ms']) || 100)
   const durationMs = Math.max(0, Number(values['duration-ms']) || 0)
   if (!Number.isInteger(rootPid) || rootPid <= 0 || !values.out) {
-    console.error('Usage: memory.mjs --pid <pid> [--interval-ms 250] [--duration-ms 0] --out <file.json>')
+    console.error('Usage: memory.mjs --pid <pid> [--interval-ms 100] [--duration-ms 0] [--target-bin <path>] --out <file.json>')
     process.exit(2)
   }
 
@@ -224,7 +458,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
 
   while (!stopping) {
     const now = Date.now()
-    const snap = sampleProcessTree(rootPid, now - startMs)
+    const snap = sampleProcessTree(rootPid, now - startMs, {
+      targetBin: values['target-bin'] || '',
+      rootIsTarget: Boolean(values['root-is-target']),
+    })
     if (!snap) break
     samples.push(snap)
     if (durationMs > 0 && now - startMs >= durationMs) break
@@ -232,8 +469,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   }
 
   const report = {
-    schema: 1,
+    schema: 2,
     rootPid,
+    targetBin: values['target-bin'] || null,
     intervalMs,
     generatedAt: new Date().toISOString(),
     summary: summarizeSamples(samples),
