@@ -98,6 +98,7 @@ export function stageProducerSdk({
   stageDir,
   expectedProfile = null,
   expectedRevision = null,
+  expectedEvidenceSha256 = null,
   outPath = null,
 } = {}) {
   const errors = []
@@ -226,6 +227,14 @@ export function stageProducerSdk({
     }
   }
 
+  if (expectedEvidenceSha256) {
+    if (!evidence) {
+      errors.push(`expected embedded evidence sha256 ${expectedEvidenceSha256}, but no embedded evidence was verified (pass --expected-revision)`)
+    } else if (evidence.sha256 !== expectedEvidenceSha256) {
+      errors.push(`embedded evidence sha256 mismatch: ${evidence.sha256} != expected ${expectedEvidenceSha256}`)
+    }
+  }
+
   const fileList = errors.length === 0 && !containsSymlink(root)
     ? walkRegularFiles(root).map(f => {
       const info = sha256File(f)
@@ -290,6 +299,7 @@ function runCli(argv) {
   let stageDir = ''
   let expectedProfile = null
   let expectedRevision = null
+  let expectedEvidenceSha256 = null
   let outPath = null
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]
@@ -297,6 +307,7 @@ function runCli(argv) {
     else if (a === '--stage-dir') stageDir = argv[++i] ?? ''
     else if (a === '--expected-profile') expectedProfile = argv[++i] ?? null
     else if (a === '--expected-revision') expectedRevision = argv[++i] ?? null
+    else if (a === '--expected-evidence-sha256') expectedEvidenceSha256 = argv[++i] ?? null
     else if (a === '--out') outPath = argv[++i] ?? null
     else {
       console.error(`Unknown argument: ${a}`)
@@ -304,10 +315,10 @@ function runCli(argv) {
     }
   }
   if (!artifactDir || !stageDir) {
-    console.error('Usage: stage_producer_sdk.mjs --artifact-dir <downloaded-artifact> --stage-dir <LIBNODE_STAGE_DIR> [--expected-profile <profile>] [--expected-revision <sha>] [--out <report.json>]')
+    console.error('Usage: stage_producer_sdk.mjs --artifact-dir <downloaded-artifact> --stage-dir <LIBNODE_STAGE_DIR> [--expected-profile <profile>] [--expected-revision <sha>] [--expected-evidence-sha256 <sha256>] [--out <report.json>]')
     process.exit(2)
   }
-  const res = stageProducerSdk({ artifactDir, stageDir, expectedProfile, expectedRevision, outPath })
+  const res = stageProducerSdk({ artifactDir, stageDir, expectedProfile, expectedRevision, expectedEvidenceSha256, outPath })
   if (!res.ok) {
     for (const e of res.errors) console.error(`ERROR: ${e}`)
     process.exit(1)

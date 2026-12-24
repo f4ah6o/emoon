@@ -963,7 +963,13 @@ fn run_renderer(
     guard scratch.get_bounding_client_rect(key) is Some(b) else { return "" }
     Json::array([Json::number(b.x), Json::number(b.y), Json::number(b.width), Json::number(b.height)]).stringify()
   }) else { return -7 }
-  let setup = renderer_dom_bootstrap() +
+  let input_diag_flag = if @env.get_env_var("EMOON_INPUT_DIAGNOSTICS") == Some("1") {
+    "globalThis.__emoonInputDiagEnabled=true;"
+  } else {
+    "globalThis.__emoonInputDiagEnabled=false;"
+  }
+  let setup = input_diag_flag +
+    renderer_dom_bootstrap() +
     ";" + @electron_v2.web_primitives_js() +
     ";\n" + @electron_v2.svg_parser_js() + ";\n" +
     "document.readyState = 'loading';"
@@ -1101,11 +1107,8 @@ fn dispatch_pointer_click(
   guard win.renderer_ctx.eval_json(script, "<input>") == Some("true") else {
     return
   }
-  let mut checkpoints = 0
-  while checkpoints < 8 {
-    ignore(win.isolate.perform_microtask_checkpoint())
-    checkpoints = checkpoints + 1
-  }
+  // V8 kAuto microtask policy drains the entire microtask queue recursively in one checkpoint.
+  ignore(win.isolate.perform_microtask_checkpoint())
   if sync_renderer_dom(rt, window_id) {
     println("emoon: dispatched click id=\{window_id} target=\{target}")
   }
@@ -1123,11 +1126,8 @@ fn pump_renderer_timers(rt : @electron_v2.ElectronV2Runtime) -> Unit {
         if win.document_started {
           let probe = "typeof __emoonRunTimers === 'function' && __emoonRunTimers()"
           if win.renderer_ctx.eval_json(probe, "<timers>") == Some("true") {
-            let mut checkpoints = 0
-            while checkpoints < 8 {
-              ignore(win.isolate.perform_microtask_checkpoint())
-              checkpoints = checkpoints + 1
-            }
+            // V8 kAuto microtask policy drains the entire microtask queue recursively in one checkpoint.
+            ignore(win.isolate.perform_microtask_checkpoint())
             ignore(sync_renderer_dom(rt, id))
           }
         }

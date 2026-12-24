@@ -69,7 +69,8 @@
       "artifact": "moonbit-runtime-verify-cute-emoon-dsh",
       "artifactZipSha256": "9694099d82b50d556d374edafe5843704906385d34286d52fff241cbac345eff",
       "artifactBytes": 56557461,
-      "evidence": "integration-evidence-cute-emoon-dsh.json"
+      "evidence": "integration-evidence-cute-emoon-dsh.json",
+      "evidenceSha256": "d9baf442f2d4f18d5fe5c372e2b983ff1a2c897be680919e9b51d638ccef09f8"
     }
   }
 }

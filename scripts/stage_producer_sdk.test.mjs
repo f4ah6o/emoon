@@ -80,6 +80,7 @@ test('stageProducerSdk stages the exact producer SDK tree and accepts nodecute l
       stageDir: f.stageDir,
       expectedProfile: PROFILE,
       expectedRevision: HEAD,
+      expectedEvidenceSha256: f.evidence.sha256,
       outPath: reportPath,
     })
     assert.equal(res.ok, true, res.errors?.join('; '))
@@ -104,6 +105,7 @@ test('stageProducerSdk stages the exact producer SDK tree and accepts nodecute l
     const cliRes = spawnSync(process.execPath, [
       cli, '--artifact-dir', f.artifactDir, '--stage-dir', join(f.dir, 'stage-cli'),
       '--expected-profile', PROFILE, '--expected-revision', HEAD,
+      '--expected-evidence-sha256', f.evidence.sha256,
     ], { encoding: 'utf8' })
     assert.equal(cliRes.status, 0, cliRes.stderr)
     assert.equal(JSON.parse(cliRes.stdout).planSha256, f.plan.sha256)
@@ -202,6 +204,19 @@ test('stageProducerSdk rejects evidence from a different revision/profile or pla
     })
     assert.equal(res.ok, false)
     assert.ok(res.errors.some(e => e.includes('profile')), res.errors.join('; '))
+  } finally {
+    rmSync(f.dir, { recursive: true, force: true })
+  }
+
+  f = fixture()
+  try {
+    const res = stageProducerSdk({
+      artifactDir: f.artifactDir, stageDir: f.stageDir,
+      expectedProfile: PROFILE, expectedRevision: HEAD,
+      expectedEvidenceSha256: '0'.repeat(64),
+    })
+    assert.equal(res.ok, false)
+    assert.ok(res.errors.some(e => e.includes('embedded evidence sha256 mismatch')), res.errors.join('; '))
   } finally {
     rmSync(f.dir, { recursive: true, force: true })
   }

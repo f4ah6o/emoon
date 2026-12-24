@@ -34,6 +34,26 @@ function live() {
   })
 }
 
+// Sample aggregate VmRSS (kB) across all non-baseline live processes in the private PID namespace.
+function sampleTreeRssKb(baseline) {
+  let totalKb = 0
+  let processCount = 0
+  for (const pid of live()) {
+    if (baseline.has(pid)) continue
+    try {
+      const status = readFileSync(`/proc/${pid}/status`, 'utf8')
+      const m = /^VmRSS:\s+(\d+)\s+kB/m.exec(status)
+      if (m) {
+        totalKb += Number(m[1])
+        processCount += 1
+      }
+    } catch (e) {
+      if (e.code !== 'ENOENT' && e.code !== 'ESRCH') throw e
+    }
+  }
+  return { totalKb, processCount }
+}
+
 // Hash the live file/inode directly (never cache by path string alone) so
 // replacing a binary at the same path between initial launch and restart is caught.
 function sha256LiveFile(path) {
@@ -340,9 +360,9 @@ async function reference({ env, run }, step) {
       const wins = run('xdotool', 'search', '--onlyvisible', '--pid', String(proc.pid)).toString().trim().split('\n').filter(Boolean)
       const winId = wins.at(-1)
       if (winId) {
-        await sendKey(1, () => run('xdotool', 'windowfocus', winId, 'key', 'Escape'))
+        await sendKey(1, () => run('xdotool', 'windowfocus', '--sync', winId, 'key', 'Escape'))
         await delay(120)
-        await sendKey(2, () => run('xdotool', 'windowfocus', winId, 'key', 'Escape'))
+        await sendKey(2, () => run('xdotool', 'windowfocus', '--sync', winId, 'key', 'Escape'))
         return { method: 'xdotool.key(Escape)', hasFocus, fallbackUsed: attempt > 1, syntheticDomEvent: false }
       }
       await sendKey(1, () => page.keyboard.press('Escape'))
@@ -467,7 +487,7 @@ async function candidate({ env, run, start }, step) {
         if (seq === 2) await delay(120)
         hooks?.onStart?.(seq)
         try {
-          x('windowfocus', main, 'key', 'Escape')
+          x('windowfocus', '--sync', main, 'key', 'Escape')
           hooks?.onDelivered?.(seq, true)
         } catch (err) {
           hooks?.onDelivered?.(seq, false)
@@ -595,6 +615,7 @@ async function exercise(ctx, engine, step, model, workspace, summary) {
     }
   }
   ui = await step('startup', () => launch(ctx, step))
+  summary.rssKb.startup = sampleTreeRssKb(baseline)
   let startupHostProof = null
   if (engine !== 'Electron') {
     startupHostProof = await step('verify host runtime (startup)', () => inspectHostChild('startup', engine, ui.proc.pid))
@@ -613,6 +634,7 @@ async function exercise(ctx, engine, step, model, workspace, summary) {
   if ((await ui.text()).includes(model.final)) throw Error()
   model.release()
   await display('final rendered', model.final, partial)
+  summary.rssKb.turn1 = sampleTreeRssKb(baseline)
   try {
     await wait('ready after final', async () => !(await ui.draft()).trim())
   } catch (error) {
@@ -626,6 +648,7 @@ async function exercise(ctx, engine, step, model, workspace, summary) {
   const completed = ui.paint?.()
   await send(2, model.second)
   await display('held response visible', model.held, completed)
+  summary.rssKb.turn2 = sampleTreeRssKb(baseline)
   // Keep model.stopping=false during pre-Escape dwell so any natural disconnect fails.
   await delay(250)
   if (model.failed || model.disconnected) {
@@ -743,6 +766,7 @@ async function exercise(ctx, engine, step, model, workspace, summary) {
   await quit(conversationHostProof ?? startupHostProof, 'initial')
   const count = model.requests
   ui = await step('restart', () => launch(ctx, step))
+  summary.rssKb.restart = sampleTreeRssKb(baseline)
   let restartHostProof = null
   if (engine !== 'Electron') {
     restartHostProof = await step('verify host runtime (restart)', () => inspectHostChild('restart', engine, ui.proc.pid))
@@ -796,6 +820,7 @@ export async function smoke(engine, id) {
     escInput: null,
     noReplay: null,
     hostProof: null,
+    rssKb: { startup: null, turn1: null, turn2: null, restart: null },
     childExit: { initial: null, restart: null },
   }
   const step = async (name, fn) => {

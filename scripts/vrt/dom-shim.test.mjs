@@ -91,12 +91,15 @@ test('attribute value selectors distinguish portal menu items and cloned header 
   assert.equal(item.isConnected,false)
 })
 
-test('__emoonLastKeyDiag records control key status without leaking printable text',()=>{
+test('__emoonLastKeyDiag is disabled by default and records control key status when opt-in enabled',()=>{
   const win=renderer(), doc=win.document
   const editor=doc.createElement('div')
   editor.setAttribute('contenteditable','true')
   doc.body.appendChild(editor)
   editor.focus()
+  win.__emoonDispatchKey('secret')
+  assert.equal(win.__emoonLastKeyDiag,undefined)
+  win.__emoonInputDiagEnabled=true
   win.__emoonDispatchKey('secret')
   assert.equal(win.__emoonLastKeyDiag.key,'printable')
   assert.equal(win.__emoonLastKeyDiag.targetEditable,true)
