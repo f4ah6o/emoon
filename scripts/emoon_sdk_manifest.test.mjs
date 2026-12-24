@@ -120,11 +120,17 @@ test('prepare_emoon_link defaults to DSH-compatible keep-rdynamic without GC/exp
     // DSH compatibility default: -rdynamic is kept, GC is disabled and the
     // dynamic-list is not applied, so V8 current-context symbols and all code
     // used by real addons/DSH paths stay available.
+    const expectedRelr = process.platform === 'linux' ? ['-Wl,-z,pack-relative-relocs'] : []
     assert.equal(plan.removeRdynamic, false)
     assert.equal(plan.strictExport, false)
     assert.equal(plan.dshCompatKeepRdynamic, true)
     assert.equal(plan.dshCompatGcDisabled, true)
-    assert.deepEqual(plan.linkFlags, [])
+    assert.deepEqual(plan.linkFlags, expectedRelr)
+    const noRelr = resolveEmoonLinkPlan({
+      sdkDir: sdk,
+      env: { EMOON_LINK_DISABLE_RELR: '1' },
+    })
+    assert.deepEqual(noRelr.linkFlags, [])
     const exportAbs = resolve(sdk, 'lib/nodecute-napi.dynamic-list')
 
     // GC and strict export restriction are opt-in diagnostic modes.
@@ -134,7 +140,7 @@ test('prepare_emoon_link defaults to DSH-compatible keep-rdynamic without GC/exp
     })
     assert.equal(gcOnly.gcSections, true)
     assert.equal(gcOnly.removeRdynamic, false)
-    assert.deepEqual(gcOnly.linkFlags, ['-Wl,--gc-sections'])
+    assert.deepEqual(gcOnly.linkFlags, ['-Wl,--gc-sections', ...expectedRelr])
     const strict = resolveEmoonLinkPlan({
       sdkDir: sdk,
       env: { EMOON_LINK_STRICT_EXPORT: '1', EMOON_LINK_ENABLE_GC_SECTIONS: '1' },
@@ -263,11 +269,12 @@ test('prepare_emoon_link keeps legacy emoon nodecute manifest behavior and rejec
       JSON.stringify({ schema_version: 1, profile: 'cute-emoon' }),
     )
     const plan = resolveEmoonLinkPlan({ sdkDir: legacy, env: {} })
+    const expectedRelr = process.platform === 'linux' ? ['-Wl,-z,pack-relative-relocs'] : []
     assert.equal(plan.sdkFormat, 'emoon-nodecute-manifest')
     assert.equal(plan.profile, 'cute-emoon')
     assert.equal(plan.exportPolicy, 'full')
     assert.equal(plan.removeRdynamic, false)
-    assert.deepEqual(plan.linkFlags, [])
+    assert.deepEqual(plan.linkFlags, expectedRelr)
     assert.deepEqual(plan.compileFlags, [])
 
     // napi-only SDK with no export list must fail closed.
