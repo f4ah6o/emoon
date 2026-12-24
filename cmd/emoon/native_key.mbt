@@ -86,7 +86,11 @@ fn dispatch_native_key(
         Json::string(preedit).stringify() +
         ")"
       ignore(win.renderer_ctx.eval_json(script, "<ime-commit>"))
-      ignore(win.isolate.perform_microtask_checkpoint())
+      let mut checkpoints = 0
+      while checkpoints < 8 {
+        ignore(win.isolate.perform_microtask_checkpoint())
+        checkpoints = checkpoints + 1
+      }
       if @env.get_env_var("EMOON_TEST_IME_DIAGNOSTICS") == Some("1") {
         println(
           "emoon: test-ime event=commit id=\{id} utf8_bytes=\{@utf8.encode(preedit).length()}",
@@ -99,7 +103,11 @@ fn dispatch_native_key(
       win.dom_ime.composition_end("")
       let script = "typeof __emoonImeCancel === 'function' && __emoonImeCancel()"
       ignore(win.renderer_ctx.eval_json(script, "<ime-cancel>"))
-      ignore(win.isolate.perform_microtask_checkpoint())
+      let mut checkpoints = 0
+      while checkpoints < 8 {
+        ignore(win.isolate.perform_microtask_checkpoint())
+        checkpoints = checkpoints + 1
+      }
       if @env.get_env_var("EMOON_TEST_IME_DIAGNOSTICS") == Some("1") {
         println("emoon: test-ime event=cancel id=\{id} utf8_bytes=0")
       }
@@ -113,7 +121,29 @@ fn dispatch_native_key(
       guard win.renderer_ctx.eval_json(script, "<key>") == Some("true") else {
         return false
       }
-      ignore(win.isolate.perform_microtask_checkpoint())
+      let mut checkpoints = 0
+      while checkpoints < 8 {
+        ignore(win.isolate.perform_microtask_checkpoint())
+        checkpoints = checkpoints + 1
+      }
+      if @env.get_env_var("EMOON_INPUT_DIAGNOSTICS") == Some("1") &&
+        (
+          key == "Enter" ||
+          key == "Escape" ||
+          key == "Tab" ||
+          key == "Backspace" ||
+          key == "Delete"
+        ) {
+        let diag = match
+          win.renderer_ctx.eval_json(
+            "JSON.stringify({ key: globalThis.__emoonLastKeyDiag ?? null, ws: globalThis.__emoonWsDiag ?? null })",
+            "<key-diag>",
+          ) {
+          Some(v) => v
+          None => "null"
+        }
+        println("emoon: key-diag id=\{id} key=\{key} diag=\{diag}")
+      }
       true
     }
   }

@@ -1321,6 +1321,17 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    let keyupTarget = document.activeElement;
     #|    if (!keyupTarget || keyupTarget.nodeType !== 1 || keyupTarget.getRootNode() !== document) keyupTarget = document.body;
     #|    const keyupAllowed = keyupTarget.dispatchEvent(new KeyboardEvent('keyup', init));
+    #|    g.__emoonLastKeyDiag = {
+    #|      key: NAMED_KEYS.has(keyString) ? keyString : 'printable',
+    #|      targetTag: target && target.tagName ? target.tagName : null,
+    #|      targetEditable: Boolean(target && target.isContentEditable),
+    #|      keydownAllowed,
+    #|      actionHandled: Boolean(action && action.handled),
+    #|      actionCanceled: Boolean(action && action.canceled),
+    #|      actionInput: Boolean(action && action.input),
+    #|      keyupAllowed,
+    #|      isComposing: imeComposing,
+    #|    };
     #|    return keydownAllowed && !action.canceled && keyupAllowed;
     #|  }
     #|  class Document extends Node {

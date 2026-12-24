@@ -14,21 +14,21 @@
       "module": "f4ah6o/gpui",
       "dir": "gpui.mbt",
       "url": "https://github.com/gpui-mbt/gpui.mbt.git",
-      "sha": "ef7fd8fe98858e8219c8b3fab9ceaf579126ace3"
+      "sha": "3c06956ffdc714300be562906684ab9f14138740"
     },
     "nodecute": {
       "name": "f4ah6o/nodecute",
       "module": "f4ah6o/nodecute",
       "dir": "nodecute",
       "url": "https://github.com/f4ah6o/nodecute.git",
-      "sha": "4fb094f6709981d65aa72b7f0f8e76f4ef593dd2"
+      "sha": "553f193d339788403e33114a1f1bd5148660a364"
     },
     "nodeMbt": {
       "name": "f4ah6o/node.mbt",
       "module": "f4ah6o/node",
       "dir": "node.mbt",
       "url": "https://github.com/f4ah6o/node.mbt.git",
-      "sha": "bffcad988d48d9991154fd33631dbe79fff1dc2e"
+      "sha": "76acc83138698f43ace0c3c17ae4663e3d68700c"
     }
   },
   "upstream": {
@@ -59,18 +59,17 @@
   },
   "producers": {
     "nodeMbt": {
-      "runId": "50929483600",
-      "headSha": "bffcad988d48d9991154fd33631dbe79fff1dc2e",
+      "runId": "51539168973",
+      "headSha": "76acc83138698f43ace0c3c17ae4663e3d68700c",
       "artifact": "node-mbt-binary"
     },
     "nodecute": {
-      "runId": "50960777653",
-      "headSha": "4fb094f6709981d65aa72b7f0f8e76f4ef593dd2",
+      "runId": "51557440152",
+      "headSha": "553f193d339788403e33114a1f1bd5148660a364",
       "artifact": "moonbit-runtime-verify-cute-emoon-dsh",
-      "artifactZipSha256": "3b42a536278deba90d606139b8b78ba829b6ed20f8707ed0dc15e3eda82134a0",
-      "artifactBytes": 64356613,
-      "evidence": "integration-evidence-cute-emoon-dsh.json",
-      "evidenceSha256": "b4658e0d44c29509c3678809ed094c605279ce53a6955634d46e5f90a0bd134f"
+      "artifactZipSha256": "9694099d82b50d556d374edafe5843704906385d34286d52fff241cbac345eff",
+      "artifactBytes": 56557461,
+      "evidence": "integration-evidence-cute-emoon-dsh.json"
     }
   }
 }

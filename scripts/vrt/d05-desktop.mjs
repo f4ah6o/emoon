@@ -365,6 +365,7 @@ async function reference({ env, run }, step) {
 
 async function candidate({ env, run, start }, step) {
   Object.assign(env, { EMOON_TEST_LAYOUT: '1', EMOON_TEST_CLASS_TEXT: '1', EMOON_TEST_CHILD_EXIT: '1',
+    EMOON_INPUT_DIAGNOSTICS: '1',
     EMOON_TEST_CLASS_SUFFIXES: '_mainPanel,_sessionRow,_projectRow', EMOON_COLOR_SCHEME: 'light' })
   const cmdArgs = packedMode ? ['-oL', '-eL', bin] : ['-oL', '-eL', bin, '--app-dir', app]
   if (packedMode) delete env.DSH_ROOT
@@ -398,7 +399,7 @@ async function candidate({ env, run, start }, step) {
   const x = (...args) => run('xdotool', ...args).toString().trim()
   const find = id => rows.find(r => r.id === id && r.width > 0 && r.height > 0)
   const findAll = id => rows.filter(r => r.id === id && r.width > 0 && r.height > 0)
-  const click = (win, b) => x('windowfocus', win, 'mousemove', '--window', win,
+  const click = (win, b) => x('windowfocus', '--sync', win, 'mousemove', '--window', win,
     String(Math.round(b.x+b.width/2)), String(Math.round(b.y+b.height/2)), 'click', '1')
   let skipped = false
   try {
@@ -460,7 +461,7 @@ async function candidate({ env, run, start }, step) {
     text: () => find('@class:_mainPanel')?.text ?? '',
     draft: () => find('@editor')?.text ?? '',
     type(text) { click(main, find('@editor')); x('type','--delay','30',text) },
-    key: k => x('windowfocus',main,'key',k === 'Enter' ? 'Return' : k.replace('Control+', 'ctrl+')),
+    key: k => x('windowfocus', '--sync', main, 'key', k === 'Enter' ? 'Return' : k.replace('Control+', 'ctrl+')),
     async doubleEscape(_attempt = 1, hooks = null) {
       for (const seq of [1, 2]) {
         if (seq === 2) await delay(120)
