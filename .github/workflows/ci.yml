@@ -98,7 +98,7 @@ jobs:
       - name: Compare known PNGs and verify native layout diagnostics
         run: |
           npm ci --prefix scripts/vrt --ignore-scripts
-          node --test scripts/replay_adoption.test.mjs
+          node --test scripts/replay_adoption.test.mjs scripts/resolve_delivery_plan.test.mjs
           node --test scripts/vrt/compare.test.mjs scripts/vrt/static.test.mjs scripts/vrt/d05.test.mjs env/dsh-sandbox/dummy-proxy.test.mjs targets/deepseek-harness/stage_runtime.test.mjs scripts/integration_evidence.test.mjs scripts/adoption_artifact_bindings.test.mjs scripts/select_producer_evidence.test.mjs scripts/stage_producer_sdk.test.mjs scripts/stage_producer_node_mbt.test.mjs scripts/unpacked_parity.test.mjs scripts/emoon_sdk_manifest.test.mjs scripts/verify_real_libnode_wbtest.test.mjs
 
   macos-appkit:

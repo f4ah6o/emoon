@@ -51,7 +51,9 @@ function fixture(t, { diagnostic = false, replacements = [] } = {}) {
         checks: REQUIRED_CHECKS_BY_REPO[repo].map(id => ({ id, status: 'PASS', detail: 'ok', evidence: 'check.log' })),
       }))
       pins.expectedEvidenceSha256[repo] = sha256Buffer(evidence)
-      write(`${repo === emoon ? `${config}-report` : roots[repo]}/integration-evidence.json`, evidence)
+      const reportDir = repo === emoon ? `${config}-report` : roots[repo]
+      write(`${reportDir}/integration-evidence.json`, evidence)
+      write(`${reportDir}/check.log`, `proof:${repo}:${config}\n`)
     }
     if (config === 'B') {
       const helper = pins.expectedArtifacts[node]['dist/node-mbt']
@@ -155,6 +157,8 @@ for (const [reason, change, error] of [
     rmSync(join(f.dir, 'A-deliv', name))
   }, /Missing/],
   ['symlink', f => symlinkSync('../B-deliv', join(f.dir, 'A-deliv/link')), /Symlink/],
+  ['missing check proof file', f => rmSync(join(f.dir, 'A-report/check.log')), /check\.log.*not found/],
+  ['empty check proof file', f => writeFileSync(join(f.dir, 'A-report/check.log'), ''), /empty \(0 bytes\)/],
 ]) {
   test(`${reason} rejects A but still evaluates B`, t => {
     const f = fixture(t)

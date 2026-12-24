@@ -19,6 +19,7 @@ on:
       - "scripts/adoption_artifact_bindings*.mjs"
       - "scripts/select_producer_evidence*.mjs"
       - "scripts/replay_adoption*.mjs"
+      - "scripts/resolve_delivery_plan*.mjs"
       - "adoption/**"
       - "scripts/resolve_gpui_provenance*.mjs"
       - "cmd/emoon/**"
@@ -49,11 +50,11 @@ on:
         required: false
         default: ""
       host_runtime:
-        description: "Desktop Host child runtime (libnode = Config A/C, node-mbt = Config B/D)"
+        description: "Desktop Host child runtime (both = Config A + B, libnode = Config A only, node-mbt = Config B only)"
         required: false
         type: choice
-        options: [libnode, node-mbt]
-        default: "node-mbt"
+        options: [both, libnode, node-mbt]
+        default: "both"
       node_mbt_ref:
         description: "Optional override commit SHA for f4ah6o/node.mbt (empty = integration.lock.json)"
         required: false
@@ -79,6 +80,14 @@ on:
         type: choice
         options: [both, A, B]
         default: both
+      delivery_run_id:
+        description: "Optional existing f4ah6o/emoon delivery run ID to re-verify immutable artifacts without rebuilding (requires verify_adoption=true)"
+        required: false
+        default: ""
+      adoption_manifest_ref:
+        description: "Optional git ref/branch/SHA holding independently reviewed adoption manifest(s) separate from the candidate commit"
+        required: false
+        default: ""
       adoption_manifest_a_path:
         description: "Path to pre-pinned Config A cross-repo adoption manifest JSON"
         required: false
@@ -87,6 +96,11 @@ on:
         description: "Path to pre-pinned Config B cross-repo adoption manifest JSON"
         required: false
         default: ""
+      upload_failed_dist:
+        description: "Opt-in: upload large (~400 MiB) failed-run dist/dsh binary for offline reproduction"
+        required: false
+        type: boolean
+        default: false
       nodecute_evidence_run_id:
         description: "Optional f4ah6o/nodecute Actions run ID supplying producer evidence + SDK artifacts"
         required: false
@@ -116,6 +130,14 @@ jobs:
   workspace-and-unit-tests:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    outputs:
+      build_matrix: ${{ steps.plan.outputs.build_matrix }}
+      adoption_matrix: ${{ steps.plan.outputs.adoption_matrix }}
+      run_pack: ${{ steps.plan.outputs.run_pack }}
+      run_adoption: ${{ steps.plan.outputs.run_adoption }}
+      run_config_r: ${{ steps.plan.outputs.run_config_r }}
+      delivery_run_id: ${{ steps.plan.outputs.delivery_run_id }}
+      adoption_manifest_ref: ${{ steps.plan.outputs.adoption_manifest_ref }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -125,6 +147,23 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: "24"
+
+      - name: Resolve and validate delivery/adoption matrix
+        id: plan
+        working-directory: emoon
+        run: |
+          node scripts/resolve_delivery_plan.mjs \
+            --event "${{ github.event_name }}" \
+            --host-runtime "${{ github.event.inputs.host_runtime }}" \
+            --verify-adoption "${{ github.event.inputs.verify_adoption }}" \
+            --adoption-config "${{ github.event.inputs.adoption_config }}" \
+            --manifest-a "${{ github.event.inputs.adoption_manifest_a_path }}" \
+            --manifest-b "${{ github.event.inputs.adoption_manifest_b_path }}" \
+            --delivery-run-id "${{ github.event.inputs.delivery_run_id }}" \
+            --manifest-ref "${{ github.event.inputs.adoption_manifest_ref }}" \
+            --run-config-r "${{ github.event.inputs.run_config_r }}" \
+            --upload-failed-dist "${{ github.event.inputs.upload_failed_dist }}" \
+            --github-output "$GITHUB_OUTPUT"
 
       - name: Validate workflow YAML syntax
         run: |
@@ -142,6 +181,7 @@ jobs:
             scripts/integration_evidence.test.mjs \
             scripts/adoption_artifact_bindings.test.mjs \
             scripts/replay_adoption.test.mjs \
+            scripts/resolve_delivery_plan.test.mjs \
             scripts/select_producer_evidence.test.mjs \
             scripts/stage_producer_sdk.test.mjs \
             scripts/stage_producer_node_mbt.test.mjs \
@@ -158,6 +198,7 @@ jobs:
 
   pack-and-verify-dsh:
     needs: [workspace-and-unit-tests]
+    if: ${{ needs.workspace-and-unit-tests.outputs.run_pack == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 240
     defaults:
@@ -166,7 +207,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        host_runtime: ${{ fromJSON(github.event_name == 'workflow_dispatch' && github.event.inputs.host_runtime != '' && format('["{0}"]', github.event.inputs.host_runtime) || '["libnode", "node-mbt"]') }}
+        host_runtime: ${{ fromJSON(needs.workspace-and-unit-tests.outputs.build_matrix) }}
     env:
       DSH_REF: ${{ github.event.inputs.dsh_ref || '5cbf6b8d614020bb10f4c1343b0f26c61a40767f' }}
       NODECUTE_PROFILE: ${{ github.event.inputs.nodecute_profile || 'cute-emoon' }}
@@ -879,6 +920,9 @@ jobs:
             baseNodecuteProfile: baseProfile,
             effectiveNodecuteProfile: effectiveProfile,
             packFormat: 'v1-zstd',
+            ...(process.env.GITHUB_RUN_ID ? { runId: String(process.env.GITHUB_RUN_ID) } : {}),
+            ...(process.env.GITHUB_RUN_ATTEMPT ? { runAttempt: String(process.env.GITHUB_RUN_ATTEMPT) } : {}),
+            ...(process.env.GITHUB_WORKFLOW ? { workflow: String(process.env.GITHUB_WORKFLOW) } : {}),
             ...(dshEnvSummary?.emoonCiCommit ? { emoonCiCommit: dshEnvSummary.emoonCiCommit } : {}),
             ...(dshEnvSummary?.emoonPrHeadCommit ? { emoonPrHeadCommit: dshEnvSummary.emoonPrHeadCommit } : {}),
             ...(process.env.PR_HEAD_SHA ? { prHeadSha: process.env.PR_HEAD_SHA } : {}),
@@ -979,32 +1023,18 @@ jobs:
           fi
           (cd "$DELIVERABLE_STAGE_DIR" && find . -type f | sort | xargs sha256sum) | tee "$REPORT_DIR/deliverables.sha256"
 
-      - name: Upload Stage B-E verification reports and logs
+      - name: Upload essential Stage B-E verification reports and logs (small, first)
+        id: upload-reports
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: dsh-delivery-verification-${{ env.NODECUTE_PROFILE }}-${{ env.HOST_RUNTIME }}
           path: ${{ env.REPORT_DIR }}
-
-      - name: Upload D05 and cold-launch diagnostics (always)
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: dsh-d05-diagnostics-${{ env.NODECUTE_PROFILE }}-${{ env.HOST_RUNTIME }}
-          path: |
-            ${{ env.REPORT_DIR }}/dsh-d05-packed.log
-            ${{ env.REPORT_DIR }}/dsh-d05-status.txt
-            ${{ env.REPORT_DIR }}/d05-emoon-packed.json
-            ${{ env.REPORT_DIR }}/dsh-cold-warm.txt
-            ${{ env.REPORT_DIR }}/dsh-moved-cold.log
-            ${{ env.REPORT_DIR }}/dsh-moved-warm.log
-            ${{ env.REPORT_DIR }}/verify-packed-child-runtime.json
-            ${{ env.REPORT_DIR }}/verify-packed-child-runtime-extracted.json
-          if-no-files-found: ignore
           retention-days: 7
+          if-no-files-found: error
 
       - name: Upload Stage B-E deliverable binaries for adoption verification
-        if: steps.verified.outcome == 'success'
+        if: steps.verified.outcome == 'success' && steps.upload-reports.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
           name: dsh-deliverable-${{ env.CONFIG_LABEL }}
@@ -1013,14 +1043,14 @@ jobs:
           retention-days: 2
           if-no-files-found: error
 
-      - name: Upload failed-run dist/dsh for real DSH reproduction (diagnostic)
-        if: failure()
+      - name: Upload failed-run dist/dsh for real DSH reproduction (opt-in diagnostic)
+        if: failure() && github.event_name == 'workflow_dispatch' && github.event.inputs.upload_failed_dist == 'true' && steps.upload-reports.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
           name: dsh-failed-dist-${{ env.CONFIG_LABEL }}
           path: ${{ env.DSH_BIN }}
           compression-level: 0
-          retention-days: 2
+          retention-days: 1
           if-no-files-found: ignore
   compare-unpacked-d05:
     needs: [workspace-and-unit-tests]
@@ -1030,7 +1060,7 @@ jobs:
     # is never part of the mandatory Config A/B delivery gate. Run it explicitly
     # with workflow_dispatch + run_config_r=true; when it fails, the job is red
     # and keeps its report so the diagnostic failure is not hidden.
-    if: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.run_config_r == 'true' }}
+    if: ${{ needs.workspace-and-unit-tests.outputs.run_config_r == 'true' }}
     defaults:
       run:
         working-directory: emoon
@@ -1313,11 +1343,12 @@ jobs:
         with:
           name: dsh-unpacked-comparison-${{ env.NODECUTE_PROFILE }}
           path: ${{ env.REPORT_DIR }}
+          retention-days: 7
 
   diagnostic-evidence:
     runs-on: ubuntu-24.04
-    needs: [pack-and-verify-dsh]
-    if: always()
+    needs: [workspace-and-unit-tests, pack-and-verify-dsh]
+    if: ${{ always() && needs.workspace-and-unit-tests.result == 'success' && needs.workspace-and-unit-tests.outputs.run_pack == 'true' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -1389,18 +1420,21 @@ jobs:
         with:
           name: dsh-diagnostic-evidence-audit
           path: ${{ runner.temp }}/evidence-diagnostic
+          retention-days: 7
 
   evaluate-adoption:
     runs-on: ubuntu-24.04
-    needs: [pack-and-verify-dsh]
-    if: ${{ always() && github.event_name == 'workflow_dispatch' && (github.event.inputs.verify_adoption == 'true' || github.event.inputs.adoption_manifest_a_path != '' || github.event.inputs.adoption_manifest_b_path != '') }}
+    needs: [workspace-and-unit-tests, pack-and-verify-dsh]
+    if: ${{ always() && needs.workspace-and-unit-tests.result == 'success' && needs.workspace-and-unit-tests.outputs.run_adoption == 'true' }}
     strategy:
       fail-fast: false
       matrix:
-        config: ${{ fromJSON(github.event.inputs.adoption_config == 'A' && '["A"]' || github.event.inputs.adoption_config == 'B' && '["B"]' || '["A","B"]') }}
+        config: ${{ fromJSON(needs.workspace-and-unit-tests.outputs.adoption_matrix) }}
     env:
       ADOPTION_CONFIG: ${{ matrix.config }}
       NODECUTE_PROFILE: ${{ github.event.inputs.nodecute_profile || 'cute-emoon' }}
+      DELIVERY_RUN_ID: ${{ needs.workspace-and-unit-tests.outputs.delivery_run_id }}
+      ADOPTION_MANIFEST_REF: ${{ needs.workspace-and-unit-tests.outputs.adoption_manifest_ref }}
       ADOPTION_MANIFEST_A_PATH: ${{ github.event.inputs.adoption_manifest_a_path || '' }}
       ADOPTION_MANIFEST_B_PATH: ${{ github.event.inputs.adoption_manifest_b_path || '' }}
       NODECUTE_EVIDENCE_RUN_ID: ${{ github.event.inputs.nodecute_evidence_run_id || '' }}
@@ -1410,6 +1444,13 @@ jobs:
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
+
+      - name: Checkout independently reviewed adoption manifest ref (optional)
+        if: ${{ env.ADOPTION_MANIFEST_REF != '' }}
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.ADOPTION_MANIFEST_REF }}
+          path: .adoption-manifests
 
       - name: Setup Node.js 24
         uses: actions/setup-node@v4
@@ -1438,12 +1479,13 @@ jobs:
           set -euo pipefail
           HOST_RUNTIME="libnode"
           if [ "$ADOPTION_CONFIG" = "B" ]; then HOST_RUNTIME="node-mbt"; fi
+          SOURCE_RUN_ID="${DELIVERY_RUN_ID:-${{ github.run_id }}}"
           mkdir -p "${{ runner.temp }}/emoon-report-${ADOPTION_CONFIG}" "${{ runner.temp }}/emoon-deliverable-${ADOPTION_CONFIG}"
-          gh run download "${{ github.run_id }}" \
+          gh run download "$SOURCE_RUN_ID" \
             -R "${{ github.repository }}" \
             -n "dsh-delivery-verification-${NODECUTE_PROFILE}-${HOST_RUNTIME}" \
             -D "${{ runner.temp }}/emoon-report-${ADOPTION_CONFIG}"
-          gh run download "${{ github.run_id }}" \
+          gh run download "$SOURCE_RUN_ID" \
             -R "${{ github.repository }}" \
             -n "dsh-deliverable-${ADOPTION_CONFIG}" \
             -D "${{ runner.temp }}/emoon-deliverable-${ADOPTION_CONFIG}"
@@ -1479,6 +1521,9 @@ jobs:
 
           MANIFEST_PATH="$ADOPTION_MANIFEST_A_PATH"
           if [ "$ADOPTION_CONFIG" = "B" ]; then MANIFEST_PATH="$ADOPTION_MANIFEST_B_PATH"; fi
+          if [ -n "$ADOPTION_MANIFEST_REF" ] && [ -n "$MANIFEST_PATH" ]; then
+            MANIFEST_PATH=".adoption-manifests/$MANIFEST_PATH"
+          fi
 
           EMOON_EV="${{ runner.temp }}/emoon-report-${ADOPTION_CONFIG}/emoon-integration-evidence.json"
           DELIV_DIR="${{ runner.temp }}/emoon-deliverable-${ADOPTION_CONFIG}"
@@ -1625,9 +1670,16 @@ jobs:
             --evidence "$EMOON_EV"
             --evidence "$NC_EV"
             --evidence "$GPUI_EV"
+            --evidence-root "f4ah6o/emoon=${{ runner.temp }}/emoon-report-${ADOPTION_CONFIG}"
+            --evidence-root "f4ah6o/emoon=$DELIV_DIR"
+            --evidence-root "f4ah6o/nodecute=${{ runner.temp }}/producer-nodecute"
+            --evidence-root "gpui-mbt/gpui.mbt=$GPUI_ROOT"
           )
           if [ "$ADOPTION_CONFIG" = "B" ]; then
-            ARGS+=(--evidence "$NM_EV")
+            ARGS+=(
+              --evidence "$NM_EV"
+              --evidence-root "f4ah6o/node.mbt=${{ runner.temp }}/producer-node-mbt"
+            )
           fi
           while IFS= read -r binding; do
             [ -n "$binding" ] || continue
@@ -1643,3 +1695,4 @@ jobs:
         with:
           name: dsh-adoption-evidence-evaluation-${{ matrix.config }}
           path: ${{ runner.temp }}/evidence-adoption-${{ matrix.config }}
+          retention-days: 7
