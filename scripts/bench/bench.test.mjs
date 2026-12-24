@@ -284,6 +284,49 @@ test('compare negative 8 & 9: compareSeries refuses improvement % when coverage 
   assert.equal(targetPss.invalidReason, 'incomplete_coverage')
 })
 
+// Negative Test 10: omitted coverage field must be treated as missing, never complete
+test('compare negative 10: omitted coverage field is treated as missing and blocks deltaPct', () => {
+  const legacyBase = [{ memory: { peakPssKb: 1000000, scopes: { target: { peakPssKb: 600000 } } } }]
+  const legacyCand = [{ memory: { peakPssKb: 800000, scopes: { target: { peakPssKb: 500000 } } } }]
+  const rows = compareSeries(legacyBase, legacyCand)
+  const fullPss = rows.find((r) => r.name === 'Peak PSS (smaps_rollup)')
+  const targetPss = rows.find((r) => r.name === 'Scope 1 Target Peak PSS')
+  assert.equal(fullPss.baseCoverage, 'missing')
+  assert.equal(fullPss.candCoverage, 'missing')
+  assert.equal(fullPss.deltaPct, null)
+  assert.equal(fullPss.invalidReason, 'incomplete_coverage')
+  assert.equal(targetPss.baseCoverage, 'missing')
+  assert.equal(targetPss.deltaPct, null)
+  assert.equal(targetPss.invalidReason, 'incomplete_coverage')
+})
+
+// Negative Test 11: harness wrapper passing --target-bin in cmdline must stay in Scope 2
+test('memory negative 11: harness passing --target-bin in cmdline is NOT misclassified as Scope 1 target', () => {
+  const procFs = makeMockProcFs({
+    50: {
+      status: 'Name:\tnode\nPPid:\t1\nVmRSS:\t80000 kB\nVmHWM:\t90000 kB\nThreads:\t4\n',
+      smaps_rollup: 'Rss: 80000 kB\nPss: 70000 kB\nPss_Anon: 60000 kB\nPss_File: 10000 kB\nPrivate_Dirty: 55000 kB\n',
+      stat: '50 (node) S 1 1 1 0 -1 0 0 0 0 0 1 1 0 0 20 0 4 0 500 0',
+      exe: '/usr/bin/node',
+      cmdline: 'node scripts/bench/memory.mjs --target-bin /work/dist/dsh-candidate --out out.json',
+      fds: 10,
+    },
+    51: {
+      status: 'Name:\tdsh-candidate\nPPid:\t50\nVmRSS:\t200000 kB\nVmHWM:\t210000 kB\nThreads:\t8\n',
+      smaps_rollup: 'Rss: 200000 kB\nPss: 180000 kB\nPss_Anon: 150000 kB\nPss_File: 30000 kB\nPrivate_Dirty: 140000 kB\n',
+      stat: '51 (dsh-candidate) S 50 50 50 0 -1 0 0 0 0 0 1 1 0 0 20 0 8 0 505 0',
+      exe: '/work/dist/dsh-candidate',
+      cmdline: '/work/dist/dsh-candidate',
+      fds: 20,
+    },
+  })
+  const snap = sampleProcessTree(50, 0, { procFs, targetBin: '/work/dist/dsh-candidate' })
+  assert.equal(snap.scopes.target.processCount, 1)
+  assert.equal(snap.scopes.target.totalPssKb, 180000)
+  assert.equal(snap.scopes.harness.processCount, 1)
+  assert.equal(snap.scopes.harness.totalPssKb, 70000)
+})
+
 test('compare: stats and compareSeries calculate medians, mean, stdev, and deltas', () => {
   const s = stats([100, 300, 200])
   assert.equal(s.min, 100)

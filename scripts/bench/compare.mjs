@@ -38,7 +38,7 @@ export function stats(values) {
 function aggregateCoverage(runs, covFn) {
   if (!runs.length) return 'missing'
   const covs = runs.map(covFn).filter((c) => typeof c === 'string')
-  if (covs.length === 0) return 'complete' // legacy schema without explicit coverage field
+  if (covs.length === 0) return 'missing'
   if (covs.length === runs.length && covs.every((c) => c === 'complete')) return 'complete'
   if (covs.some((c) => c === 'complete' || c === 'partial')) return 'partial'
   return 'missing'
