@@ -49,6 +49,7 @@ jobs:
 
   run-bench:
     needs: [bench-unit-tests]
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[bench:')
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     defaults:
@@ -59,10 +60,10 @@ jobs:
       matrix:
         host_runtime: ${{ fromJSON((inputs.host_runtime || 'both') == 'both' && '["libnode","node-mbt"]' || format('["{0}"]', inputs.host_runtime)) }}
     env:
-      MODE: ${{ inputs.mode || 'baseline-profile' }}
+      MODE: ${{ inputs.mode || (contains(github.event.head_commit.message, '[bench:ab-compare]') && 'ab-compare' || (contains(github.event.head_commit.message, '[bench:stability]') && 'stability' || 'baseline-profile')) }}
       BASELINE_REF: ${{ inputs.baseline_ref || '73baf673c46cf20192a98355e9b1a89a1e739601' }}
       HOST_RUNTIME: ${{ matrix.host_runtime }}
-      ITERATIONS: ${{ inputs.iterations || '3' }}
+      ITERATIONS: ${{ inputs.iterations || (contains(github.event.head_commit.message, '[bench:stability]') && '5' || '3') }}
       PACK_LEVEL: ${{ inputs.pack_level || '' }}
       DSH_REF: "5cbf6b8d614020bb10f4c1343b0f26c61a40767f"
       NODECUTE_PROFILE: "cute-emoon"
