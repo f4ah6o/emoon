@@ -1629,15 +1629,13 @@ jobs:
               -D "${{ runner.temp }}/producer-nodecute"
           fi
           if [ "$ADOPTION_CONFIG" = "B" ] && [ -n "$NODE_MBT_EVIDENCE_RUN_ID" ]; then
-            mkdir -p "${{ runner.temp }}/producer-node-mbt/node-mbt-binary" "${{ runner.temp }}/producer-node-mbt/node-mbt-integration-evidence"
-            timeout 120s gh run download "$NODE_MBT_EVIDENCE_RUN_ID" \
-              -R "f4ah6o/node.mbt" \
-              -n "node-mbt-binary" \
-              -D "${{ runner.temp }}/producer-node-mbt/node-mbt-binary"
-            timeout 120s gh run download "$NODE_MBT_EVIDENCE_RUN_ID" \
-              -R "f4ah6o/node.mbt" \
-              -n "node-mbt-integration-evidence" \
-              -D "${{ runner.temp }}/producer-node-mbt/node-mbt-integration-evidence"
+            for art in node-mbt-binary node-mbt-integration-evidence node-mbt-dsh-host-reports node-mbt-make-verify-reports; do
+              mkdir -p "${{ runner.temp }}/producer-node-mbt/$art"
+              timeout 120s gh run download "$NODE_MBT_EVIDENCE_RUN_ID" \
+                -R "f4ah6o/node.mbt" \
+                -n "$art" \
+                -D "${{ runner.temp }}/producer-node-mbt/$art"
+            done
           fi
           if [ -n "$GPUI_EVIDENCE_RUN_ID" ]; then
             mkdir -p "${{ runner.temp }}/producer-gpui"
