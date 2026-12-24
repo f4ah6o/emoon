@@ -30,7 +30,7 @@ class Response extends EventEmitter {
 function turn(m, prompt, folder = m.folder) {
   const res = new Response()
   const messages = [{ role: 'user', content: [folder, prompt] }]
-  if (prompt === m.second) messages.unshift({ role: 'assistant', content: m.final })
+  if (prompt === m.second || prompt === m.third) messages.unshift({ role: 'assistant', content: m.final })
   m.respond({ tools: [{}], messages }, res)
   return res
 }
@@ -60,8 +60,23 @@ test('D05 gates final SSE on GUI and requires ordered Esc Esc before unfinished 
   const iReq = events.indexOf('abort_requested')
   const iClose = events.indexOf('sse_turn2_close')
   assert.ok(iHeld >= 0 && iHeld < iEsc1 && iEsc1 < iEsc2 && iEsc2 < iReq && iReq < iClose)
+  // Turn 3 after ordered Esc Esc + disconnect succeeds and completes
+  const resumed = turn(m, m.third)
+  assert.equal(resumed.status, 200)
+  assert.ok(resumed.body.includes(m.resumed) && resumed.body.includes('message_stop') && resumed.writableEnded)
+  assert.equal(m.turn3Finished, true)
+  assert.equal(m.failed, false)
+  // Turn 4 is rejected with 400
   assert.equal(turn(m, m.first).status, 400)
   assert.ok(m.failed)
+
+  // Turn 3 before Turn 2 disconnect must be rejected with 400
+  const mEarly3 = fixture('early3')
+  turn(mEarly3, mEarly3.first); mEarly3.release()
+  turn(mEarly3, mEarly3.second)
+  const bad3 = turn(mEarly3, mEarly3.third)
+  assert.equal(bad3.status, 400)
+  assert.equal(mEarly3.failed, true)
 })
 
 test('D05 rejects wrong workspace, natural disconnect before Esc, and disconnect after only 1 Esc', () => {

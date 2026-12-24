@@ -25,12 +25,16 @@ export function fixture(id, opts = {}) {
   const state = {
     first: `hello${id}`,
     second: `pause${id}`,
+    third: `resume${id}`,
     folder: `folder${id}`,
     partial: `partial${id}`,
     final: `finished${id}`,
     held: `holding${id}`,
+    resumed: `resumed${id}`,
     turns: 0,
     requests: 0,
+    turnReceivedAtMs: {},
+    turn3Finished: false,
     heldWritten: false,
     turn2Closed: false,
     turn2ClosedDuringEsc2Send: false,
@@ -161,8 +165,13 @@ export function fixture(id, opts = {}) {
     }
     const users = JSON.stringify(body.messages.filter(m => m.role === 'user'))
     const n = ++state.turns
-    if (n > 2 || !users.includes(n === 1 ? state.first : state.second) ||
-        (n === 2 && !body.messages.some(m => m.role === 'assistant' && JSON.stringify(m.content).includes(state.final))) ||
+    state.turnReceivedAtMs[n] = mark('sse_turn_received', { turn: n, request: state.requests })
+    const expectedPrompt = n === 1 ? state.first : (n === 2 ? state.second : state.third)
+    const hasFinalAssistant = body.messages.some(m => m.role === 'assistant' && JSON.stringify(m.content).includes(state.final))
+    const badTurn3 = n === 3 && (!state.disconnected || !hasFinalAssistant)
+    if (n > 3 || !users.includes(expectedPrompt) ||
+        (n === 2 && !hasFinalAssistant) ||
+        badTurn3 ||
         (n === 1 && (!users.includes(state.folder) || users.includes(state.second)))) {
       state.failed = true
       mark('sse_rejected', { turn: n, request: state.requests })
@@ -226,6 +235,18 @@ export function fixture(id, opts = {}) {
         })
         if (!state.disconnected) state.failed = true
       })
+    } else if (n === 3) {
+      begin(res, state.resumed)
+      mark('sse_turn3_written', { turn: 3 })
+      res.once('finish', () => {
+        state.turn3Finished = true
+        mark('sse_turn3_finish', { turn: 3, writableEnded: Boolean(res.writableEnded) })
+      })
+      res.once('close', () => {
+        mark('sse_turn3_close', { turn: 3, writableEnded: Boolean(res.writableEnded) })
+        if (!res.writableEnded) state.failed = true
+      })
+      finish(res)
     }
   }
   return state
