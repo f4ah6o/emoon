@@ -151,21 +151,40 @@ fn GpuiBackendHost::upload_image(
 }
 
 ///|
+enum PresentStatus {
+  Presented
+  Deferred
+}
+
+///|
 fn GpuiBackendHost::present(
   self : GpuiBackendHost,
   wid : @platform.WindowId,
   snapshot : @scene.SceneSnapshot,
-) -> Result[Unit, String] {
+) -> Result[PresentStatus, String] {
   match self {
     Headless(h) =>
       match h.present(wid, snapshot) {
-        Ok(_) => Ok(())
-        Err(_) => Err("gpui headless_egl present failed")
+        Ok(_) => Ok(Presented)
+        Err(err) => {
+          let code = err.code().label()
+          match err.message() {
+            Some(msg) => Err("gpui headless_egl present failed: \{code} (\{msg})")
+            None => Err("gpui headless_egl present failed: \{code}")
+          }
+        }
       }
     X11(h) =>
       match h.present(wid, snapshot) {
-        Ok(_) => Ok(())
-        Err(_) => Err("gpui x11 present failed")
+        Err(err) if err.code() is @diagnostics.Busy => Ok(Deferred)
+        Ok(_) => Ok(Presented)
+        Err(err) => {
+          let code = err.code().label()
+          match err.message() {
+            Some(msg) => Err("gpui x11 present failed: \{code} (\{msg})")
+            None => Err("gpui x11 present failed: \{code}")
+          }
+        }
       }
   }
 }
@@ -338,6 +357,7 @@ pub struct ManagedWindow {
   mut current_url : String
   mut closed : Bool
   mut visible : Bool
+  mut redraw_pending : Bool
 }
 
 ///|
@@ -535,6 +555,7 @@ fn new_document() -> Result[(@libnode_ffi.V8Isolate, @libnode_ffi.V8Context, @li
 ///|
 /// The isolate owns both realms, including queued microtasks and bridge proxies.
 pub fn ManagedWindow::discard_document(self : ManagedWindow) -> Result[Unit, String] {
+  self.redraw_pending = false
   self.document_started = true
   self.ipc_document = 0UL
   self.ipc_pending.clear()
@@ -612,6 +633,7 @@ pub fn ElectronV2Runtime::create_window(
     ipc_pending: Map([]),
     current_url: "",
     closed: false,
+    redraw_pending: false,
     visible,
   })
   Ok(id)
@@ -703,6 +725,11 @@ fn ElectronV2Runtime::render_window_scene(
   target_h : Int,
   capture : Bool,
 ) -> Result[Int, String] {
+  // A new render supersedes any deferred scene, including on navigation.
+  if !capture {
+    win.redraw_pending = false
+    win.last_capture_rgba = None
+  }
   let dl = win.layout.ensure_layout()
   if target_w != win.surface_w || target_h != win.surface_h {
     match self.gpui_host.set_size(win.gpui_window, target_w, target_h) {
@@ -721,6 +748,9 @@ fn ElectronV2Runtime::render_window_scene(
     ) {
     Ok(c) => c
     Err(e) => return Err(e)
+  }
+  if !capture && converted.snapshot.items().is_empty() {
+    return Ok(dl.cmds.length())
   }
   for img in converted.images {
     match
@@ -747,11 +777,16 @@ fn ElectronV2Runtime::render_window_scene(
     }
   } else {
     match self.gpui_host.present(win.gpui_window, converted.snapshot) {
-      Ok(_) => {
-        win.last_capture_rgba = None
+      Ok(status) => {
+        // X11 releases its frame fence only when the UI pump consumes
+        // FrameCompleted. Retrying synchronously would block that same pump.
+        win.redraw_pending = status is Deferred
         Ok(dl.cmds.length())
       }
-      Err(e) => Err(e)
+      Err(e) =>
+        Err(
+          "\{e} (cmds=\{dl.cmds.length()} items=\{converted.snapshot.items().length()} images=\{converted.images.length()} clips=\{converted.snapshot.clip_chains().length()} visible=\{win.visible})",
+        )
     }
   }
 }
@@ -802,6 +837,32 @@ pub fn ElectronV2Runtime::window_capture_rgba(
           }
       }
     }
+  }
+}
+
+///|
+fn ElectronV2Runtime::resume_redraw(
+  self : ElectronV2Runtime,
+  win : ManagedWindow,
+) -> Unit {
+  if win.redraw_pending && !win.closed {
+    match self.window_render_to_gpui(win.id) {
+      Ok(_) => ()
+      Err(e) => println("emoon: deferred redraw id=\{win.id} failed: \{e}")
+    }
+  }
+}
+
+///|
+/// Present the window immediately, recording backpressure so a later
+/// FrameCompleted can resume it. Used for resize and scroll-driven redraws.
+fn ElectronV2Runtime::redraw_window(
+  self : ElectronV2Runtime,
+  win : ManagedWindow,
+) -> Unit {
+  match self.window_render_to_gpui(win.id) {
+    Ok(_) => ()
+    Err(e) => println("emoon: immediate redraw id=\{win.id} failed: \{e}")
   }
 }
 
@@ -866,9 +927,29 @@ pub fn ElectronV2Runtime::poll_event(self : ElectronV2Runtime) -> NativeEvent? {
               y: 0.0,
               button: 0,
             })
+          Input(Scroll(position~, delta~, ..)) => {
+            ignore(position)
+            match self.windows.get(win_id) {
+              Some(win) => {
+                let next_x = win.dom_ime.scroll_x + delta.x()
+                let next_y = win.dom_ime.scroll_y + delta.y()
+                ignore(self.window_set_scroll(win_id, next_x, next_y))
+                self.redraw_window(win)
+              }
+              None => ()
+            }
+          }
           Resized(width~, height~) =>
             match self.windows.get(win_id) {
-              Some(win) => win.layout.set_viewport(width, height)
+              Some(win) => {
+                win.layout.set_viewport(width, height)
+                self.redraw_window(win)
+              }
+              None => ()
+            }
+          FrameCompleted =>
+            match self.windows.get(win_id) {
+              Some(win) => self.resume_redraw(win)
               None => ()
             }
           _ => ()
@@ -899,6 +980,28 @@ pub fn ElectronV2Runtime::window_set_scroll(
 }
 
 ///|
+/// Forward accepted preedit state to the renderer DOM shim as composition
+/// events. A renderer without the shim (older fixture/stub) is ignored.
+fn ManagedWindow::sync_ime_preedit(self : ManagedWindow, preedit : String) -> Unit {
+  let script = "typeof __emoonImeUpdate === 'function' && __emoonImeUpdate(" +
+    Json::string(preedit).stringify() +
+    ")"
+  ignore(self.renderer_ctx.eval_json(script, "<ime-update>"))
+  ignore(self.isolate.perform_microtask_checkpoint())
+}
+
+///|
+/// Forward the committed IME text to the renderer DOM shim so the active
+/// editable element receives compositionend plus one text insertion.
+fn ManagedWindow::sync_ime_commit(self : ManagedWindow, committed : String) -> Unit {
+  let script = "typeof __emoonImeCommit === 'function' && __emoonImeCommit(" +
+    Json::string(committed).stringify() +
+    ")"
+  ignore(self.renderer_ctx.eval_json(script, "<ime-commit>"))
+  ignore(self.isolate.perform_microtask_checkpoint())
+}
+
+///|
 /// Update active IME preedit text and sync cursor rect with `gpui.mbt`.
 pub fn ElectronV2Runtime::window_ime_update(
   self : ElectronV2Runtime,
@@ -912,9 +1015,16 @@ pub fn ElectronV2Runtime::window_ime_update(
     None => Err("unknown BrowserWindow id")
     Some(win) => {
       win.dom_ime.composition_update(preedit)
+      win.sync_ime_preedit(preedit)
       let h = if cursor_h > 0.0 { cursor_h } else { 1.0 }
+      // Candidate placement is advisory: a backend without a candidate window
+      // (e.g. X11) must not discard the accepted preedit composition state.
       match @primitives.Rect::new(cursor_x, cursor_y, 1.0, h) {
-        Ok(rect) => self.gpui_host.set_candidate_rect(win.gpui_window, rect)
+        Ok(rect) =>
+          match self.gpui_host.set_candidate_rect(win.gpui_window, rect) {
+            Ok(_) => Ok(())
+            Err(_) => Ok(())
+          }
         Err(_) => Ok(())
       }
     }
@@ -932,6 +1042,7 @@ pub fn ElectronV2Runtime::window_ime_commit(
     None => Err("unknown BrowserWindow id")
     Some(win) => {
       win.dom_ime.composition_end(committed)
+      win.sync_ime_commit(committed)
       Ok(win.dom_ime.text())
     }
   }

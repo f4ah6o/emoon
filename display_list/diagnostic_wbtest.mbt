@@ -395,6 +395,16 @@ test "class probes optionally report text without swallowing ancestor clicks" {
 }
 
 ///|
+test "live diagnostic editor strips synthetic zero-width caret placeholder" {
+  let layout = LiveDomLayout::new(300.0, 120.0)
+  let html = "<div contenteditable=\"true\">\u{200b}</div>"
+  layout.set_document(html, css=["body{margin:0}div{min-height:24px}"])
+  let rows = layout.prepare_diagnostic_layout(live=true)
+  assert_true(rows.contains("\"id\":\"@editor\""))
+  assert_true(rows.contains("\"text\":\"\""))
+}
+
+///|
 test "an overlay with pointer-events none passes clicks through its descendants" {
   let layout = LiveDomLayout::new(300.0, 200.0)
   let html =

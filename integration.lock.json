@@ -1,0 +1,76 @@
+{
+  "schemaVersion": 1,
+  "status": "candidate",
+  "note": "Candidate integration lock for 4-repo MoonBit workspace. emoon's own SHA is recorded by CI at runtime rather than pinned inside this file.",
+  "workspaceMembers": [
+    "./emoon",
+    "./gpui.mbt",
+    "./nodecute",
+    "./node.mbt"
+  ],
+  "repositories": {
+    "gpui": {
+      "name": "gpui-mbt/gpui.mbt",
+      "module": "f4ah6o/gpui",
+      "dir": "gpui.mbt",
+      "url": "https://github.com/gpui-mbt/gpui.mbt.git",
+      "sha": "3c06956ffdc714300be562906684ab9f14138740"
+    },
+    "nodecute": {
+      "name": "f4ah6o/nodecute",
+      "module": "f4ah6o/nodecute",
+      "dir": "nodecute",
+      "url": "https://github.com/f4ah6o/nodecute.git",
+      "sha": "553f193d339788403e33114a1f1bd5148660a364"
+    },
+    "nodeMbt": {
+      "name": "f4ah6o/node.mbt",
+      "module": "f4ah6o/node",
+      "dir": "node.mbt",
+      "url": "https://github.com/f4ah6o/node.mbt.git",
+      "sha": "76acc83138698f43ace0c3c17ae4663e3d68700c"
+    }
+  },
+  "upstream": {
+    "dsh": {
+      "url": "https://github.com/deepseek-ai/deepseek-harness.git",
+      "ref": "5cbf6b8d614020bb10f4c1343b0f26c61a40767f"
+    },
+    "nodejs": {
+      "tag": "v26.15.0",
+      "commit": "d818f1a89471e73fe9d139b743784b7a9d24224c"
+    }
+  },
+  "toolchain": {
+    "os": "linux",
+    "arch": "x64",
+    "nodeMajor": "24"
+  },
+  "profiles": {
+    "emoonConfigA": "config-a",
+    "emoonConfigB": "config-b",
+    "nodecute": "cute-emoon-dsh",
+    "gpui": "x11-egl-xvfb-mesa-software",
+    "nodeMbt": "desktop-host-dsh-compat"
+  },
+  "gpuiPrebuild": {
+    "source": "gpui.mbt/script/macos_text_prebuild.mbtx",
+    "dest": "script/macos_text_prebuild.mbtx"
+  },
+  "producers": {
+    "nodeMbt": {
+      "runId": "51539168973",
+      "headSha": "76acc83138698f43ace0c3c17ae4663e3d68700c",
+      "artifact": "node-mbt-binary"
+    },
+    "nodecute": {
+      "runId": "51557440152",
+      "headSha": "553f193d339788403e33114a1f1bd5148660a364",
+      "artifact": "moonbit-runtime-verify-cute-emoon-dsh",
+      "artifactZipSha256": "9694099d82b50d556d374edafe5843704906385d34286d52fff241cbac345eff",
+      "artifactBytes": 56557461,
+      "evidence": "integration-evidence-cute-emoon-dsh.json",
+      "evidenceSha256": "d9baf442f2d4f18d5fe5c372e2b983ff1a2c897be680919e9b51d638ccef09f8"
+    }
+  }
+}

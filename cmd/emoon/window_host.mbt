@@ -963,7 +963,13 @@ fn run_renderer(
     guard scratch.get_bounding_client_rect(key) is Some(b) else { return "" }
     Json::array([Json::number(b.x), Json::number(b.y), Json::number(b.width), Json::number(b.height)]).stringify()
   }) else { return -7 }
-  let setup = renderer_dom_bootstrap() +
+  let input_diag_flag = if @env.get_env_var("EMOON_INPUT_DIAGNOSTICS") == Some("1") {
+    "globalThis.__emoonInputDiagEnabled=true;"
+  } else {
+    "globalThis.__emoonInputDiagEnabled=false;"
+  }
+  let setup = input_diag_flag +
+    renderer_dom_bootstrap() +
     ";" + @electron_v2.web_primitives_js() +
     ";\n" + @electron_v2.svg_parser_js() + ";\n" +
     "document.readyState = 'loading';"
@@ -1028,14 +1034,31 @@ fn run_renderer(
 /// Serialize the live renderer DOM and submit it to Crater/GPUI as the new
 /// layout input. Returns true when the update was submitted.
 fn sync_renderer_dom(rt : @electron_v2.ElectronV2Runtime, id : UInt64, notify? : Bool = true) -> Bool {
-  guard rt.windows.get(id) is Some(win) else { return false }
-  guard win.renderer_ctx.eval_json("__emoonLayoutSnapshot(\{win.layout.viewport_w},\{win.layout.viewport_h})", "<serialize>") is Some(json) else { return false }
-  let snapshot = try { @json.parse(json) } catch { _ => return false }
-  guard snapshot is { "html": String(html), "styles": Array(styles), .. } else { return false }
+  guard rt.windows.get(id) is Some(win) else {
+    println("emoon: sync_renderer_dom id=\{id} failed: unknown window")
+    return false
+  }
+  guard win.renderer_ctx.eval_json("__emoonLayoutSnapshot(\{win.layout.viewport_w},\{win.layout.viewport_h})", "<serialize>") is Some(json) else {
+    println("emoon: sync_renderer_dom id=\{id} failed: layout snapshot eval returned none")
+    return false
+  }
+  let snapshot = try { @json.parse(json) } catch {
+    _ => {
+      println("emoon: sync_renderer_dom id=\{id} failed: snapshot json parse error")
+      return false
+    }
+  }
+  guard snapshot is { "html": String(html), "styles": Array(styles), .. } else {
+    println("emoon: sync_renderer_dom id=\{id} failed: invalid snapshot shape")
+    return false
+  }
   // Keep win.css as the navigation baseline, not the result of the last frame.
   let css = win.css.copy()
   for sheet in styles {
-    guard sheet is String(text) else { return false }
+    guard sheet is String(text) else {
+      println("emoon: sync_renderer_dom id=\{id} failed: non-string style entry")
+      return false
+    }
     css.push(text)
   }
   win.layout.set_document(html, css~)
@@ -1057,7 +1080,13 @@ fn sync_renderer_dom(rt : @electron_v2.ElectronV2Runtime, id : UInt64, notify? :
       return sync_renderer_dom(rt, id, notify=false)
     }
   }
-  rt.window_render_to_gpui(id) is Ok(_)
+  match rt.window_render_to_gpui(id) {
+    Ok(_) => true
+    Err(e) => {
+      println("emoon: sync_renderer_dom id=\{id} failed: render_to_gpui: \{e}")
+      false
+    }
+  }
 }
 
 ///|
@@ -1078,11 +1107,8 @@ fn dispatch_pointer_click(
   guard win.renderer_ctx.eval_json(script, "<input>") == Some("true") else {
     return
   }
-  let mut checkpoints = 0
-  while checkpoints < 8 {
-    ignore(win.isolate.perform_microtask_checkpoint())
-    checkpoints = checkpoints + 1
-  }
+  // V8 kAuto microtask policy drains the entire microtask queue recursively in one checkpoint.
+  ignore(win.isolate.perform_microtask_checkpoint())
   if sync_renderer_dom(rt, window_id) {
     println("emoon: dispatched click id=\{window_id} target=\{target}")
   }
@@ -1100,11 +1126,8 @@ fn pump_renderer_timers(rt : @electron_v2.ElectronV2Runtime) -> Unit {
         if win.document_started {
           let probe = "typeof __emoonRunTimers === 'function' && __emoonRunTimers()"
           if win.renderer_ctx.eval_json(probe, "<timers>") == Some("true") {
-            let mut checkpoints = 0
-            while checkpoints < 8 {
-              ignore(win.isolate.perform_microtask_checkpoint())
-              checkpoints = checkpoints + 1
-            }
+            // V8 kAuto microtask policy drains the entire microtask queue recursively in one checkpoint.
+            ignore(win.isolate.perform_microtask_checkpoint())
             ignore(sync_renderer_dom(rt, id))
           }
         }
@@ -1143,11 +1166,48 @@ fn pump_ui(rt : @electron_v2.ElectronV2Runtime) -> Unit {
             if event.button == 0 || event.button == 1 {
               dispatch_pointer_click(rt, event.window_id, event.x, event.y)
             }
-          3 =>
-            if dispatch_native_key(rt, event.window_id, event.button) {
-              pending = Some(event.window_id)
-              batch_size = batch_size + 1
+          3 => {
+            // Opt-in deterministic IME ingress for real-window tests: a
+            // PageUp key injects the configured preedit/conversion through the
+            // same public window_ime_update path a future OS IME would use.
+            let test_preedit = @env.get_env_var("EMOON_TEST_IME_PREEDIT")
+            if event.button == 0xff55 && test_preedit is Some(preedit) && preedit != "" {
+              let _ = rt.window_ime_update(event.window_id, preedit, 12.0, 16.0, 18.0)
+              let conversion = @env.get_env_var("EMOON_TEST_IME_CONVERSION")
+              if conversion is Some(candidate) && candidate != "" {
+                let _ = rt.window_ime_update(event.window_id, candidate, 12.0, 16.0, 18.0)
+              }
+              if @env.get_env_var("EMOON_TEST_IME_DIAGNOSTICS") == Some("1") {
+                let conversion_bytes = match conversion {
+                  Some(candidate) => @utf8.encode(candidate).length()
+                  None => 0
+                }
+                println(
+                  "emoon: test-ime event=inject id=\{event.window_id} preedit_utf8=\{@utf8.encode(preedit).length()} conversion_utf8=\{conversion_bytes}",
+                )
+              }
+              ignore(sync_renderer_dom(rt, event.window_id))
+            } else {
+              let sync_after_ime = match rt.windows.get(event.window_id) {
+                Some(win) =>
+                  match
+                    plan_native_key(
+                      win.dom_ime.is_composing(),
+                      event.button,
+                    ) {
+                    CommitPreedit | CancelPreedit => true
+                    _ => false
+                  }
+                None => false
+              }
+              if dispatch_native_key(rt, event.window_id, event.button) {
+                pending = Some(event.window_id)
+                batch_size = batch_size + 1
+              } else if sync_after_ime {
+                ignore(sync_renderer_dom(rt, event.window_id))
+              }
             }
+          }
           4 => {
             ignore(@libnode_ffi.post_window_close(event.window_id))
           }

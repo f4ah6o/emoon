@@ -69,13 +69,22 @@ fn diagnostic_boxes(
   }
   let value = text.to_string()
   if ids.get(node.id) is Some(key) {
+    let text_out = if !class_text && key.has_prefix("@class:") {
+      ""
+    } else if key == "@editor" {
+      // Strip the synthetic U+200B caret line-height placeholder emitted by
+      // react_dom_shim for empty contenteditable hosts.
+      value.replace_all(old="\u{200b}", new="")
+    } else {
+      value
+    }
     rows.push(Json::object({
       "id": Json::string(key),
       "x": Json::number(x),
       "y": Json::number(y),
       "width": Json::number(node.width),
       "height": Json::number(node.height),
-      "text": Json::string(if !class_text && key.has_prefix("@class:") { "" } else { value }),
+      "text": Json::string(text_out),
     }))
   }
   value

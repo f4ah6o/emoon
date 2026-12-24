@@ -1235,17 +1235,105 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    if (/^[0-9]$/.test(key)) return 'Digit' + key;
     #|    return key;
     #|  }
+    #|  let imeComposing = false;
+    #|  function activeElementTarget() {
+    #|    let target = document.activeElement;
+    #|    if (!target || target.nodeType !== 1 || target.getRootNode() !== document) target = document.body;
+    #|    return target;
+    #|  }
+    #|  function dispatchImeUpdate(text) {
+    #|    const value = String(text);
+    #|    const target = activeElementTarget();
+    #|    if (!imeComposing) {
+    #|      imeComposing = true;
+    #|      target.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true, cancelable: true, data: '' }));
+    #|    }
+    #|    target.dispatchEvent(new CompositionEvent('compositionupdate', { bubbles: true, cancelable: true, data: value }));
+    #|    markDirty();
+    #|    return true;
+    #|  }
+    #|  function dispatchImeCommit(text) {
+    #|    const value = String(text);
+    #|    const target = activeElementTarget();
+    #|    const wasComposing = imeComposing;
+    #|    imeComposing = false;
+    #|    if (wasComposing) {
+    #|      target.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, cancelable: true, data: value }));
+    #|    }
+    #|    if (!value) {
+    #|      markDirty();
+    #|      return true;
+    #|    }
+    #|    const beforeInput = new InputEvent('beforeinput', {
+    #|      bubbles: true, cancelable: true, data: value, inputType: 'insertText', isComposing: true,
+    #|    });
+    #|    const root = editableRootFor(target);
+    #|    if (root) {
+    #|      const selection = selectionOffsetsForRoot(root) || { start: textLength(root), end: textLength(root) };
+    #|      setInputEventTargetRanges(beforeInput, [staticRangeFromTextOffsets(root, selection.start, selection.end)]);
+    #|    }
+    #|    if (!target.dispatchEvent(beforeInput)) {
+    #|      markDirty();
+    #|      return true;
+    #|    }
+    #|    if (isEditableTextControl(target)) {
+    #|      const selection = controlSelection(target);
+    #|      const nextValue = target.value.slice(0, selection.start) + value + target.value.slice(selection.end);
+    #|      const descriptor = target instanceof HTMLTextAreaElement ? textareaValueDescriptor : inputValueDescriptor;
+    #|      descriptor.set.call(target, nextValue);
+    #|      const caret = selection.start + value.length;
+    #|      setControlSelection(target, caret, caret);
+    #|      target.dispatchEvent(new InputEvent('input', {
+    #|        bubbles: true, cancelable: false, data: value, inputType: 'insertText', isComposing: false,
+    #|      }));
+    #|      return true;
+    #|    }
+    #|    if (root) {
+    #|      const selection = selectionOffsetsForRoot(root) || { start: textLength(root), end: textLength(root) };
+    #|      replaceEditableText(root, selection.start, selection.end, value);
+    #|      collapseSelectionAtTextOffset(root, selection.start + value.length);
+    #|      target.dispatchEvent(new InputEvent('input', {
+    #|        bubbles: true, cancelable: false, data: value, inputType: 'insertText', isComposing: false,
+    #|      }));
+    #|      return true;
+    #|    }
+    #|    markDirty();
+    #|    return false;
+    #|  }
+    #|  function dispatchImeCancel() {
+    #|    const target = activeElementTarget();
+    #|    const wasComposing = imeComposing;
+    #|    imeComposing = false;
+    #|    if (wasComposing) {
+    #|      target.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, cancelable: true, data: '' }));
+    #|    }
+    #|    markDirty();
+    #|    return true;
+    #|  }
     #|  function dispatchKeyboardKey(key) {
     #|    const keyString = String(key);
     #|    let target = document.activeElement;
     #|    if (!target || target.nodeType !== 1 || target.getRootNode() !== document) target = document.body;
-    #|    const init = { key: keyString, code: keyboardCodeForKey(keyString), bubbles: true, cancelable: true };
+    #|    const init = { key: keyString, code: keyboardCodeForKey(keyString), bubbles: true, cancelable: true, isComposing: imeComposing };
     #|    const keydownAllowed = target.dispatchEvent(new KeyboardEvent('keydown', init));
     #|    let action = { handled: false, canceled: false, input: false };
     #|    if (keydownAllowed) action = performKeyDefaultAction(target, keyString);
     #|    let keyupTarget = document.activeElement;
     #|    if (!keyupTarget || keyupTarget.nodeType !== 1 || keyupTarget.getRootNode() !== document) keyupTarget = document.body;
     #|    const keyupAllowed = keyupTarget.dispatchEvent(new KeyboardEvent('keyup', init));
+    #|    if (g.__emoonInputDiagEnabled === true) {
+    #|      g.__emoonLastKeyDiag = {
+    #|        key: NAMED_KEYS.has(keyString) ? keyString : 'printable',
+    #|        targetTag: target && target.tagName ? target.tagName : null,
+    #|        targetEditable: Boolean(target && target.isContentEditable),
+    #|        keydownAllowed,
+    #|        actionHandled: Boolean(action && action.handled),
+    #|        actionCanceled: Boolean(action && action.canceled),
+    #|        actionInput: Boolean(action && action.input),
+    #|        keyupAllowed,
+    #|        isComposing: imeComposing,
+    #|      };
+    #|    }
     #|    return keydownAllowed && !action.canceled && keyupAllowed;
     #|  }
     #|  class Document extends Node {
@@ -1673,6 +1761,10 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|  g.requestAnimationFrame = (cb) => { Promise.resolve().then(() => cb(Date.now())); return 1; };
     #|  g.cancelAnimationFrame = () => {};
     #|  g.__emoonDispatchKey = (key) => dispatchKeyboardKey(key);
+    #|  g.__emoonImeUpdate = (text) => dispatchImeUpdate(text);
+    #|  g.__emoonImeCommit = (text) => dispatchImeCommit(text);
+    #|  g.__emoonImeCancel = () => dispatchImeCancel();
+    #|  g.__emoonImeComposing = () => imeComposing;
     #|  function serializeBody(targets) {
     #|    return document.body.childNodes.map(n => serializeNode(n, targets)).join('');
     #|  }

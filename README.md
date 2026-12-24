@@ -46,10 +46,12 @@ cmake --build native/libnode_shim/build
 # Build & test native C++ packed-distribution extractor (libemoon_unpack.a)
 make -C native/packed all test
 
-# Type-check & test all 12 MoonBit packages
+# Bootstrap locked 4-repo MoonBit workspace (emoon/, gpui.mbt/, nodecute/, node.mbt/)
+bash scripts/bootstrap_workspace.sh --mode locked
+
+# Type-check & test all 13 MoonBit packages (including cmd/emoon whitebox tests)
 moon update
 moon check --target native
-moon run scripts/patch_gpui_mbtx.mbtx --target native
 moon test --target native \
   -p f4ah6o/emoon/assets \
   -p f4ah6o/emoon/css_prepare \
@@ -62,7 +64,15 @@ moon test --target native \
   -p f4ah6o/emoon/packed/format \
   -p f4ah6o/emoon/packed/compression \
   -p f4ah6o/emoon/packed/builder \
-  -p f4ah6o/emoon/packed/platform
+  -p f4ah6o/emoon/packed/platform \
+  -p f4ah6o/emoon/cmd/emoon
+
+# Run D05 model/child-exit (Config A & B), runtime staging, and 4-repo integration-evidence unit tests
+node --test scripts/vrt/d05.test.mjs targets/deepseek-harness/stage_runtime.test.mjs scripts/integration_evidence.test.mjs scripts/adoption_artifact_bindings.test.mjs scripts/unpacked_parity.test.mjs
+
+# Validate or evaluate 4-repo integration-evidence.json against a pinned adoption manifest
+node scripts/integration_evidence.mjs validate path/to/emoon-integration-evidence.json
+node scripts/integration_evidence.mjs evaluate --manifest path/to/manifest.json --evidence node.json --evidence gpui.json --evidence nodecute.json --evidence emoon.json --require-files
 
 # Build release cmd/emoon & run headless self-test / acceptance suite
 moon build --target native --release cmd/emoon
@@ -89,14 +99,22 @@ moon run scripts/build_libnode.mbtx --target native -- \
 moon run scripts/build_libnode.mbtx --target native -- \
   --nodecute-dir /path/to/nodecute --profile cute-emoon
 
-# Link emoon_node_shim + cmd/emoon and run symbol & capability verification
+# Link emoon_node_shim + cmd/emoon and run process-isolated real-libnode whitebox verification (rejects stub, version mismatch & 0-match)
 moon run scripts/link_with_libnode.mbtx --target native -- \
   third_party/libnode-v26.15.0-nodecute-cute-emoon-linux-x64
+node scripts/verify_real_libnode_wbtest.mjs \
+  --smoke native/libnode_shim/build/emoon_node_smoke \
+  --libnode-dir third_party/libnode-v26.15.0-nodecute-cute-emoon-linux-x64 \
+  --emoon _build/native/release/build/cmd/emoon/emoon.exe \
+  --report-out /tmp/real-libnode-wbtest-report.json
 ```
 
-### 3. Linux Single-File Packed Runtime
+### 3. Linux Single-File Packed Runtime (Config A / Opt-In Config B)
 
-Package an unpacked Electron application directory together with a statically linked `cmd/emoon` runtime into a single self-extracting executable. See [`docs/linux-packed-runtime.md`](docs/linux-packed-runtime.md) and [`native/packed/README.md`](native/packed/README.md).
+Package an unpacked Electron application directory together with a statically linked `cmd/emoon` runtime into a single self-extracting executable using `native/packed/build/emoon-pack` (**v1 zstd**; Pure MoonBit `cmd/emoon_pack` v2 is verified separately). See [`docs/linux-packed-runtime.md`](docs/linux-packed-runtime.md) and [`native/packed/README.md`](native/packed/README.md).
+
+- **Config A (baseline / rollback)**: Main, Preload, Renderer, and `ELECTRON_RUN_AS_NODE=1` child processes run on `emoon` with selective static `libnode` (`cute-emoon`).
+- **Config B (opt-in)**: Same Main / Preload / Renderer as Config A, with only selected child entries (e.g. Desktop Host) handed off in-place via `resources/emoon-child-runtime.json` to a SHA-256 verified `f4ah6o/node.mbt` helper (fails closed with exit `127` on mismatch; never silently falls back to `libnode`). To roll back to Config A, omit `stage_child_runtime.mjs` / `resources/emoon-child-runtime.json` and repack or run with `host_runtime=libnode`.
 
 ```sh
 BUILD=$(mktemp -d)/runtime
@@ -107,14 +125,37 @@ make -C native/packed all
 native/packed/build/emoon-pack --runtime "$EMOON" --dir "$DIST" --out "$OUT"
 ```
 
+### 4. Adoption Gate and Config R Diagnostic
+
+- The mandatory delivery workflow (`.github/workflows/dsh-delivery-verify.yml`) gates Config A and Config B independently with packed `dist/dsh` D05 runs. Both configurations consume the selective static libnode SDK from `f4ah6o/nodecute`; the evaluator rejects a manifest that tries to drop nodecute, or pins an artifact without both `sha256` and `bytes`.
+- Every `expectedArtifacts` pin is `{ "sha256": "<sha256>", "bytes": <n> }`. Deliverables must be present at the pinned relative path. Only a missing **producer** path can fall back to a byte-identical renamed upload (`scripts/adoption_artifact_bindings.mjs`). A mismatching file cannot be rescued by a backup. The gate verifies the bytes on disk and compares producer and consumer pins for the SDK and Config B helper.
+- Producer evidence is selected by the manifest's pinned revision and profile (and `buildPlanSha256` when pinned) via `scripts/select_producer_evidence.mjs`; a run that uploads several profiles cannot be matched by filesystem order. On PR runs, `sourceSha` may be GitHub's temporary merge commit while `prHeadSha` is the real head: the manifest must pin the PR head, and the evaluation reports `sourceSha`, `prHeadSha`, and `adoptedSha` separately.
+- Adopted Config A/B builds consume the producer-owned SDK bytes: set `nodecute_evidence_run_id` (and optionally `nodecute_evidence_artifact`, default `moonbit-runtime-verify-<base profile>-dsh`) on `workflow_dispatch`. The pack job downloads that artifact, authenticates `lib/libnode.a`, every `link_order`/`archives` entry, headers (`include/node_version.h` accepted without `nodecute-manifest.json`), `sdk-manifest.json`, `build-plan.json`, the export list, and the embedded evidence against the pinned nodecute PR head/profile/plan via `scripts/stage_producer_sdk.mjs`, then stages the exact tree as `LIBNODE_STAGE_DIR` without rebuilding. A self-built SDK is never accepted as adoption evidence; differing bytes are rejected.
+- Config B adoption similarly consumes the producer-owned node.mbt helper: set `node_mbt_evidence_run_id` (the node.mbt CI run carrying `node-mbt-binary/node-mbt` and its integration evidence). `scripts/stage_producer_node_mbt.mjs` selects the evidence matching the pinned node.mbt revision/profile and the helper file matching its `sha256` + `bytes`, then pins those values into `stage_child_runtime` and the packed-runtime verifier. A helper rebuilt from source in emoon CI is marked `metrics.classification="diagnostic-only"` / `adoptionAllowed=false` and is never adoption evidence.
+- `integration.lock.json` can pin `producers.nodeMbt.runId` / `producers.nodecute.runId` (with `headSha`/`artifact` for documentation). When the corresponding workflow input and ref override are absent, the pack and adoption jobs consume those pinned producer artifacts instead of rebuilding from source; explicit inputs/overrides always take precedence.
+- The strict adoption gate runs only on `workflow_dispatch` (`verify_adoption=true`, per-config manifests, and producer evidence/artifact run IDs). `scripts/resolve_delivery_plan.mjs` aligns the build (`host_runtime`: `both`, `libnode`, or `node-mbt`) and adoption (`adoption_config`: `both`, `A`, or `B`) matrices and rejects contradictory inputs fail-fast. To break the circular commit-SHA / manifest-SHA dependency, pass `delivery_run_id` (an existing immutable candidate run) together with an optional `adoption_manifest_ref` holding independently reviewed manifests so `evaluate-adoption` re-verifies without rebuilding. PR runs only emit a diagnostic-only audit with `adoptionAllowed=false`.
+- `scripts/integration_evidence.mjs evaluate` and `scripts/replay_adoption.mjs` share `evaluateAdoptionFromDisk`: both verify raw evidence bytes against `expectedEvidenceSha256`, read the real on-disk `build-plan.json` (so `moonbit_replacements` requires `nodecute.modules.diff` even if a manifest overrides `buildPlan`), verify each required check's on-disk proof file(s) (non-empty, non-symlink, no path traversal) under issuer `--evidence-root` directories, distinguish `node.verify` clean `rc=0` from known-diff-tolerated passes, and report `gpui.text.ime` scope caveats so deterministic adapter/protocol/X11 direct-text checks are never conflated with real physical/OS Japanese IME verification.
+- Artifact uploads in `dsh-delivery-verify.yml` prioritize small essential JSON/log reports first (`retention-days: 7`, duplicate `dsh-d05-diagnostics-*` removed), gate large `dsh-deliverable-*` uploads (`retention-days: 2`) on the small report upload succeeding, and make failed-run `dsh-failed-dist-*` uploads strictly opt-in (`upload_failed_dist=true`, `retention-days: 1`) so storage quota failures do not cascade.
+- Config R (unpacked upstream Electron comparison) is an opt-in diagnostic (`workflow_dispatch` input `run_config_r=true`). It is never part of the PR/mandatory gate and can never approve adoption, but when it runs its result is written to `unpacked-parity.json` (`classification: diagnostic-only`, `parityStatus`/`diagnosticStatus`) and the job stays red on Electron or emoon failures instead of hiding them.
+
+Adoption manifest notes (`workflow_dispatch` `adoption_manifest_a_path` / `adoption_manifest_b_path` are repository-relative paths available on the runner):
+
+- `expectedRevisions` must pin the real heads (PR head, not a temporary merge commit); `expectedProfiles['f4ah6o/nodecute']` is `cute-emoon-dsh`, `f4ah6o/emoon` is `config-a`/`config-b`, `gpui-mbt/gpui.mbt` is `x11-egl-xvfb-mesa-software`, and Config B `f4ah6o/node.mbt` is `desktop-host-dsh-compat`.
+- Required pins (`{ "sha256": "...", "bytes": N }`): `f4ah6o/emoon` → `dist/dsh`, `lib/libnode.a`, `sdk-manifest.json` (Config B also `node-mbt`); `f4ah6o/nodecute` → `lib/libnode.a`, `sdk-manifest.json`; Config B `f4ah6o/node.mbt` → `dist/node-mbt` (or `node-mbt`) plus `expectedHelperSha256`/`expectedHelperBytes`.
+- `expectedBuildPlanSha256` should be the sha256 of the producer's `build-plan.json`. Producer-only report/evidence files belong under `f4ah6o/nodecute`; SDK-root files consumed by emoon are recorded under both `f4ah6o/nodecute` and `f4ah6o/emoon` (the evaluator cross-checks their sha256/bytes).
+- Scoped PASS evidence is reported with caveats: when `gpui.text.ime` passes deterministic adapter/Ubuntu protocol/X11 direct-text tests while the real physical/OS IME is `NOT_RUN`, the adoption result includes `caveats[].realPhysicalIme="NOT_RUN"` and never presents that as a real physical IME pass.
+
 ## Verified Baselines
 
-- **CI (`emoon CI` on `ubuntu-24.04` & `macos-15`)**: Builds and verifies native C++ `libnode_shim` + smoke test, `libemoon_unpack.a`, all 12 MoonBit packages on `f4ah6o/gpui`, release `cmd/emoon` RGBA capture, Pure MoonBit `emoon-pack` v2 acceptance and real-runtime v1 differential, acceptance & isolation suites, DeepSeek Harness Host IPC / API audits, `vlmkit_diff.mbtx`, VRT unit tests, and the macOS `native/macos_dialog/` open-dialog helper.
+- **CI (`emoon CI` on `ubuntu-24.04` & `macos-15`)**: Builds and verifies native C++ `libnode_shim` + smoke test (reporting real `NODE_VERSION_STRING` when linked), `libemoon_unpack.a`, all 13 MoonBit packages on `f4ah6o/gpui` (including `cmd/emoon` whitebox tests), release `cmd/emoon` RGBA capture, Pure MoonBit `emoon-pack` v2 acceptance and real-runtime v1 differential, acceptance & isolation suites, DeepSeek Harness Host IPC / API audits, `vlmkit_diff.mbtx`, VRT / `integration_evidence.test.mjs` unit tests, and the macOS `native/macos_dialog/` open-dialog helper.
+- **Delivery & Cross-Repo Verification Status**:
+  - **Existing verified**: `emoon CI`, `nodecute` selective static `libnode` (`cute-emoon`) build & link, `emoon-pack` v2 builder (Linux x86_64), and Chromium visual comparison baselines below.
+  - **Historical Config A/B adoption**: [Replay H10 offline](adoption/h10/README.md) with the original pinned artifacts, including the Config B helper from `f4ah6o/node.mbt@bffcad98`. This does not approve a new head, a rebuild or H11. Physical IME remains `NOT_RUN`.
 - **emoon-pack v2 builder (Linux x86_64, local verification)**: 86 MoonBit unit tests and 32 acceptance cases passed with 0 skips; a real 164,359,658-byte Intel Linux `cmd/emoon` + five-file app image passed independent parsing and matched v1 manifest entries. See [`docs/emoon-pack-linux-x64-verification.md`](docs/emoon-pack-linux-x64-verification.md).
 - **Visual Comparison vs. Chromium 156**: Stretchly v1.22.1 `5.98%` diff (`5.99/255` MAE, exact `#478484` BG, all controls + `<progress>` bar in-viewport); Gitify v8.3.0 compat `7.34%` diff (`3.07/255` MAE, exact `#0d1117` BG, 1–4 px alignment); Gitify real ESM `9.70%` diff (`4.76/255` MAE). See [`docs/visual-comparison.md`](docs/visual-comparison.md).
 
 > **Upstream `f4ah6o/gpui` notes**:
-> 1. Run `moon run scripts/patch_gpui_mbtx.mbtx --target native` before native tests/builds to patch `f4ah6o/gpui`'s prebuild script frontmatter on recent `moon` toolchains.
+> 1. Use `bash scripts/bootstrap_workspace.sh --mode locked` to assemble the 4-repo MoonBit workspace (`emoon/`, `gpui.mbt/`, `nodecute/`, `node.mbt/`) without patching `.mooncakes/`.
 > 2. Building `cmd/emoon` or `display_list_gpui` links `f4ah6o/gpui` (`platform/linux_text`, `headless_egl`, `x11`), which expects `pangoft2 >= 1.50`, `fontconfig`, `x11`, `EGL`/`GLESv2`/`xkbcommon` dev libraries, and uses the repository's `script/linux_text_cc.sh` and `script/ar` wrappers.
 
 ## Documentation

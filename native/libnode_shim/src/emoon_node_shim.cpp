@@ -2627,7 +2627,7 @@ EmoonResult emoon_v8_perform_microtask_checkpoint(EmoonV8IsolateHandle iso) {
 
 EmoonSlice emoon_node_shim_version(void) {
 #ifdef EMOON_HAS_LIBNODE
-  static const char kVer[] = "libnode:24.22.3";
+  static const char kVer[] = "libnode:" NODE_VERSION_STRING;
 #else
   static const char kVer[] = "shim-stub:24.22.3";
 #endif

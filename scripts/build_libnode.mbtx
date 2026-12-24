@@ -206,6 +206,7 @@ fn build_stock_libnode(jobs : String) -> Unit {
     "cd '" + src_dir + "' && ./configure --enable-static --without-npm --without-corepack --without-node-snapshot --with-intl=small-icu && make -j" + jobs,
   )
   stage_libnode_artifacts(src_dir, out_dir)
+  run_or_die("node scripts/sdk_inventory.mjs inventory '" + out_dir + "'")
   println("Static libnode v" + node_ver + " staged in " + out_dir)
   run_or_die("ls -lh '" + out_dir + "/lib/' | head -n 60")
 }
@@ -278,6 +279,7 @@ fn build_nodecute_libnode(
   )
   let included_caps = json_str_list(obj, "included_capabilities")
   let excluded_caps = json_str_list(obj, "excluded_capabilities")
+  let compile_flags = json_opt_str_list(obj, "compile_flags")
   let strip_binary = json_bool(obj, "strip_binary", true)
 
   for repl in moonbit_replacements {
@@ -486,7 +488,17 @@ fn build_nodecute_libnode(
     let mb_out_dir = build_dir + "/moonbit-modules"
     println("Building Pure MoonBit replacement modules into " + mb_out_dir + "...")
     run_or_die(
-      "cd '" + patches_dir + "' && moon run scripts/build_moonbit_modules.mbtx --target native -- --out '" + mb_out_dir + "' --verify",
+      "PLAN_ABS=\"$(realpath '" +
+      plan_file +
+      "')\" && cd '" +
+      patches_dir +
+      "' && if grep -q -- '--plan' scripts/build_moonbit_modules.mbtx; then " +
+      "moon run scripts/build_moonbit_modules.mbtx --target native -- --plan \"$PLAN_ABS\" --out '" +
+      mb_out_dir +
+      "' --verify; else " +
+      "moon run scripts/build_moonbit_modules.mbtx --target native -- --out '" +
+      mb_out_dir +
+      "' --verify; fi",
     )
     let override_lines : Array[String] = []
     for repl in moonbit_replacements {
@@ -495,7 +507,28 @@ fn build_nodecute_libnode(
         println("ERROR: expected MoonBit module artifact not found: " + built_js)
         c_exit(1)
       }
-      override_lines.push(repl.upstream_path + "=" + built_js)
+      // internal/url loads querystring before Node installs Web globals.
+      // Keep nodecute's ordinary CommonJS artifact usable outside bootstrap.
+      let builtin = if repl.module_id == "querystring" {
+        let path = mb_out_dir + "/querystring.builtin.js"
+        try {
+          let source = @fs.read_file_to_string(built_js)
+          let bindings =
+            #|'use strict';
+            #|const { TextEncoder, TextDecoder } = require('internal/encoding');
+            #|const { Buffer } = require('buffer');
+          @fs.write_string_to_file(path, bindings + "\n" + source)
+        } catch {
+          _ => {
+            println("ERROR: could not stage bootstrap bindings for " + built_js)
+            c_exit(1)
+          }
+        }
+        path
+      } else {
+        built_js
+      }
+      override_lines.push(repl.upstream_path + "=" + builtin)
     }
     let override_list_path = build_dir + "/nodecute-js2c-overrides.txt"
     try {
@@ -510,8 +543,26 @@ fn build_nodecute_libnode(
   }
 
   println("Configuring & building selective static libnode...")
-  run_or_die("cd '" + src_dir + "' && python3 ./configure.py " + flags_joined + extra_js2c_flag + " && make -j" + jobs)
+  let compile_flags_joined = compile_flags.join(" ")
+  let compile_env = if compile_flags_joined != "" {
+    "CFLAGS=\"${CFLAGS:-} " + compile_flags_joined + "\" CXXFLAGS=\"${CXXFLAGS:-} " + compile_flags_joined + "\" "
+  } else {
+    ""
+  }
+  if compile_flags_joined != "" {
+    println("Applying BuildPlan compile_flags: " + compile_flags_joined)
+  }
+  run_or_die(
+    "cd '" + src_dir + "' && " + compile_env + "python3 ./configure.py " + flags_joined + extra_js2c_flag + " && " + compile_env + "make -j" + jobs,
+  )
   stage_libnode_artifacts(src_dir, out_dir)
+  // Emit a formal nodecute-format SDK manifest from the staged files so the
+  // stage is consumable by both emoon's own link path and adoption tooling.
+  // Never overwrites an issuer sdk-manifest.json (see emoon_sdk_manifest.mjs).
+  run_or_die(
+    "node scripts/emoon_sdk_manifest.mjs --sdk-dir '" + out_dir + "' --plan '" + plan_file + "'",
+  )
+  run_or_die("node scripts/sdk_inventory.mjs inventory '" + out_dir + "'")
 
   let manifest_path = out_dir + "/nodecute-manifest.json"
   try {
@@ -522,6 +573,30 @@ fn build_nodecute_libnode(
       c_exit(1)
     }
   }
+  let lto_flag = if enable_lto { " --enable-lto" } else { "" }
+  let override_flag = if js2c_override_file_arg != "" {
+    " --js2c-override-file '" + js2c_override_file_arg + "'"
+  } else {
+    ""
+  }
+  let patch_dir_flag = if patches_dir != "" {
+    " --patches-dir '" + patches_dir + "'"
+  } else {
+    ""
+  }
+  run_or_die(
+    "node scripts/libnode_cache_key.mjs print --plan '" +
+    plan_file +
+    "'" +
+    patch_dir_flag +
+    override_flag +
+    lto_flag +
+    " --effective-flags '" +
+    flags_joined +
+    "' > '" +
+    out_dir +
+    "/cache-key.json'",
+  )
   println("nodecute selective static libnode staged in " + out_dir)
   println("Manifest written to " + manifest_path)
   run_or_die("ls -lh '" + out_dir + "/lib/' | head -n 60")
@@ -531,9 +606,10 @@ fn build_nodecute_libnode(
 /// Reproducible static libnode builder supporting both:
 /// 1) Stock upstream build (default, pinned to Electron 44.11.5 Node.js 24.22.3)
 /// 2) `f4ah6o/nodecute` selective static build (default profile: `cute-emoon`,
-///    or `cute-moonbit-libnode` for per-module Pure MoonBit replacement):
-///    `moon run scripts/build_libnode.mbtx --target native -- --nodecute-dir /path/to/nodecute --profile cute-moonbit-libnode`
-///    `moon run scripts/build_libnode.mbtx --target native -- --plan plan.json --patches-dir /path/to/nodecute`
+///    or `cute-emoon-dsh` / `cute-moonbit-libnode`):
+///    `moon run scripts/build_libnode.mbtx --target native -- --nodecute-dir /path/to/nodecute --profile cute-emoon-dsh`
+///    `moon run scripts/build_libnode.mbtx --target native -- --plan plan.json --patches-dir /path/to/nodecute --print-cache-key`
+///    `moon run scripts/build_libnode.mbtx --target native -- --verify-cache <sdk-dir> [--expected-key <key>]`
 fn main {
   let args = @env.args()
   let mut nodecute_dir = env_or("NODECUTE_DIR", "")
@@ -547,6 +623,9 @@ fn main {
   let mut enable_lto = env_or("NODECUTE_ENABLE_LTO", "") == "1"
   let mut skip_dsh_check = false
   let mut plan_only = false
+  let mut print_cache_key = false
+  let mut verify_cache_dir = ""
+  let mut expected_key = ""
 
   let mut i = 1
   while i < args.length() {
@@ -579,12 +658,74 @@ fn main {
         build_dir = args[i + 1]
         i = i + 1
       }
+      "--verify-cache" if i + 1 < args.length() => {
+        verify_cache_dir = args[i + 1]
+        i = i + 1
+      }
+      "--expected-key" if i + 1 < args.length() => {
+        expected_key = args[i + 1]
+        i = i + 1
+      }
       "--enable-lto" => enable_lto = true
       "--skip-dsh-check" => skip_dsh_check = true
       "--plan-only" => plan_only = true
+      "--print-cache-key" => print_cache_key = true
       _ => ()
     }
     i = i + 1
+  }
+
+  if verify_cache_dir != "" {
+    let key_flag = if expected_key != "" {
+      " --expected-key '" + expected_key + "'"
+    } else {
+      ""
+    }
+    run_or_die(
+      "node scripts/libnode_cache_key.mjs verify --sdk-dir '" +
+      verify_cache_dir +
+      "'" +
+      key_flag,
+    )
+    return
+  }
+
+  if print_cache_key {
+    let eff_plan = if plan_path != "" {
+      plan_path
+    } else {
+      if nodecute_dir == "" {
+        println("ERROR: --print-cache-key requires --plan <path> or --nodecute-dir <path>")
+        c_exit(1)
+      }
+      let eff_profile = if profile != "" { profile } else { "cute-emoon-dsh" }
+      let tmp_plan = "/tmp/emoon-nodecute-plan-" + eff_profile + ".json"
+      run_or_die(
+        "cd '" + nodecute_dir + "' && moon run --target native cmd/cute -- plan '" + eff_profile + "' > '" + tmp_plan + "'",
+      )
+      tmp_plan
+    }
+    let eff_patches = if patches_dir != "" { patches_dir } else { nodecute_dir }
+    let patch_flag = if eff_patches != "" {
+      " --patches-dir '" + eff_patches + "'"
+    } else {
+      ""
+    }
+    let override_flag = if js2c_override_file != "" {
+      " --js2c-override-file '" + js2c_override_file + "'"
+    } else {
+      ""
+    }
+    let lto_flag = if enable_lto { " --enable-lto" } else { "" }
+    run_or_die(
+      "node scripts/libnode_cache_key.mjs print --plan '" +
+      eff_plan +
+      "'" +
+      patch_flag +
+      override_flag +
+      lto_flag,
+    )
+    return
   }
 
   let use_nodecute = nodecute_dir != "" || profile != "" || plan_path != ""

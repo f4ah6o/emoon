@@ -45,7 +45,9 @@ fn main {
   }
   let build_dir = "native/libnode_shim/build"
   let smoke = build_dir + "/emoon_node_smoke"
-  let is_nodecute = @fs.path_exists(libnode_dir + "/nodecute-manifest.json")
+  let is_nodecute =
+    @fs.path_exists(libnode_dir + "/nodecute-manifest.json") ||
+    @fs.path_exists(libnode_dir + "/sdk-manifest.json")
 
   if c_system(@utf8.encode("test -f '" + libnode_dir + "/lib/libnode.a'\u0000")) != 0 {
     println("ERROR: " + libnode_dir + "/lib/libnode.a not found. Run: moon run scripts/build_libnode.mbtx --target native")
@@ -56,8 +58,38 @@ fn main {
     println("=== Detected nodecute selective libnode manifest: " + libnode_dir + "/nodecute-manifest.json ===")
   }
 
+  // Snapshot issuer sdk-manifest.json (must stay immutable) and write emoon-specific inventory separately.
+  let snap_file = build_dir + "/sdk-manifest-before.json"
+  run_or_die("mkdir -p '" + build_dir + "'")
+  run_or_die("node scripts/sdk_inventory.mjs snapshot '" + libnode_dir + "' > '" + snap_file + "'")
+  run_or_die("node scripts/sdk_inventory.mjs inventory '" + libnode_dir + "'")
+
+  // Resolve BuildPlan/SDK export, GC, LTO and compile flags, and generate a cc
+  // wrapper for MoonBit's final link. Producer nodecute SDKs (sdk-manifest.json)
+  // and emoon-staged SDKs are both accepted; the manifest bytes stay immutable.
+  let wrap_dir = build_dir + "/cc-wrap"
+  run_or_die(
+    "node scripts/prepare_emoon_link.mjs --sdk-dir '" +
+    libnode_dir +
+    "' --wrap-dir '" +
+    wrap_dir +
+    "' --meta-out '" +
+    build_dir +
+    "/libnode-link-meta.json'",
+  )
+
   println("=== 1. Reconfiguring & building native/libnode_shim with static libnode ===")
-  run_or_die("cmake -S native/libnode_shim -B '" + build_dir + "' -G Ninja -DEMOON_LIBNODE_DIR=\"$(realpath '" + libnode_dir + "')\"")
+  run_or_die(
+    "cmake -S native/libnode_shim -B '" +
+    build_dir +
+    "' -G Ninja -DEMOON_LIBNODE_DIR=\"$(realpath '" +
+    libnode_dir +
+    "')\" -DCMAKE_C_FLAGS=\"$(cat '" +
+    wrap_dir +
+    "/compile-flags.txt')\" -DCMAKE_CXX_FLAGS=\"$(cat '" +
+    wrap_dir +
+    "/compile-flags.txt')\"",
+  )
   run_or_die("cmake --build '" + build_dir + "'")
 
   println("=== 2. Running emoon_node_smoke (V8 Isolate + Preload/Renderer Contexts + contextBridge) ===")
@@ -86,24 +118,39 @@ fn main {
 
   println("=== 6. Hermetically bundling static libnode.a (isolating simdutf from MoonBit runtime) & linking cmd/emoon ===")
   run_or_die(
-    "SHIM_OBJ=\"$(find '" + build_dir + "/CMakeFiles/emoon_node_shim.dir' -name 'emoon_node_shim*.o' | head -n 1)\" && test -n \"$SHIM_OBJ\" && ld -r --force-group-allocation -o '" + build_dir + "/emoon_node_bundled.o' \"$SHIM_OBJ\" --start-group '" + libnode_dir + "'/lib/*.a --end-group && objcopy -w -L '*simdutf*' '" + build_dir + "/emoon_node_bundled.o' && rm -f '" + build_dir + "/libemoon_node_shim.a' && ar rcs '" + build_dir + "/libemoon_node_shim.a' '" + build_dir + "/emoon_node_bundled.o' && echo '' > '" + build_dir + "/libnode.rsp'",
+    "SHIM_OBJ=\"$(find '" + build_dir + "/CMakeFiles/emoon_node_shim.dir' -name 'emoon_node_shim*.o' | head -n 1)\" && test -n \"$SHIM_OBJ\" && node scripts/bundle_libnode_archives.mjs --sdk-dir '" + libnode_dir + "' --shim-obj \"$SHIM_OBJ\" --out '" + build_dir + "/emoon_node_bundled.o' --map-out '" + build_dir + "/libnode-bundle.map' --report-out '" + libnode_dir + "/emoon-libnode-bundle-report.json' && rm -f '" + build_dir + "/libemoon_node_shim.a' && ar rcs '" + build_dir + "/libemoon_node_shim.a' '" + build_dir + "/emoon_node_bundled.o' && echo '' > '" + build_dir + "/libnode.rsp'",
   )
-  run_or_die("rm -f _build/native/release/build/cmd/emoon/emoon.exe")
+  run_or_die("rm -f _build/native/release/build/cmd/emoon/emoon.exe _build/native/release/build/f4ah6o/emoon/cmd/emoon/emoon.exe ../_build/native/release/build/f4ah6o/emoon/cmd/emoon/emoon.exe")
   run_or_die("make -C native/packed all")
-  run_or_die("moon build --target native --release cmd/emoon")
-  run_or_die("_build/native/release/build/cmd/emoon/emoon.exe --verify-manifest tests/fixtures/minimal-electron-app-vfs.manifest.json --self-test")
+  run_or_die(
+    "EMOON_REAL_CC=\"$(command -v cc)\" && export EMOON_REAL_CC && PATH='" +
+    wrap_dir +
+    "':\"$PATH\" moon build --target native --release cmd/emoon",
+  )
+  let emoon_exe = if @fs.path_exists("../moon.work") {
+    "../_build/native/release/build/f4ah6o/emoon/cmd/emoon/emoon.exe"
+  } else {
+    "_build/native/release/build/cmd/emoon/emoon.exe"
+  }
+  if !@fs.path_exists(emoon_exe) {
+    println("ERROR: expected built binary not found at " + emoon_exe)
+    c_exit(1)
+  }
+  println("Resolved freshly built emoon binary: " + emoon_exe)
+  run_or_die("'" + emoon_exe + "' --verify-manifest tests/fixtures/minimal-electron-app-vfs.manifest.json --self-test")
   println("=== 7. Running Gate 2 Host Process IPC & A02 Crash Recovery on distribution binary emoon.exe (B03) ===")
-  run_or_die("node targets/deepseek-harness/gate2_host_ipc.mjs _build/native/release/build/cmd/emoon/emoon.exe")
-  run_or_die("node tests/acceptance/host_crash_recovery.mjs _build/native/release/build/cmd/emoon/emoon.exe")
-  run_or_die("node tests/acceptance/run_suite.mjs")
+  run_or_die("node targets/deepseek-harness/gate2_host_ipc.mjs '" + emoon_exe + "'")
+  run_or_die("node tests/acceptance/host_crash_recovery.mjs '" + emoon_exe + "'")
+  run_or_die("node tests/acceptance/run_suite.mjs '" + emoon_exe + "'")
 
   if is_nodecute {
     println("=== 8. Verifying nodecute selective build against DeepSeek Harness contract ===")
     run_or_die(
-      "node targets/deepseek-harness/verify_nodecute_libnode.mjs --libnode-dir '" + libnode_dir + "' --smoke '" + smoke + "' --emoon _build/native/release/build/cmd/emoon/emoon.exe",
+      "node targets/deepseek-harness/verify_nodecute_libnode.mjs --libnode-dir '" + libnode_dir + "' --smoke '" + smoke + "' --emoon '" + emoon_exe + "'",
     )
   }
 
+  run_or_die("node scripts/sdk_inventory.mjs verify-unchanged '" + libnode_dir + "' \"$(cat '" + snap_file + "')\"")
   run_or_die("moon run scripts/size_report.mbtx --target native")
 
   println("=== Gate 2 Static libnode Verification: PASS ===")

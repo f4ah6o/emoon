@@ -1,0 +1,1705 @@
+name: DeepSeek Harness Single-File Delivery Verify (Stages B-E)
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/dsh-delivery-verify.yml"
+      - "moon.mod"
+      - "integration.lock.json"
+      - "nodecute_libnode/**"
+      - "targets/deepseek-harness/*.mjs"
+      - "targets/deepseek-harness/dsh_profile.py"
+      - "scripts/bootstrap_workspace.sh"
+      - "scripts/bootstrap_workspace.test.mjs"
+      - "scripts/vrt/d05*.mjs"
+      - "scripts/build_libnode.mbtx"
+      - "scripts/link_with_libnode.mbtx"
+      - "scripts/build_linux_runtime.sh"
+      - "scripts/integration_evidence*.mjs"
+      - "scripts/adoption_artifact_bindings*.mjs"
+      - "scripts/select_producer_evidence*.mjs"
+      - "scripts/replay_adoption*.mjs"
+      - "scripts/resolve_delivery_plan*.mjs"
+      - "adoption/**"
+      - "scripts/resolve_gpui_provenance*.mjs"
+      - "cmd/emoon/**"
+      - "libnode_ffi/**"
+      - "native/libnode_shim/**"
+      - "native/packed/**"
+      - "electron_v2/**"
+      - "display_list/**"
+      - "display_list_gpui/**"
+      - "paint_bridge/**"
+      - "css_prepare/**"
+      - "tests/acceptance/child_runtime_handoff.mjs"
+      - "tests/acceptance/packed_child_runtime_negative.mjs"
+  workflow_dispatch:
+    inputs:
+      dsh_ref:
+        description: "Unmodified deepseek-ai/deepseek-harness commit SHA (rc.2: 5cbf6b8d... or rc.4: 9e7a0955...)"
+        required: false
+        default: "5cbf6b8d614020bb10f4c1343b0f26c61a40767f"
+      nodecute_profile:
+        description: "Base profile for DSH (adds Zstd)"
+        required: false
+        type: choice
+        options: [cute-emoon, cute-moonbit-libnode]
+        default: "cute-emoon"
+      nodecute_ref:
+        description: "Optional override commit SHA for f4ah6o/nodecute (empty = integration.lock.json)"
+        required: false
+        default: ""
+      host_runtime:
+        description: "Desktop Host child runtime (both = Config A + B, libnode = Config A only, node-mbt = Config B only)"
+        required: false
+        type: choice
+        options: [both, libnode, node-mbt]
+        default: "both"
+      node_mbt_ref:
+        description: "Optional override commit SHA for f4ah6o/node.mbt (empty = integration.lock.json)"
+        required: false
+        default: ""
+      run_d05:
+        description: "Run isolated D05 live conversation checks under Xvfb"
+        required: false
+        type: boolean
+        default: true
+      run_config_r:
+        description: "Run the opt-in Config R (upstream Electron) diagnostic. It is never a PR/required gate and never approves adoption."
+        required: false
+        type: boolean
+        default: false
+      verify_adoption:
+        description: "Run strict fail-closed evaluate-adoption matrix (Config A and B independently)"
+        required: false
+        type: boolean
+        default: false
+      adoption_config:
+        description: "Which configuration(s) to evaluate independently (Config A/B adoption are separate decisions)"
+        required: false
+        type: choice
+        options: [both, A, B]
+        default: both
+      delivery_run_id:
+        description: "Optional existing f4ah6o/emoon delivery run ID to re-verify immutable artifacts without rebuilding (requires verify_adoption=true)"
+        required: false
+        default: ""
+      adoption_manifest_ref:
+        description: "Optional git ref/branch/SHA holding independently reviewed adoption manifest(s) separate from the candidate commit"
+        required: false
+        default: ""
+      adoption_manifest_a_path:
+        description: "Path to pre-pinned Config A cross-repo adoption manifest JSON"
+        required: false
+        default: ""
+      adoption_manifest_b_path:
+        description: "Path to pre-pinned Config B cross-repo adoption manifest JSON"
+        required: false
+        default: ""
+      upload_failed_dist:
+        description: "Opt-in: upload large (~400 MiB) failed-run dist/dsh binary for offline reproduction"
+        required: false
+        type: boolean
+        default: false
+      nodecute_evidence_run_id:
+        description: "Optional f4ah6o/nodecute Actions run ID supplying producer evidence + SDK artifacts"
+        required: false
+        default: ""
+      nodecute_evidence_artifact:
+        description: "Optional artifact name inside nodecute_evidence_run_id containing the producer SDK + evidence (default: moonbit-runtime-verify-<base profile>-dsh)"
+        required: false
+        default: ""
+      gpui_evidence_path:
+        description: "Optional path to gpui-mbt/gpui.mbt integration-evidence.json"
+        required: false
+        default: ""
+      gpui_evidence_run_id:
+        description: "Optional gpui-mbt/gpui.mbt Actions run ID supplying x11-xvfb-smoke-evidence (evidence + artifact files)"
+        required: false
+        default: ""
+      node_mbt_evidence_run_id:
+        description: "Optional f4ah6o/node.mbt Actions run ID supplying producer evidence + node-mbt helper (Config B only)"
+        required: false
+        default: ""
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  workspace-and-unit-tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      build_matrix: ${{ steps.plan.outputs.build_matrix }}
+      adoption_matrix: ${{ steps.plan.outputs.adoption_matrix }}
+      run_pack: ${{ steps.plan.outputs.run_pack }}
+      run_adoption: ${{ steps.plan.outputs.run_adoption }}
+      run_config_r: ${{ steps.plan.outputs.run_config_r }}
+      delivery_run_id: ${{ steps.plan.outputs.delivery_run_id }}
+      adoption_manifest_ref: ${{ steps.plan.outputs.adoption_manifest_ref }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: emoon
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Resolve and validate delivery/adoption matrix
+        id: plan
+        working-directory: emoon
+        run: |
+          node scripts/resolve_delivery_plan.mjs \
+            --event "${{ github.event_name }}" \
+            --host-runtime "${{ github.event.inputs.host_runtime }}" \
+            --verify-adoption "${{ github.event.inputs.verify_adoption }}" \
+            --adoption-config "${{ github.event.inputs.adoption_config }}" \
+            --manifest-a "${{ github.event.inputs.adoption_manifest_a_path }}" \
+            --manifest-b "${{ github.event.inputs.adoption_manifest_b_path }}" \
+            --delivery-run-id "${{ github.event.inputs.delivery_run_id }}" \
+            --manifest-ref "${{ github.event.inputs.adoption_manifest_ref }}" \
+            --run-config-r "${{ github.event.inputs.run_config_r }}" \
+            --upload-failed-dist "${{ github.event.inputs.upload_failed_dist }}" \
+            --github-output "$GITHUB_OUTPUT"
+
+      - name: Validate workflow YAML syntax
+        run: |
+          ruby -ryaml -e '
+            ARGV.each { |f| YAML.load_file(f); puts "YAML OK: #{f}" }
+          ' emoon/.github/workflows/dsh-delivery-verify.yml \
+            emoon/.github/workflows/ci.yml \
+            emoon/.github/workflows/nodecute-libnode-verify.yml
+
+      - name: Run bootstrap, evidence, cache, SDK, D05, and staging unit tests
+        working-directory: emoon
+        run: |
+          node --test \
+            scripts/bootstrap_workspace.test.mjs \
+            scripts/integration_evidence.test.mjs \
+            scripts/adoption_artifact_bindings.test.mjs \
+            scripts/replay_adoption.test.mjs \
+            scripts/resolve_delivery_plan.test.mjs \
+            scripts/select_producer_evidence.test.mjs \
+            scripts/stage_producer_sdk.test.mjs \
+            scripts/stage_producer_node_mbt.test.mjs \
+            scripts/unpacked_parity.test.mjs \
+            scripts/resolve_gpui_provenance.test.mjs \
+            scripts/libnode_cache_key.test.mjs \
+            scripts/sdk_inventory.test.mjs \
+            scripts/emoon_sdk_manifest.test.mjs \
+            scripts/verify_real_libnode_wbtest.test.mjs \
+            scripts/vrt/d05.test.mjs \
+            targets/deepseek-harness/stage_runtime.test.mjs \
+            targets/deepseek-harness/stage_child_runtime.test.mjs \
+            targets/deepseek-harness/verify_packed_child_runtime.test.mjs
+
+  pack-and-verify-dsh:
+    needs: [workspace-and-unit-tests]
+    if: ${{ needs.workspace-and-unit-tests.outputs.run_pack == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    defaults:
+      run:
+        working-directory: emoon
+    strategy:
+      fail-fast: false
+      matrix:
+        host_runtime: ${{ fromJSON(needs.workspace-and-unit-tests.outputs.build_matrix) }}
+    env:
+      DSH_REF: ${{ github.event.inputs.dsh_ref || '5cbf6b8d614020bb10f4c1343b0f26c61a40767f' }}
+      NODECUTE_PROFILE: ${{ github.event.inputs.nodecute_profile || 'cute-emoon' }}
+      NODECUTE_REF_INPUT: ${{ github.event.inputs.nodecute_ref || '' }}
+      HOST_RUNTIME: ${{ matrix.host_runtime }}
+      NODE_MBT_REF_INPUT: ${{ github.event.inputs.node_mbt_ref || '' }}
+      NODECUTE_EVIDENCE_RUN_ID: ${{ github.event.inputs.nodecute_evidence_run_id || '' }}
+      NODECUTE_EVIDENCE_ARTIFACT: ${{ github.event.inputs.nodecute_evidence_artifact || '' }}
+      NODE_MBT_EVIDENCE_RUN_ID: ${{ github.event.inputs.node_mbt_evidence_run_id || '' }}
+      LIBNODE_STAGE_REL: out/libnode-v26.15.0-nodecute-${{ github.event.inputs.nodecute_profile || 'cute-emoon' }}-dsh-linux-x64
+      CCACHE_DIR: /home/runner/.ccache
+      PR_HEAD_SHA: ${{ github.event.pull_request.head.sha || '' }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Configure work directories outside emoon checkout and /tmp
+        working-directory: .
+        run: |
+          WORK_ROOT="${RUNNER_TEMP}/emoon-dsh-work"
+          CFG_NAME="A"
+          if [ "$HOST_RUNTIME" = "node-mbt" ]; then CFG_NAME="B"; fi
+          {
+            echo "WORKSPACE_ROOT=${GITHUB_WORKSPACE}"
+            echo "CONFIG_LABEL=${CFG_NAME}"
+            echo "GPUI_DIR=${GITHUB_WORKSPACE}/gpui.mbt"
+            echo "NODECUTE_DIR=${GITHUB_WORKSPACE}/nodecute"
+            echo "NODE_MBT_DIR=${GITHUB_WORKSPACE}/node.mbt"
+            echo "LIBNODE_STAGE_DIR=${GITHUB_WORKSPACE}/${LIBNODE_STAGE_REL}"
+            echo "EMOON_EXE=${GITHUB_WORKSPACE}/_build/native/release/build/f4ah6o/emoon/cmd/emoon/emoon.exe"
+            echo "DSH_WORK_DIR=${WORK_ROOT}"
+            echo "PACKER_BUILD_DIR=${WORK_ROOT}/packed-build"
+            echo "DSH_OUT_DIR=${WORK_ROOT}/dist"
+            echo "DSH_BIN=${WORK_ROOT}/dist/dsh"
+            echo "DELIVERABLE_STAGE_DIR=${WORK_ROOT}/deliverable-${CFG_NAME}"
+            echo "DSH_UPSTREAM_DIR=${WORK_ROOT}/dsh-upstream"
+            echo "DSH_STAGED_RAW_DIR=${WORK_ROOT}/dsh-staged-raw"
+            echo "DSH_RUNTIME_RAW_DIR=${WORK_ROOT}/dsh-runtime-raw"
+            echo "DSH_STAGED_DIR=${WORK_ROOT}/dsh-staged"
+            echo "REPORT_DIR=${WORK_ROOT}/reports"
+          } >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@v4
+        with:
+          path: emoon
+
+      - name: Record pre-build git working tree state
+        run: |
+          if [ -n "$(git status --porcelain)" ]; then
+            echo "GIT_DIRTY_BEFORE=true" >> "$GITHUB_ENV"
+          else
+            echo "GIT_DIRTY_BEFORE=false" >> "$GITHUB_ENV"
+          fi
+
+      - name: Install native, Xvfb, and VRT dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            cmake ninja-build pkg-config ccache \
+            libx11-dev libssl-dev libzstd-dev libegl1-mesa-dev libgles2-mesa-dev \
+            libxkbcommon-dev libpango1.0-dev libfontconfig1-dev fontconfig \
+            libuv1-dev libnghttp2-dev libbrotli-dev libicu-dev \
+            fonts-dejavu-core fonts-noto-cjk \
+            xvfb xauth x11-apps xdotool
+
+      - name: Setup Node.js 24 & Corepack
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Check runtime staging before building libnode
+        run: node --test targets/deepseek-harness/stage_runtime.test.mjs
+
+      - name: Enable Corepack (pnpm)
+        run: corepack enable
+
+      - name: Install MoonBit CLI
+        run: |
+          curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
+          echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
+          echo "MOON_HOME=$HOME/.moon" >> "$GITHUB_ENV"
+
+      - name: Bootstrap locked 4-repo MoonBit workspace
+        id: ws-lock
+        run: |
+          set -euo pipefail
+          mkdir -p "$REPORT_DIR"
+          LOCK_TO_USE="$PWD/integration.lock.json"
+          if [ -n "$NODECUTE_REF_INPUT" ] || [ -n "$NODE_MBT_REF_INPUT" ]; then
+            LOCK_TO_USE="${RUNNER_TEMP}/override.integration.lock.json"
+            node --input-type=module - "$PWD/integration.lock.json" "$LOCK_TO_USE" "$NODECUTE_REF_INPUT" "$NODE_MBT_REF_INPUT" << 'LOCK_EOF'
+            import { readFileSync, writeFileSync } from 'node:fs'
+            const [src, dst, ncSha, nmSha] = process.argv.slice(2)
+            const lock = JSON.parse(readFileSync(src, 'utf8'))
+            lock.status = 'override-candidate'
+            if (ncSha) lock.repositories.nodecute.sha = ncSha
+            if (nmSha) lock.repositories.nodeMbt.sha = nmSha
+            writeFileSync(dst, JSON.stringify(lock, null, 2) + '\n')
+          LOCK_EOF
+          fi
+          bash scripts/bootstrap_workspace.sh --mode locked --lock "$LOCK_TO_USE" | tee "$REPORT_DIR/workspace-bootstrap.json"
+          GPUI_LOCKED_SHA="$(jq -r '.repositories.gpui.sha' "$LOCK_TO_USE")"
+          NODE_MBT_LOCKED_SHA="$(jq -r '.repositories.nodeMbt.sha' "$LOCK_TO_USE")"
+          echo "gpui_expected_sha=$GPUI_LOCKED_SHA" >> "$GITHUB_OUTPUT"
+          echo "node_mbt_ref=$NODE_MBT_LOCKED_SHA" >> "$GITHUB_OUTPUT"
+          echo "NODE_MBT_REF=$NODE_MBT_LOCKED_SHA" >> "$GITHUB_ENV"
+          # Candidate lock can pin the producer run that supplies the exact
+          # node.mbt helper / nodecute SDK bytes. Explicit inputs and ref
+          # overrides always win; otherwise PR runs also consume those pinned
+          # producer artifacts instead of a non-identical source rebuild.
+          if [ -z "$NODE_MBT_EVIDENCE_RUN_ID" ] && [ -z "$NODE_MBT_REF_INPUT" ]; then
+            LOCK_NM_RUN="$(jq -r '.producers.nodeMbt.runId // empty' "$LOCK_TO_USE")"
+            if [ -n "$LOCK_NM_RUN" ]; then
+              echo "NODE_MBT_EVIDENCE_RUN_ID=$LOCK_NM_RUN" >> "$GITHUB_ENV"
+            fi
+          fi
+          if [ -z "$NODECUTE_EVIDENCE_RUN_ID" ] && [ -z "$NODECUTE_REF_INPUT" ]; then
+            LOCK_NC_RUN="$(jq -r '.producers.nodecute.runId // empty' "$LOCK_TO_USE")"
+            if [ -n "$LOCK_NC_RUN" ]; then
+              echo "NODECUTE_EVIDENCE_RUN_ID=$LOCK_NC_RUN" >> "$GITHUB_ENV"
+            fi
+          fi
+
+      - name: Build sibling f4ah6o/node.mbt helper in isolated standalone dir (Config B/D)
+        if: env.HOST_RUNTIME == 'node-mbt' && env.NODE_MBT_EVIDENCE_RUN_ID == ''
+        run: |
+          set -euo pipefail
+          mkdir -p "$REPORT_DIR"
+          NODE_MBT_SHA="$(git -C "$NODE_MBT_DIR" rev-parse HEAD)"
+          if [ "$NODE_MBT_SHA" != "$NODE_MBT_REF" ]; then
+            echo "ERROR: sibling node.mbt HEAD ($NODE_MBT_SHA) != locked ($NODE_MBT_REF)" >&2
+            exit 1
+          fi
+          test -z "$(git -C "$NODE_MBT_DIR" status --porcelain)"
+          # Build outside the 4-repo moon.work workspace because node.mbt/Makefile assumes standalone _build layout.
+          NODE_MBT_BUILD_DIR="$DSH_WORK_DIR/node-mbt-standalone"
+          rm -rf "$NODE_MBT_BUILD_DIR"
+          git clone --no-hardlinks "$NODE_MBT_DIR" "$NODE_MBT_BUILD_DIR"
+          git -C "$NODE_MBT_BUILD_DIR" checkout --detach "$NODE_MBT_SHA"
+          test "$(git -C "$NODE_MBT_BUILD_DIR" rev-parse HEAD)" = "$NODE_MBT_SHA"
+          echo "NODE_MBT_SHA=$NODE_MBT_SHA" >> "$GITHUB_ENV"
+          make -C "$NODE_MBT_BUILD_DIR" -j"$(nproc)" all
+          HELPER_BIN="$NODE_MBT_BUILD_DIR/dist/node-mbt"
+          env -i PATH=/nonexistent LANG=C.UTF-8 TZ=UTC "$HELPER_BIN" -p '2 ** 10' | grep -qx '1024'
+          NODE_MBT_HELPER_SHA256="$(sha256sum "$HELPER_BIN" | awk '{print $1}')"
+          NODE_MBT_HELPER_BYTES="$(stat -c '%s' "$HELPER_BIN")"
+          echo "NODE_MBT_HELPER_PATH=$HELPER_BIN" >> "$GITHUB_ENV"
+          echo "NODE_MBT_HELPER_SHA256=$NODE_MBT_HELPER_SHA256" >> "$GITHUB_ENV"
+          echo "NODE_MBT_HELPER_BYTES=$NODE_MBT_HELPER_BYTES" >> "$GITHUB_ENV"
+          echo "NODE_MBT_HELPER_SOURCE=source-rebuild" >> "$GITHUB_ENV"
+          sha256sum "$HELPER_BIN" | tee "$REPORT_DIR/node-mbt.sha256"
+          ldd "$HELPER_BIN" | tee "$REPORT_DIR/node-mbt.ldd.txt"
+
+      - name: Stage producer node.mbt helper artifact (Config B, adoption)
+        if: env.HOST_RUNTIME == 'node-mbt' && env.NODE_MBT_EVIDENCE_RUN_ID != ''
+        run: |
+          set -euo pipefail
+          mkdir -p "$REPORT_DIR"
+          NODE_MBT_SHA="$(git -C "$NODE_MBT_DIR" rev-parse HEAD)"
+          if [ "$NODE_MBT_SHA" != "$NODE_MBT_REF" ]; then
+            echo "ERROR: sibling node.mbt HEAD ($NODE_MBT_SHA) != locked ($NODE_MBT_REF)" >&2
+            exit 1
+          fi
+          test -z "$(git -C "$NODE_MBT_DIR" status --porcelain)"
+          NODE_MBT_PROFILE="$(jq -r '.profiles.nodeMbt // "desktop-host-dsh-compat"' integration.lock.json)"
+          PRODUCER_DIR="$DSH_WORK_DIR/node-mbt-producer"
+          rm -rf "$PRODUCER_DIR"
+          mkdir -p "$PRODUCER_DIR"
+          gh run download "$NODE_MBT_EVIDENCE_RUN_ID" \
+            -R f4ah6o/node.mbt \
+            -D "$PRODUCER_DIR"
+          node scripts/stage_producer_node_mbt.mjs \
+            --artifact-dir "$PRODUCER_DIR" \
+            --expected-revision "$NODE_MBT_SHA" \
+            --expected-profile "$NODE_MBT_PROFILE" \
+            --out "$REPORT_DIR/node-mbt-producer-helper.json" \
+            | tee "$REPORT_DIR/node-mbt-producer-helper-stdout.json"
+          HELPER_BIN="$(jq -r '.path' "$REPORT_DIR/node-mbt-producer-helper.json")"
+          NODE_MBT_HELPER_SHA256="$(jq -r '.sha256' "$REPORT_DIR/node-mbt-producer-helper.json")"
+          NODE_MBT_HELPER_BYTES="$(jq -r '.bytes' "$REPORT_DIR/node-mbt-producer-helper.json")"
+          echo "NODE_MBT_SHA=$NODE_MBT_SHA" >> "$GITHUB_ENV"
+          echo "NODE_MBT_HELPER_PATH=$HELPER_BIN" >> "$GITHUB_ENV"
+          echo "NODE_MBT_HELPER_SHA256=$NODE_MBT_HELPER_SHA256" >> "$GITHUB_ENV"
+          echo "NODE_MBT_HELPER_BYTES=$NODE_MBT_HELPER_BYTES" >> "$GITHUB_ENV"
+          echo "NODE_MBT_HELPER_SOURCE=producer-artifact" >> "$GITHUB_ENV"
+          sha256sum "$HELPER_BIN" | tee "$REPORT_DIR/node-mbt.sha256"
+          ldd "$HELPER_BIN" | tee "$REPORT_DIR/node-mbt.ldd.txt"
+
+      - name: Stage producer nodecute SDK artifact without rebuilding (adoption)
+        if: env.NODECUTE_EVIDENCE_RUN_ID != ''
+        run: |
+          set -euo pipefail
+          mkdir -p "$REPORT_DIR"
+          EXPECTED_PROFILE="$NODECUTE_PROFILE"
+          case "$EXPECTED_PROFILE" in
+            *-dsh) ;;
+            *) EXPECTED_PROFILE="${EXPECTED_PROFILE}-dsh" ;;
+          esac
+          ARTIFACT_NAME="$NODECUTE_EVIDENCE_ARTIFACT"
+          LOCK_NC_EVIDENCE_SHA=""
+          LOCK_NC_RUN="$(jq -r '.producers.nodecute.runId // empty' integration.lock.json)"
+          if [ "$NODECUTE_EVIDENCE_RUN_ID" = "$LOCK_NC_RUN" ]; then
+            if [ -z "$ARTIFACT_NAME" ]; then
+              ARTIFACT_NAME="$(jq -r '.producers.nodecute.artifact // empty' integration.lock.json)"
+            fi
+            LOCK_NC_EVIDENCE_SHA="$(jq -r '.producers.nodecute.evidenceSha256 // empty' integration.lock.json)"
+          fi
+          if [ -z "$ARTIFACT_NAME" ]; then
+            ARTIFACT_NAME="moonbit-runtime-verify-${EXPECTED_PROFILE}"
+          fi
+          PRODUCER_SDK_DIR="$DSH_WORK_DIR/nodecute-producer-sdk"
+          rm -rf "$PRODUCER_SDK_DIR"
+          mkdir -p "$PRODUCER_SDK_DIR"
+          echo "producer_artifact_name=$ARTIFACT_NAME" | tee "$REPORT_DIR/nodecute-producer-artifact.txt"
+          gh run download "$NODECUTE_EVIDENCE_RUN_ID" \
+            -R f4ah6o/nodecute \
+            -n "$ARTIFACT_NAME" \
+            -D "$PRODUCER_SDK_DIR"
+          NODECUTE_SHA="$(git -C "$NODECUTE_DIR" rev-parse HEAD)"
+          test -z "$(git -C "$NODECUTE_DIR" status --porcelain)"
+          STAGE_SDK_ARGS=(
+            --artifact-dir "$PRODUCER_SDK_DIR"
+            --stage-dir "$LIBNODE_STAGE_DIR"
+            --expected-profile "$EXPECTED_PROFILE"
+            --expected-revision "$NODECUTE_SHA"
+            --out "$REPORT_DIR/nodecute-producer-sdk.json"
+          )
+          if [ -n "$LOCK_NC_EVIDENCE_SHA" ]; then
+            STAGE_SDK_ARGS+=(--expected-evidence-sha256 "$LOCK_NC_EVIDENCE_SHA")
+          fi
+          node scripts/stage_producer_sdk.mjs "${STAGE_SDK_ARGS[@]}" \
+            | tee "$REPORT_DIR/nodecute-producer-sdk-stdout.json"
+          PLAN_PATH="$(jq -r '.planPath' "$REPORT_DIR/nodecute-producer-sdk.json")"
+          echo "PRODUCER_SDK_PLAN_PATH=$PLAN_PATH" >> "$GITHUB_ENV"
+          echo "PRODUCER_SDK_PLAN_SHA=$(sha256sum "$PLAN_PATH" | awk '{print $1}')" >> "$GITHUB_ENV"
+          echo "PRODUCER_SDK_PROFILE=$EXPECTED_PROFILE" >> "$GITHUB_ENV"
+          echo "PRODUCER_SDK_ARTIFACT=$ARTIFACT_NAME" >> "$GITHUB_ENV"
+          echo "PRODUCER_SDK_MODE=producer-artifact" >> "$GITHUB_ENV"
+
+      - name: Resolve build plan from sibling f4ah6o/nodecute
+        id: nodecute-meta
+        run: |
+          set -euo pipefail
+          mkdir -p "$REPORT_DIR"
+          NODECUTE_SHA="$(git -C "$NODECUTE_DIR" rev-parse HEAD)"
+          test -z "$(git -C "$NODECUTE_DIR" status --porcelain)"
+          python3 targets/deepseek-harness/dsh_profile.py "$NODECUTE_DIR/profiles" "$NODECUTE_PROFILE" > "$REPORT_DIR/dsh.toml"
+          if [ -n "$NODECUTE_EVIDENCE_RUN_ID" ]; then
+            # Adoption consumes the producer's real BuildPlan bytes; never
+            # regenerate a plan for a producer SDK.
+            PLAN_PATH="$PRODUCER_SDK_PLAN_PATH"
+          else
+            PLAN_PATH="${RUNNER_TEMP}/nodecute-plan.json"
+            (cd "$NODECUTE_DIR" && moon update && moon run --target native cmd/cute -- plan-toml "$(cat "$REPORT_DIR/dsh.toml")" > "$PLAN_PATH")
+          fi
+          jq -e '(.included_capabilities | index("zstd") != null) and
+            (.excluded_capabilities | index("zstd") == null) and
+            (.configure_flags | index("--without-zstd") == null)' "$PLAN_PATH"
+          cp "$PLAN_PATH" "$REPORT_DIR/nodecute-plan.json"
+          PLAN_SHA="$(sha256sum "$PLAN_PATH" | awk '{print $1}')"
+          BUILD_SCRIPT_SHA="$(sha256sum scripts/build_libnode.mbtx | awk '{print $1}')"
+          echo "nodecute_sha=$NODECUTE_SHA" >> "$GITHUB_OUTPUT"
+          echo "plan_sha=$PLAN_SHA" >> "$GITHUB_OUTPUT"
+          echo "plan_path=$PLAN_PATH" >> "$GITHUB_OUTPUT"
+          echo "build_script_sha=$BUILD_SCRIPT_SHA" >> "$GITHUB_OUTPUT"
+          echo "cache inputs: nodecute_sha=$NODECUTE_SHA plan_sha=$PLAN_SHA build_script_sha=$BUILD_SCRIPT_SHA"
+
+      - name: Restore staged nodecute static libnode cache
+        id: cache-libnode
+        if: env.NODECUTE_EVIDENCE_RUN_ID == ''
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.LIBNODE_STAGE_REL }}
+          key: nodecute-libnode-p3-ubuntu2404-${{ env.NODECUTE_PROFILE }}-${{ steps.nodecute-meta.outputs.nodecute_sha }}-${{ steps.nodecute-meta.outputs.plan_sha }}-${{ steps.nodecute-meta.outputs.build_script_sha }}
+
+      - name: Build selective static libnode via nodecute (cache miss)
+        if: env.NODECUTE_EVIDENCE_RUN_ID == '' && steps.cache-libnode.outputs.cache-hit != 'true'
+        run: |
+          export CC="ccache gcc"
+          export CXX="ccache g++"
+          mkdir -p "$(dirname "$LIBNODE_STAGE_DIR")"
+          moon run scripts/build_libnode.mbtx --target native -- \
+            --plan "${{ steps.nodecute-meta.outputs.plan_path }}" \
+            --patches-dir "$NODECUTE_DIR" \
+            --out "$LIBNODE_STAGE_DIR"
+
+      - name: Save staged nodecute static libnode cache
+        if: env.NODECUTE_EVIDENCE_RUN_ID == '' && steps.cache-libnode.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.LIBNODE_STAGE_REL }}
+          key: nodecute-libnode-p3-ubuntu2404-${{ env.NODECUTE_PROFILE }}-${{ steps.nodecute-meta.outputs.nodecute_sha }}-${{ steps.nodecute-meta.outputs.plan_sha }}-${{ steps.nodecute-meta.outputs.build_script_sha }}
+
+      - name: Build static-libnode emoon.exe and native v1 emoon-pack
+        run: |
+          mkdir -p "$PACKER_BUILD_DIR"
+          make -C native/packed OUT="$PACKER_BUILD_DIR" all
+          moon update
+          EMOON_LINK_ENABLE_GC_SECTIONS=1 moon run scripts/link_with_libnode.mbtx --target native -- "$LIBNODE_STAGE_DIR"
+          node scripts/verify_real_libnode_wbtest.mjs \
+            --smoke native/libnode_shim/build/emoon_node_smoke \
+            --libnode-dir "$LIBNODE_STAGE_DIR" \
+            --emoon "$EMOON_EXE" \
+            --report-out "$REPORT_DIR/real-libnode-wbtest-report.json"
+          ls -lh "$EMOON_EXE" "$PACKER_BUILD_DIR/emoon-pack"
+
+      - name: Verify node_mode_reentry and child-runtime handoff acceptance
+        run: |
+          set -euo pipefail
+          node tests/acceptance/node_mode_reentry.mjs "$EMOON_EXE"
+          if [ "$HOST_RUNTIME" = "node-mbt" ]; then
+            node tests/acceptance/child_runtime_handoff.mjs \
+              "$EMOON_EXE" \
+              "$NODE_MBT_HELPER_PATH" \
+              --node-mbt-compat=dsh | tee "$REPORT_DIR/child-runtime-handoff.log"
+          fi
+
+      - name: Checkout & build unmodified DeepSeek Harness Desktop
+        run: |
+          set -euo pipefail
+          rm -rf "$DSH_UPSTREAM_DIR"
+          mkdir -p "$DSH_UPSTREAM_DIR" "$REPORT_DIR"
+          git -C "$DSH_UPSTREAM_DIR" init
+          git -C "$DSH_UPSTREAM_DIR" remote add origin https://github.com/deepseek-ai/deepseek-harness.git
+          git -C "$DSH_UPSTREAM_DIR" fetch --depth 1 origin "$DSH_REF"
+          git -C "$DSH_UPSTREAM_DIR" checkout --force FETCH_HEAD
+          DSH_HEAD="$(git -C "$DSH_UPSTREAM_DIR" rev-parse HEAD)"
+          LOCK_SHA="$(sha256sum "$DSH_UPSTREAM_DIR/pnpm-lock.yaml" | awk '{print $1}')"
+          echo "DSH_HEAD=$DSH_HEAD"
+          echo "LOCK_SHA=$LOCK_SHA"
+          test -z "$(git -C "$DSH_UPSTREAM_DIR" status --porcelain)"
+          (cd "$DSH_UPSTREAM_DIR" && \
+            pnpm install --frozen-lockfile && \
+            pnpm run build:artifacts && \
+            pnpm --filter ./apps/cli --filter ./apps/desktop-host --filter ./apps/desktop build)
+          test -z "$(git -C "$DSH_UPSTREAM_DIR" status --porcelain --untracked-files=no)"
+          PIN_KIND="none"
+          if [ "$HOST_RUNTIME" = "node-mbt" ]; then
+            if [ "$NODE_MBT_REF" = "de6df78b9ed6fa335a5add875044981c4e09bed6" ]; then
+              PIN_KIND="diagnostic-pin-make-verify-rc2"
+            else
+              PIN_KIND="candidate-lock"
+            fi
+          fi
+          cat <<EOF > "$REPORT_DIR/dsh-env-summary.json"
+          {
+            "config": "$CONFIG_LABEL",
+            "packFormat": "emoon-pack-v1-zstd",
+            "packer": "$PACKER_BUILD_DIR/emoon-pack",
+            "emoonCiCommit": "$(git rev-parse HEAD)",
+            "emoonPrHeadCommit": "${PR_HEAD_SHA:-$(git rev-parse HEAD)}",
+            "nodecuteCommit": "${{ steps.nodecute-meta.outputs.nodecute_sha }}",
+            "nodecuteProfile": "$NODECUTE_PROFILE",
+            "hostRuntime": "$HOST_RUNTIME",
+            "nodeMbtCommit": "${NODE_MBT_SHA:-}",
+            "nodeMbtPinKind": "$PIN_KIND",
+            "nodeMbtHelperSha256": "${NODE_MBT_HELPER_SHA256:-}",
+            "dshCommit": "$DSH_HEAD",
+            "pnpmLockSha256": "$LOCK_SHA",
+            "dshDirty": false
+          }
+          EOF
+
+      - name: Stage unmodified DSH Desktop, materialize symlink-free tree & pack dist/dsh (v1 zstd)
+        run: |
+          set -euo pipefail
+          rm -rf "$DSH_STAGED_RAW_DIR" "$DSH_RUNTIME_RAW_DIR" "$DSH_STAGED_DIR" \
+            "$DSH_WORK_DIR/dsh-host-raw" "$DSH_OUT_DIR"
+          mkdir -p "$DSH_STAGED_RAW_DIR/resources/app" "$DSH_STAGED_DIR/resources" "$DSH_OUT_DIR"
+          (cd "$DSH_UPSTREAM_DIR" && \
+            pnpm --config.allow-unused-patches=true \
+              --filter @deepseek-ai/dsh-desktop deploy --prod --legacy "$DSH_STAGED_RAW_DIR/resources/app")
+          cp -a "$DSH_UPSTREAM_DIR/apps/desktop/lib" "$DSH_STAGED_RAW_DIR/resources/app/"
+          if [ -d "$DSH_UPSTREAM_DIR/apps/desktop/dist" ]; then
+            cp -a "$DSH_UPSTREAM_DIR/apps/desktop/dist" "$DSH_STAGED_RAW_DIR/resources/app/"
+          fi
+          test -f "$DSH_STAGED_RAW_DIR/resources/app/package.json"
+          test -f "$DSH_STAGED_RAW_DIR/resources/app/lib/main.js"
+          du -sh "$DSH_STAGED_RAW_DIR"
+
+          SYMLINK_COUNT="$(find "$DSH_STAGED_RAW_DIR" -type l | wc -l)"
+          echo "staged_raw_symlinks=$SYMLINK_COUNT" | tee "$REPORT_DIR/dsh-staging-symlinks.txt"
+
+          node targets/deepseek-harness/materialize_staged_app.mjs \
+            --src "$DSH_STAGED_RAW_DIR/resources/app" \
+            --dst "$DSH_STAGED_DIR/resources/app" | tee "$REPORT_DIR/dsh-materialize-report.json"
+
+          "$DSH_UPSTREAM_DIR/node_modules/.bin/tsx" targets/deepseek-harness/select_runtime.mjs
+          node targets/deepseek-harness/materialize_staged_app.mjs --workspace-roots \
+            --src "$DSH_WORK_DIR/dsh-host-raw" \
+            --dst "$DSH_RUNTIME_RAW_DIR" | tee "$REPORT_DIR/dsh-runtime-materialize-report.json"
+          "$DSH_UPSTREAM_DIR/node_modules/.bin/tsx" targets/deepseek-harness/stage_runtime.mjs
+          test -f "$DSH_STAGED_DIR/resources/app/dsh/desktop-runtime.json"
+
+          if [ "$HOST_RUNTIME" = "node-mbt" ]; then
+            node targets/deepseek-harness/stage_child_runtime.mjs \
+              --staged-dir "$DSH_STAGED_DIR" \
+              --node-mbt "$NODE_MBT_HELPER_PATH" \
+              --expected-sha256 "$NODE_MBT_HELPER_SHA256" \
+              --expected-bytes "$NODE_MBT_HELPER_BYTES" \
+              --prepend-arg=--node-mbt-compat=dsh | tee "$REPORT_DIR/dsh-child-runtime-stage.json"
+          fi
+
+          REMAINING_SYMLINKS="$(find "$DSH_STAGED_DIR" -type l | wc -l)"
+          echo "staged_final_symlinks=$REMAINING_SYMLINKS" | tee -a "$REPORT_DIR/dsh-staging-symlinks.txt"
+          test "$REMAINING_SYMLINKS" -eq 0
+          du -sh "$DSH_STAGED_DIR"
+          echo "staged_file_count=$(find "$DSH_STAGED_DIR" -type f | wc -l)"
+
+          time "$PACKER_BUILD_DIR/emoon-pack" \
+            --runtime "$EMOON_EXE" \
+            --dir "$DSH_STAGED_DIR" \
+            --level 3 \
+            --out "$DSH_BIN"
+          chmod +x "$DSH_BIN"
+          ls -lh "$DSH_BIN"
+
+      - name: Verify dist/dsh structure, SHA-256, OS deps, and moved path
+        id: verified
+        run: |
+          set -euo pipefail
+          node targets/deepseek-harness/delivery.mjs \
+            --mode all \
+            --binary "$DSH_BIN" \
+            --report-out "$REPORT_DIR/dsh-delivery-report.json"
+
+          node tests/acceptance/node_mode_reentry.mjs "$DSH_BIN"
+
+          MOVED_DIR="$DSH_WORK_DIR/検証 スペース dir"
+          rm -rf "$MOVED_DIR"
+          mkdir -p "$MOVED_DIR"
+          cp "$DSH_BIN" "$MOVED_DIR/dsh"
+          chmod +x "$MOVED_DIR/dsh"
+          node targets/deepseek-harness/delivery.mjs \
+            --mode verify-packed \
+            --binary "$MOVED_DIR/dsh" \
+            --report-out "$REPORT_DIR/dsh-moved-report.json"
+
+          NEG_MODE="optional"
+          if [ "$HOST_RUNTIME" = "node-mbt" ]; then
+            NEG_MODE="required"
+          fi
+          node tests/acceptance/packed_child_runtime_negative.mjs \
+            --binary "$MOVED_DIR/dsh" \
+            --mode "$NEG_MODE" | tee "$REPORT_DIR/dsh-moved-child-runtime-negative.json"
+
+      - name: Verify packed child-runtime identity (Config A control / Config B helper)
+        run: |
+          set -euo pipefail
+          MOVED_BIN="$DSH_WORK_DIR/検証 スペース dir/dsh"
+          if [ "$HOST_RUNTIME" = "node-mbt" ]; then
+            node targets/deepseek-harness/verify_packed_child_runtime.mjs \
+              --binary "$MOVED_BIN" \
+              --mode config-b \
+              --expected-sha256 "$NODE_MBT_HELPER_SHA256" \
+              --expected-bytes "$NODE_MBT_HELPER_BYTES" \
+              --expect-prepend-arg=--node-mbt-compat=dsh \
+              --report-out "$REPORT_DIR/verify-packed-child-runtime.json"
+          else
+            node targets/deepseek-harness/verify_packed_child_runtime.mjs \
+              --binary "$MOVED_BIN" \
+              --mode config-a \
+              --report-out "$REPORT_DIR/verify-packed-child-runtime.json"
+          fi
+
+      - name: Measure cold and warm launch of the verified executable
+        run: |
+          MOVED_DIR="$DSH_WORK_DIR/検証 スペース dir"
+          COLD_HOME="$(mktemp -d)"
+          measure_packed_launch() {
+            local phase="$1"
+            local display=":98"
+            Xvfb "$display" -screen 0 1366x900x24 -dpi 96 -nolisten tcp >/dev/null 2>&1 &
+            local xvfb_pid=$!
+            sleep 0.5
+
+            local t0 t1 mapped=0 extracted=0 early_exit=0 early_rc=0 pid win_id="" win_title=""
+            t0="$(date +%s%3N)"
+            DISPLAY="$display" HOME="$COLD_HOME" XDG_CACHE_HOME="$COLD_HOME/.cache" \
+              "$MOVED_DIR/dsh" > "$REPORT_DIR/dsh-moved-${phase}.log" 2>&1 &
+            pid=$!
+
+            local cache="$COLD_HOME/.cache/emoon/packed-v1" published_ms=-1
+            local deadline=$((SECONDS + 120))
+            while (( SECONDS < deadline )); do
+              if ! kill -0 "$pid" 2>/dev/null; then
+                early_exit=1
+                set +e
+                wait "$pid"
+                early_rc=$?
+                set -e
+                break
+              fi
+              if (( ! extracted )); then
+                for entry in "$cache"/*/resources/app/lib/main.js; do
+                  if [[ -f "$entry" ]]; then
+                    extracted=1
+                    published_ms=$(( $(date +%s%3N) - t0 ))
+                    deadline=$((SECONDS + 60))
+                    break
+                  fi
+                done
+                if (( ! extracted )); then sleep 0.1; continue; fi
+              fi
+              win_id="$(DISPLAY="$display" xdotool search --onlyvisible --pid "$pid" 2>/dev/null | head -n 1 || true)"
+              if [ -n "$win_id" ] && kill -0 "$pid" 2>/dev/null; then
+                win_title="$(DISPLAY="$display" xdotool getwindowname "$win_id" 2>/dev/null | tr '\n' ' ' || true)"
+                mapped=1
+                break
+              fi
+              sleep 0.1
+            done
+            t1="$(date +%s%3N)"
+
+            if [ "$early_exit" -eq 0 ]; then
+              kill -TERM "$pid" 2>/dev/null || true
+              wait "$pid" 2>/dev/null || true
+            fi
+            kill -TERM "$xvfb_pid" 2>/dev/null || true
+            wait "$xvfb_pid" 2>/dev/null || true
+
+            local extracted_count=0
+            for entry in "$cache"/*/resources/app/lib/main.js; do
+              if [[ -f "$entry" ]]; then extracted_count=$((extracted_count + 1)); fi
+            done
+            echo "moved_path_${phase}_ms=$((t1 - t0)) cache_published_ms=$published_ms window_mapped=$mapped window_id=${win_id:-none} window_title=${win_title:-none} extracted_app=$extracted extracted_count=$extracted_count early_exit=$early_exit early_rc=$early_rc" | tee -a "$REPORT_DIR/dsh-cold-warm.txt"
+
+            if [ "$early_exit" -ne 0 ] || [ "$extracted" -ne 1 ] || [ "$extracted_count" -ne 1 ] || [ "$mapped" -ne 1 ]; then
+              echo "ERROR: packed ${phase} launch failed (early_exit=$early_exit early_rc=$early_rc extracted=$extracted mapped=$mapped)" >&2
+              tail -n 60 "$REPORT_DIR/dsh-moved-${phase}.log" >&2 || true
+              return 1
+            fi
+          }
+
+          : > "$REPORT_DIR/dsh-cold-warm.txt"
+          measure_packed_launch cold
+          cold_identity="$(stat -c '%d:%i:%Z' "$COLD_HOME"/.cache/emoon/packed-v1/*/resources/app/lib/main.js)"
+          measure_packed_launch warm
+          test "$(stat -c '%d:%i:%Z' "$COLD_HOME"/.cache/emoon/packed-v1/*/resources/app/lib/main.js)" = "$cold_identity"
+
+          # Config B: the helper extracted by the real packed run must be the
+          # same node-mbt binary that was staged and packed (SHA-256 + bytes).
+          # Config A: the control pack must never contain helper/runtime entries.
+          if [ "$HOST_RUNTIME" = "node-mbt" ]; then
+            EXTRACTED_HELPER="$(find "$COLD_HOME/.cache/emoon/packed-v1" -type f -path '*/resources/runtime/node-mbt' | head -n 1)"
+            if [ -z "$EXTRACTED_HELPER" ] || [ ! -f "$EXTRACTED_HELPER" ]; then
+              echo "ERROR: Config B extracted helper was not found under the cold cache" >&2
+              exit 1
+            fi
+            node targets/deepseek-harness/verify_packed_child_runtime.mjs \
+              --binary "$MOVED_DIR/dsh" \
+              --mode config-b \
+              --expected-sha256 "$NODE_MBT_HELPER_SHA256" \
+              --expected-bytes "$NODE_MBT_HELPER_BYTES" \
+              --expect-prepend-arg=--node-mbt-compat=dsh \
+              --extracted-helper "$EXTRACTED_HELPER" \
+              --report-out "$REPORT_DIR/verify-packed-child-runtime-extracted.json"
+          else
+            node targets/deepseek-harness/verify_packed_child_runtime.mjs \
+              --binary "$MOVED_DIR/dsh" \
+              --mode config-a \
+              --report-out "$REPORT_DIR/verify-packed-child-runtime-extracted.json"
+          fi
+          rm -rf "$COLD_HOME"
+
+      - name: Run isolated D05 live conversation checks (Stages C-D)
+        id: d05
+        if: ${{ !cancelled() && steps.verified.outcome == 'success' && (github.event_name == 'pull_request' || github.event.inputs.run_d05 != 'false') }}
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          npm ci --prefix scripts/vrt --ignore-scripts
+          node --test scripts/vrt/d05.test.mjs scripts/integration_evidence.test.mjs
+
+          set +e
+          if [ "$HOST_RUNTIME" = "node-mbt" ]; then
+            export EMOON_REQUIRE_CHILD_RUNTIME_HANDOFF="/dsh-desktop-host/lib/index.js,/desktop-host/lib/index.js"
+            export EMOON_EXPECT_HOST_HELPER_SHA256="$NODE_MBT_HELPER_SHA256"
+            export EMOON_EXPECT_HOST_FLAG="--node-mbt-compat=dsh"
+          fi
+          EMOON_PACKED_MODE=1 \
+            EMOON_BIN="$DSH_BIN" \
+            VRT_XVFB_BIN="$(command -v Xvfb)" \
+            D05_RESULT_DIR="$REPORT_DIR" \
+            node scripts/vrt/d05.mjs 2>&1 | tee "$REPORT_DIR/dsh-d05-packed.log"
+          PACKED_RC=${PIPESTATUS[0]}
+          echo "d05_packed_rc=$PACKED_RC" | tee "$REPORT_DIR/dsh-d05-status.txt"
+
+          if [ "$PACKED_RC" -ne 0 ]; then
+            echo "D05 packed verification failed (packed_rc=$PACKED_RC)" >&2
+            exit 1
+          fi
+
+      - name: Verify post-build 4-repo lock and clean sibling trees
+        if: always()
+        run: |
+          LOCK_TO_USE="$PWD/integration.lock.json"
+          if [ -f "${RUNNER_TEMP}/override.integration.lock.json" ]; then
+            LOCK_TO_USE="${RUNNER_TEMP}/override.integration.lock.json"
+          fi
+          bash scripts/bootstrap_workspace.sh --mode locked --lock "$LOCK_TO_USE" | tee "$REPORT_DIR/workspace-postbuild.json"
+
+      - name: Emit & validate emoon integration-evidence.json
+        if: always()
+        env:
+          D05_OUTCOME: ${{ steps.d05.outcome }}
+          NODECUTE_PINNED_SHA: ${{ steps.nodecute-meta.outputs.nodecute_sha }}
+          NODECUTE_PLAN_SHA: ${{ steps.nodecute-meta.outputs.plan_sha }}
+          GPUI_EXPECTED_SHA: ${{ steps.ws-lock.outputs.gpui_expected_sha }}
+        run: |
+          mkdir -p "$REPORT_DIR"
+          node --input-type=module - << 'EVIDENCE_EOF'
+          import { execFileSync } from 'node:child_process'
+          import { existsSync, readdirSync, readFileSync } from 'node:fs'
+          import { resolve } from 'node:path'
+          import {
+            buildIntegrationEvidence,
+            collectGitState,
+            describeArtifactFile,
+            evaluateD05Summary,
+            sha256Buffer,
+            writeIntegrationEvidence,
+          } from './scripts/integration_evidence.mjs'
+          import { evaluateGpuiProvenance } from './scripts/resolve_gpui_provenance.mjs'
+
+          const reportDir = process.env.REPORT_DIR
+          const hostRuntime = process.env.HOST_RUNTIME || 'libnode'
+          const baseProfile = process.env.NODECUTE_PROFILE || 'cute-emoon'
+          const effectiveProfile = `${baseProfile}-dsh`
+          const configProfile = hostRuntime === 'node-mbt' ? 'config-b' : 'config-a'
+          const d05Outcome = process.env.D05_OUTCOME || 'skipped'
+          const git = collectGitState(process.cwd())
+
+          const artifacts = []
+          const addIfPresent = (p, name) => {
+            if (p && existsSync(p)) artifacts.push(describeArtifactFile(p, name))
+          }
+          addIfPresent(process.env.DSH_BIN || resolve('dist/dsh'), 'dist/dsh')
+          // Record every SDK file actually consumed (producer artifact bytes or
+          // CI-built SDK) so adoption can pin and cross-check the full set:
+          // lib/libnode.a, link-order archives, headers, export list,
+          // sdk-manifest.json, build-plan.json and reports.
+          const sdkRoot = resolve(process.env.LIBNODE_STAGE_DIR || '')
+          if (process.env.LIBNODE_STAGE_DIR && existsSync(sdkRoot)) {
+            const walkSdk = (dir, prefix = '') => {
+              for (const entry of readdirSync(dir, { withFileTypes: true })) {
+                const abs = resolve(dir, entry.name)
+                const rel = prefix ? `${prefix}/${entry.name}` : entry.name
+                if (entry.isSymbolicLink()) {
+                  throw Error(`refusing symlink inside SDK artifact tree: ${rel}`)
+                }
+                if (entry.isDirectory()) walkSdk(abs, rel)
+                else if (entry.isFile()) addIfPresent(abs, rel)
+              }
+            }
+            walkSdk(sdkRoot)
+          }
+          if (hostRuntime === 'node-mbt' && process.env.NODE_MBT_HELPER_PATH) {
+            addIfPresent(process.env.NODE_MBT_HELPER_PATH, 'node-mbt')
+          }
+
+          const d05JsonPath = resolve(reportDir, 'd05-emoon-packed.json')
+          const d05Log = resolve(reportDir, 'dsh-d05-packed.log')
+          const d05Eval = evaluateD05Summary({
+            exists: existsSync(d05JsonPath),
+            jsonText: existsSync(d05JsonPath) ? readFileSync(d05JsonPath, 'utf8') : '',
+            d05Outcome,
+            logExists: existsSync(d05Log),
+            hostRuntime,
+            jsonFileName: 'd05-emoon-packed.json',
+            logFileName: 'dsh-d05-packed.log',
+          })
+
+          // Derive f4ah6o/gpui provenance strictly from actual `moon tree` resolution
+          let gpuiProv = {
+            ok: false,
+            declaredVersion: null,
+            resolvedVersion: null,
+            resolvedSource: 'unknown',
+            resolvedPath: null,
+            expectedSha: process.env.GPUI_EXPECTED_SHA || null,
+            resolvedSha: null,
+            dirty: null,
+            errors: ['moon tree unavailable'],
+          }
+          try {
+            const moonModText = readFileSync(resolve('moon.mod'), 'utf8')
+            const moonTreeText = execFileSync('moon', ['tree'], { cwd: process.cwd(), encoding: 'utf8' })
+            gpuiProv = evaluateGpuiProvenance({
+              moonModText,
+              moonTreeText,
+              expectedLocalDir: process.env.GPUI_DIR || resolve('..', 'gpui.mbt'),
+              expectedSha: process.env.GPUI_EXPECTED_SHA || null,
+              requireLocal: true,
+            })
+          } catch (err) {
+            gpuiProv.errors = [`failed to resolve gpui via moon tree: ${err.message}`]
+          }
+
+          const isDiagnosticNodeMbtPin =
+            hostRuntime === 'node-mbt' &&
+            process.env.NODE_MBT_REF === 'de6df78b9ed6fa335a5add875044981c4e09bed6'
+          // A Config B helper rebuilt from source in emoon CI is not guaranteed
+          // to be byte-identical to the node.mbt producer evidence binary. Only
+          // a helper taken from the producer run may be adoption evidence.
+          const nodeMbtHelperSource = process.env.NODE_MBT_HELPER_SOURCE || null
+          const isDiagnosticNodeMbtSource =
+            hostRuntime === 'node-mbt' && nodeMbtHelperSource !== 'producer-artifact'
+
+          const dependencies = {
+            ...(process.env.NODECUTE_PINNED_SHA ? { nodecute: process.env.NODECUTE_PINNED_SHA } : {}),
+            ...(hostRuntime === 'node-mbt' && process.env.NODE_MBT_REF ? { nodeMbt: process.env.NODE_MBT_REF } : {}),
+            ...(gpuiProv.resolvedSha ? { gpui: gpuiProv.resolvedSha } : {}),
+          }
+          let dshEnvSummary = null
+          try {
+            dshEnvSummary = JSON.parse(readFileSync(resolve(reportDir, 'dsh-env-summary.json'), 'utf8'))
+          } catch {}
+          const metrics = {
+            baseNodecuteProfile: baseProfile,
+            effectiveNodecuteProfile: effectiveProfile,
+            packFormat: 'v1-zstd',
+            ...(process.env.GITHUB_RUN_ID ? { runId: String(process.env.GITHUB_RUN_ID) } : {}),
+            ...(process.env.GITHUB_RUN_ATTEMPT ? { runAttempt: String(process.env.GITHUB_RUN_ATTEMPT) } : {}),
+            ...(process.env.GITHUB_WORKFLOW ? { workflow: String(process.env.GITHUB_WORKFLOW) } : {}),
+            ...(dshEnvSummary?.emoonCiCommit ? { emoonCiCommit: dshEnvSummary.emoonCiCommit } : {}),
+            ...(dshEnvSummary?.emoonPrHeadCommit ? { emoonPrHeadCommit: dshEnvSummary.emoonPrHeadCommit } : {}),
+            ...(process.env.PR_HEAD_SHA ? { prHeadSha: process.env.PR_HEAD_SHA } : {}),
+            ...(dshEnvSummary?.dshCommit ? { dshCommit: dshEnvSummary.dshCommit } : {}),
+            ...(dshEnvSummary?.pnpmLockSha256 ? { pnpmLockSha256: dshEnvSummary.pnpmLockSha256 } : {}),
+            dirtyBefore: process.env.GIT_DIRTY_BEFORE === 'true',
+            dirtyAfter: git.dirty,
+            dirtyFileCount: git.dirtyFileCount,
+            ...(git.dirty ? { dirtyFiles: git.dirtyFiles } : {}),
+            ...(d05Eval.parseError ? { d05ParseError: d05Eval.parseError } : {}),
+            ...(d05Eval.outcomeContradiction ? { d05OutcomeContradiction: true } : {}),
+            ...(d05Eval.errors.length > 0 ? { d05EvalErrors: d05Eval.errors } : {}),
+            ...(gpuiProv.declaredVersion ? { gpuiDeclaredVersion: gpuiProv.declaredVersion } : {}),
+            ...(gpuiProv.resolvedVersion ? { gpuiResolvedVersion: gpuiProv.resolvedVersion } : {}),
+            gpuiResolvedSource: gpuiProv.resolvedSource,
+            ...(gpuiProv.resolvedPath ? { gpuiResolvedPath: gpuiProv.resolvedPath } : {}),
+            ...(gpuiProv.expectedSha ? { gpuiExpectedSha: gpuiProv.expectedSha } : {}),
+            ...(gpuiProv.resolvedSha ? { gpuiResolvedSha: gpuiProv.resolvedSha } : {}),
+            ...(gpuiProv.dirty !== null ? { gpuiDirty: gpuiProv.dirty } : {}),
+            ...(gpuiProv.errors.length > 0 ? { gpuiProvenanceErrors: gpuiProv.errors } : {}),
+            ...(process.env.NODE_MBT_HELPER_BYTES ? { nodeMbtHelperBytes: Number(process.env.NODE_MBT_HELPER_BYTES) } : {}),
+            ...(nodeMbtHelperSource ? { nodeMbtHelperSource } : {}),
+            ...(isDiagnosticNodeMbtPin || isDiagnosticNodeMbtSource || !gpuiProv.ok ? { classification: 'diagnostic-only', adoptionAllowed: false } : {}),
+            ...(process.env.NODECUTE_PLAN_SHA ? { buildPlanSha256: process.env.NODECUTE_PLAN_SHA } : {}),
+          }
+          const tomlPath = resolve(reportDir, 'dsh.toml')
+          if (existsSync(tomlPath)) {
+            metrics.dshProfileTomlSha256 = sha256Buffer(readFileSync(tomlPath))
+          }
+          const sdkManifestPath = resolve(process.env.LIBNODE_STAGE_DIR || '', 'sdk-manifest.json')
+          if (existsSync(sdkManifestPath)) {
+            try {
+              const sdkManifest = JSON.parse(readFileSync(sdkManifestPath, 'utf8'))
+              metrics.sdkArchiveCount = Array.isArray(sdkManifest.archives)
+                ? sdkManifest.archives.length
+                : sdkManifest.archiveCount
+              metrics.sdkTotalBytes = Array.isArray(sdkManifest.archives)
+                ? sdkManifest.archives.reduce((sum, a) => sum + (Number.isInteger(a.bytes) ? a.bytes : 0), 0)
+                : sdkManifest.totalBytes
+              metrics.sdkNodeVersion = sdkManifest.nodeVersion ?? sdkManifest.upstream_tag ?? null
+              metrics.sdkManifestProfile = sdkManifest.profile ?? null
+            } catch {}
+          }
+
+          const doc = buildIntegrationEvidence({
+            repository: 'f4ah6o/emoon',
+            sourceSha: git.sourceSha,
+            prHeadSha: dshEnvSummary?.emoonPrHeadCommit || process.env.PR_HEAD_SHA || null,
+            dirty: git.dirty,
+            diffDigest: git.diffDigest,
+            measured: true,
+            os: 'linux',
+            arch: 'x64',
+            toolchain: { node: process.version },
+            profile: configProfile,
+            dependencies,
+            artifacts,
+            checks: [
+              {
+                id: 'emoon.d05',
+                status: d05Eval.d05Status,
+                detail: `host_runtime=${hostRuntime} outcome=${d05Outcome} failedStage=${d05Eval.failedStage ?? 'none'}`,
+                evidence: d05Eval.evidenceRef,
+              },
+              {
+                id: 'emoon.child.exit',
+                status: d05Eval.childExitStatus,
+                detail: `host_runtime=${hostRuntime} initialOk=${String(d05Eval.initialOk)} restartOk=${String(d05Eval.restartOk)}`,
+                evidence: d05Eval.evidenceRef,
+              },
+            ],
+            metrics,
+          })
+          const outPath = resolve(reportDir, 'emoon-integration-evidence.json')
+          writeIntegrationEvidence(outPath, doc)
+          console.log('Wrote validated', outPath)
+          EVIDENCE_EOF
+          node scripts/integration_evidence.mjs validate "$REPORT_DIR/emoon-integration-evidence.json"
+
+      - name: Stage deliverable files for --require-files verification
+        if: steps.verified.outcome == 'success'
+        run: |
+          set -euo pipefail
+          rm -rf "$DELIVERABLE_STAGE_DIR"
+          mkdir -p "$DELIVERABLE_STAGE_DIR/dist" "$DELIVERABLE_STAGE_DIR/lib"
+          cp "$DSH_BIN" "$DELIVERABLE_STAGE_DIR/dist/dsh"
+          cp "$LIBNODE_STAGE_DIR/lib/libnode.a" "$DELIVERABLE_STAGE_DIR/lib/libnode.a"
+          cp "$LIBNODE_STAGE_DIR/sdk-manifest.json" "$DELIVERABLE_STAGE_DIR/sdk-manifest.json"
+          cp "$REPORT_DIR/nodecute-plan.json" "$DELIVERABLE_STAGE_DIR/nodecute-plan.json"
+          if [ -f "$LIBNODE_STAGE_DIR/build-plan.json" ]; then
+            cp "$LIBNODE_STAGE_DIR/build-plan.json" "$DELIVERABLE_STAGE_DIR/build-plan.json"
+          fi
+          if [ -f "$LIBNODE_STAGE_DIR/lib/nodecute-napi.dynamic-list" ]; then
+            cp "$LIBNODE_STAGE_DIR/lib/nodecute-napi.dynamic-list" "$DELIVERABLE_STAGE_DIR/lib/nodecute-napi.dynamic-list"
+          fi
+          if [ "$HOST_RUNTIME" = "node-mbt" ] && [ -n "${NODE_MBT_HELPER_PATH:-}" ] && [ -f "$NODE_MBT_HELPER_PATH" ]; then
+            cp "$NODE_MBT_HELPER_PATH" "$DELIVERABLE_STAGE_DIR/node-mbt"
+          fi
+          (cd "$DELIVERABLE_STAGE_DIR" && find . -type f | sort | xargs sha256sum) | tee "$REPORT_DIR/deliverables.sha256"
+
+      - name: Upload essential Stage B-E verification reports and logs (small, first)
+        id: upload-reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dsh-delivery-verification-${{ env.NODECUTE_PROFILE }}-${{ env.HOST_RUNTIME }}
+          path: ${{ env.REPORT_DIR }}
+          retention-days: 7
+          if-no-files-found: error
+
+      - name: Upload Stage B-E deliverable binaries for adoption verification
+        if: steps.verified.outcome == 'success' && steps.upload-reports.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: dsh-deliverable-${{ env.CONFIG_LABEL }}
+          path: ${{ env.DELIVERABLE_STAGE_DIR }}
+          compression-level: 0
+          retention-days: 2
+          if-no-files-found: error
+
+      - name: Upload failed-run dist/dsh for real DSH reproduction (opt-in diagnostic)
+        if: failure() && github.event_name == 'workflow_dispatch' && github.event.inputs.upload_failed_dist == 'true' && steps.upload-reports.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: dsh-failed-dist-${{ env.CONFIG_LABEL }}
+          path: ${{ env.DSH_BIN }}
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: ignore
+  compare-unpacked-d05:
+    needs: [workspace-and-unit-tests]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    # Config R is a diagnostic reference only. It never runs on pull_request and
+    # is never part of the mandatory Config A/B delivery gate. Run it explicitly
+    # with workflow_dispatch + run_config_r=true; when it fails, the job is red
+    # and keeps its report so the diagnostic failure is not hidden.
+    if: ${{ needs.workspace-and-unit-tests.outputs.run_config_r == 'true' }}
+    defaults:
+      run:
+        working-directory: emoon
+    env:
+      DSH_REF: ${{ github.event.inputs.dsh_ref || '5cbf6b8d614020bb10f4c1343b0f26c61a40767f' }}
+      NODECUTE_PROFILE: ${{ github.event.inputs.nodecute_profile || 'cute-emoon' }}
+      NODECUTE_REF_INPUT: ${{ github.event.inputs.nodecute_ref || '' }}
+      LIBNODE_STAGE_REL: out/libnode-v26.15.0-nodecute-${{ github.event.inputs.nodecute_profile || 'cute-emoon' }}-dsh-linux-x64
+      CCACHE_DIR: /home/runner/.ccache
+    steps:
+      - name: Configure work directories outside emoon checkout and /tmp
+        working-directory: .
+        run: |
+          WORK_ROOT="${RUNNER_TEMP}/emoon-dsh-work-unpacked"
+          {
+            echo "WORKSPACE_ROOT=${GITHUB_WORKSPACE}"
+            echo "GPUI_DIR=${GITHUB_WORKSPACE}/gpui.mbt"
+            echo "NODECUTE_DIR=${GITHUB_WORKSPACE}/nodecute"
+            echo "LIBNODE_STAGE_DIR=${GITHUB_WORKSPACE}/${LIBNODE_STAGE_REL}"
+            echo "EMOON_EXE=${GITHUB_WORKSPACE}/_build/native/release/build/f4ah6o/emoon/cmd/emoon/emoon.exe"
+            echo "DSH_WORK_DIR=${WORK_ROOT}"
+            echo "DSH_UPSTREAM_DIR=${WORK_ROOT}/dsh-upstream"
+            echo "REPORT_DIR=${WORK_ROOT}/reports-unpacked"
+          } >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@v4
+        with:
+          path: emoon
+
+      - name: Install native, Xvfb, and VRT dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            cmake ninja-build pkg-config ccache \
+            libx11-dev libssl-dev libzstd-dev libegl1-mesa-dev libgles2-mesa-dev \
+            libxkbcommon-dev libpango1.0-dev libfontconfig1-dev fontconfig \
+            libuv1-dev libnghttp2-dev libbrotli-dev libicu-dev \
+            fonts-dejavu-core fonts-noto-cjk \
+            xvfb xauth x11-apps xdotool
+
+      - name: Setup Node.js 24 & Corepack
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Enable Corepack (pnpm)
+        run: corepack enable
+
+      - name: Install MoonBit CLI
+        run: |
+          curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
+          echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
+          echo "MOON_HOME=$HOME/.moon" >> "$GITHUB_ENV"
+
+      - name: Bootstrap locked 4-repo MoonBit workspace
+        run: |
+          set -euo pipefail
+          mkdir -p "$REPORT_DIR"
+          LOCK_TO_USE="$PWD/integration.lock.json"
+          if [ -n "$NODECUTE_REF_INPUT" ]; then
+            LOCK_TO_USE="${RUNNER_TEMP}/override-unpacked.integration.lock.json"
+            node --input-type=module - "$PWD/integration.lock.json" "$LOCK_TO_USE" "$NODECUTE_REF_INPUT" << 'LOCK_EOF'
+            import { readFileSync, writeFileSync } from 'node:fs'
+            const [src, dst, ncSha] = process.argv.slice(2)
+            const lock = JSON.parse(readFileSync(src, 'utf8'))
+            lock.status = 'override-candidate'
+            lock.repositories.nodecute.sha = ncSha
+            writeFileSync(dst, JSON.stringify(lock, null, 2) + '\n')
+          LOCK_EOF
+          fi
+          bash scripts/bootstrap_workspace.sh --mode locked --lock "$LOCK_TO_USE" | tee "$REPORT_DIR/workspace-bootstrap.json"
+
+      - name: Resolve build plan from sibling f4ah6o/nodecute
+        id: nodecute-meta
+        run: |
+          set -euo pipefail
+          mkdir -p "$REPORT_DIR"
+          NODECUTE_SHA="$(git -C "$NODECUTE_DIR" rev-parse HEAD)"
+          test -z "$(git -C "$NODECUTE_DIR" status --porcelain)"
+          python3 targets/deepseek-harness/dsh_profile.py "$NODECUTE_DIR/profiles" "$NODECUTE_PROFILE" > "$REPORT_DIR/dsh.toml"
+          PLAN_PATH="${RUNNER_TEMP}/nodecute-plan.json"
+          (cd "$NODECUTE_DIR" && moon update && moon run --target native cmd/cute -- plan-toml "$(cat "$REPORT_DIR/dsh.toml")" > "$PLAN_PATH")
+          PLAN_SHA="$(sha256sum "$PLAN_PATH" | awk '{print $1}')"
+          BUILD_SCRIPT_SHA="$(sha256sum scripts/build_libnode.mbtx | awk '{print $1}')"
+          echo "nodecute_sha=$NODECUTE_SHA" >> "$GITHUB_OUTPUT"
+          echo "plan_sha=$PLAN_SHA" >> "$GITHUB_OUTPUT"
+          echo "plan_path=$PLAN_PATH" >> "$GITHUB_OUTPUT"
+          echo "build_script_sha=$BUILD_SCRIPT_SHA" >> "$GITHUB_OUTPUT"
+
+      - name: Restore staged nodecute static libnode cache
+        id: cache-libnode
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.LIBNODE_STAGE_REL }}
+          key: nodecute-libnode-p3-ubuntu2404-${{ env.NODECUTE_PROFILE }}-${{ steps.nodecute-meta.outputs.nodecute_sha }}-${{ steps.nodecute-meta.outputs.plan_sha }}-${{ steps.nodecute-meta.outputs.build_script_sha }}
+
+      - name: Build selective static libnode via nodecute (cache miss)
+        if: steps.cache-libnode.outputs.cache-hit != 'true'
+        run: |
+          export CC="ccache gcc"
+          export CXX="ccache g++"
+          mkdir -p "$(dirname "$LIBNODE_STAGE_DIR")"
+          moon run scripts/build_libnode.mbtx --target native -- \
+            --plan "${{ steps.nodecute-meta.outputs.plan_path }}" \
+            --patches-dir "$NODECUTE_DIR" \
+            --out "$LIBNODE_STAGE_DIR"
+
+      - name: Build static-libnode emoon.exe (Config A unpacked)
+        run: |
+          make -C native/packed
+          moon update
+          moon run scripts/link_with_libnode.mbtx --target native -- "$LIBNODE_STAGE_DIR"
+
+      - name: Checkout & build unmodified DeepSeek Harness Desktop
+        run: |
+          set -euo pipefail
+          rm -rf "$DSH_UPSTREAM_DIR"
+          mkdir -p "$DSH_UPSTREAM_DIR" "$REPORT_DIR"
+          git -C "$DSH_UPSTREAM_DIR" init
+          git -C "$DSH_UPSTREAM_DIR" remote add origin https://github.com/deepseek-ai/deepseek-harness.git
+          git -C "$DSH_UPSTREAM_DIR" fetch --depth 1 origin "$DSH_REF"
+          git -C "$DSH_UPSTREAM_DIR" checkout --force FETCH_HEAD
+          (cd "$DSH_UPSTREAM_DIR" && \
+            pnpm install --frozen-lockfile && \
+            pnpm run build:artifacts && \
+            pnpm --filter ./apps/cli --filter ./apps/desktop-host --filter ./apps/desktop build)
+
+      - name: Run unpacked Electron vs unpacked emoon D05 comparison
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          npm ci --prefix scripts/vrt --ignore-scripts
+          node --test scripts/vrt/d05.test.mjs
+
+          ELECTRON_DIAG="$(node --input-type=module - "$DSH_UPSTREAM_DIR" << 'ELECTRON_RESOLVE_EOF'
+          import { createRequire } from 'node:module'
+          import { accessSync, constants, existsSync, readFileSync } from 'node:fs'
+          import { spawnSync } from 'node:child_process'
+          import { dirname, join, resolve } from 'node:path'
+
+          const dshRoot = resolve(process.argv[2])
+          const desktopPkgPath = join(dshRoot, 'apps/desktop/package.json')
+          const out = {
+            desktopPkgPath,
+            pinnedElectronSpec: null,
+            resolvedElectronPkgDir: null,
+            resolvedElectronVersion: null,
+            electronBin: null,
+            installedViaInstallJs: false,
+            electronVersionStdout: null,
+            failureKind: null,
+            reason: null,
+          }
+          try {
+            const desktopPkg = JSON.parse(readFileSync(desktopPkgPath, 'utf8'))
+            out.pinnedElectronSpec = desktopPkg.devDependencies?.electron ?? desktopPkg.dependencies?.electron ?? null
+            const req = createRequire(desktopPkgPath)
+            const electronPkgJsonPath = req.resolve('electron/package.json')
+            const electronPkgDir = dirname(electronPkgJsonPath)
+            out.resolvedElectronPkgDir = electronPkgDir
+            out.resolvedElectronVersion = JSON.parse(readFileSync(electronPkgJsonPath, 'utf8')).version ?? null
+            const expectedBin = join(electronPkgDir, 'dist/electron')
+            if (!existsSync(expectedBin)) {
+              const installScript = join(electronPkgDir, 'install.js')
+              if (!existsSync(installScript)) {
+                out.failureKind = 'binary-not-downloaded'
+                out.reason = `dist/electron missing and install.js not found under ${electronPkgDir}`
+              } else {
+                const inst = spawnSync(process.execPath, [installScript], {
+                  cwd: electronPkgDir,
+                  encoding: 'utf8',
+                  timeout: 180000,
+                })
+                if (inst.status !== 0) {
+                  out.failureKind = 'binary-download-failed'
+                  out.reason = `electron install.js failed (rc=${inst.status}): ${(inst.stderr || inst.stdout || '').slice(-400)}`
+                } else {
+                  out.installedViaInstallJs = true
+                }
+              }
+            }
+            if (!out.failureKind) {
+              const resolvedBin = req('electron')
+              if (typeof resolvedBin !== 'string' || !existsSync(resolvedBin)) {
+                out.failureKind = 'binary-not-found'
+                out.reason = `require('electron') returned '${String(resolvedBin)}' which does not exist`
+              } else {
+                try {
+                  accessSync(resolvedBin, constants.X_OK)
+                  out.electronBin = resolvedBin
+                } catch (e) {
+                  out.failureKind = 'not-executable'
+                  out.reason = `electron binary not executable: ${resolvedBin} (${e.message})`
+                }
+              }
+            }
+            if (out.electronBin) {
+              const ver = spawnSync(out.electronBin, ['--version'], {
+                env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
+                encoding: 'utf8',
+                timeout: 30000,
+              })
+              if (ver.status !== 0) {
+                out.failureKind = 'version-check-failed'
+                out.reason = `electron --version failed (rc=${ver.status}): ${(ver.stderr || ver.stdout || '').slice(-300)}`
+              } else {
+                out.electronVersionStdout = (ver.stdout || '').trim()
+              }
+            }
+          } catch (err) {
+            out.failureKind = 'missing-package'
+            out.reason = String(err?.message ?? err)
+          }
+          console.log(JSON.stringify(out))
+          ELECTRON_RESOLVE_EOF
+          )"
+          echo "$ELECTRON_DIAG" | tee "$REPORT_DIR/electron-resolve.json"
+          ELECTRON_BIN="$(echo "$ELECTRON_DIAG" | jq -r '.electronBin // empty')"
+          if [ -z "$ELECTRON_BIN" ] || [ "$(echo "$ELECTRON_DIAG" | jq -r '.failureKind // empty')" != "" ]; then
+            node scripts/unpacked_parity.mjs \
+              --report-dir "$REPORT_DIR" \
+              --out "$REPORT_DIR/unpacked-parity.json" \
+              --dsh-ref "$DSH_REF" \
+              --nodecute-profile "$NODECUTE_PROFILE" \
+              --unpacked-rc 1 || true
+            exit 1
+          fi
+
+          # Independently verify Xvfb startup before launching D05
+          Xvfb :97 -screen 0 1280x820x24 -nolisten tcp >/dev/null 2>&1 &
+          XVFB_CHECK_PID=$!
+          sleep 0.5
+          if ! kill -0 "$XVFB_CHECK_PID" 2>/dev/null; then
+            node --input-type=module - "$REPORT_DIR/unpacked-parity.json" << 'XVFB_EOF'
+            import { writeFileSync } from 'node:fs'
+            const [out] = process.argv.slice(2)
+            writeFileSync(out, JSON.stringify({
+              comparison: 'unpacked-electron-vs-emoon-config-a',
+              config: 'R',
+              classification: 'diagnostic-only',
+              adoptionAllowed: false,
+              requiredGateResult: 'NOT_APPLICABLE',
+              parityStatus: 'UNDETERMINED',
+              diagnosticStatus: 'UNDETERMINED',
+              ok: false,
+              reasons: ['xvfb-preflight-failed'],
+              errors: ['Xvfb preflight failed to stay alive'],
+            }, null, 2) + '\n')
+          XVFB_EOF
+            exit 1
+          fi
+          kill -TERM "$XVFB_CHECK_PID" 2>/dev/null || true
+          wait "$XVFB_CHECK_PID" 2>/dev/null || true
+
+          set +e
+          DSH_ROOT="$DSH_UPSTREAM_DIR" \
+            EMOON_BIN="$EMOON_EXE" \
+            VRT_ELECTRON_BIN="$ELECTRON_BIN" \
+            VRT_XVFB_BIN="$(command -v Xvfb)" \
+            D05_RESULT_DIR="$REPORT_DIR" \
+            node scripts/vrt/d05.mjs 2>&1 | tee "$REPORT_DIR/dsh-d05-unpacked.log"
+          UNPACKED_RC=${PIPESTATUS[0]}
+          set -e
+
+          set +e
+          node scripts/unpacked_parity.mjs \
+            --report-dir "$REPORT_DIR" \
+            --out "$REPORT_DIR/unpacked-parity.json" \
+            --dsh-ref "$DSH_REF" \
+            --nodecute-profile "$NODECUTE_PROFILE" \
+            --unpacked-rc "$UNPACKED_RC"
+          PARITY_RC=$?
+          set -e
+          jq -r '"Config R (upstream Electron) diagnostic: status=\(.diagnosticStatus) electronFailed=\(.electronFailed) emoonFailed=\(.emoonFailed) classification=\(.classification) adoptionAllowed=\(.adoptionAllowed)"' \
+            "$REPORT_DIR/unpacked-parity.json" >> "$GITHUB_STEP_SUMMARY" || true
+          exit "$PARITY_RC"
+
+      - name: Upload unpacked Electron vs emoon comparison reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dsh-unpacked-comparison-${{ env.NODECUTE_PROFILE }}
+          path: ${{ env.REPORT_DIR }}
+          retention-days: 7
+
+  diagnostic-evidence:
+    runs-on: ubuntu-24.04
+    needs: [workspace-and-unit-tests, pack-and-verify-dsh]
+    if: ${{ always() && needs.workspace-and-unit-tests.result == 'success' && needs.workspace-and-unit-tests.outputs.run_pack == 'true' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Download delivery verification artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: dsh-delivery-verification-*
+          path: ${{ runner.temp }}/delivery-artifacts
+
+      - name: Validate emoon evidence schema (diagnostic-only single-repo audit)
+        run: |
+          set -euo pipefail
+          OUT_DIR="${{ runner.temp }}/evidence-diagnostic"
+          mkdir -p "$OUT_DIR"
+          FOUND=0
+          for ev in "${{ runner.temp }}"/delivery-artifacts/*/emoon-integration-evidence.json; do
+            [ -f "$ev" ] || continue
+            FOUND=$((FOUND + 1))
+            name="$(basename "$(dirname "$ev")")"
+            echo "=== [DIAGNOSTIC] Validating $name/emoon-integration-evidence.json ==="
+            node scripts/integration_evidence.mjs validate "$ev" | tee "$OUT_DIR/${name}-validate.json"
+            node --input-type=module - "$ev" "$OUT_DIR/${name}-diagnostic-summary.json" << 'DIAG_EOF'
+            import { readFileSync, writeFileSync } from 'node:fs'
+            const [evPath, outPath] = process.argv.slice(2)
+            const doc = JSON.parse(readFileSync(evPath, 'utf8'))
+            const cfg = doc.profile === 'config-b' ? 'B' : 'A'
+            const requiredRepos = cfg === 'B'
+              ? ['f4ah6o/emoon', 'gpui-mbt/gpui.mbt', 'f4ah6o/nodecute', 'f4ah6o/node.mbt']
+              : ['f4ah6o/emoon', 'gpui-mbt/gpui.mbt', 'f4ah6o/nodecute']
+            const missingRepos = requiredRepos.filter(r => r !== doc.repository)
+            const report = {
+              classification: 'diagnostic-only',
+              adoptionAllowed: false,
+              adoptionGate: 'NOT_RUN (separate from diagnostic PR run; invoke workflow_dispatch with verify_adoption=true and per-config manifests)',
+              config: cfg,
+              emoonSourceSha: doc.sourceSha,
+              emoonPrHeadSha: doc.prHeadSha ?? null,
+              emoonAdoptedSha: doc.prHeadSha ?? doc.sourceSha,
+              sourceShaIsTemporaryMergeCommit: Boolean(doc.prHeadSha && doc.prHeadSha !== doc.sourceSha),
+              dirty: doc.dirty,
+              dirtyFileCount: doc.metrics?.dirtyFileCount ?? null,
+              dirtyFiles: doc.metrics?.dirtyFiles ?? [],
+              checks: doc.checks,
+              dependencies: doc.dependencies,
+              missingProducerEvidence: missingRepos,
+              configRDiagnostic: {
+                status: 'NOT_RUN',
+                reason: 'Config R (upstream Electron) is an opt-in diagnostic (workflow_dispatch run_config_r=true); it is never a mandatory gate and never an adoption approval input.',
+              },
+              note: 'Single-repo schema validation only. Real adoption requires evaluate-adoption matrix (A/B separately) with pre-pinned manifests, producer evidence, and --require-files.',
+            }
+            writeFileSync(outPath, JSON.stringify(report, null, 2) + '\n')
+            console.log(JSON.stringify(report, null, 2))
+          DIAG_EOF
+          done
+          if [ "$FOUND" -eq 0 ]; then
+            echo "ERROR: no emoon-integration-evidence.json files found in downloaded artifacts" >&2
+            exit 1
+          fi
+
+      - name: Upload diagnostic evidence audit
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dsh-diagnostic-evidence-audit
+          path: ${{ runner.temp }}/evidence-diagnostic
+          retention-days: 7
+
+  evaluate-adoption:
+    runs-on: ubuntu-24.04
+    needs: [workspace-and-unit-tests, pack-and-verify-dsh]
+    if: ${{ always() && needs.workspace-and-unit-tests.result == 'success' && needs.workspace-and-unit-tests.outputs.run_adoption == 'true' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        config: ${{ fromJSON(needs.workspace-and-unit-tests.outputs.adoption_matrix) }}
+    env:
+      ADOPTION_CONFIG: ${{ matrix.config }}
+      NODECUTE_PROFILE: ${{ github.event.inputs.nodecute_profile || 'cute-emoon' }}
+      DELIVERY_RUN_ID: ${{ needs.workspace-and-unit-tests.outputs.delivery_run_id }}
+      ADOPTION_MANIFEST_REF: ${{ needs.workspace-and-unit-tests.outputs.adoption_manifest_ref }}
+      ADOPTION_MANIFEST_A_PATH: ${{ github.event.inputs.adoption_manifest_a_path || '' }}
+      ADOPTION_MANIFEST_B_PATH: ${{ github.event.inputs.adoption_manifest_b_path || '' }}
+      NODECUTE_EVIDENCE_RUN_ID: ${{ github.event.inputs.nodecute_evidence_run_id || '' }}
+      GPUI_EVIDENCE_PATH: ${{ github.event.inputs.gpui_evidence_path || '' }}
+      GPUI_EVIDENCE_RUN_ID: ${{ github.event.inputs.gpui_evidence_run_id || '' }}
+      NODE_MBT_EVIDENCE_RUN_ID: ${{ github.event.inputs.node_mbt_evidence_run_id || '' }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Checkout independently reviewed adoption manifest ref (optional)
+        if: ${{ env.ADOPTION_MANIFEST_REF != '' }}
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.ADOPTION_MANIFEST_REF }}
+          path: .adoption-manifests
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Resolve producer run IDs from inputs or integration.lock.json
+        run: |
+          set -euo pipefail
+          if [ -z "$NODECUTE_EVIDENCE_RUN_ID" ]; then
+            LOCK_NC_RUN="$(jq -r '.producers.nodecute.runId // empty' integration.lock.json)"
+            if [ -n "$LOCK_NC_RUN" ]; then
+              echo "NODECUTE_EVIDENCE_RUN_ID=$LOCK_NC_RUN" >> "$GITHUB_ENV"
+            fi
+          fi
+          if [ -z "$NODE_MBT_EVIDENCE_RUN_ID" ]; then
+            LOCK_NM_RUN="$(jq -r '.producers.nodeMbt.runId // empty' integration.lock.json)"
+            if [ -n "$LOCK_NM_RUN" ]; then
+              echo "NODE_MBT_EVIDENCE_RUN_ID=$LOCK_NM_RUN" >> "$GITHUB_ENV"
+            fi
+          fi
+
+      - name: Download Config ${{ matrix.config }} emoon report and deliverable files
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          HOST_RUNTIME="libnode"
+          if [ "$ADOPTION_CONFIG" = "B" ]; then HOST_RUNTIME="node-mbt"; fi
+          SOURCE_RUN_ID="${DELIVERY_RUN_ID:-${{ github.run_id }}}"
+          mkdir -p "${{ runner.temp }}/emoon-report-${ADOPTION_CONFIG}" "${{ runner.temp }}/emoon-deliverable-${ADOPTION_CONFIG}"
+          gh run download "$SOURCE_RUN_ID" \
+            -R "${{ github.repository }}" \
+            -n "dsh-delivery-verification-${NODECUTE_PROFILE}-${HOST_RUNTIME}" \
+            -D "${{ runner.temp }}/emoon-report-${ADOPTION_CONFIG}"
+          gh run download "$SOURCE_RUN_ID" \
+            -R "${{ github.repository }}" \
+            -n "dsh-deliverable-${ADOPTION_CONFIG}" \
+            -D "${{ runner.temp }}/emoon-deliverable-${ADOPTION_CONFIG}"
+
+      - name: Download optional cross-repo producer evidence and artifacts
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          if [ -n "$NODECUTE_EVIDENCE_RUN_ID" ]; then
+            mkdir -p "${{ runner.temp }}/producer-nodecute"
+            gh run download "$NODECUTE_EVIDENCE_RUN_ID" \
+              -R "f4ah6o/nodecute" \
+              -D "${{ runner.temp }}/producer-nodecute"
+          fi
+          if [ "$ADOPTION_CONFIG" = "B" ] && [ -n "$NODE_MBT_EVIDENCE_RUN_ID" ]; then
+            mkdir -p "${{ runner.temp }}/producer-node-mbt"
+            gh run download "$NODE_MBT_EVIDENCE_RUN_ID" \
+              -R "f4ah6o/node.mbt" \
+              -D "${{ runner.temp }}/producer-node-mbt"
+          fi
+          if [ -n "$GPUI_EVIDENCE_RUN_ID" ]; then
+            mkdir -p "${{ runner.temp }}/producer-gpui"
+            gh run download "$GPUI_EVIDENCE_RUN_ID" \
+              -R "gpui-mbt/gpui.mbt" \
+              -D "${{ runner.temp }}/producer-gpui"
+          fi
+
+      - name: Enforce strict independent Config ${{ matrix.config }} adoption gate (--require-files)
+        run: |
+          set -euo pipefail
+          OUT_DIR="${{ runner.temp }}/evidence-adoption-${ADOPTION_CONFIG}"
+          mkdir -p "$OUT_DIR"
+
+          MANIFEST_PATH="$ADOPTION_MANIFEST_A_PATH"
+          if [ "$ADOPTION_CONFIG" = "B" ]; then MANIFEST_PATH="$ADOPTION_MANIFEST_B_PATH"; fi
+          if [ -n "$ADOPTION_MANIFEST_REF" ] && [ -n "$MANIFEST_PATH" ]; then
+            MANIFEST_PATH=".adoption-manifests/$MANIFEST_PATH"
+          fi
+
+          EMOON_EV="${{ runner.temp }}/emoon-report-${ADOPTION_CONFIG}/emoon-integration-evidence.json"
+          DELIV_DIR="${{ runner.temp }}/emoon-deliverable-${ADOPTION_CONFIG}"
+
+          MISSING=()
+          if [ -z "$MANIFEST_PATH" ]; then
+            MISSING+=("adoption_manifest_$(echo "$ADOPTION_CONFIG" | tr 'A-Z' 'a-z')_path")
+          elif [ ! -f "$MANIFEST_PATH" ]; then
+            MISSING+=("manifest file not found: $MANIFEST_PATH")
+          fi
+          if [ ! -f "$EMOON_EV" ]; then
+            MISSING+=("f4ah6o/emoon Config $ADOPTION_CONFIG evidence JSON ($EMOON_EV)")
+          fi
+          if [ ! -f "$DELIV_DIR/dist/dsh" ]; then
+            MISSING+=("f4ah6o/emoon Config $ADOPTION_CONFIG dist/dsh file")
+          fi
+
+          # Producer runs can upload several profiles; select the evidence that
+          # matches the manifest's pinned revision (PR head when sourceSha is a
+          # temporary merge commit), profile, and BuildPlan hash.
+          NC_EV=""
+          if [ -f "$MANIFEST_PATH" ] && [ -d "${{ runner.temp }}/producer-nodecute" ]; then
+            NC_EV="$(node scripts/select_producer_evidence.mjs \
+              --manifest "$MANIFEST_PATH" \
+              --repo f4ah6o/nodecute \
+              --root "${{ runner.temp }}/producer-nodecute" \
+              2>>"$OUT_DIR/evidence-selection.log" || true)"
+          fi
+          if [ -z "$NC_EV" ]; then
+            MISSING+=("f4ah6o/nodecute producer integration-evidence.json matching manifest revision/profile (via nodecute_evidence_run_id; see evidence-selection.log)")
+          fi
+
+          GPUI_EV=""
+          GPUI_ROOT=""
+          if [ -n "$GPUI_EVIDENCE_RUN_ID" ]; then
+            GPUI_ROOT="${{ runner.temp }}/producer-gpui"
+            if [ -f "$MANIFEST_PATH" ] && [ -d "$GPUI_ROOT" ]; then
+              GPUI_EV="$(node scripts/select_producer_evidence.mjs \
+                --manifest "$MANIFEST_PATH" \
+                --repo gpui-mbt/gpui.mbt \
+                --root "$GPUI_ROOT" \
+                2>>"$OUT_DIR/evidence-selection.log" || true)"
+            fi
+            if [ -z "$GPUI_EV" ]; then
+              MISSING+=("gpui-mbt/gpui.mbt producer integration-evidence.json matching manifest revision/profile (via gpui_evidence_run_id; see evidence-selection.log)")
+            fi
+          elif [ -n "$GPUI_EVIDENCE_PATH" ] && [ -f "$GPUI_EVIDENCE_PATH" ]; then
+            if [ -f "$MANIFEST_PATH" ]; then
+              GPUI_EV="$(node scripts/select_producer_evidence.mjs \
+                --manifest "$MANIFEST_PATH" \
+                --repo gpui-mbt/gpui.mbt \
+                --file "$GPUI_EVIDENCE_PATH" \
+                2>>"$OUT_DIR/evidence-selection.log" || true)"
+            fi
+            if [ -n "$GPUI_EV" ]; then
+              GPUI_ROOT="$(dirname "$GPUI_EVIDENCE_PATH")"
+            else
+              MISSING+=("gpui-mbt/gpui.mbt producer integration-evidence.json does not match manifest revision/profile: $GPUI_EVIDENCE_PATH")
+            fi
+          else
+            MISSING+=("gpui-mbt/gpui.mbt producer integration-evidence.json (via gpui_evidence_run_id or gpui_evidence_path)")
+          fi
+
+          NM_EV=""
+          if [ "$ADOPTION_CONFIG" = "B" ]; then
+            if [ -f "$MANIFEST_PATH" ] && [ -d "${{ runner.temp }}/producer-node-mbt" ]; then
+              NM_EV="$(node scripts/select_producer_evidence.mjs \
+                --manifest "$MANIFEST_PATH" \
+                --repo f4ah6o/node.mbt \
+                --root "${{ runner.temp }}/producer-node-mbt" \
+                2>>"$OUT_DIR/evidence-selection.log" || true)"
+            fi
+            if [ -z "$NM_EV" ]; then
+              MISSING+=("f4ah6o/node.mbt producer integration-evidence.json matching manifest revision/profile (via node_mbt_evidence_run_id; see evidence-selection.log)")
+            fi
+          fi
+
+          if [ "${#MISSING[@]}" -gt 0 ]; then
+            node --input-type=module - "$ADOPTION_CONFIG" "$OUT_DIR/adoption-gate-result.json" "${MISSING[@]}" << 'MISS_EOF'
+            import { writeFileSync } from 'node:fs'
+            const [config, outPath, ...missingInputs] = process.argv.slice(2)
+            const report = {
+              ok: false,
+              config,
+              classification: 'adoption-incomplete',
+              missingInputs,
+            }
+            writeFileSync(outPath, JSON.stringify(report, null, 2) + '\n')
+            console.log(JSON.stringify(report, null, 2))
+          MISS_EOF
+            echo "ERROR: Config $ADOPTION_CONFIG adoption gate incomplete; failing closed." >&2
+            exit 1
+          fi
+
+          # Bind every manifest-pinned artifact to producer/deliverable files by
+          # exact sha256 + bytes (see scripts/adoption_artifact_bindings.mjs).
+          # Rebuilt or differently-sized files fail closed instead of being
+          # treated as the same adopted artifact.
+          RESOLVER_ARGS=(
+            --manifest "$MANIFEST_PATH"
+            --out "$OUT_DIR/artifact-bindings.json"
+            --root "f4ah6o/emoon=$DELIV_DIR"
+          )
+          if [ -d "${{ runner.temp }}/producer-nodecute" ]; then
+            RESOLVER_ARGS+=(--root "f4ah6o/nodecute=${{ runner.temp }}/producer-nodecute")
+          fi
+          # Producer files cannot stand in for missing files in the deliverable.
+          if [ "$ADOPTION_CONFIG" = "B" ] && [ -d "${{ runner.temp }}/producer-node-mbt" ]; then
+            RESOLVER_ARGS+=(--root "f4ah6o/node.mbt=${{ runner.temp }}/producer-node-mbt/node-mbt-binary")
+          fi
+          if [ -n "$GPUI_ROOT" ] && [ -d "$GPUI_ROOT" ]; then
+            RESOLVER_ARGS+=(--root "gpui-mbt/gpui.mbt=$GPUI_ROOT")
+          fi
+          if ! node scripts/adoption_artifact_bindings.mjs "${RESOLVER_ARGS[@]}" --lines > "$OUT_DIR/artifact-bindings.lines"; then
+            node --input-type=module - "$ADOPTION_CONFIG" "$OUT_DIR/adoption-gate-result.json" "$OUT_DIR/artifact-bindings.json" << 'BIND_EOF'
+            import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+            const [config, outPath, bindingsPath] = process.argv.slice(2)
+            const bindings = existsSync(bindingsPath) ? JSON.parse(readFileSync(bindingsPath, 'utf8')) : null
+            const missingInputs = []
+            for (const m of bindings?.missing ?? []) {
+              missingInputs.push(`artifact file not found for ${m.repo}:${m.name} (expected sha256=${m.expectedSha256}, bytes=${m.expectedBytes})`)
+            }
+            for (const m of bindings?.mismatched ?? []) {
+              missingInputs.push(`artifact file mismatch for ${m.repo}:${m.name} at ${m.path} (disk sha256=${m.actualSha256}, bytes=${m.actualBytes}; expected sha256=${m.expectedSha256}, bytes=${m.expectedBytes})`)
+            }
+            for (const e of bindings?.errors ?? []) missingInputs.push(e)
+            const report = {
+              ok: false,
+              config,
+              classification: 'adoption-incomplete',
+              missingInputs,
+              artifactBindings: bindings,
+            }
+            writeFileSync(outPath, JSON.stringify(report, null, 2) + '\n')
+            console.log(JSON.stringify(report, null, 2))
+          BIND_EOF
+            echo "ERROR: Config $ADOPTION_CONFIG adoption artifact bindings failed; failing closed." >&2
+            exit 1
+          fi
+
+          ARGS=(
+            --manifest "$MANIFEST_PATH"
+            --require-files
+            --evidence "$EMOON_EV"
+            --evidence "$NC_EV"
+            --evidence "$GPUI_EV"
+            --evidence-root "f4ah6o/emoon=${{ runner.temp }}/emoon-report-${ADOPTION_CONFIG}"
+            --evidence-root "f4ah6o/emoon=$DELIV_DIR"
+            --evidence-root "f4ah6o/nodecute=${{ runner.temp }}/producer-nodecute"
+            --evidence-root "gpui-mbt/gpui.mbt=$GPUI_ROOT"
+          )
+          if [ "$ADOPTION_CONFIG" = "B" ]; then
+            ARGS+=(
+              --evidence "$NM_EV"
+              --evidence-root "f4ah6o/node.mbt=${{ runner.temp }}/producer-node-mbt"
+            )
+          fi
+          while IFS= read -r binding; do
+            [ -n "$binding" ] || continue
+            ARGS+=(--artifact-file "$binding")
+          done < "$OUT_DIR/artifact-bindings.lines"
+
+          # Non-zero exit from evaluate --require-files intentionally fails this Config matrix job.
+          node scripts/integration_evidence.mjs evaluate "${ARGS[@]}" --out "$OUT_DIR/adoption-gate-result.json"
+
+      - name: Upload strict Config ${{ matrix.config }} adoption gate report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dsh-adoption-evidence-evaluation-${{ matrix.config }}
+          path: ${{ runner.temp }}/evidence-adoption-${{ matrix.config }}
+          retention-days: 7

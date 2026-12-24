@@ -1,4 +1,29 @@
 ///|
+fn is_stub_shim() -> Bool {
+  @libnode_ffi.shim_version().has_prefix("shim-stub:")
+}
+
+///|
+fn with_runtime(
+  vfs : @assets.Vfs,
+  body : (@electron_v2.ElectronV2Runtime) -> Unit raise,
+) -> Unit raise {
+  let rt = match @electron_v2.ElectronV2Runtime::start(vfs, worker_threads=2) {
+    Ok(r) => r
+    Err(e) => fail(e)
+  }
+  let mut shut_down = false
+  errdefer (
+    if !shut_down {
+      let _ = rt.shutdown()
+    }
+  )
+  body(rt)
+  shut_down = true
+  assert_true(rt.shutdown() is Ok(_))
+}
+
+///|
 fn renderer_path(page : String, source : String) -> String? {
   match collect_scripts(page, source) {
     Ok(scripts) =>
@@ -27,79 +52,162 @@ test "dispatch returns runtime IDs, propagates create failure and never invents 
     #|<style media="(min-width:400px)">#probe{height:25px}</style><style type="text/plain">#probe{height:99px}</style>
     #|</head><body><div id="probe">hello</div></body></html>
   let vfs = @assets.Vfs::new().add_utf8("page.html", page).add_utf8("local.css", "#probe{height:20px}")
-  let rt = match @electron_v2.ElectronV2Runtime::start(vfs, worker_threads=2) {
-    Ok(r) => r
-    Err(e) => fail(e)
-  }
-  assert_true(rt.create_window("existing", 100.0, 100.0) is Ok(1UL))
   let request =
     #|["create","new",320,240]
-  assert_eq(dispatch_window(rt, request), 2)
-  guard rt.windows.get(2UL) is Some(win) else { fail("missing window") }
-  let first = win.renderer_ctx
-  assert_false(win.preload_ctx.install_measure(s => s))
-  assert_true(first.install_measure(s => "計測:" + s))
-  assert_false(first.install_measure(s => s))
-  assert_eq(first.eval_json("__emoonMeasureSnapshot('幅')", "measure"), Some("\"計測:幅\""))
-  assert_eq(first.eval_json("__emoonMeasureSnapshot('高さ')", "measure"), Some("\"計測:高さ\""))
-  assert_eq(dispatch_window(rt, "[\"loadFile\",2,\"missing.html\",null]"), -2)
-  assert_eq(dispatch_window(rt, "[\"loadFile\",3,\"page.html\",null]"), -1)
-  let missing_preload =
-    #|["loadFile",2,"page.html","missing.js"]
-  assert_eq(dispatch_window(rt, missing_preload), -5)
-  // The first load uses the initial realm; failure destroys rather than replaces it.
-  assert_eq(win.ipc_document, 0UL)
-  assert_true(first.eval_script("1", "stale") is Err(_))
-  assert_true(@libnode_ffi.context_bridge_expose(
-    win.preload_ctx, win.renderer_ctx, "stale", "{}",
-  ) is Err(_))
-  assert_eq(dispatch_window(rt, "[\"loadFile\",2,\"page.html\",null]"), 2)
-  assert_true(win.renderer_ctx.eval_script("1", "live") is Ok(_))
-  let measure =
-    #|(() => {
-    #|  const el = document.createElement('div');
-    #|  el.style.height = '31px';
-    #|  el.style.visibility = 'hidden';
-    #|  const clone = el.cloneNode(true);
-    #|  document.body.append(clone);
-    #|  const h = clone.getBoundingClientRect().height;
-    #|  clone.style.height = '53px';
-    #|  const h2 = clone.offsetHeight;
-    #|  clone.remove();
-    #|  return [h,h2,clone.offsetHeight];
-    #|})()
-  let passes = win.layout.layout_pass_count()
-  assert_eq(win.renderer_ctx.eval_json(measure, "temporary"), Some("[31,53,0]"))
-  assert_eq(win.layout.layout_pass_count(), passes)
-  assert_eq(win.css.length(), 4) // Three author sheets plus the UA hidden rule.
-  assert_eq(win.renderer_ctx.eval_json("[innerWidth,innerHeight]", "size"), Some("[320,240]"))
-  fn probe() -> Double {
-    match win.layout.get_bounding_client_rect("probe") {
-      Some(box) => box.height
-      None => -1.0
+  let mut captured_rt : @electron_v2.ElectronV2Runtime? = None
+  with_runtime(vfs, rt => {
+    captured_rt = Some(rt)
+    assert_true(rt.create_window("existing", 100.0, 100.0) is Ok(1UL))
+    assert_eq(dispatch_window(rt, request), 2)
+    guard rt.windows.get(2UL) is Some(win) else { fail("missing window") }
+    let first = win.renderer_ctx
+    assert_false(win.preload_ctx.install_measure(s => s))
+    if is_stub_shim() {
+      // shim-stub explicitly returns -1 for install_measure and Err for V8 eval.
+      assert_false(first.install_measure(s => "計測:" + s))
+      assert_eq(first.eval_json("__emoonMeasureSnapshot('幅')", "measure"), None)
+      assert_eq(dispatch_window(rt, "[\"loadFile\",2,\"missing.html\",null]"), -2)
+      assert_eq(dispatch_window(rt, "[\"loadFile\",3,\"page.html\",null]"), -1)
+      let missing_preload =
+        #|["loadFile",2,"page.html","missing.js"]
+      assert_eq(dispatch_window(rt, missing_preload), -5)
+      assert_eq(win.ipc_document, 0UL)
+      assert_true(first.eval_script("1", "stale") is Err(_))
+      assert_true(@libnode_ffi.context_bridge_expose(
+        win.preload_ctx, win.renderer_ctx, "stale", "{}",
+      ) is Err(_))
+      assert_eq(rt.window_count(), 2)
+    } else {
+      assert_true(first.install_measure(s => "計測:" + s))
+      assert_false(first.install_measure(s => s))
+      assert_eq(first.eval_json("__emoonMeasureSnapshot('幅')", "measure"), Some("\"計測:幅\""))
+      assert_eq(first.eval_json("__emoonMeasureSnapshot('高さ')", "measure"), Some("\"計測:高さ\""))
+      assert_eq(dispatch_window(rt, "[\"loadFile\",2,\"missing.html\",null]"), -2)
+      assert_eq(dispatch_window(rt, "[\"loadFile\",3,\"page.html\",null]"), -1)
+      let missing_preload =
+        #|["loadFile",2,"page.html","missing.js"]
+      assert_eq(dispatch_window(rt, missing_preload), -5)
+      // The first load uses the initial realm; failure destroys rather than replaces it.
+      assert_eq(win.ipc_document, 0UL)
+      assert_true(first.eval_script("1", "stale") is Err(_))
+      assert_true(@libnode_ffi.context_bridge_expose(
+        win.preload_ctx, win.renderer_ctx, "stale", "{}",
+      ) is Err(_))
+      assert_eq(dispatch_window(rt, "[\"loadFile\",2,\"page.html\",null]"), 2)
+      assert_true(win.renderer_ctx.eval_script("1", "live") is Ok(_))
+      let measure =
+        #|(() => {
+        #|  const el = document.createElement('div');
+        #|  el.style.height = '31px';
+        #|  el.style.visibility = 'hidden';
+        #|  const clone = el.cloneNode(true);
+        #|  document.body.append(clone);
+        #|  const h = clone.getBoundingClientRect().height;
+        #|  clone.style.height = '53px';
+        #|  const h2 = clone.offsetHeight;
+        #|  clone.remove();
+        #|  return [h,h2,clone.offsetHeight];
+        #|})()
+      let passes = win.layout.layout_pass_count()
+      assert_eq(win.renderer_ctx.eval_json(measure, "temporary"), Some("[31,53,0]"))
+      assert_eq(win.layout.layout_pass_count(), passes)
+      assert_eq(win.css.length(), 4) // Three author sheets plus the UA hidden rule.
+      assert_eq(win.renderer_ctx.eval_json("[innerWidth,innerHeight]", "size"), Some("[320,240]"))
+      fn probe() -> Double {
+        match win.layout.get_bounding_client_rect("probe") {
+          Some(box) => box.height
+          None => -1.0
+        }
+      }
+      assert_eq(probe(), 20.0)
+      let add =
+        #|const liveSheet=document.createElement('style');liveSheet.media='(min-width:400px)';
+        #|liveSheet.innerHTML='#probe{height:41px}';document.head.appendChild(liveSheet);
+      assert_true(win.renderer_ctx.eval_script(add, "add") is Ok(_))
+      assert_true(sync_renderer_dom(rt, 2UL))
+      assert_eq(probe(), 20.0)
+      win.layout.set_viewport(420, 240)
+      assert_true(sync_renderer_dom(rt, 2UL))
+      assert_eq(probe(), 41.0)
+      assert_true(win.renderer_ctx.eval_script("liveSheet.textContent='#probe{height:55px}'", "edit") is Ok(_))
+      assert_true(sync_renderer_dom(rt, 2UL))
+      assert_eq(probe(), 55.0)
+      assert_true(win.renderer_ctx.eval_script("liveSheet.remove()", "remove") is Ok(_))
+      assert_true(sync_renderer_dom(rt, 2UL))
+      assert_eq(probe(), 25.0)
+      assert_eq(win.css.length(), 4) // Three author sheets plus the UA hidden rule.
+      assert_eq(rt.window_count(), 2)
     }
-  }
-  assert_eq(probe(), 20.0)
-  let add =
-    #|const liveSheet=document.createElement('style');liveSheet.media='(min-width:400px)';
-    #|liveSheet.innerHTML='#probe{height:41px}';document.head.appendChild(liveSheet);
-  assert_true(win.renderer_ctx.eval_script(add, "add") is Ok(_))
-  assert_true(sync_renderer_dom(rt, 2UL))
-  assert_eq(probe(), 20.0)
-  win.layout.set_viewport(420, 240)
-  assert_true(sync_renderer_dom(rt, 2UL))
-  assert_eq(probe(), 41.0)
-  assert_true(win.renderer_ctx.eval_script("liveSheet.textContent='#probe{height:55px}'", "edit") is Ok(_))
-  assert_true(sync_renderer_dom(rt, 2UL))
-  assert_eq(probe(), 55.0)
-  assert_true(win.renderer_ctx.eval_script("liveSheet.remove()", "remove") is Ok(_))
-  assert_true(sync_renderer_dom(rt, 2UL))
-  assert_eq(probe(), 25.0)
-  assert_eq(win.css.length(), 4) // Three author sheets plus the UA hidden rule.
-  assert_eq(rt.window_count(), 2)
-  assert_true(rt.shutdown() is Ok(_))
+  })
+  guard captured_rt is Some(rt) else { fail("runtime not captured") }
   assert_eq(dispatch_window(rt, request), -1)
   assert_eq(rt.window_count(), 0)
+}
+
+///|
+test "renderer DOM shim supports compareDocumentPosition, marginTop, and cancelable requestAnimationFrame" {
+  let page = "<html><body><div id=\"a\"></div><div id=\"b\"></div></body></html>"
+  let vfs = @assets.Vfs::new().add_utf8("motion.html", page)
+  with_runtime(vfs, rt => {
+    assert_eq(dispatch_window(rt, "[\"create\",\"motion\",320,240]"), 1)
+    let check =
+      #|(() => {
+      #|  const a = document.getElementById('a');
+      #|  const b = document.getElementById('b');
+      #|  const sorted = [b, a].sort((l, r) =>
+      #|    (l.compareDocumentPosition(r) & Node.DOCUMENT_POSITION_FOLLOWING) ? -1 : 1
+      #|  ).map(n => n.id);
+      #|  const containsMask = document.body.compareDocumentPosition(a);
+      #|  const contained = (containsMask & Node.DOCUMENT_POSITION_CONTAINED_BY) !== 0 &&
+      #|    (containsMask & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+      #|  const detached = document.createElement('div');
+      #|  const disconnected = (a.compareDocumentPosition(detached) & Node.DOCUMENT_POSITION_DISCONNECTED) !== 0;
+      #|  const marginTop = getComputedStyle(a).marginTop;
+      #|  let firedCanceled = false;
+      #|  const rafId = requestAnimationFrame(() => { firedCanceled = true; });
+      #|  cancelAnimationFrame(rafId);
+      #|  return { sorted, contained, disconnected, marginTop, rafIsNum: typeof rafId === 'number', firedCanceled };
+      #|})()
+    if is_stub_shim() {
+      // shim-stub has no linked V8 engine: loadFile returns -7 (renderer script failed)
+      // and direct eval_json must report unsupported (None) cleanly.
+      assert_eq(dispatch_window(rt, "[\"loadFile\",1,\"motion.html\",null]"), -7)
+      guard rt.windows.get(1UL) is Some(win) else { fail("missing window") }
+      assert_eq(win.renderer_ctx.eval_json(check, "motion-regression"), None)
+    } else {
+      assert_eq(dispatch_window(rt, "[\"loadFile\",1,\"motion.html\",null]"), 1)
+      guard rt.windows.get(1UL) is Some(win) else { fail("missing window") }
+      assert_eq(
+        win.renderer_ctx.eval_json(check, "motion-regression"),
+        Some("{\"sorted\":[\"a\",\"b\"],\"contained\":true,\"disconnected\":true,\"marginTop\":\"0px\",\"rafIsNum\":true,\"firedCanceled\":false}"),
+      )
+    }
+  })
+}
+
+///|
+test "with_runtime cleans up platform state on error to prevent ALREADY_INITIALIZED cascades" {
+  let vfs = @assets.Vfs::new().add_utf8("index.html", "<html><body></body></html>")
+  if is_stub_shim() {
+    let mut caught = false
+    try {
+      with_runtime(vfs, rt => {
+        assert_eq(dispatch_window(rt, "[\"create\",\"fail-early\",200,100]"), 1)
+        fail("simulated mid-test failure before shutdown")
+      })
+    } catch {
+      _ => caught = true
+    }
+    assert_true(caught)
+    // Subsequent runtime start must succeed (no EMOON_ERR_ALREADY_INITIALIZED / status 3).
+    with_runtime(vfs, rt => {
+      assert_eq(dispatch_window(rt, "[\"create\",\"after-cleanup\",200,100]"), 1)
+    })
+  } else {
+    // Real V8 cannot be re-initialized in the same process after Dispose();
+    // real-libnode CI runs each V8 whitebox test in its own process.
+    assert_true(@libnode_ffi.shim_version().has_prefix("libnode:"))
+  }
 }
 
 ///|
@@ -192,3 +300,173 @@ test "navigation bundles preserve binary bodies, status, headers, and module edg
   assert_eq(resource.url, "app://fixture/main.js")
   assert_eq(resource.imports, ["./dep.js"])
 }
+
+///|
+test "dispatch_native_key commits Enter once without submit, cancels composing Esc only, and isolates windows" {
+  let vfs = @assets.Vfs::new().add_utf8("index.html", "<html><body></body></html>")
+  with_runtime(vfs, rt => {
+    let w1 = match rt.create_window("IME W1", 400.0, 260.0) {
+      Ok(id) => id
+      Err(e) => fail(e)
+    }
+    let w2 = match rt.create_window("IME W2", 320.0, 200.0) {
+      Ok(id) => id
+      Err(e) => fail(e)
+    }
+    guard rt.windows.get(w1) is Some(win1) else { fail("missing w1") }
+    guard rt.windows.get(w2) is Some(win2) else { fail("missing w2") }
+    assert_true(win1.begin_document() is Ok(_))
+    assert_true(win2.begin_document() is Ok(_))
+
+    // Composing Japanese + emoji in w1 does not contaminate w2.
+    win1.dom_ime.composition_start()
+    win1.dom_ime.composition_update("日本語😀")
+    assert_true(win1.dom_ime.is_composing())
+    assert_false(win2.dom_ime.is_composing())
+    assert_false(win1.dom_ime.should_submit_on_enter(false))
+
+    // Enter while composing confirms once and suppresses plain submit Enter.
+    assert_false(dispatch_native_key(rt, w1, 0xff0d))
+    assert_false(win1.dom_ime.is_composing())
+    assert_eq(win1.dom_ime.text(), "日本語😀")
+    assert_eq(win2.dom_ime.text(), "")
+    // Next plain Enter is eligible to submit exactly once.
+    assert_true(win1.dom_ime.should_submit_on_enter(false))
+
+    // Escape while composing cancels preedit only without changing committed text.
+    win1.dom_ime.composition_start()
+    win1.dom_ime.composition_update("とりけし")
+    assert_false(dispatch_native_key(rt, w1, 0xff1b))
+    assert_false(win1.dom_ime.is_composing())
+    assert_eq(win1.dom_ime.text(), "日本語😀")
+    assert_eq(win1.dom_ime.preedit, "")
+
+    // Destroy and recreate resets window IME state cleanly.
+    assert_true(rt.destroy_window(w1) is Ok(_))
+    let w3 = match rt.create_window("IME W3", 400.0, 260.0) {
+      Ok(id) => id
+      Err(e) => fail(e)
+    }
+    guard rt.windows.get(w3) is Some(win3) else { fail("missing w3") }
+    assert_false(win3.dom_ime.is_composing())
+    assert_eq(win3.dom_ime.text(), "")
+    assert_eq(win2.dom_ime.text(), "")
+  })
+}
+
+///|
+test "native_key plan separates IME confirm/cancel from plain Enter and DSH Esc x 2" {
+  // Composing Enter confirms the preedit without dispatching a plain Enter.
+  assert_eq(native_key_action_label(plan_native_key(true, 0xff0d)), "commit_preedit")
+  assert_eq(native_key_action_label(plan_native_key(true, 0xff8d)), "commit_preedit")
+  // Composing Escape only cancels composition, never a plain Escape shortcut.
+  assert_eq(native_key_action_label(plan_native_key(true, 0xff1b)), "cancel_preedit")
+  // After composition ends, the next Enter is a plain submit key.
+  assert_eq(native_key_action_label(plan_native_key(false, 0xff0d)), "dispatch:Enter")
+  assert_eq(native_key_action_label(plan_native_key(false, 0xff8d)), "dispatch:Enter")
+  // DSH's Esc x 2 shortcut stays two independent plain Escape dispatches.
+  let first_escape = plan_native_key(false, 0xff1b)
+  let second_escape = plan_native_key(false, 0xff1b)
+  assert_true(first_escape is DispatchKey("Escape"))
+  assert_true(second_escape is DispatchKey("Escape"))
+  assert_eq(native_key_action_label(first_escape), "dispatch:Escape")
+  assert_eq(native_key_action_label(second_escape), "dispatch:Escape")
+  assert_eq(native_key_action_label(plan_native_key(false, 0x61)), "dispatch:a")
+  assert_true(plan_native_key(false, 0x1000) is IgnoreKey)
+}
+
+///|
+test "window_host asymmetric button hit-test, overlap, scroll, resize, and 2-window pixel isolation" {
+  let vfs = @assets.Vfs::new().add_utf8("index.html", "<html><body></body></html>")
+  with_runtime(vfs, rt => {
+    let w1 = match rt.create_window("Hit W1", 320.0, 200.0) {
+      Ok(id) => id
+      Err(e) => fail(e)
+    }
+    let w2 = match rt.create_window("Hit W2", 240.0, 160.0) {
+      Ok(id) => id
+      Err(e) => fail(e)
+    }
+    let html1 =
+      #|<div id="bg" style="position:relative;width:320px;height:200px;background:#102030">
+      #|  <button id="send" style="position:absolute;left:48px;top:32px;width:96px;height:36px;background:#20a040;color:#ffffff">Send</button>
+      #|  <input id="editor" style="position:absolute;left:48px;top:90px;width:180px;height:28px;background:#ffffff;color:#111111" />
+      #|  <div id="overlay" style="position:absolute;left:110px;top:40px;width:60px;height:40px;background:#c04020"></div>
+      #|</div>
+    let html2 =
+      #|<div id="bg2" style="width:240px;height:160px;background:#502060"></div>
+    assert_true(rt.window_set_html(w1, html1) is Ok(_))
+    assert_true(rt.window_set_html(w2, html2) is Ok(_))
+    assert_true(rt.window_render_to_gpui(w1) is Ok(_))
+    assert_true(rt.window_render_to_gpui(w2) is Ok(_))
+
+    // Check actual laid-out bounding rects (body default margin / absolute positioning).
+    let send_box = match rt.window_get_bounding_client_rect(w1, "send") {
+      Ok(Some(b)) => b
+      _ => fail("missing send rect")
+    }
+    let ov_box = match rt.window_get_bounding_client_rect(w1, "overlay") {
+      Ok(Some(b)) => b
+      _ => fail("missing overlay rect")
+    }
+    let ed_box = match rt.window_get_bounding_client_rect(w1, "editor") {
+      Ok(Some(b)) => b
+      _ => fail("missing editor rect")
+    }
+    let sx = send_box.x + 12.0
+    let sy = send_box.y + send_box.height / 2.0
+    // Outside, inside button, overlapping box, and editable input.
+    assert_eq(rt.window_hit_test_id(w1, 10.0, 10.0), Ok(Some("bg")))
+    assert_eq(rt.window_hit_test_id(w1, sx, sy), Ok(Some("send")))
+    assert_eq(
+      rt.window_hit_test_id(w1, ov_box.x + ov_box.width / 2.0, ov_box.y + ov_box.height / 2.0),
+      Ok(Some("overlay")),
+    )
+    assert_eq(
+      rt.window_hit_test_id(w1, ed_box.x + 20.0, ed_box.y + ed_box.height / 2.0),
+      Ok(Some("editor")),
+    )
+    // Near button left edge vs just outside.
+    assert_eq(rt.window_hit_test_id(w1, send_box.x - 1.0, sy), Ok(Some("bg")))
+    assert_eq(rt.window_hit_test_id(w1, send_box.x + 2.0, sy), Ok(Some("send")))
+
+    // After scroll y=20, both send and editor move up by 20px; send's vacated band hits bg.
+    let ed_cy = ed_box.y + ed_box.height / 2.0
+    assert_true(rt.window_set_scroll(w1, 0.0, 20.0) is Ok(_))
+    assert_eq(rt.window_hit_test_id(w1, sx, sy - 20.0), Ok(Some("send")))
+    assert_eq(rt.window_hit_test_id(w1, sx, send_box.y + send_box.height - 4.0), Ok(Some("bg")))
+    assert_eq(rt.window_hit_test_id(w1, ed_box.x + 20.0, ed_cy - 20.0), Ok(Some("editor")))
+
+    // Verify 2-window pixel isolation.
+    let px1 = match rt.window_capture_rgba(w1, 320, 200) {
+      Ok(b) => b
+      Err(e) => fail(e)
+    }
+    let px2 = match rt.window_capture_rgba(w2, 240, 160) {
+      Ok(b) => b
+      Err(e) => fail(e)
+    }
+    let i1 = (10 * 320 + 10) * 4
+    let i2 = (10 * 240 + 10) * 4
+    assert_eq(px1[i1], b'\x10')
+    assert_eq(px1[i1 + 1], b'\x20')
+    assert_eq(px1[i1 + 2], b'\x30')
+    assert_eq(px2[i2], b'\x50')
+    assert_eq(px2[i2 + 1], b'\x20')
+    assert_eq(px2[i2 + 2], b'\x60')
+
+    // After resize on w1, viewport & capture dimensions update while w2 stays 240x160.
+    guard rt.windows.get(w1) is Some(win1) else { fail("missing w1") }
+    win1.layout.set_viewport(420, 260)
+    assert_true(rt.window_set_scroll(w1, 0.0, 0.0) is Ok(_))
+    assert_true(rt.window_render_to_gpui(w1) is Ok(_))
+    let px1r = match rt.window_capture_rgba(w1, 420, 260) {
+      Ok(b) => b
+      Err(e) => fail(e)
+    }
+    assert_eq(px1r.length(), 420 * 260 * 4)
+    assert_eq(rt.window_hit_test_id(w1, sx, sy), Ok(Some("send")))
+    assert_eq(rt.window_hit_test_id(w2, 10.0, 10.0), Ok(Some("bg2")))
+  })
+}
+

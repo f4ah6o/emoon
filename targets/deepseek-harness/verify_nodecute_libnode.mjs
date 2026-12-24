@@ -5,6 +5,7 @@
  */
 
 import { execFileSync, spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -22,12 +23,84 @@ const smokeBin = opt('--smoke', '') ? resolve(opt('--smoke')) : ''
 const emoonBin = opt('--emoon', '') ? resolve(opt('--emoon')) : ''
 const reportOut = opt('--report-out', '') ? resolve(opt('--report-out')) : ''
 
-if (!libnodeDir || !existsSync(join(libnodeDir, 'nodecute-manifest.json'))) {
-  console.error(`ERROR: nodecute-manifest.json not found in --libnode-dir (${libnodeDir})`)
-  process.exit(1)
+function deriveExpectedAbsent(excludedCapabilities) {
+  const symbols = []
+  const modules = []
+  const pushUnique = (arr, value) => {
+    if (!arr.includes(value)) arr.push(value)
+  }
+  const caps = Array.isArray(excludedCapabilities) ? excludedCapabilities : []
+  if (caps.includes('wasi')) {
+    pushUnique(symbols, 'uvwasi_')
+    pushUnique(symbols, 'node::wasi::')
+    pushUnique(modules, 'node:wasi')
+  }
+  if (caps.includes('sqlite')) {
+    pushUnique(symbols, 'node::sqlite::')
+    pushUnique(modules, 'node:sqlite')
+  }
+  if (caps.includes('brotli')) pushUnique(symbols, 'BrotliDecoder')
+  if (caps.includes('zstd')) pushUnique(symbols, 'node::zlib::Zstd')
+  if (caps.includes('inspector')) pushUnique(modules, 'node:inspector')
+  if (caps.includes('ffi')) pushUnique(modules, 'node:ffi')
+  return { symbols, modules }
 }
 
-const manifest = JSON.parse(readFileSync(join(libnodeDir, 'nodecute-manifest.json'), 'utf8'))
+let manifest
+let manifestSource = 'nodecute-manifest.json'
+if (!libnodeDir) {
+  console.error('ERROR: --libnode-dir is required')
+  process.exit(1)
+}
+const emoonManifestPath = join(libnodeDir, 'nodecute-manifest.json')
+const sdkManifestPath = join(libnodeDir, 'sdk-manifest.json')
+const buildPlanPath = join(libnodeDir, 'build-plan.json')
+if (existsSync(emoonManifestPath)) {
+  manifest = JSON.parse(readFileSync(emoonManifestPath, 'utf8'))
+} else if (existsSync(sdkManifestPath)) {
+  // A nodecute producer SDK carries sdk-manifest.json + build-plan.json and no
+  // emoon-format nodecute-manifest.json. Reconstruct the same judgment inputs
+  // from those verified files instead of treating the SDK as non-nodecute.
+  const sdkManifest = JSON.parse(readFileSync(sdkManifestPath, 'utf8'))
+  if (!existsSync(buildPlanPath)) {
+    console.error(`ERROR: nodecute SDK is missing build-plan.json next to sdk-manifest.json (${libnodeDir})`)
+    process.exit(1)
+  }
+  const planBuf = readFileSync(buildPlanPath)
+  if (sdkManifest.build_plan_sha256) {
+    const actual = createHash('sha256').update(planBuf).digest('hex')
+    if (actual !== sdkManifest.build_plan_sha256) {
+      console.error(
+        `ERROR: build-plan.json sha256 ${actual} != sdk-manifest.json build_plan_sha256 ${sdkManifest.build_plan_sha256}`,
+      )
+      process.exit(1)
+    }
+  }
+  const plan = JSON.parse(planBuf.toString('utf8'))
+  if (!Array.isArray(plan.excluded_capabilities)) {
+    console.error('ERROR: build-plan.json is missing excluded_capabilities for DSH exclusion verification')
+    process.exit(1)
+  }
+  const derived = deriveExpectedAbsent(plan.excluded_capabilities)
+  manifest = {
+    profile: sdkManifest.profile,
+    upstream_tag: sdkManifest.upstream_tag,
+    upstream_commit: sdkManifest.upstream_commit,
+    applied_patches: plan.patches ?? sdkManifest.patches ?? [],
+    js2c_excludes: plan.js2c_excludes ?? [],
+    moonbit_replacements: plan.moonbit_replacements ?? [],
+    excluded_capabilities: plan.excluded_capabilities,
+    expected_absent_symbols: derived.symbols,
+    expected_absent_modules: derived.modules,
+    path_replacement_provenance: null,
+  }
+  manifestSource = 'sdk-manifest.json+build-plan.json'
+} else {
+  console.error(
+    `ERROR: neither nodecute-manifest.json nor sdk-manifest.json found in --libnode-dir (${libnodeDir})`,
+  )
+  process.exit(1)
+}
 const baseline = JSON.parse(readFileSync(join(REPO_ROOT, 'docs/dsh-desktop-baseline.json'), 'utf8'))
 const dshBuiltins = baseline.imports?.nodeBuiltins ?? []
 const extraBuiltins = ['node:https', 'node:tls', 'node:zlib']
@@ -39,12 +112,14 @@ const report = {
   verifiedAt: new Date().toISOString(),
   target: `${baseline.pinned?.packageName}@${baseline.pinned?.packageVersion}`,
   manifest: {
+    source: manifestSource,
     profile: manifest.profile,
     upstream_tag: manifest.upstream_tag,
     upstream_commit: manifest.upstream_commit,
     applied_patches: manifest.applied_patches,
     js2c_excludes_count: (manifest.js2c_excludes ?? []).length,
     moonbit_replacements: replacedModuleIds,
+    path_replacement_provenance: manifest.path_replacement_provenance ?? null,
     excluded_capabilities: manifest.excluded_capabilities,
   },
   checks: {},
@@ -188,6 +263,13 @@ if (excludedCaps.includes('brotli')) {
 if (excludedCaps.includes('zstd')) {
   assert.equal('zstd' in process.versions, false, 'zstd must not appear in process.versions')
   assert.throws(() => zlib.zstdCompressSync(Buffer.from('x')), { code: 'ERR_ZSTD_DISABLED' })
+} else {
+  const { promisify } = await import('node:util')
+  const row = Buffer.from(JSON.stringify({ session: 'dsh' }) + String.fromCharCode(10))
+  const compressed = await promisify(zlib.zstdCompress)(row, {
+    params: { [zlib.constants.ZSTD_c_checksumFlag]: 1 },
+  })
+  assert.deepEqual(await promisify(zlib.zstdDecompress)(compressed), row)
 }
 const absentVerified = []
 for (const mod of excludedMods) {
@@ -205,10 +287,24 @@ for (const mod of excludedMods) {
 const moonbitVerified = []
 if (replacedModules.includes('path')) {
   const pathMod = req('node:path')
+  // Module identity & separators (strict: win32 must never alias posix)
+  assert.notEqual(pathMod.win32, pathMod.posix, 'path.win32 must not alias path.posix')
+  assert.equal(pathMod.posix.sep, '/')
+  assert.equal(pathMod.posix.delimiter, ':')
+  assert.equal(pathMod.win32.sep, '\\\\')
+  assert.equal(pathMod.win32.delimiter, ';')
+  assert.equal(pathMod.posix.win32, pathMod.win32)
+  assert.equal(pathMod.win32.posix, pathMod.posix)
+  // POSIX semantics
   assert.equal(pathMod.posix.join('/a', 'b', '..', 'c'), '/a/c')
   assert.equal(pathMod.posix.normalize('/a/b/../c/'), '/a/c/')
   assert.equal(pathMod.posix.parse('/home/user/dir/file.txt').base, 'file.txt')
+  // Win32 absolute, drive-relative, and UNC semantics
   assert.equal(pathMod.win32.join('C:\\\\foo', 'bar'), 'C:\\\\foo\\\\bar')
+  assert.equal(pathMod.win32.normalize('C:\\\\foo\\\\bar\\\\..\\\\baz'), 'C:\\\\foo\\\\baz')
+  assert.equal(pathMod.win32.join('C:foo', 'bar'), 'C:foo\\\\bar')
+  assert.equal(pathMod.win32.join('\\\\\\\\server\\\\share', 'dir', 'file.txt'), '\\\\\\\\server\\\\share\\\\dir\\\\file.txt')
+  assert.equal(pathMod.win32.parse('C:\\\\Users\\\\dev\\\\file.txt').root, 'C:\\\\')
   moonbitVerified.push('path')
 }
 if (replacedModules.includes('punycode')) {
@@ -220,12 +316,32 @@ if (replacedModules.includes('punycode')) {
 }
 if (replacedModules.includes('querystring')) {
   const qsMod = req('node:querystring')
+  assert.equal(qsMod.unescapeBuffer(qsMod.escape('日本語')).toString(), '日本語')
   assert.equal(qsMod.stringify({ a: '1', b: 'hello world' }), 'a=1&b=hello%20world')
   const parsed = qsMod.parse('a=1&b=hello%20world')
   assert.equal(parsed.a, '1')
   assert.equal(parsed.b, 'hello world')
   moonbitVerified.push('querystring')
 }
+if (replacedModules.includes('string_decoder')) {
+  const { StringDecoder } = req('node:string_decoder')
+  const utf8 = new StringDecoder('utf8')
+  const jp = Buffer.from('日本語', 'utf8')
+  const part1 = utf8.write(jp.subarray(0, 4))
+  const part2 = utf8.write(jp.subarray(4)) + utf8.end()
+  assert.equal(part1 + part2, '日本語')
+  const trunc = new StringDecoder('utf8')
+  assert.equal(trunc.write(Buffer.from([0xe3, 0x81])) + trunc.end(), '\ufffd')
+  const b64 = new StringDecoder('base64')
+  assert.equal(b64.write(Buffer.from('hi')) + b64.end(), 'aGk=')
+  moonbitVerified.push('string_decoder')
+}
+// Require exact 1-to-1 match between declared replacedModules and runtime-verified modules.
+assert.deepEqual(
+  [...moonbitVerified].sort(),
+  [...new Set(replacedModules)].sort(),
+  'runtime-verified MoonBit modules must exactly match replacedModules',
+)
 
 console.log(JSON.stringify({
   ok: true,

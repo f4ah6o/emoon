@@ -13,21 +13,28 @@ Node shim selects the V8 API at compile time from the staged Node headers.
 The native backend is enabled for macOS arm64; macOS x86_64 can compile the
 headless crate, not the AppKit runtime.
 
-Hosted macOS CI covers AppKit window/paint/lifecycle smoke, native open-dialog
-option parsing, virtual Electron APIs and the dialog-helper stdin protocol.
+Hosted macOS CI (`macos-appkit` on `macos-15` arm64) covers the native AppKit
+open-dialog helper (`native/macos_dialog/`), concurrent scalar link wrapper
+(`tests/acceptance/macos_scalar_link_wrapper.sh`), and virtual Electron APIs
+(`tests/acceptance/electron_virtual_module.mjs`). Rendering on macOS targets
+`f4ah6o/gpui` (`gpui/platform/macos` AppKit / Metal / CoreText) rather than the
+retired `native/gpui_ffi` Rust crate.
 For emoon, a dialog that specifies neither file nor folder mode defaults to
 file selection, including empty or multi-select-only option arrays.
 The dialog protocol tests do not click a live `NSOpenPanel` or sign in to DSH;
 these require a separate interactive, authorized local test.
 
-Run the offline native backend smoke from the repository root:
+Run the hosted macOS helper and API verification from the repository root:
 
 ```sh
-cargo test --offline --locked --manifest-path native/gpui_ffi/Cargo.toml --target-dir _build/macos-gpui
-cargo build --offline --locked --manifest-path native/gpui_ffi/Cargo.toml --target-dir _build/macos-gpui
-xcrun --sdk macosx clang -fobjc-arc -I native/gpui_ffi/include -framework AppKit \
-  native/gpui_ffi/tests/appkit_smoke.m _build/macos-gpui/debug/libemoon_gpui_ffi.a -o _build/appkit_smoke
-_build/appkit_smoke
+mkdir -p _build/macos-ci
+xcrun --sdk macosx clang -fobjc-arc -Werror=deprecated-declarations -framework AppKit -framework UniformTypeIdentifiers \
+  native/macos_dialog/open_dialog_options.m -o _build/macos-ci/open_dialog_options
+_build/macos-ci/open_dialog_options
+xcrun --sdk macosx clang -fobjc-arc -Werror=deprecated-declarations -framework AppKit -framework UniformTypeIdentifiers \
+  native/macos_dialog/open_dialog.m -o _build/macos-ci/emoon-open-dialog
+bash tests/acceptance/macos_scalar_link_wrapper.sh
+node tests/acceptance/electron_virtual_module.mjs
 ```
 
 With a staged **Darwin arm64 static libnode** and the MoonBit dependency

@@ -12,6 +12,14 @@ if (import.meta.main) {
     const packedMode = process.env.EMOON_PACKED_MODE === '1'
     const env = { PATH: `${dirname(process.execPath)}:/usr/sbin:/usr/bin:/bin`, LANG: 'C.UTF-8' }
     if (packedMode) env.EMOON_PACKED_MODE = '1'
+    for (const passthrough of [
+      'EMOON_REQUIRE_CHILD_RUNTIME_HANDOFF',
+      'EMOON_EXPECT_HOST_HELPER_SHA256',
+      'EMOON_EXPECT_HOST_FLAG',
+      'D05_RESULT_DIR',
+    ]) {
+      if (process.env[passthrough]) env[passthrough] = process.env[passthrough]
+    }
     const required = packedMode
       ? ['EMOON_BIN', 'VRT_XVFB_BIN']
       : ['DSH_ROOT', 'EMOON_BIN', 'VRT_ELECTRON_BIN', 'VRT_XVFB_BIN']

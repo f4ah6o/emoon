@@ -20,6 +20,9 @@ function environment(home) {
     DSH_HOME: join(home, '.dsh'), DSH_DESKTOP_PRIMARY_RUNTIME_DIR: join(home, 'primary'),
     EMOON_USER_DATA_DIR: join(home, 'userdata'), DSH_DESKTOP_OPEN_DEVTOOLS: '0',
     DSH_PRODUCT_ANALYTICS_OTLP_URL: 'http://127.0.0.1:9/v1/logs', DSH_TELEMETRY_DISABLED: '1',
+    ...(process.env.EMOON_REQUIRE_CHILD_RUNTIME_HANDOFF
+      ? { EMOON_REQUIRE_CHILD_RUNTIME_HANDOFF: process.env.EMOON_REQUIRE_CHILD_RUNTIME_HANDOFF }
+      : {}),
   }
 }
 

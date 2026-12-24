@@ -207,6 +207,16 @@ fn ws_client_js() -> String {
     #|
     #|  const BaseEventTarget = g.EventTarget;
     #|  const states = new WeakMap();
+    #|  const wsDiag = g.__emoonInputDiagEnabled === true ? {
+    #|    openCount: 0,
+    #|    openedCount: 0,
+    #|    sendCount: 0,
+    #|    sendErrorCount: 0,
+    #|    messageCount: 0,
+    #|    closeCount: 0,
+    #|    lastReadyState: -1,
+    #|  } : null;
+    #|  if (wsDiag) g.__emoonWsDiag = wsDiag;
     #|  let nextSocketId = 1;
     #|
     #|  function allocateSocketId() {
@@ -258,6 +268,10 @@ fn ws_client_js() -> String {
     #|    state.readyState = 2;
     #|    if (!state.errorDispatched) emitError(state);
     #|    state.readyState = 3;
+    #|    if (wsDiag) {
+    #|      wsDiag.closeCount += 1;
+    #|      wsDiag.lastReadyState = 3;
+    #|    }
     #|    fireSocketEvent(state, 'close', { code: 1006, reason: '', wasClean: false });
     #|  }
     #|
@@ -266,6 +280,10 @@ fn ws_client_js() -> String {
     #|    state.terminal = true;
     #|    clearQueuedOperations(state);
     #|    state.readyState = 3;
+    #|    if (wsDiag) {
+    #|      wsDiag.closeCount += 1;
+    #|      wsDiag.lastReadyState = 3;
+    #|    }
     #|    fireSocketEvent(state, 'close', { code, reason, wasClean });
     #|  }
     #|
@@ -298,6 +316,8 @@ fn ws_client_js() -> String {
     #|      releasePendingSend(state, operation);
     #|      if (completion.success) {
     #|        state.bufferedAmount = Math.max(0, state.bufferedAmount - operation.payloadBytes);
+    #|      } else if (wsDiag) {
+    #|        wsDiag.sendErrorCount += 1;
     #|      }
     #|    }
     #|
@@ -356,6 +376,10 @@ fn ws_client_js() -> String {
     #|      state.protocol = typeof raw.protocol === 'string' ? raw.protocol : '';
     #|      state.readyState = 1;
     #|      state.localOpened = true;
+    #|      if (wsDiag) {
+    #|        wsDiag.openedCount += 1;
+    #|        wsDiag.lastReadyState = 1;
+    #|      }
     #|      fireSocketEvent(state, 'open');
     #|      return;
     #|    }
@@ -364,6 +388,7 @@ fn ws_client_js() -> String {
     #|      if (!state.hostOpened) throw new Error('WebSocket message before open');
     #|      if (!state.localOpened) return;
     #|      if (state.readyState !== 1 && state.readyState !== 2) return;
+    #|      if (wsDiag) wsDiag.messageCount += 1;
     #|      fireSocketEvent(state, 'message', { data: raw.data });
     #|      return;
     #|    }
@@ -479,6 +504,10 @@ fn ws_client_js() -> String {
     #|          }
     #|        });
     #|      }
+    #|      if (wsDiag) {
+    #|        wsDiag.openCount += 1;
+    #|        wsDiag.lastReadyState = 0;
+    #|      }
     #|      enqueueOperation(state, { kind: 'open', command: openCommand });
     #|    }
     #|
@@ -534,6 +563,7 @@ fn ws_client_js() -> String {
     #|      state.pendingSendCount += 1;
     #|      state.pendingSendBytes += payloadBytes;
     #|      addBufferedBytes(state, payloadBytes);
+    #|      if (wsDiag) wsDiag.sendCount += 1;
     #|      enqueueOperation(state, {
     #|        kind: 'send',
     #|        command,

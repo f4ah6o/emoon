@@ -37,11 +37,10 @@ jobs:
         run: |
           make -C native/packed all test
 
-      - name: MoonBit check & unit tests (all 12 packages)
+      - name: MoonBit check & unit tests (all 13 packages incl. cmd/emoon whitebox)
         run: |
           moon update
           moon check --target native
-          moon run scripts/patch_gpui_mbtx.mbtx --target native
           moon test --target native \
             -p f4ah6o/emoon/assets \
             -p f4ah6o/emoon/css_prepare \
@@ -54,7 +53,8 @@ jobs:
             -p f4ah6o/emoon/packed/format \
             -p f4ah6o/emoon/packed/compression \
             -p f4ah6o/emoon/packed/builder \
-            -p f4ah6o/emoon/packed/platform
+            -p f4ah6o/emoon/packed/platform \
+            -p f4ah6o/emoon/cmd/emoon
 
       - name: Build & verify Pure MoonBit emoon-pack v2
         run: |
@@ -74,6 +74,7 @@ jobs:
           node tests/acceptance/react19_v8_vertical_slice.mjs
           node tests/acceptance/v8_crater_gpui_e2e.mjs
           node tests/acceptance/host_crash_recovery.mjs
+          node tests/acceptance/ime_bridge.mjs
           node targets/deepseek-harness/gate2_host_ipc.mjs --oracle-node
           node targets/deepseek-harness/audit_api_coverage.mjs
           node targets/deepseek-harness/delivery.mjs --mode check-baseline
@@ -97,7 +98,8 @@ jobs:
       - name: Compare known PNGs and verify native layout diagnostics
         run: |
           npm ci --prefix scripts/vrt --ignore-scripts
-          node --test scripts/vrt/compare.test.mjs scripts/vrt/static.test.mjs scripts/vrt/d05.test.mjs env/dsh-sandbox/dummy-proxy.test.mjs
+          node --test scripts/replay_adoption.test.mjs scripts/resolve_delivery_plan.test.mjs
+          node --test scripts/vrt/compare.test.mjs scripts/vrt/static.test.mjs scripts/vrt/d05.test.mjs env/dsh-sandbox/dummy-proxy.test.mjs targets/deepseek-harness/stage_runtime.test.mjs scripts/integration_evidence.test.mjs scripts/adoption_artifact_bindings.test.mjs scripts/select_producer_evidence.test.mjs scripts/stage_producer_sdk.test.mjs scripts/stage_producer_node_mbt.test.mjs scripts/unpacked_parity.test.mjs scripts/emoon_sdk_manifest.test.mjs scripts/verify_real_libnode_wbtest.test.mjs
 
   macos-appkit:
     runs-on: macos-15

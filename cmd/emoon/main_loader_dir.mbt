@@ -12,10 +12,11 @@ fn main_bootstrap_dir(
 ) -> String {
   let loader =
     #|(function(entry, appDir, factory, options) {
-    #|  const { registerHooks } = require('module');
+    #|  const { registerHooks, createRequire } = require('module');
     #|  const { pathToFileURL } = require('url');
     #|  const path = require('path');
     #|  const electronURL = 'file:///emoon-internal/electron.mjs';
+    #|  const bootstrapURL = 'file:///emoon-internal/bootstrap.mjs';
     #|  const root = path.resolve(appDir);
     #|  const entryPath = path.resolve(root, entry);
     #|  if (entryPath !== root && !entryPath.startsWith(root + path.sep))
@@ -148,19 +149,58 @@ fn main_bootstrap_dir(
     #|    export default api;
     #|  `;
     #|  process.resourcesPath = options.resourcesPath;
+    #|  if (process.env.EMOON_TEST_CHILD_EXIT === '1') {
+    #|    const cp = require('child_process');
+    #|    const observedChildren = new WeakSet();
+    #|    const observeChild = (child) => {
+    #|      if (!child || typeof child.once !== 'function' || observedChildren.has(child)) return child;
+    #|      observedChildren.add(child);
+    #|      let shutdownComplete = false;
+    #|      child.on('message', (msg) => {
+    #|        if (msg && typeof msg === 'object' && msg.type === 'shutdown-complete') {
+    #|          shutdownComplete = true;
+    #|        }
+    #|      });
+    #|      child.once('exit', (code, signal) => {
+    #|        console.log('emoon: child_exit ' + JSON.stringify({
+    #|          pid: child.pid ?? null,
+    #|          ppid: process.pid,
+    #|          exitCode: code,
+    #|          signal: signal ?? null,
+    #|          shutdownComplete,
+    #|        }));
+    #|      });
+    #|      return child;
+    #|    };
+    #|    for (const fn of ['spawn', 'fork']) {
+    #|      const orig = cp[fn];
+    #|      if (typeof orig === 'function') {
+    #|        cp[fn] = function(...args) { return observeChild(orig.apply(this, args)); };
+    #|      }
+    #|    }
+    #|    if (typeof require('module').syncBuiltinESMExports === 'function') {
+    #|      require('module').syncBuiltinESMExports();
+    #|    }
+    #|  }
     #|  registerHooks({
     #|    resolve(id, ctx, next) {
     #|      if (id === 'electron')
     #|        return { url: electronURL, format: 'module', shortCircuit: true };
+    #|      if (id === bootstrapURL)
+    #|        return { url: bootstrapURL, format: 'module', shortCircuit: true };
     #|      return next(id, ctx);
     #|    },
     #|    load(url, ctx, next) {
     #|      if (url === electronURL)
     #|        return { format: 'module', source: electronSource, shortCircuit: true };
+    #|      if (url === bootstrapURL)
+    #|        return { format: 'module', source: 'export const boot = (url) => import(url);', shortCircuit: true };
     #|      return next(url, ctx);
     #|    }
     #|  });
-    #|  import(pathToFileURL(entryPath).href).catch((error) => {
+    #|  const start = createRequire(path.join(root, '__emoon_bootstrap__.cjs'));
+    #|  const { boot } = start(bootstrapURL);
+    #|  boot(pathToFileURL(entryPath).href).catch((error) => {
     #|    console.error(error && error.stack ? error.stack : String(error));
     #|    process.exitCode = 1;
     #|  });
