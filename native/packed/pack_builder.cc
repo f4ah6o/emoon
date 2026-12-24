@@ -29,6 +29,7 @@ struct open_how {
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cerrno>
 #include <chrono>
 #include <cstdint>
@@ -36,8 +37,10 @@ struct open_how {
 #include <filesystem>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <random>
 #include <string>
+#include <thread>
 #include <unordered_set>
 #include <utility>
 #include <vector>
@@ -317,7 +320,7 @@ bool scan_distribution(int rootfd, std::vector<ScannedFile>* files, std::string*
 }
 
 bool copy_runtime(int runtime_fd, int output_fd, std::uint64_t* copied, std::string* error) {
-  std::array<unsigned char, 64 * 1024> buffer{};
+  std::vector<unsigned char> buffer(256 * 1024);
   *copied = 0;
   for (;;) {
     ssize_t count;
@@ -383,39 +386,29 @@ std::string zstd_error(const std::string& operation, std::size_t code) {
   return operation + ": " + ZSTD_getErrorName(code);
 }
 
-bool compress_file(int input_fd,
-                   PayloadWriter* payload,
-                   std::uint64_t* plain_size,
-                   Sha256Digest* plain_sha256,
-                   int compression_level,
-                   std::string* error) {
-  ZstdCompressionContext compression;
-  if (compression.context == nullptr) {
-    return fail(error, "failed to allocate zstd compression context");
-  }
-  std::size_t code = ZSTD_CCtx_setParameter(compression.context, ZSTD_c_compressionLevel,
-                                            compression_level);
+bool compress_file_to_buffer(int input_fd,
+                             ZSTD_CCtx* cctx,
+                             Sha256Stream* plain_hash,
+                             std::vector<unsigned char>* input,
+                             std::vector<unsigned char>* chunk_out,
+                             std::vector<unsigned char>* compressed_out,
+                             std::uint64_t* plain_size,
+                             Sha256Digest* plain_sha256,
+                             std::string* error) {
+  std::size_t code = ZSTD_CCtx_reset(cctx, ZSTD_reset_session_only);
   if (zstd_failed(code)) {
-    return fail(error, zstd_error("zstd set compression level", code));
+    return fail(error, zstd_error("zstd reset session", code));
   }
-  code = ZSTD_CCtx_setParameter(compression.context, ZSTD_c_checksumFlag, 1);
-  if (zstd_failed(code)) {
-    return fail(error, zstd_error("zstd set checksum flag", code));
-  }
-
-  Sha256Stream plain_hash;
-  if (!plain_hash.valid()) {
+  if (!plain_hash->reset()) {
     return fail(error, "failed to initialize file SHA-256 context");
   }
-
-  std::vector<unsigned char> input(64 * 1024);
-  std::vector<unsigned char> compressed(ZSTD_CStreamOutSize());
+  compressed_out->clear();
   std::uint64_t input_size = 0;
 
   for (;;) {
     ssize_t count;
     do {
-      count = read(input_fd, input.data(), input.size());
+      count = read(input_fd, input->data(), input->size());
     } while (count < 0 && errno == EINTR);
     if (count < 0) {
       return fail(error, errno_message("read input file", errno));
@@ -425,44 +418,53 @@ bool compress_file(int input_fd,
     }
 
     input_size += static_cast<std::uint64_t>(count);
-    if (!plain_hash.update(input.data(), static_cast<std::size_t>(count))) {
+    if (!plain_hash->update(input->data(), static_cast<std::size_t>(count))) {
       return fail(error, "file SHA-256 update failed");
     }
 
-    ZSTD_inBuffer in{input.data(), static_cast<std::size_t>(count), 0};
+    ZSTD_inBuffer in{input->data(), static_cast<std::size_t>(count), 0};
     while (in.pos < in.size) {
-      ZSTD_outBuffer out{compressed.data(), compressed.size(), 0};
-      code = ZSTD_compressStream2(compression.context, &out, &in, ZSTD_e_continue);
+      ZSTD_outBuffer out{chunk_out->data(), chunk_out->size(), 0};
+      code = ZSTD_compressStream2(cctx, &out, &in, ZSTD_e_continue);
       if (zstd_failed(code)) {
         return fail(error, zstd_error("zstd compress", code));
       }
-      if (out.pos != 0 && !payload->write(compressed.data(), out.pos, error)) {
-        return false;
+      if (out.pos != 0) {
+        compressed_out->insert(compressed_out->end(), chunk_out->data(),
+                               chunk_out->data() + out.pos);
       }
     }
   }
 
-  ZSTD_inBuffer empty{input.data(), 0, 0};
+  ZSTD_inBuffer empty{input->data(), 0, 0};
   for (;;) {
-    ZSTD_outBuffer out{compressed.data(), compressed.size(), 0};
-    code = ZSTD_compressStream2(compression.context, &out, &empty, ZSTD_e_end);
+    ZSTD_outBuffer out{chunk_out->data(), chunk_out->size(), 0};
+    code = ZSTD_compressStream2(cctx, &out, &empty, ZSTD_e_end);
     if (zstd_failed(code)) {
       return fail(error, zstd_error("zstd finish frame", code));
     }
-    if (out.pos != 0 && !payload->write(compressed.data(), out.pos, error)) {
-      return false;
+    if (out.pos != 0) {
+      compressed_out->insert(compressed_out->end(), chunk_out->data(),
+                             chunk_out->data() + out.pos);
     }
     if (code == 0) {
       break;
     }
   }
 
-  if (!plain_hash.finish(plain_sha256)) {
+  if (!plain_hash->finish(plain_sha256)) {
     return fail(error, "file SHA-256 finalization failed");
   }
   *plain_size = input_size;
   return true;
 }
+
+struct CompressedWindowItem {
+  bool executable = false;
+  std::uint64_t plain_size = 0;
+  Sha256Digest plain_sha256{};
+  std::vector<unsigned char> compressed;
+};
 
 std::string random_token() {
   const auto now = static_cast<std::uint64_t>(
@@ -615,32 +617,138 @@ bool pack_distribution(const PackOptions& options, PackResult* result, std::stri
 
   PayloadWriter payload(temp.fd.get(), 0);
   std::uint64_t total_uncompressed = 0;
-  for (ManifestEntry& entry : entries) {
-    Fd input(open_resolved(root.get(), entry.path, O_RDONLY | O_CLOEXEC));
-    if (!input) {
-      return fail(error, openat2_error(entry.path, errno));
-    }
-    struct stat input_stat {};
-    if (fstat(input.get(), &input_stat) != 0 || !S_ISREG(input_stat.st_mode)) {
-      return fail(error, "distribution member is no longer a regular file: " + entry.path);
+  const unsigned int hw_threads = std::thread::hardware_concurrency();
+  const std::size_t worker_count =
+      entries.size() < 16
+          ? 1
+          : std::min<std::size_t>(std::max<std::size_t>(1, hw_threads > 0 ? hw_threads : 4), 8);
+  constexpr std::size_t kWindowSize = 256;
+  std::vector<CompressedWindowItem> window_items(std::min(kWindowSize, entries.size()));
+
+  for (std::size_t base = 0; base < entries.size(); base += kWindowSize) {
+    const std::size_t count = std::min(kWindowSize, entries.size() - base);
+    std::atomic<std::size_t> next_slot{0};
+    std::atomic<bool> failed{false};
+    std::mutex error_mu;
+    std::string first_error;
+
+    auto worker_fn = [&]() {
+      ZstdCompressionContext compression;
+      if (compression.context == nullptr) {
+        std::lock_guard<std::mutex> lock(error_mu);
+        if (!failed.exchange(true)) {
+          first_error = "failed to allocate zstd compression context";
+        }
+        return;
+      }
+      std::size_t code = ZSTD_CCtx_setParameter(compression.context, ZSTD_c_compressionLevel,
+                                                options.compression_level);
+      if (zstd_failed(code)) {
+        std::lock_guard<std::mutex> lock(error_mu);
+        if (!failed.exchange(true)) {
+          first_error = zstd_error("zstd set compression level", code);
+        }
+        return;
+      }
+      code = ZSTD_CCtx_setParameter(compression.context, ZSTD_c_checksumFlag, 1);
+      if (zstd_failed(code)) {
+        std::lock_guard<std::mutex> lock(error_mu);
+        if (!failed.exchange(true)) {
+          first_error = zstd_error("zstd set checksum flag", code);
+        }
+        return;
+      }
+
+      Sha256Stream plain_hash;
+      std::vector<unsigned char> input(128 * 1024);
+      std::vector<unsigned char> chunk_out(ZSTD_CStreamOutSize());
+
+      for (;;) {
+        if (failed.load(std::memory_order_relaxed)) {
+          return;
+        }
+        const std::size_t slot = next_slot.fetch_add(1, std::memory_order_relaxed);
+        if (slot >= count) {
+          return;
+        }
+        const ManifestEntry& entry = entries[base + slot];
+        Fd input_fd(open_resolved(root.get(), entry.path, O_RDONLY | O_CLOEXEC));
+        if (!input_fd) {
+          std::lock_guard<std::mutex> lock(error_mu);
+          if (!failed.exchange(true)) {
+            first_error = openat2_error(entry.path, errno);
+          }
+          return;
+        }
+        struct stat input_stat {};
+        if (fstat(input_fd.get(), &input_stat) != 0 || !S_ISREG(input_stat.st_mode)) {
+          std::lock_guard<std::mutex> lock(error_mu);
+          if (!failed.exchange(true)) {
+            first_error = "distribution member is no longer a regular file: " + entry.path;
+          }
+          return;
+        }
+        CompressedWindowItem& item = window_items[slot];
+        item.executable = (input_stat.st_mode & 0111) != 0;
+        std::string compression_error;
+        if (!compress_file_to_buffer(input_fd.get(), compression.context, &plain_hash,
+                                     &input, &chunk_out, &item.compressed,
+                                     &item.plain_size, &item.plain_sha256,
+                                     &compression_error)) {
+          std::lock_guard<std::mutex> lock(error_mu);
+          if (!failed.exchange(true)) {
+            first_error = entry.path + ": " + compression_error;
+          }
+          return;
+        }
+        if (item.compressed.empty()) {
+          std::lock_guard<std::mutex> lock(error_mu);
+          if (!failed.exchange(true)) {
+            first_error = "zstd produced an empty frame for " + entry.path;
+          }
+          return;
+        }
+      }
+    };
+
+    const std::size_t active_workers = std::min(worker_count, count);
+    if (active_workers <= 1) {
+      worker_fn();
+    } else {
+      std::vector<std::thread> workers;
+      workers.reserve(active_workers);
+      for (std::size_t t = 0; t < active_workers; ++t) {
+        workers.emplace_back(worker_fn);
+      }
+      for (std::thread& worker : workers) {
+        worker.join();
+      }
     }
 
-    entry.executable = (input_stat.st_mode & 0111) != 0;
-    entry.compressed_offset = payload.bytes_written();
-    const std::uint64_t compressed_start = payload.bytes_written();
-    std::string compression_error;
-    if (!compress_file(input.get(), &payload, &entry.size, &entry.sha256,
-                       options.compression_level, &compression_error)) {
-      return fail(error, entry.path + ": " + compression_error);
+    if (failed.load(std::memory_order_acquire)) {
+      return fail(error, first_error);
     }
-    entry.compressed_length = payload.bytes_written() - compressed_start;
-    if (entry.compressed_length == 0) {
-      return fail(error, "zstd produced an empty frame for " + entry.path);
+
+    for (std::size_t slot = 0; slot < count; ++slot) {
+      ManifestEntry& entry = entries[base + slot];
+      CompressedWindowItem& item = window_items[slot];
+      entry.executable = item.executable;
+      entry.size = item.plain_size;
+      entry.sha256 = item.plain_sha256;
+      entry.compressed_offset = payload.bytes_written();
+      entry.compressed_length = item.compressed.size();
+      if (!payload.write(item.compressed.data(), item.compressed.size(), error)) {
+        return false;
+      }
+      item.compressed.clear();
+      if (item.compressed.capacity() > 512 * 1024) {
+        item.compressed.shrink_to_fit();
+      }
+      if (total_uncompressed > std::numeric_limits<std::uint64_t>::max() - entry.size) {
+        return fail(error, "uncompressed distribution size overflows 64 bits");
+      }
+      total_uncompressed += entry.size;
     }
-    if (total_uncompressed > std::numeric_limits<std::uint64_t>::max() - entry.size) {
-      return fail(error, "uncompressed distribution size overflows 64 bits");
-    }
-    total_uncompressed += entry.size;
   }
 
   const std::uint64_t payload_length = payload.bytes_written();

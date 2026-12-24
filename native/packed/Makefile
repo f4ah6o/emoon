@@ -5,9 +5,9 @@ CXX ?= c++
 AR ?= ar
 CPPFLAGS ?=
 CPPFLAGS += -D_GNU_SOURCE -D_FILE_OFFSET_BITS=64
-CXXFLAGS ?= -std=c++20 -O2 -Wall -Wextra -Wpedantic -fPIC
+CXXFLAGS ?= -std=c++20 -O2 -Wall -Wextra -Wpedantic -fPIC -pthread
 LDFLAGS ?=
-LDLIBS ?= -lzstd -lcrypto
+LDLIBS ?= -lzstd -lcrypto -pthread
 
 COMMON_OBJECTS := $(OUT)/pack_format.o $(OUT)/hash_util.o
 PACKER_OBJECTS := $(OUT)/packer.o $(OUT)/pack_builder.o $(COMMON_OBJECTS)
