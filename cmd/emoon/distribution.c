@@ -210,6 +210,23 @@ int32_t emoon_execv_handoff(
   return 127;
 }
 
+// Set an environment variable only if not already set (overwrite = 0).
+void emoon_setenv_if_unset(moonbit_bytes_t name, moonbit_bytes_t value) {
+  size_t nlen = Moonbit_array_length(name);
+  size_t vlen = Moonbit_array_length(value);
+  if (nlen == 0 || nlen >= 256 || vlen >= 4096 ||
+      memchr(name, 0, nlen) != NULL || memchr(value, 0, vlen) != NULL) {
+    return;
+  }
+  char nbuf[256];
+  char vbuf[4096];
+  memcpy(nbuf, name, nlen);
+  nbuf[nlen] = '\0';
+  memcpy(vbuf, value, vlen);
+  vbuf[vlen] = '\0';
+  setenv(nbuf, vbuf, 0);
+}
+
 // Opt-in monotonic JSONL performance trace event. Zero-cost when EMOON_PERF_TRACE is unset.
 void emoon_perf_trace_event(moonbit_bytes_t phase, moonbit_bytes_t detail) {
   const char *target = getenv("EMOON_PERF_TRACE");

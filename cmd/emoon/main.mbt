@@ -5,6 +5,10 @@ extern "C" fn c_exit(code : Int) -> Unit = "exit"
 extern "C" fn distribution_root() -> Bytes = "emoon_distribution_root"
 
 ///|
+#borrow(name, value)
+extern "C" fn c_setenv_if_unset(name : Bytes, value : Bytes) -> Unit = "emoon_setenv_if_unset"
+
+///|
 #borrow(phase, detail)
 extern "C" fn c_perf_trace_event(phase : Bytes, detail : Bytes) -> Unit = "emoon_perf_trace_event"
 
@@ -210,6 +214,13 @@ fn main {
       }
       app_dir = path + "/resources/app"
       packaged = true
+      let child_cfg = path + "/resources/emoon-child-runtime.json"
+      if @fs.path_exists(child_cfg) {
+        c_setenv_if_unset(
+          @utf8.encode("EMOON_CHILD_RUNTIME_CONFIG"),
+          @utf8.encode(child_cfg),
+        )
+      }
     }
   }
   let app_dir = if app_dir != "" {

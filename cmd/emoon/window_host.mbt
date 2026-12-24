@@ -545,7 +545,8 @@ fn load_document(
     }
     _ => return -1
   }
-  let css = collect_stylesheets(rt, input.page, input.html, input.resources)
+  let parsed_root = @html.parse_document_v2(input.html)
+  let css = collect_stylesheets_from_root(rt, input.page, parsed_root, input.resources)
   guard rt.windows.get(id) is Some(window) else { return -1 }
   window.layout.set_icon_reader(icon_reader(input.page, input.resources, rt.app_dir, rt.vfs))
   // Browser UA default: the HTML hidden attribute removes an element from layout.
@@ -553,7 +554,7 @@ fn load_document(
   guard rt.window_set_html(id, input.html, css~) is Ok(_) else { return -1 }
   guard rt.window_render_to_gpui(id) is Ok(commands) else { return -3 }
   println("emoon: submitted document id=\{id} commands=\{commands}")
-  let rendered = run_renderer(rt, id, input, preload is String(_))
+  let rendered = run_renderer(rt, id, input, preload is String(_), parsed_root=Some(parsed_root))
   if rendered == 0 {
     id.to_int()
   } else {
@@ -654,7 +655,16 @@ fn collect_stylesheets(
   source : String,
   resources : DocumentResources,
 ) -> Array[String] {
-  let root = @html.parse_document_v2(source)
+  collect_stylesheets_from_root(rt, page, @html.parse_document_v2(source), resources)
+}
+
+///|
+fn collect_stylesheets_from_root(
+  rt : @electron_v2.ElectronV2Runtime,
+  page : String,
+  root : @html.Element,
+  resources : DocumentResources,
+) -> Array[String] {
   let css : Array[String] = []
   fn add_sheet(el : @html.Element, text : String) -> Unit {
     let kind = el.attributes.get("type").unwrap_or("").trim().to_owned().to_lower()
@@ -829,7 +839,13 @@ fn collect_scripts(
   _page : String,
   source : String,
 ) -> Result[Array[CollectedScript], String] {
-  let root = @html.parse_document_v2(source)
+  collect_scripts_from_root(@html.parse_document_v2(source))
+}
+
+///|
+fn collect_scripts_from_root(
+  root : @html.Element,
+) -> Result[Array[CollectedScript], String] {
   let scripts : Array[CollectedScript] = []
   let mut error : String? = None
   fn visit(el : @html.Element) -> Unit {
@@ -936,9 +952,14 @@ fn run_renderer(
   id : UInt64,
   input : DocumentInput,
   has_preload : Bool,
+  parsed_root? : @html.Element? = None,
 ) -> Int {
   let page = input.page
-  let scripts = match collect_scripts(page, input.html) {
+  let scripts = match
+    (match parsed_root {
+      Some(root) => collect_scripts_from_root(root)
+      None => collect_scripts(page, input.html)
+    }) {
     Ok(items) => items
     Err(_) => return -4
   }

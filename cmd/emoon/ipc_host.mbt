@@ -96,11 +96,8 @@ fn ipc_settle_preload(
     Ok(_) => true
     Err(_) => false
   }
-  let mut checkpoints = 0
-  while checkpoints < 8 {
-    ignore(win.isolate.perform_microtask_checkpoint())
-    checkpoints = checkpoints + 1
-  }
+  // V8 kAuto microtask policy drains the entire microtask queue recursively in one checkpoint.
+  ignore(win.isolate.perform_microtask_checkpoint())
   match win.preload_ctx.eval_json("__emoonTakeIpcOutcomes()", "<ipc-outcome>") {
     Some(outcomes_json) =>
       match ipc_embedded_json_array(Some(outcomes_json)) {
@@ -358,11 +355,8 @@ fn ipc_handle_notification(
     }
     return
   }
-  let mut checkpoints = 0
-  while checkpoints < 8 {
-    ignore(win.isolate.perform_microtask_checkpoint())
-    checkpoints = checkpoints + 1
-  }
+  // V8 kAuto microtask policy drains the entire microtask queue recursively in one checkpoint.
+  ignore(win.isolate.perform_microtask_checkpoint())
   match win.preload_ctx.eval_json(
     "__emoonTakeIpcNotifyOutcomes()",
     "<ipc-notify-outcome>",

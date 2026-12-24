@@ -805,34 +805,6 @@ bool fsync_staging_directories(int staging_fd, FsyncBatch* sync_batch, std::stri
   }
 }
 
-Fd open_existing_file_no_symlinks(int root_fd,
-                                  const std::string& path,
-                                  std::string* error) {
-  const std::vector<std::string> components = split_relative_path(path);
-  int current_raw = fcntl(root_fd, F_DUPFD_CLOEXEC, 3);
-  if (current_raw < 0) {
-    fail(error, errno_message("duplicate cache directory descriptor", errno));
-    return Fd();
-  }
-  Fd current(current_raw);
-  for (std::size_t index = 0; index + 1 < components.size(); ++index) {
-    const int next = openat(current.get(), components[index].c_str(),
-                            O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
-    if (next < 0) {
-      fail(error, errno_message("open cached directory " + components[index], errno));
-      return Fd();
-    }
-    current.reset(next);
-  }
-  const int file = openat(current.get(), components.back().c_str(),
-                          O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
-  if (file < 0) {
-    fail(error, errno_message("open cached file " + path, errno));
-    return Fd();
-  }
-  return Fd(file);
-}
-
 bool scan_cache_exactly(int directory_fd,
                         const std::string& logical_path,
                         const std::unordered_set<std::string>& expected_directories,
