@@ -131,7 +131,11 @@ export function classifyProcessTree(procs, opts = {}) {
     for (const p of procs) {
       const exeBase = p.exe ? basename(p.exe) : ''
       if (targetBin) {
-        if (p.exe === targetBin || (targetBinBase && exeBase === targetBinBase) || (p.cmdline && p.cmdline.includes(targetBin))) {
+        if (
+          p.exe === targetBin ||
+          (targetBinBase && exeBase === targetBinBase) ||
+          (p.cmdline && (p.cmdline === targetBin || p.cmdline.startsWith(`${targetBin} `)))
+        ) {
           targetRoots.add(p.pid)
         }
       } else if (!isHarnessName(p.name) && !isHarnessName(exeBase)) {
