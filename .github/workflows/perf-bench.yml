@@ -1,6 +1,9 @@
 name: emoon Performance & Same-Runner Benchmark
 
 on:
+  push:
+    branches:
+      - "gemini/perf-emoon-delivery-optimization"
   workflow_dispatch:
     inputs:
       mode:
@@ -54,7 +57,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        host_runtime: ${{ fromJSON(inputs.host_runtime == 'both' && '["libnode","node-mbt"]' || format('["{0}"]', inputs.host_runtime)) }}
+        host_runtime: ${{ fromJSON((inputs.host_runtime || 'both') == 'both' && '["libnode","node-mbt"]' || format('["{0}"]', inputs.host_runtime)) }}
     env:
       MODE: ${{ inputs.mode || 'baseline-profile' }}
       BASELINE_REF: ${{ inputs.baseline_ref || '73baf673c46cf20192a98355e9b1a89a1e739601' }}
