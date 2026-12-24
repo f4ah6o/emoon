@@ -167,19 +167,75 @@ jobs:
 
           if [ "$HOST_RUNTIME" = "node-mbt" ]; then
             LOCK_NM_RUN="$(jq -r '.producers.nodeMbt.runId' integration.lock.json)"
+            LOCK_NM_ART="$(jq -r '.producers.nodeMbt.artifact // "node-mbt-binary"' integration.lock.json)"
+            LOCK_NM_BIN_SHA="$(jq -r '.producers.nodeMbt.binarySha256 // empty' integration.lock.json)"
+            LOCK_NM_BIN_BYTES="$(jq -r '.producers.nodeMbt.binaryBytes // empty' integration.lock.json)"
             NODE_MBT_SHA="$(git -C "$NODE_MBT_DIR" rev-parse HEAD)"
             NODE_MBT_PROFILE="$(jq -r '.profiles.nodeMbt // "desktop-host-dsh-compat"' integration.lock.json)"
+
+            download_node_mbt_artifacts() {
+              local run_id="$1"
+              local dest_root="$2"
+              local bin_art="$3"
+              local ev_art="node-mbt-integration-evidence"
+              echo "Checking artifact inventory for f4ah6o/node.mbt run=$run_id"
+              local inv_json
+              inv_json="$(gh api "repos/f4ah6o/node.mbt/actions/runs/${run_id}/artifacts?per_page=100")"
+              echo "$inv_json" | jq -r '.artifacts[] | "  artifact=\(.name) bytes=\(.size_in_bytes) expired=\(.expired)"'
+              echo "$inv_json" | jq -e --arg bin "$bin_art" --arg ev "$ev_art" '
+                (.artifacts | map(select(.name == $bin and .expired == false)) | length) == 1 and
+                (.artifacts | map(select(.name == $ev and .expired == false)) | length) == 1
+              ' >/dev/null || { echo "ERROR: required non-expired artifacts ($bin_art, $ev_art) missing in run $run_id" >&2; return 1; }
+
+              for art in "$bin_art" "$ev_art"; do
+                local sub="$dest_root/$art"
+                local attempt=1
+                local ok=0
+                while [ "$attempt" -le 3 ]; do
+                  rm -rf "$sub" && mkdir -p "$sub"
+                  local t0 t1 bytes
+                  t0="$(date +%s%3N)"
+                  if timeout 120s gh run download "$run_id" -R f4ah6o/node.mbt -n "$art" -D "$sub"; then
+                    t1="$(date +%s%3N)"
+                    bytes="$(du -sb "$sub" | awk '{print $1}')"
+                    echo "downloaded repo=f4ah6o/node.mbt run=$run_id artifact=$art bytes=$bytes elapsed_ms=$((t1 - t0)) attempt=$attempt"
+                    ok=1
+                    break
+                  fi
+                  echo "WARN: download attempt $attempt/3 failed for $art (run=$run_id)" >&2
+                  attempt=$((attempt + 1))
+                  sleep $((attempt * 3))
+                done
+                if [ "$ok" -ne 1 ]; then
+                  echo "ERROR: failed to download artifact $art from run $run_id after 3 attempts" >&2
+                  return 1
+                fi
+              done
+            }
 
             CAND_NM_RUN="${CANDIDATE_NODE_MBT_RUN_ID:-$LOCK_NM_RUN}"
             CAND_NM_SHA="${CANDIDATE_NODE_MBT_SHA:-$NODE_MBT_SHA}"
             PRODUCER_NM_DIR="$WORK_ROOT/node-mbt-producer-cand"
-            mkdir -p "$PRODUCER_NM_DIR"
-            gh run download "$CAND_NM_RUN" -R f4ah6o/node.mbt -D "$PRODUCER_NM_DIR"
-            node scripts/stage_producer_node_mbt.mjs \
-              --artifact-dir "$PRODUCER_NM_DIR" \
-              --expected-revision "$CAND_NM_SHA" \
-              --expected-profile "$NODE_MBT_PROFILE" \
+            rm -rf "$PRODUCER_NM_DIR" && mkdir -p "$PRODUCER_NM_DIR"
+            download_node_mbt_artifacts "$CAND_NM_RUN" "$PRODUCER_NM_DIR" "$LOCK_NM_ART"
+            STAGE_CAND_ARGS=(
+              --artifact-dir "$PRODUCER_NM_DIR"
+              --expected-revision "$CAND_NM_SHA"
+              --expected-profile "$NODE_MBT_PROFILE"
+              --expected-run-id "$CAND_NM_RUN"
+              --expected-artifact-name "$LOCK_NM_ART"
               --out "$REPORT_DIR/node-mbt-producer-helper.json"
+            )
+            if [ -z "$CANDIDATE_NODE_MBT_RUN_ID" ] && [ -z "$CANDIDATE_NODE_MBT_SHA" ]; then
+              STAGE_CAND_ARGS+=(
+                --mode locked
+                --expected-binary-sha256 "$LOCK_NM_BIN_SHA"
+                --expected-binary-bytes "$LOCK_NM_BIN_BYTES"
+              )
+            else
+              STAGE_CAND_ARGS+=(--mode override)
+            fi
+            node scripts/stage_producer_node_mbt.mjs "${STAGE_CAND_ARGS[@]}"
             echo "NODE_MBT_HELPER_PATH=$(jq -r '.path' "$REPORT_DIR/node-mbt-producer-helper.json")" >> "$GITHUB_ENV"
             echo "NODE_MBT_HELPER_SHA256=$(jq -r '.sha256' "$REPORT_DIR/node-mbt-producer-helper.json")" >> "$GITHUB_ENV"
             echo "NODE_MBT_HELPER_BYTES=$(jq -r '.bytes' "$REPORT_DIR/node-mbt-producer-helper.json")" >> "$GITHUB_ENV"
@@ -187,12 +243,15 @@ jobs:
             if [ "$MODE" = "ab-compare" ] && [ -n "$BASELINE_NODE_MBT_RUN_ID" ]; then
               BASE_NM_SHA="${BASELINE_NODE_MBT_SHA:-$NODE_MBT_SHA}"
               PRODUCER_NM_BASE_DIR="$WORK_ROOT/node-mbt-producer-base"
-              mkdir -p "$PRODUCER_NM_BASE_DIR"
-              gh run download "$BASELINE_NODE_MBT_RUN_ID" -R f4ah6o/node.mbt -D "$PRODUCER_NM_BASE_DIR"
+              rm -rf "$PRODUCER_NM_BASE_DIR" && mkdir -p "$PRODUCER_NM_BASE_DIR"
+              download_node_mbt_artifacts "$BASELINE_NODE_MBT_RUN_ID" "$PRODUCER_NM_BASE_DIR" "$LOCK_NM_ART"
               node scripts/stage_producer_node_mbt.mjs \
                 --artifact-dir "$PRODUCER_NM_BASE_DIR" \
                 --expected-revision "$BASE_NM_SHA" \
                 --expected-profile "$NODE_MBT_PROFILE" \
+                --expected-run-id "$BASELINE_NODE_MBT_RUN_ID" \
+                --expected-artifact-name "$LOCK_NM_ART" \
+                --mode override \
                 --out "$REPORT_DIR/node-mbt-producer-helper-baseline.json"
               echo "BASE_NODE_MBT_HELPER_PATH=$(jq -r '.path' "$REPORT_DIR/node-mbt-producer-helper-baseline.json")" >> "$GITHUB_ENV"
               echo "BASE_NODE_MBT_HELPER_SHA256=$(jq -r '.sha256' "$REPORT_DIR/node-mbt-producer-helper-baseline.json")" >> "$GITHUB_ENV"

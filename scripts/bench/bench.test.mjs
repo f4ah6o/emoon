@@ -10,7 +10,7 @@ import {
   sampleProcessTree,
   summarizeSamples,
 } from './memory.mjs'
-import { compareMetric, compareSeries, stats } from './compare.mjs'
+import { compareMetric, compareSeries, renderComparisonMarkdown, stats } from './compare.mjs'
 
 function makeMockProcFs(tree) {
   return {
@@ -345,4 +345,202 @@ test('compare: stats and compareSeries calculate medians, mean, stdev, and delta
   )
   const cold = rows.find((r) => r.name === 'Cold launch')
   assert.equal(cold.deltaPct, -50)
+  assert.equal(cold.comparable, true)
+  assert.equal(cold.invalidReason, null)
+})
+
+// P1 Compare Negative Tests 12-25: per-metric missing/invalid value integrity
+test('compare P1 negative: missing metric with complete coverage, mixed null/valid, undefined, NaN, Infinity, negative', () => {
+  // 1. Missing metric with complete coverage (exact independent review repro)
+  const baseCompleteNull = [
+    { memory: { scopes: { target: { coverage: 'complete', peakPrivateDirtyKb: 100 } } } },
+    { memory: { scopes: { target: { coverage: 'complete', peakPrivateDirtyKb: null } } } },
+  ]
+  const candComplete = [
+    { memory: { scopes: { target: { coverage: 'complete', peakPrivateDirtyKb: 80 } } } },
+    { memory: { scopes: { target: { coverage: 'complete', peakPrivateDirtyKb: 90 } } } },
+  ]
+  const rows = compareSeries(baseCompleteNull, candComplete)
+  const pd = rows.find((r) => r.name === 'Scope 1 Target Peak Private_Dirty')
+  assert.equal(pd.expectedSamples.base, 2)
+  assert.equal(pd.validSamples.base, 1)
+  assert.equal(pd.missingSamples.base, 1)
+  assert.equal(pd.comparable, false)
+  assert.equal(pd.invalidReason, 'missing_metric')
+  assert.equal(pd.delta, null)
+  assert.equal(pd.deltaPct, null)
+  assert.equal(pd.diagnosticPartial.base.n, 1)
+
+  // 2. Mixed null and valid
+  const mixed = compareMetric('Cold launch', 'ms', [100, null, 120], [90, 95, 100])
+  assert.equal(mixed.validSamples.base, 2)
+  assert.equal(mixed.missingSamples.base, 1)
+  assert.equal(mixed.comparable, false)
+  assert.equal(mixed.invalidReason, 'missing_metric')
+  assert.equal(mixed.delta, null)
+  assert.equal(mixed.deltaPct, null)
+
+  // 3. Undefined field
+  const undefRows = compareSeries([{ d05: {} }], [{ d05: { turn1Ms: 500 } }])
+  const t1 = undefRows.find((r) => r.name === 'D05 Provider turn 1')
+  assert.equal(t1.missingSamples.base, 1)
+  assert.equal(t1.comparable, false)
+  assert.equal(t1.invalidReason, 'missing_metric')
+
+  // 4. NaN
+  const nanM = compareMetric('Startup', 'ms', [100, NaN], [90, 95])
+  assert.equal(nanM.invalidSamples.base, 1)
+  assert.equal(nanM.comparable, false)
+  assert.equal(nanM.invalidReason, 'invalid_metric_value')
+
+  // 5. Infinity / -Infinity
+  const infM = compareMetric('Startup', 'ms', [100, Infinity], [90, -Infinity])
+  assert.equal(infM.invalidSamples.base, 1)
+  assert.equal(infM.invalidSamples.cand, 1)
+  assert.equal(infM.comparable, false)
+  assert.equal(infM.invalidReason, 'invalid_metric_value')
+
+  // 6. Negative count/size/duration
+  const negM = compareMetric('Executable bytes', 'B', [-100, 200], [150, 150])
+  assert.equal(negM.invalidSamples.base, 1)
+  assert.equal(negM.comparable, false)
+  assert.equal(negM.invalidReason, 'invalid_metric_value')
+})
+
+test('compare P1 negative: empty, one-sided/both-sided missing, iteration mismatch, sample count, denominator, valid zero, truncated', () => {
+  // 7. Empty array
+  const emptyM = compareMetric('Warm launch', 'ms', [], [])
+  assert.equal(emptyM.coverage, 'missing')
+  assert.equal(emptyM.comparable, false)
+  assert.equal(emptyM.invalidReason, 'empty_samples')
+
+  // 8. One-sided missing
+  const oneSide = compareMetric('D05 Restart', 'ms', [null, null], [500, 520])
+  assert.equal(oneSide.validSamples.base, 0)
+  assert.equal(oneSide.validSamples.cand, 2)
+  assert.equal(oneSide.comparable, false)
+  assert.equal(oneSide.invalidReason, 'missing_metric')
+
+  // 9. Both sides missing (still rendered in Markdown as INVALID, never omitted)
+  const bothSide = compareMetric('Payload bytes', 'B', [null], [undefined])
+  assert.equal(bothSide.coverage, 'missing')
+  assert.equal(bothSide.comparable, false)
+  const mdBoth = renderComparisonMarkdown('Test', [bothSide])
+  assert.ok(mdBoth.includes('Payload bytes'))
+  assert.ok(mdBoth.includes('INVALID (missing_metric)'))
+
+  // 10. Mismatched iteration identity
+  const iterRows = compareSeries(
+    [{ round: 1, coldLaunchMs: 100 }, { round: 2, coldLaunchMs: 110 }],
+    [{ round: 1, coldLaunchMs: 90 }, { round: 3, coldLaunchMs: 95 }],
+  )
+  const iterCold = iterRows.find((r) => r.name === 'Cold launch')
+  assert.equal(iterCold.comparable, false)
+  assert.equal(iterCold.invalidReason, 'mismatched_iteration_identity')
+
+  // 11. Incorrect sample count
+  const cntM = compareMetric('Cold launch', 'ms', [100], [90, 95], { expectedBaseSamples: 2, expectedCandSamples: 2 })
+  assert.equal(cntM.comparable, false)
+  assert.equal(cntM.invalidReason, 'sample_count_mismatch')
+
+  // 12. Invalid baseline denominator (0 baseline)
+  const zeroBase = compareMetric('Cold launch', 'ms', [0, 0], [50, 50])
+  assert.equal(zeroBase.delta, 50)
+  assert.equal(zeroBase.deltaPct, null)
+  assert.equal(zeroBase.comparable, false)
+  assert.equal(zeroBase.invalidReason, 'invalid_baseline_denominator')
+
+  // 13. Valid zero-valued candidate metric (distinct from missing)
+  const zeroCand = compareMetric('Warm cache publish', 'ms', [100, 100], [0, 0])
+  assert.equal(zeroCand.validSamples.cand, 2)
+  assert.equal(zeroCand.missingSamples.cand, 0)
+  assert.equal(zeroCand.comparable, true)
+  assert.equal(zeroCand.invalidReason, null)
+  assert.equal(zeroCand.delta, -100)
+  assert.equal(zeroCand.deltaPct, -100)
+
+  // 14. Truncated benchmark report
+  const truncRows = compareSeries(
+    [{ coldLaunchMs: 100 }],
+    [{ coldLaunchMs: 90 }, { coldLaunchMs: 95 }],
+    { expectedBaseSamples: 2, expectedCandSamples: 2, reportTruncated: true },
+  )
+  const truncCold = truncRows.find((r) => r.name === 'Cold launch')
+  assert.equal(truncCold.comparable, false)
+  assert.equal(truncCold.invalidReason, 'truncated_report')
+  const mdTrunc = renderComparisonMarkdown('Trunc', [truncCold])
+  assert.ok(mdTrunc.includes('INVALID (truncated_report)'))
+})
+
+test('memory P1: distinguishes exited_during_sampling, pid_reused, permission_denied, and reports coverageRatio & validMeasurementDurationMs', () => {
+  // Dynamic mock: PID 101 exits between statBefore and smaps_rollup; PID 102 changes startTimeTicks (PID reuse)
+  let statReads101 = 0
+  let statReads102 = 0
+  const enoent = Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
+  const eacces = Object.assign(new Error('EACCES'), { code: 'EACCES' })
+  const procFs = {
+    readdirSync(p) {
+      if (p === '/proc') return ['100', '101', '102', '103']
+      return ['0', '1']
+    },
+    readFileSync(p) {
+      if (p === '/proc/100/status') return 'Name:\tdsh-candidate\nPPid:\t1\nVmRSS:\t50000 kB\nVmHWM:\t60000 kB\nThreads:\t2\n'
+      if (p === '/proc/100/smaps_rollup') return 'Rss: 50000 kB\nPss: 40000 kB\nPss_Anon: 30000 kB\nPss_File: 10000 kB\nPrivate_Dirty: 25000 kB\n'
+      if (p === '/proc/100/stat') return '100 (dsh-candidate) S 1 1 1 0 -1 0 0 0 0 0 1 1 0 0 20 0 2 0 1000 0'
+      if (p === '/proc/101/status') return 'Name:\tnode-mbt\nPPid:\t100\nVmRSS:\t10000 kB\nVmHWM:\t10000 kB\nThreads:\t1\n'
+      if (p === '/proc/101/stat') {
+        statReads101 += 1
+        if (statReads101 === 1) return '101 (node-mbt) S 100 100 100 0 -1 0 0 0 0 0 1 1 0 0 20 0 1 0 1010 0'
+        throw enoent
+      }
+      if (p === '/proc/101/smaps_rollup') throw enoent
+      if (p === '/proc/102/status') return 'Name:\tworker\nPPid:\t100\nVmRSS:\t8000 kB\nVmHWM:\t8000 kB\nThreads:\t1\n'
+      if (p === '/proc/102/stat') {
+        statReads102 += 1
+        return statReads102 === 1
+          ? '102 (worker) S 100 100 100 0 -1 0 0 0 0 0 1 1 0 0 20 0 1 0 1020 0'
+          : '102 (worker) S 100 100 100 0 -1 0 0 0 0 0 1 1 0 0 20 0 1 0 9999 0'
+      }
+      if (p === '/proc/102/smaps_rollup') return 'Rss: 8000 kB\nPss: 7000 kB\nPss_Anon: 6000 kB\nPss_File: 1000 kB\nPrivate_Dirty: 5000 kB\n'
+      if (p === '/proc/103/status') return 'Name:\tchild\nPPid:\t100\nVmRSS:\t5000 kB\nVmHWM:\t5000 kB\nThreads:\t1\n'
+      if (p === '/proc/103/stat') return '103 (child) S 100 100 100 0 -1 0 0 0 0 0 1 1 0 0 20 0 1 0 1030 0'
+      if (p === '/proc/103/smaps_rollup') throw eacces
+      if (p.endsWith('/cmdline')) return '/tmp/dsh-candidate'
+      throw enoent
+    },
+    readlinkSync() { return '/tmp/dsh-candidate' },
+  }
+  const snapPartial = sampleProcessTree(100, 200, { procFs, rootIsTarget: true })
+  assert.equal(snapPartial.procs.find((p) => p.pid === 100).sampleStatus, 'complete')
+  assert.equal(snapPartial.procs.find((p) => p.pid === 101).sampleStatus, 'exited_during_sampling')
+  assert.equal(snapPartial.procs.find((p) => p.pid === 102).sampleStatus, 'pid_reused')
+  assert.equal(snapPartial.procs.find((p) => p.pid === 102).pssKb, null)
+  assert.equal(snapPartial.procs.find((p) => p.pid === 103).sampleStatus, 'permission_denied')
+  assert.equal(snapPartial.coverage, 'partial')
+  assert.equal(snapPartial.totalPssKb, null)
+
+  // Complete snapshots + 1 partial snapshot -> coverageRatio = 2/3, validMeasurementDurationMs = 100
+  const okFs = makeMockProcFs({
+    100: {
+      status: 'Name:\tdsh-candidate\nPPid:\t1\nVmRSS:\t50000 kB\nVmHWM:\t60000 kB\nThreads:\t2\n',
+      smaps_rollup: 'Rss: 50000 kB\nPss: 40000 kB\nPss_Anon: 30000 kB\nPss_File: 10000 kB\nPrivate_Dirty: 25000 kB\n',
+      stat: '100 (dsh-candidate) S 1 1 1 0 -1 0 0 0 0 0 1 1 0 0 20 0 2 0 1000 0',
+      exe: '/tmp/dsh-candidate',
+      cmdline: '/tmp/dsh-candidate',
+      fds: 5,
+    },
+  })
+  const s0 = sampleProcessTree(100, 0, { procFs: okFs, rootIsTarget: true })
+  const s1 = sampleProcessTree(100, 100, { procFs: okFs, rootIsTarget: true })
+  const sum = summarizeSamples([s0, s1, snapPartial])
+  assert.equal(sum.completeSamples, 2)
+  assert.equal(sum.partialSamples, 1)
+  assert.equal(sum.missingSamples, 0)
+  assert.equal(sum.exitedDuringSampling, 1)
+  assert.equal(sum.pidReusedCount, 1)
+  assert.equal(sum.permissionDeniedCount, 1)
+  assert.equal(sum.coverageRatio, 0.6667)
+  assert.equal(sum.validMeasurementDurationMs, 100)
+  assert.equal(sum.coverage, 'partial')
+  assert.equal(sum.peakPssKb, null)
 })

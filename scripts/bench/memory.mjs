@@ -5,10 +5,11 @@
  * Enforces strict measurement integrity:
  * - Never substitutes VmRSS for PSS when /proc/<pid>/smaps_rollup is unreadable.
  * - Never substitutes 0 for missing fields (uses null).
- * - Tracks process identity as (pid, startTimeTicks) to defeat PID reuse.
+ * - Verifies (pid, startTimeTicks) before and after reading smaps_rollup to distinguish
+ *   exited_during_sampling, pid_reused, permission_denied, read_error, and measurement_loss.
  * - Separates Scope 1 (target emoon/dsh tree), Scope 2 (harness), and Scope 3 (full tree).
  * - Never sums non-concurrent VmHWM across processes into a tree peak.
- * - Reports explicit smaps_rollup coverage: "complete" | "partial" | "missing".
+ * - Reports explicit smaps_rollup coverage ("complete" | "partial" | "missing") and coverageRatio.
  *
  * Usage:
  *   node scripts/bench/memory.mjs --pid <pid> [--interval-ms 100] [--duration-ms 0] [--target-bin <path>] --out <file.json>
@@ -96,7 +97,7 @@ function listProcessTree(rootPid, procFs = DEFAULT_PROC_FS) {
       const status = parseStatusFields(statusText)
       all.set(pid, status)
     } catch {
-      // process exited
+      // process exited or unreadable during /proc scan
     }
   }
   if (!all.has(rootPid)) return []
@@ -177,6 +178,11 @@ export function aggregateScope(procs) {
     return {
       processCount: 0,
       smapsReadableCount: 0,
+      exitedDuringSamplingCount: 0,
+      pidReusedCount: 0,
+      permissionDeniedCount: 0,
+      readErrorCount: 0,
+      measurementLossCount: 0,
       coverage: 'missing',
       totalRssKb: null,
       totalPssKb: null,
@@ -191,6 +197,11 @@ export function aggregateScope(procs) {
   }
 
   let smapsReadableCount = 0
+  let exitedDuringSamplingCount = 0
+  let pidReusedCount = 0
+  let permissionDeniedCount = 0
+  let readErrorCount = 0
+  let measurementLossCount = 0
   let rssComplete = true
   let totalRssKb = 0
   let pssAnonComplete = true
@@ -205,20 +216,27 @@ export function aggregateScope(procs) {
   let totalFds = 0
 
   for (const p of procs) {
-    if (typeof p.rssKb === 'number') totalRssKb += p.rssKb
+    if (p.sampleStatus === 'exited_during_sampling') exitedDuringSamplingCount += 1
+    else if (p.sampleStatus === 'pid_reused') pidReusedCount += 1
+    else if (p.sampleStatus === 'permission_denied') permissionDeniedCount += 1
+    else if (p.sampleStatus === 'read_error') readErrorCount += 1
+    else if (p.sampleStatus === 'measurement_loss') measurementLossCount += 1
+
+    if (p.sampleStatus !== 'pid_reused' && typeof p.rssKb === 'number') totalRssKb += p.rssKb
     else rssComplete = false
 
-    if (p.pssSource === 'smaps_rollup' && typeof p.pssKb === 'number') {
+    const validSmaps = p.sampleStatus === 'complete' && p.pssSource === 'smaps_rollup'
+    if (validSmaps && typeof p.pssKb === 'number') {
       smapsReadableCount += 1
       sumPssKb += p.pssKb
     }
-    if (p.pssSource === 'smaps_rollup' && typeof p.pssAnonKb === 'number') sumPssAnonKb += p.pssAnonKb
+    if (validSmaps && typeof p.pssAnonKb === 'number') sumPssAnonKb += p.pssAnonKb
     else pssAnonComplete = false
 
-    if (p.pssSource === 'smaps_rollup' && typeof p.pssFileKb === 'number') sumPssFileKb += p.pssFileKb
+    if (validSmaps && typeof p.pssFileKb === 'number') sumPssFileKb += p.pssFileKb
     else pssFileComplete = false
 
-    if (p.pssSource === 'smaps_rollup' && typeof p.privateDirtyKb === 'number') sumPrivateDirtyKb += p.privateDirtyKb
+    if (validSmaps && typeof p.privateDirtyKb === 'number') sumPrivateDirtyKb += p.privateDirtyKb
     else privateDirtyComplete = false
 
     if (typeof p.vmHwmKb === 'number') {
@@ -235,6 +253,11 @@ export function aggregateScope(procs) {
   return {
     processCount: procs.length,
     smapsReadableCount,
+    exitedDuringSamplingCount,
+    pidReusedCount,
+    permissionDeniedCount,
+    readErrorCount,
+    measurementLossCount,
     coverage,
     totalRssKb: rssComplete ? totalRssKb : null,
     totalPssKb: coverage === 'complete' ? sumPssKb : null,
@@ -248,6 +271,15 @@ export function aggregateScope(procs) {
   }
 }
 
+function readStatSafe(procFs, pid) {
+  try {
+    const stat = parseProcStat(procFs.readFileSync(`/proc/${pid}/stat`, 'utf8'))
+    return { ok: true, stat, code: null }
+  } catch (err) {
+    return { ok: false, stat: { utimeTicks: null, stimeTicks: null, startTimeTicks: null }, code: err?.code || 'UNAVAILABLE' }
+  }
+}
+
 export function sampleProcessTree(rootPid, tMs = Date.now(), opts = {}) {
   const procFs = opts.procFs ?? DEFAULT_PROC_FS
   const members = listProcessTree(rootPid, procFs)
@@ -255,6 +287,8 @@ export function sampleProcessTree(rootPid, tMs = Date.now(), opts = {}) {
   const procs = []
 
   for (const { pid, status } of members) {
+    const statBefore = readStatSafe(procFs, pid)
+
     let smaps = null
     let smapsError = null
     try {
@@ -262,10 +296,7 @@ export function sampleProcessTree(rootPid, tMs = Date.now(), opts = {}) {
     } catch (err) {
       smapsError = err?.code || 'UNAVAILABLE'
     }
-    let stat = { utimeTicks: null, stimeTicks: null, startTimeTicks: null }
-    try {
-      stat = parseProcStat(procFs.readFileSync(`/proc/${pid}/stat`, 'utf8'))
-    } catch {}
+
     let fdCount = null
     try {
       fdCount = procFs.readdirSync(`/proc/${pid}/fd`).length
@@ -279,11 +310,47 @@ export function sampleProcessTree(rootPid, tMs = Date.now(), opts = {}) {
       cmdline = procFs.readFileSync(`/proc/${pid}/cmdline`, 'utf8').replace(/\0/g, ' ').trim().slice(0, 200)
     } catch {}
 
+    const statAfter = readStatSafe(procFs, pid)
+    const stat = statAfter.ok ? statAfter.stat : statBefore.stat
+
     const hasValidSmapsPss = smaps !== null && typeof smaps.pssKb === 'number'
-    const pssSource = hasValidSmapsPss ? 'smaps_rollup' : 'unavailable'
     if (!hasValidSmapsPss && !smapsError) smapsError = 'MISSING_PSS_FIELD'
 
-    const rssKb = (smaps && typeof smaps.rssKb === 'number') ? smaps.rssKb : status.rssKb
+    let sampleStatus = 'complete'
+    const pidReused =
+      statBefore.ok &&
+      statAfter.ok &&
+      statBefore.stat.startTimeTicks !== null &&
+      statAfter.stat.startTimeTicks !== null &&
+      statBefore.stat.startTimeTicks !== statAfter.stat.startTimeTicks
+
+    if (pidReused) {
+      sampleStatus = 'pid_reused'
+      smapsError = 'PID_REUSED'
+    } else if (
+      (!statBefore.ok && (statBefore.code === 'ENOENT' || statBefore.code === 'ESRCH')) ||
+      (!statAfter.ok && (statAfter.code === 'ENOENT' || statAfter.code === 'ESRCH'))
+    ) {
+      sampleStatus = 'exited_during_sampling'
+      if (!smapsError) smapsError = statAfter.code || statBefore.code
+    } else if (smapsError === 'ENOENT' || smapsError === 'ESRCH') {
+      sampleStatus = statAfter.ok ? 'measurement_loss' : 'exited_during_sampling'
+    } else if (
+      smapsError === 'EACCES' ||
+      smapsError === 'EPERM' ||
+      statBefore.code === 'EACCES' ||
+      statBefore.code === 'EPERM'
+    ) {
+      sampleStatus = 'permission_denied'
+    } else if (smapsError === 'MISSING_PSS_FIELD') {
+      sampleStatus = 'measurement_loss'
+    } else if (smapsError !== null) {
+      sampleStatus = 'read_error'
+    }
+
+    const usableSmaps = sampleStatus === 'complete' && hasValidSmapsPss
+    const pssSource = usableSmaps ? 'smaps_rollup' : 'unavailable'
+    const rssKb = usableSmaps && typeof smaps.rssKb === 'number' ? smaps.rssKb : (sampleStatus === 'pid_reused' ? null : status.rssKb)
     const processKey = stat.startTimeTicks !== null ? `${pid}:${stat.startTimeTicks}` : `${pid}:unknown`
 
     procs.push({
@@ -295,13 +362,14 @@ export function sampleProcessTree(rootPid, tMs = Date.now(), opts = {}) {
       exe,
       cmdline,
       rssKb,
-      pssKb: hasValidSmapsPss ? smaps.pssKb : null,
-      pssAnonKb: hasValidSmapsPss ? smaps.pssAnonKb : null,
-      pssFileKb: hasValidSmapsPss ? smaps.pssFileKb : null,
-      pssShmemKb: hasValidSmapsPss ? smaps.pssShmemKb : null,
-      privateDirtyKb: hasValidSmapsPss ? smaps.privateDirtyKb : null,
+      pssKb: usableSmaps ? smaps.pssKb : null,
+      pssAnonKb: usableSmaps ? smaps.pssAnonKb : null,
+      pssFileKb: usableSmaps ? smaps.pssFileKb : null,
+      pssShmemKb: usableSmaps ? smaps.pssShmemKb : null,
+      privateDirtyKb: usableSmaps ? smaps.privateDirtyKb : null,
       pssSource,
       smapsError,
+      sampleStatus,
       vmHwmKb: status.vmHwmKb,
       threads: status.threads,
       fdCount,
@@ -319,6 +387,11 @@ export function sampleProcessTree(rootPid, tMs = Date.now(), opts = {}) {
     tMs,
     processCount: fullAgg.processCount,
     smapsReadableCount: fullAgg.smapsReadableCount,
+    exitedDuringSamplingCount: fullAgg.exitedDuringSamplingCount,
+    pidReusedCount: fullAgg.pidReusedCount,
+    permissionDeniedCount: fullAgg.permissionDeniedCount,
+    readErrorCount: fullAgg.readErrorCount,
+    measurementLossCount: fullAgg.measurementLossCount,
     coverage: fullAgg.coverage,
     totalRssKb: fullAgg.totalRssKb,
     totalPssKb: fullAgg.totalPssKb,
@@ -338,49 +411,92 @@ export function sampleProcessTree(rootPid, tMs = Date.now(), opts = {}) {
   }
 }
 
-function summarizeScopeSeries(scopeSamples) {
-  const nonEmpty = scopeSamples.filter((s) => s && s.processCount > 0)
-  if (nonEmpty.length === 0) {
+function summarizeScopeSeries(scopeSamples, timestamps = []) {
+  const indexed = scopeSamples
+    .map((s, idx) => ({ s, tMs: timestamps[idx] ?? null }))
+    .filter(({ s }) => s && s.processCount > 0)
+
+  if (indexed.length === 0) {
     return {
       sampleCount: 0,
       coverage: 'missing',
+      coverageRatio: 0,
       completeSampleCount: 0,
       partialSampleCount: 0,
       missingSampleCount: 0,
+      completeSamples: 0,
+      partialSamples: 0,
+      missingSamples: 0,
+      exitedDuringSampling: 0,
+      pidReusedCount: 0,
+      permissionDeniedCount: 0,
+      readErrorCount: 0,
+      measurementLossCount: 0,
+      validMeasurementDurationMs: null,
+      processCount: 0,
       peakRssKb: null,
       peakPssKb: null,
       peakPssAnonKb: null,
+      peakPssFileKb: null,
       peakPrivateDirtyKb: null,
       maxProcessVmHwmKb: null,
       peakFds: null,
       maxProcessCount: 0,
     }
   }
-  const completeCount = nonEmpty.filter((s) => s.coverage === 'complete').length
+
+  const nonEmpty = indexed.map(({ s }) => s)
+  const completeEntries = indexed.filter(({ s }) => s.coverage === 'complete')
+  const completeCount = completeEntries.length
   const partialCount = nonEmpty.filter((s) => s.coverage === 'partial').length
   const missingCount = nonEmpty.filter((s) => s.coverage === 'missing').length
+  const exitedDuringSampling = nonEmpty.reduce((acc, s) => acc + (s.exitedDuringSamplingCount ?? 0), 0)
+  const pidReusedCount = nonEmpty.reduce((acc, s) => acc + (s.pidReusedCount ?? 0), 0)
+  const permissionDeniedCount = nonEmpty.reduce((acc, s) => acc + (s.permissionDeniedCount ?? 0), 0)
+  const readErrorCount = nonEmpty.reduce((acc, s) => acc + (s.readErrorCount ?? 0), 0)
+  const measurementLossCount = nonEmpty.reduce((acc, s) => acc + (s.measurementLossCount ?? 0), 0)
+
   const coverage = completeCount === nonEmpty.length
     ? 'complete'
     : ((completeCount + partialCount) > 0 ? 'partial' : 'missing')
+
+  const validTimes = completeEntries
+    .map(({ tMs }) => tMs)
+    .filter((t) => typeof t === 'number' && Number.isFinite(t))
+  const validMeasurementDurationMs =
+    validTimes.length >= 2 ? validTimes[validTimes.length - 1] - validTimes[0] : (validTimes.length === 1 ? 0 : null)
 
   const maxNullable = (vals) => {
     const nums = vals.filter((v) => typeof v === 'number' && Number.isFinite(v))
     return nums.length > 0 ? nums.reduce((m, v) => Math.max(m, v), nums[0]) : null
   }
+  const maxProcessCount = nonEmpty.reduce((m, s) => Math.max(m, s.processCount), 0)
 
   return {
     sampleCount: nonEmpty.length,
     coverage,
+    coverageRatio: Number((completeCount / nonEmpty.length).toFixed(4)),
     completeSampleCount: completeCount,
     partialSampleCount: partialCount,
     missingSampleCount: missingCount,
+    completeSamples: completeCount,
+    partialSamples: partialCount,
+    missingSamples: missingCount,
+    exitedDuringSampling,
+    pidReusedCount,
+    permissionDeniedCount,
+    readErrorCount,
+    measurementLossCount,
+    validMeasurementDurationMs,
+    processCount: maxProcessCount,
     peakRssKb: maxNullable(nonEmpty.map((s) => s.totalRssKb)),
     peakPssKb: coverage === 'complete' ? maxNullable(nonEmpty.map((s) => s.totalPssKb)) : null,
     peakPssAnonKb: coverage === 'complete' ? maxNullable(nonEmpty.map((s) => s.totalPssAnonKb)) : null,
+    peakPssFileKb: coverage === 'complete' ? maxNullable(nonEmpty.map((s) => s.totalPssFileKb)) : null,
     peakPrivateDirtyKb: coverage === 'complete' ? maxNullable(nonEmpty.map((s) => s.totalPrivateDirtyKb)) : null,
     maxProcessVmHwmKb: maxNullable(nonEmpty.map((s) => s.maxProcessVmHwmKb)),
     peakFds: maxNullable(nonEmpty.map((s) => s.totalFds)),
-    maxProcessCount: nonEmpty.reduce((m, s) => Math.max(m, s.processCount), 0),
+    maxProcessCount,
   }
 }
 
@@ -398,12 +514,19 @@ export function summarizeSamples(samples) {
     }
   }
 
+  const timestamps = samples.map((s) => s?.tMs ?? null)
   const fullList = samples.map((s) => s.scopes?.full ?? {
     processCount: s.processCount ?? 0,
+    exitedDuringSamplingCount: s.exitedDuringSamplingCount ?? 0,
+    pidReusedCount: s.pidReusedCount ?? 0,
+    permissionDeniedCount: s.permissionDeniedCount ?? 0,
+    readErrorCount: s.readErrorCount ?? 0,
+    measurementLossCount: s.measurementLossCount ?? 0,
     coverage: s.coverage ?? (typeof s.totalPssKb === 'number' ? 'complete' : 'missing'),
     totalRssKb: s.totalRssKb ?? null,
     totalPssKb: s.totalPssKb ?? null,
     totalPssAnonKb: s.totalPssAnonKb ?? null,
+    totalPssFileKb: s.totalPssFileKb ?? null,
     totalPrivateDirtyKb: s.totalPrivateDirtyKb ?? null,
     maxProcessVmHwmKb: s.maxProcessVmHwmKb ?? null,
     totalFds: s.totalFds ?? null,
@@ -411,9 +534,9 @@ export function summarizeSamples(samples) {
   const targetList = samples.map((s) => s.scopes?.target ?? null)
   const harnessList = samples.map((s) => s.scopes?.harness ?? null)
 
-  const fullSummary = summarizeScopeSeries(fullList)
-  const targetSummary = summarizeScopeSeries(targetList)
-  const harnessSummary = summarizeScopeSeries(harnessList)
+  const fullSummary = summarizeScopeSeries(fullList, timestamps)
+  const targetSummary = summarizeScopeSeries(targetList, timestamps)
+  const harnessSummary = summarizeScopeSeries(harnessList, timestamps)
 
   const uniqueKeys = new Set()
   for (const s of samples) {
@@ -473,7 +596,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   }
 
   const report = {
-    schema: 2,
+    schema: 3,
     rootPid,
     targetBin: values['target-bin'] || null,
     intervalMs,
