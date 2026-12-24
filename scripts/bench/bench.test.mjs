@@ -367,9 +367,14 @@ test('compare P1 negative: missing metric with complete coverage, mixed null/val
   assert.equal(pd.missingSamples.base, 1)
   assert.equal(pd.comparable, false)
   assert.equal(pd.invalidReason, 'missing_metric')
+  assert.equal(pd.coverage, 'partial')
+  assert.equal(pd.baseCoverage, 'partial')
+  assert.equal(pd.candCoverage, 'complete')
   assert.equal(pd.delta, null)
   assert.equal(pd.deltaPct, null)
   assert.equal(pd.diagnosticPartial.base.n, 1)
+  const mdPd = renderComparisonMarkdown('PD', [pd])
+  assert.ok(mdPd.includes('N/A (partial/complete)'))
 
   // 2. Mixed null and valid
   const mixed = compareMetric('Cold launch', 'ms', [100, null, 120], [90, 95, 100])
@@ -543,4 +548,31 @@ test('memory P1: distinguishes exited_during_sampling, pid_reused, permission_de
   assert.equal(sum.validMeasurementDurationMs, 100)
   assert.equal(sum.coverage, 'partial')
   assert.equal(sum.peakPssKb, null)
+
+  // Agent F P1: statAfter EACCES and missing startTimeTicks must fail closed (never 'complete')
+  let afterErrReads = 0
+  const statAfterFailFs = {
+    readdirSync(p) { return p === '/proc' ? ['200', '201'] : ['0'] },
+    readFileSync(p) {
+      if (p === '/proc/200/status') return 'Name:\tdsh-candidate\nPPid:\t1\nVmRSS:\t50000 kB\nVmHWM:\t50000 kB\nThreads:\t1\n'
+      if (p === '/proc/200/smaps_rollup') return 'Rss: 50000 kB\nPss: 40000 kB\nPss_Anon: 30000 kB\nPss_File: 10000 kB\nPrivate_Dirty: 25000 kB\n'
+      if (p === '/proc/200/stat') {
+        afterErrReads += 1
+        if (afterErrReads === 1) return '200 (dsh-candidate) S 1 1 1 0 -1 0 0 0 0 0 1 1 0 0 20 0 1 0 1000 0'
+        throw eacces
+      }
+      if (p === '/proc/201/status') return 'Name:\tchild\nPPid:\t200\nVmRSS:\t10000 kB\nVmHWM:\t10000 kB\nThreads:\t1\n'
+      if (p === '/proc/201/smaps_rollup') return 'Rss: 10000 kB\nPss: 8000 kB\nPss_Anon: 7000 kB\nPss_File: 1000 kB\nPrivate_Dirty: 5000 kB\n'
+      if (p === '/proc/201/stat') return '201 (child) S 200 200'
+      if (p.endsWith('/cmdline')) return '/tmp/dsh-candidate'
+      throw enoent
+    },
+    readlinkSync() { return '/tmp/dsh-candidate' },
+  }
+  const failSnap = sampleProcessTree(200, 0, { procFs: statAfterFailFs, rootIsTarget: true })
+  assert.equal(failSnap.procs.find((p) => p.pid === 200).sampleStatus, 'permission_denied')
+  assert.equal(failSnap.procs.find((p) => p.pid === 200).pssKb, null)
+  assert.equal(failSnap.procs.find((p) => p.pid === 201).sampleStatus, 'measurement_loss')
+  assert.equal(failSnap.procs.find((p) => p.pid === 201).pssKb, null)
+  assert.equal(failSnap.coverage, 'missing')
 })
