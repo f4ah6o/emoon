@@ -200,6 +200,9 @@ export function resolveEmoonLinkPlan({ sdkDir, env = process.env }) {
 
   if (applyGc) pushUnique(appliedLink, '-Wl,--gc-sections')
   if (ltoEnabled) pushUnique(appliedLink, '-flto')
+  if (process.platform === 'linux' && env.EMOON_LINK_DISABLE_RELR !== '1') {
+    pushUnique(appliedLink, '-Wl,-z,pack-relative-relocs')
+  }
 
   const exportRestricted = exportPolicy === 'napi-only' || Boolean(dynamicListAbs)
   // DSH compatibility default: keep -rdynamic and do not restrict exports.

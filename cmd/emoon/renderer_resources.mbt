@@ -94,11 +94,8 @@ fn renderer_resource_transport_valid(
 
 ///|
 fn renderer_resource_checkpoint(win : @electron_v2.ManagedWindow) -> Unit {
-  let mut checkpoints = 0
-  while checkpoints < 8 {
-    ignore(win.isolate.perform_microtask_checkpoint())
-    checkpoints = checkpoints + 1
-  }
+  // V8 kAuto microtask policy drains the entire microtask queue recursively in one checkpoint.
+  ignore(win.isolate.perform_microtask_checkpoint())
 }
 
 ///|

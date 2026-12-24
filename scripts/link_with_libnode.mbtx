@@ -150,6 +150,21 @@ fn main {
     )
   }
 
+  if env_or("EMOON_NO_STRIP", "0") != "1" {
+    println("=== 8b. Separating debug symbols and stripping non-dynamic sections from emoon.exe ===")
+    run_or_die(
+      "if command -v strip >/dev/null 2>&1 && [ \"$(uname -s)\" = \"Linux\" ]; then " +
+      "BEFORE=$(stat -c '%s' '" + emoon_exe + "'); " +
+      "if command -v objcopy >/dev/null 2>&1; then objcopy --only-keep-debug '" + emoon_exe + "' '" + emoon_exe + ".debug' || true; fi; " +
+      "strip --strip-unneeded '" + emoon_exe + "'; " +
+      "AFTER=$(stat -c '%s' '" + emoon_exe + "'); " +
+      "echo \"emoon.exe stripped: before=${BEFORE}B after=${AFTER}B saved=$((BEFORE - AFTER))B\"; " +
+      "fi",
+    )
+    run_or_die("'" + emoon_exe + "' --verify-manifest tests/fixtures/minimal-electron-app-vfs.manifest.json --self-test")
+    run_or_die("node targets/deepseek-harness/gate2_host_ipc.mjs '" + emoon_exe + "'")
+  }
+
   run_or_die("node scripts/sdk_inventory.mjs verify-unchanged '" + libnode_dir + "' \"$(cat '" + snap_file + "')\"")
   run_or_die("moon run scripts/size_report.mbtx --target native")
 

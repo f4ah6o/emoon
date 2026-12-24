@@ -750,10 +750,14 @@ struct V8ContextState {
   // edges are parent URL + newline + exact import specifier.
   std::unordered_map<std::string, ModuleRecord> modules;
   std::unordered_map<std::string, std::string> module_edges;
+  // Bounded cache of compiled UnboundScripts for small hot polling expressions
+  // (e.g. <timers>, <ipc-outbox>, <renderer-resource-outbox>).
+  std::unordered_map<std::string, v8::Global<v8::UnboundScript>> script_cache;
 
   void revoke() {
     revoked->store(true);
     pending.clear();
+    script_cache.clear();
   }
 
   bool active() const {
@@ -918,6 +922,8 @@ v8::MaybeLocal<v8::Module> compile_registered_module(
   v8::Local<v8::Module> module;
   if (!v8::ScriptCompiler::CompileModule(iso, &source).ToLocal(&module)) return {};
   it->second.module.Reset(iso, module);
+  // Source text is no longer needed once V8 has compiled the module.
+  std::string().swap(it->second.source);
   return module;
 }
 
@@ -2167,25 +2173,48 @@ EmoonResult emoon_v8_eval_script(
     v8::Context::Scope ctx_scope(local_ctx);
     v8::TryCatch try_catch(iso);
 
-    v8::Local<v8::String> src =
-        v8::String::NewFromUtf8(
-            iso,
-            reinterpret_cast<const char*>(source.ptr),
-            v8::NewStringType::kNormal,
-            static_cast<int>(source.len))
-            .ToLocalChecked();
-    v8::Local<v8::String> name =
-        v8::String::NewFromUtf8(
-            iso,
-            reinterpret_cast<const char*>(filename.ptr),
-            v8::NewStringType::kNormal,
-            static_cast<int>(filename.len))
-            .ToLocalChecked();
-    v8::ScriptOrigin origin(name);
     v8::Local<v8::Script> script;
-    if (!v8::Script::Compile(local_ctx, src, &origin).ToLocal(&script)) {
-      v8::String::Utf8Value err(iso, try_catch.Exception());
-      return make_err(EMOON_ERR_JS_EXCEPTION, *err ? *err : "compile error");
+    const bool cacheable = source.len > 0 && source.len <= 256 && filename.len <= 128;
+    std::string cache_key;
+    if (cacheable) {
+      const std::string len_prefix = std::to_string(filename.len);
+      cache_key.reserve(len_prefix.size() + 1 + filename.len + source.len);
+      cache_key.append(len_prefix);
+      cache_key.push_back(':');
+      if (filename.len > 0) {
+        cache_key.append(reinterpret_cast<const char*>(filename.ptr), filename.len);
+      }
+      cache_key.append(reinterpret_cast<const char*>(source.ptr), source.len);
+      auto cached = it->second->script_cache.find(cache_key);
+      if (cached != it->second->script_cache.end()) {
+        script = cached->second.Get(iso)->BindToCurrentContext();
+      }
+    }
+    if (script.IsEmpty()) {
+      v8::Local<v8::String> src =
+          v8::String::NewFromUtf8(
+              iso,
+              reinterpret_cast<const char*>(source.ptr),
+              v8::NewStringType::kNormal,
+              static_cast<int>(source.len))
+              .ToLocalChecked();
+      v8::Local<v8::String> name =
+          v8::String::NewFromUtf8(
+              iso,
+              reinterpret_cast<const char*>(filename.ptr),
+              v8::NewStringType::kNormal,
+              static_cast<int>(filename.len))
+              .ToLocalChecked();
+      v8::ScriptOrigin origin(name);
+      if (!v8::Script::Compile(local_ctx, src, &origin).ToLocal(&script)) {
+        v8::String::Utf8Value err(iso, try_catch.Exception());
+        return make_err(EMOON_ERR_JS_EXCEPTION, *err ? *err : "compile error");
+      }
+      if (cacheable && it->second->script_cache.size() < 64) {
+        it->second->script_cache.emplace(
+            std::move(cache_key),
+            v8::Global<v8::UnboundScript>(iso, script->GetUnboundScript()));
+      }
     }
     v8::Local<v8::Value> res;
     if (!script->Run(local_ctx).ToLocal(&res)) {

@@ -761,8 +761,16 @@ async function exercise(ctx, engine, step, model, workspace, summary) {
       }
     }
   })
-  await step('edit after stop', () => ui.type('ready'))
-  await wait('draft after stop', async () => (await ui.draft()).trim() === 'ready')
+  // Scenarios 11-13: edit after stop, actually re-send Turn 3, and verify completed response
+  const postCancelPaint = ui.paint?.()
+  await step('edit after stop', () => ui.type(model.third))
+  await wait('draft after stop', async () => (await ui.draft()).trim() === model.third)
+  await step('Enter 3 (post-cancel resend)', () => ui.key('Enter'))
+  await wait('provider turn 3', () => model.turns === 3)
+  await display('resumed response rendered', model.resumed, postCancelPaint)
+  await wait('ready after resume', async () => model.turn3Finished && !(await ui.draft()).trim())
+  summary.postCancelResend = { ok: true, turn3Finished: model.turn3Finished }
+  summary.turnEventMs = { ...model.turnReceivedAtMs }
   await quit(conversationHostProof ?? startupHostProof, 'initial')
   const count = model.requests
   ui = await step('restart', () => launch(ctx, step))
@@ -774,7 +782,7 @@ async function exercise(ctx, engine, step, model, workspace, summary) {
   }
   const restored = async () => {
     const text = await ui.text()
-    return [model.first, model.partial, model.final, model.second].every(s => text.includes(s))
+    return [model.first, model.partial, model.final, model.second, model.third, model.resumed].every(s => text.includes(s))
   }
   if (!await restored()) await step('open saved session', () => ui.reopen(`title${model.first.slice(5)}`))
   try {
@@ -788,6 +796,8 @@ async function exercise(ctx, engine, step, model, workspace, summary) {
         partial: typeof text === 'string' && text.includes(model.partial),
         final: typeof text === 'string' && text.includes(model.final),
         second: typeof text === 'string' && text.includes(model.second),
+        third: typeof text === 'string' && text.includes(model.third),
+        resumed: typeof text === 'string' && text.includes(model.resumed),
       },
       model: { turns: model.turns, requests: model.requests, failed: model.failed },
       uiDiag: await ui.diagnostics?.() ?? null,
@@ -818,6 +828,8 @@ export async function smoke(engine, id) {
     error: null,
     steps: [],
     escInput: null,
+    postCancelResend: null,
+    turnEventMs: null,
     noReplay: null,
     hostProof: null,
     rssKb: { startup: null, turn1: null, turn2: null, restart: null },

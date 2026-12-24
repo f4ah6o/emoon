@@ -1,0 +1,570 @@
+name: emoon Performance & Same-Runner Benchmark
+
+on:
+  push:
+    branches:
+      - "gemini/perf-emoon-delivery-optimization"
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "Benchmark mode: baseline-profile | ab-compare | stability"
+        required: false
+        type: choice
+        options: [baseline-profile, ab-compare, stability]
+        default: baseline-profile
+      baseline_ref:
+        description: "Baseline commit SHA for ab-compare (default: PR #48 known-good HEAD)"
+        required: false
+        default: "73baf673c46cf20192a98355e9b1a89a1e739601"
+      candidate_ref:
+        description: "Optional candidate commit SHA override (empty = workflow HEAD)"
+        required: false
+        default: ""
+      baseline_node_mbt_run_id:
+        description: "Optional node.mbt producer run ID override for baseline (Config B matrix)"
+        required: false
+        default: ""
+      baseline_node_mbt_sha:
+        description: "Optional node.mbt expected SHA override for baseline (Config B matrix)"
+        required: false
+        default: ""
+      candidate_node_mbt_run_id:
+        description: "Optional node.mbt producer run ID override for candidate (Config B matrix)"
+        required: false
+        default: ""
+      candidate_node_mbt_sha:
+        description: "Optional node.mbt expected SHA override for candidate (Config B matrix)"
+        required: false
+        default: ""
+      host_runtime:
+        description: "Config to benchmark: both (A+B), libnode (A), node-mbt (B)"
+        required: false
+        type: choice
+        options: [both, libnode, node-mbt]
+        default: both
+      iterations:
+        description: "Number of iterations per config (for ab-compare or stability)"
+        required: false
+        default: "3"
+      pack_level:
+        description: "Optional zstd compression level override for candidate build (empty = default)"
+        required: false
+        default: ""
+
+concurrency:
+  group: perf-bench-${{ github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  bench-unit-tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Run bench unit tests
+        run: node --test scripts/bench/bench.test.mjs
+
+  run-bench:
+    needs: [bench-unit-tests]
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[bench:')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    defaults:
+      run:
+        working-directory: emoon
+    strategy:
+      fail-fast: false
+      matrix:
+        host_runtime: ${{ fromJSON((inputs.host_runtime || 'both') == 'both' && '["libnode","node-mbt"]' || format('["{0}"]', inputs.host_runtime)) }}
+    env:
+      MODE: ${{ inputs.mode || (contains(github.event.head_commit.message, '[bench:ab-compare]') && 'ab-compare' || (contains(github.event.head_commit.message, '[bench:stability]') && 'stability' || 'baseline-profile')) }}
+      BASELINE_REF: ${{ inputs.baseline_ref || '73baf673c46cf20192a98355e9b1a89a1e739601' }}
+      CANDIDATE_REF: ${{ inputs.candidate_ref || '' }}
+      BASELINE_NODE_MBT_RUN_ID: ${{ inputs.baseline_node_mbt_run_id || '' }}
+      BASELINE_NODE_MBT_SHA: ${{ inputs.baseline_node_mbt_sha || '' }}
+      CANDIDATE_NODE_MBT_RUN_ID: ${{ inputs.candidate_node_mbt_run_id || '' }}
+      CANDIDATE_NODE_MBT_SHA: ${{ inputs.candidate_node_mbt_sha || '' }}
+      HOST_RUNTIME: ${{ matrix.host_runtime }}
+      ITERATIONS: ${{ inputs.iterations || (contains(github.event.head_commit.message, '[bench:stability]') && '5' || '3') }}
+      PACK_LEVEL: ${{ inputs.pack_level || '' }}
+      DSH_REF: "5cbf6b8d614020bb10f4c1343b0f26c61a40767f"
+      NODECUTE_PROFILE: "cute-emoon"
+      LIBNODE_STAGE_REL: out/libnode-v26.15.0-nodecute-cute-emoon-dsh-linux-x64
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Configure work directories
+        working-directory: .
+        run: |
+          WORK_ROOT="${RUNNER_TEMP}/emoon-perf-work"
+          CFG_NAME="A"
+          if [ "$HOST_RUNTIME" = "node-mbt" ]; then CFG_NAME="B"; fi
+          {
+            echo "WORKSPACE_ROOT=${GITHUB_WORKSPACE}"
+            echo "CONFIG_LABEL=${CFG_NAME}"
+            echo "GPUI_DIR=${GITHUB_WORKSPACE}/gpui.mbt"
+            echo "NODECUTE_DIR=${GITHUB_WORKSPACE}/nodecute"
+            echo "NODE_MBT_DIR=${GITHUB_WORKSPACE}/node.mbt"
+            echo "LIBNODE_STAGE_DIR=${GITHUB_WORKSPACE}/${LIBNODE_STAGE_REL}"
+            echo "EMOON_EXE=${GITHUB_WORKSPACE}/_build/native/release/build/f4ah6o/emoon/cmd/emoon/emoon.exe"
+            echo "WORK_ROOT=${WORK_ROOT}"
+            echo "DSH_UPSTREAM_DIR=${WORK_ROOT}/dsh-upstream"
+            echo "DSH_STAGED_RAW_DIR=${WORK_ROOT}/dsh-staged-raw"
+            echo "DSH_RUNTIME_RAW_DIR=${WORK_ROOT}/dsh-runtime-raw"
+            echo "DSH_STAGED_DIR=${WORK_ROOT}/dsh-staged"
+            echo "REPORT_DIR=${WORK_ROOT}/perf-reports-${CFG_NAME}"
+          } >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@v4
+        with:
+          path: emoon
+          fetch-depth: 0
+
+      - name: Install native, Xvfb, and VRT dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            cmake ninja-build pkg-config ccache binutils \
+            libx11-dev libssl-dev libzstd-dev libegl1-mesa-dev libgles2-mesa-dev \
+            libxkbcommon-dev libpango1.0-dev libfontconfig1-dev fontconfig \
+            libuv1-dev libnghttp2-dev libbrotli-dev libicu-dev \
+            fonts-dejavu-core fonts-noto-cjk \
+            xvfb xauth x11-apps xdotool
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Enable Corepack (pnpm) & install MoonBit CLI
+        run: |
+          corepack enable
+          curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
+          echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
+          echo "MOON_HOME=$HOME/.moon" >> "$GITHUB_ENV"
+
+      - name: Bootstrap locked workspace and stage pinned producer artifacts
+        run: |
+          set -euo pipefail
+          mkdir -p "$REPORT_DIR" "$WORK_ROOT/bin" "$WORK_ROOT/dist"
+          bash scripts/bootstrap_workspace.sh --mode locked --lock "$PWD/integration.lock.json" > "$REPORT_DIR/workspace-bootstrap.json"
+
+          LOCK_NC_RUN="$(jq -r '.producers.nodecute.runId' integration.lock.json)"
+          LOCK_NC_ART="$(jq -r '.producers.nodecute.artifact' integration.lock.json)"
+          LOCK_NC_SHA="$(jq -r '.producers.nodecute.evidenceSha256' integration.lock.json)"
+          NODECUTE_SHA="$(git -C "$NODECUTE_DIR" rev-parse HEAD)"
+          PRODUCER_SDK_DIR="$WORK_ROOT/nodecute-producer-sdk"
+          mkdir -p "$PRODUCER_SDK_DIR"
+          gh run download "$LOCK_NC_RUN" -R f4ah6o/nodecute -n "$LOCK_NC_ART" -D "$PRODUCER_SDK_DIR"
+          node scripts/stage_producer_sdk.mjs \
+            --artifact-dir "$PRODUCER_SDK_DIR" \
+            --stage-dir "$LIBNODE_STAGE_DIR" \
+            --expected-profile "cute-emoon-dsh" \
+            --expected-revision "$NODECUTE_SHA" \
+            --expected-evidence-sha256 "$LOCK_NC_SHA" \
+            --out "$REPORT_DIR/nodecute-producer-sdk.json"
+
+          if [ "$HOST_RUNTIME" = "node-mbt" ]; then
+            LOCK_NM_RUN="$(jq -r '.producers.nodeMbt.runId' integration.lock.json)"
+            LOCK_NM_ART="$(jq -r '.producers.nodeMbt.artifact // "node-mbt-binary"' integration.lock.json)"
+            LOCK_NM_BIN_SHA="$(jq -r '.producers.nodeMbt.binarySha256 // empty' integration.lock.json)"
+            LOCK_NM_BIN_BYTES="$(jq -r '.producers.nodeMbt.binaryBytes // empty' integration.lock.json)"
+            NODE_MBT_SHA="$(git -C "$NODE_MBT_DIR" rev-parse HEAD)"
+            NODE_MBT_PROFILE="$(jq -r '.profiles.nodeMbt // "desktop-host-dsh-compat"' integration.lock.json)"
+
+            download_node_mbt_artifacts() {
+              local run_id="$1"
+              local dest_root="$2"
+              local bin_art="$3"
+              local ev_art="node-mbt-integration-evidence"
+              echo "Checking artifact inventory for f4ah6o/node.mbt run=$run_id"
+              local inv_json
+              inv_json="$(gh api "repos/f4ah6o/node.mbt/actions/runs/${run_id}/artifacts?per_page=100")"
+              echo "$inv_json" | jq -r '.artifacts[] | "  artifact=\(.name) bytes=\(.size_in_bytes) expired=\(.expired)"'
+              echo "$inv_json" | jq -e --arg bin "$bin_art" --arg ev "$ev_art" '
+                (.artifacts | map(select(.name == $bin and .expired == false)) | length) == 1 and
+                (.artifacts | map(select(.name == $ev and .expired == false)) | length) == 1
+              ' >/dev/null || { echo "ERROR: required non-expired artifacts ($bin_art, $ev_art) missing in run $run_id" >&2; return 1; }
+
+              for art in "$bin_art" "$ev_art"; do
+                local sub="$dest_root/$art"
+                local attempt=1
+                local ok=0
+                while [ "$attempt" -le 3 ]; do
+                  rm -rf "$sub" && mkdir -p "$sub"
+                  local t0 t1 bytes
+                  t0="$(date +%s%3N)"
+                  if timeout 120s gh run download "$run_id" -R f4ah6o/node.mbt -n "$art" -D "$sub"; then
+                    t1="$(date +%s%3N)"
+                    bytes="$(du -sb "$sub" | awk '{print $1}')"
+                    echo "downloaded repo=f4ah6o/node.mbt run=$run_id artifact=$art bytes=$bytes elapsed_ms=$((t1 - t0)) attempt=$attempt"
+                    ok=1
+                    break
+                  fi
+                  echo "WARN: download attempt $attempt/3 failed for $art (run=$run_id)" >&2
+                  attempt=$((attempt + 1))
+                  sleep $((attempt * 3))
+                done
+                if [ "$ok" -ne 1 ]; then
+                  echo "ERROR: failed to download artifact $art from run $run_id after 3 attempts" >&2
+                  return 1
+                fi
+              done
+            }
+
+            CAND_NM_RUN="${CANDIDATE_NODE_MBT_RUN_ID:-$LOCK_NM_RUN}"
+            CAND_NM_SHA="${CANDIDATE_NODE_MBT_SHA:-$NODE_MBT_SHA}"
+            PRODUCER_NM_DIR="$WORK_ROOT/node-mbt-producer-cand"
+            rm -rf "$PRODUCER_NM_DIR" && mkdir -p "$PRODUCER_NM_DIR"
+            download_node_mbt_artifacts "$CAND_NM_RUN" "$PRODUCER_NM_DIR" "$LOCK_NM_ART"
+            STAGE_CAND_ARGS=(
+              --artifact-dir "$PRODUCER_NM_DIR"
+              --expected-revision "$CAND_NM_SHA"
+              --expected-profile "$NODE_MBT_PROFILE"
+              --expected-run-id "$CAND_NM_RUN"
+              --expected-artifact-name "$LOCK_NM_ART"
+              --out "$REPORT_DIR/node-mbt-producer-helper.json"
+            )
+            if [ -z "$CANDIDATE_NODE_MBT_RUN_ID" ] && [ -z "$CANDIDATE_NODE_MBT_SHA" ]; then
+              STAGE_CAND_ARGS+=(
+                --mode locked
+                --expected-binary-sha256 "$LOCK_NM_BIN_SHA"
+                --expected-binary-bytes "$LOCK_NM_BIN_BYTES"
+              )
+            else
+              STAGE_CAND_ARGS+=(--mode override)
+            fi
+            node scripts/stage_producer_node_mbt.mjs "${STAGE_CAND_ARGS[@]}"
+            echo "NODE_MBT_HELPER_PATH=$(jq -r '.path' "$REPORT_DIR/node-mbt-producer-helper.json")" >> "$GITHUB_ENV"
+            echo "NODE_MBT_HELPER_SHA256=$(jq -r '.sha256' "$REPORT_DIR/node-mbt-producer-helper.json")" >> "$GITHUB_ENV"
+            echo "NODE_MBT_HELPER_BYTES=$(jq -r '.bytes' "$REPORT_DIR/node-mbt-producer-helper.json")" >> "$GITHUB_ENV"
+
+            if [ "$MODE" = "ab-compare" ] && [ -n "$BASELINE_NODE_MBT_RUN_ID" ]; then
+              BASE_NM_SHA="${BASELINE_NODE_MBT_SHA:-$NODE_MBT_SHA}"
+              PRODUCER_NM_BASE_DIR="$WORK_ROOT/node-mbt-producer-base"
+              rm -rf "$PRODUCER_NM_BASE_DIR" && mkdir -p "$PRODUCER_NM_BASE_DIR"
+              download_node_mbt_artifacts "$BASELINE_NODE_MBT_RUN_ID" "$PRODUCER_NM_BASE_DIR" "$LOCK_NM_ART"
+              node scripts/stage_producer_node_mbt.mjs \
+                --artifact-dir "$PRODUCER_NM_BASE_DIR" \
+                --expected-revision "$BASE_NM_SHA" \
+                --expected-profile "$NODE_MBT_PROFILE" \
+                --expected-run-id "$BASELINE_NODE_MBT_RUN_ID" \
+                --expected-artifact-name "$LOCK_NM_ART" \
+                --mode override \
+                --out "$REPORT_DIR/node-mbt-producer-helper-baseline.json"
+              echo "BASE_NODE_MBT_HELPER_PATH=$(jq -r '.path' "$REPORT_DIR/node-mbt-producer-helper-baseline.json")" >> "$GITHUB_ENV"
+              echo "BASE_NODE_MBT_HELPER_SHA256=$(jq -r '.sha256' "$REPORT_DIR/node-mbt-producer-helper-baseline.json")" >> "$GITHUB_ENV"
+              echo "BASE_NODE_MBT_HELPER_BYTES=$(jq -r '.bytes' "$REPORT_DIR/node-mbt-producer-helper-baseline.json")" >> "$GITHUB_ENV"
+            fi
+          fi
+
+      - name: Checkout, build, and stage unmodified DeepSeek Harness Desktop (once per runner)
+        run: |
+          set -euo pipefail
+          rm -rf "$DSH_UPSTREAM_DIR" "$DSH_STAGED_RAW_DIR" "$DSH_RUNTIME_RAW_DIR" "$DSH_STAGED_DIR" "$WORK_ROOT/dsh-host-raw"
+          mkdir -p "$DSH_UPSTREAM_DIR" "$DSH_STAGED_RAW_DIR/resources/app" "$DSH_STAGED_DIR/resources"
+          git -C "$DSH_UPSTREAM_DIR" init
+          git -C "$DSH_UPSTREAM_DIR" remote add origin https://github.com/deepseek-ai/deepseek-harness.git
+          git -C "$DSH_UPSTREAM_DIR" fetch --depth 1 origin "$DSH_REF"
+          git -C "$DSH_UPSTREAM_DIR" checkout --force FETCH_HEAD
+          (cd "$DSH_UPSTREAM_DIR" && \
+            pnpm install --frozen-lockfile && \
+            pnpm run build:artifacts && \
+            pnpm --filter ./apps/cli --filter ./apps/desktop-host --filter ./apps/desktop build)
+          (cd "$DSH_UPSTREAM_DIR" && \
+            pnpm --config.allow-unused-patches=true \
+              --filter @deepseek-ai/dsh-desktop deploy --prod --legacy "$DSH_STAGED_RAW_DIR/resources/app")
+          cp -a "$DSH_UPSTREAM_DIR/apps/desktop/lib" "$DSH_STAGED_RAW_DIR/resources/app/"
+          if [ -d "$DSH_UPSTREAM_DIR/apps/desktop/dist" ]; then
+            cp -a "$DSH_UPSTREAM_DIR/apps/desktop/dist" "$DSH_STAGED_RAW_DIR/resources/app/"
+          fi
+          node targets/deepseek-harness/materialize_staged_app.mjs \
+            --src "$DSH_STAGED_RAW_DIR/resources/app" \
+            --dst "$DSH_STAGED_DIR/resources/app" > "$REPORT_DIR/dsh-materialize-report.json"
+          DSH_WORK_DIR="$WORK_ROOT" "$DSH_UPSTREAM_DIR/node_modules/.bin/tsx" targets/deepseek-harness/select_runtime.mjs
+          node targets/deepseek-harness/materialize_staged_app.mjs --workspace-roots \
+            --src "$WORK_ROOT/dsh-host-raw" \
+            --dst "$DSH_RUNTIME_RAW_DIR" > "$REPORT_DIR/dsh-runtime-materialize-report.json"
+          DSH_WORK_DIR="$WORK_ROOT" "$DSH_UPSTREAM_DIR/node_modules/.bin/tsx" targets/deepseek-harness/stage_runtime.mjs
+          if [ "$HOST_RUNTIME" = "node-mbt" ]; then
+            if [ -n "${BASE_NODE_MBT_HELPER_PATH:-}" ]; then
+              rm -rf "${DSH_STAGED_DIR}-base"
+              cp -a "$DSH_STAGED_DIR" "${DSH_STAGED_DIR}-base"
+              node targets/deepseek-harness/stage_child_runtime.mjs \
+                --staged-dir "${DSH_STAGED_DIR}-base" \
+                --node-mbt "$BASE_NODE_MBT_HELPER_PATH" \
+                --expected-sha256 "$BASE_NODE_MBT_HELPER_SHA256" \
+                --expected-bytes "$BASE_NODE_MBT_HELPER_BYTES" \
+                --prepend-arg=--node-mbt-compat=dsh > "$REPORT_DIR/dsh-child-runtime-stage-baseline.json"
+            fi
+            node targets/deepseek-harness/stage_child_runtime.mjs \
+              --staged-dir "$DSH_STAGED_DIR" \
+              --node-mbt "$NODE_MBT_HELPER_PATH" \
+              --expected-sha256 "$NODE_MBT_HELPER_SHA256" \
+              --expected-bytes "$NODE_MBT_HELPER_BYTES" \
+              --prepend-arg=--node-mbt-compat=dsh > "$REPORT_DIR/dsh-child-runtime-stage.json"
+          fi
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          npm ci --prefix scripts/vrt --ignore-scripts
+
+      - name: Build candidate (and baseline when ab-compare) and run benchmarks
+        run: |
+          set -euo pipefail
+          WORKFLOW_HEAD_SHA="$(git rev-parse HEAD)"
+          CANDIDATE_SHA="${CANDIDATE_REF:-$WORKFLOW_HEAD_SHA}"
+          echo "WORKFLOW_HEAD_SHA=$WORKFLOW_HEAD_SHA CANDIDATE_SHA=$CANDIDATE_SHA BASELINE_REF=$BASELINE_REF MODE=$MODE HOST_RUNTIME=$HOST_RUNTIME ITERATIONS=$ITERATIONS"
+
+          build_variant() {
+            local label="$1"
+            local level_override="$2"
+            local staged_dir="$3"
+            local pack_dir="$WORK_ROOT/packed-build-$label"
+            rm -rf "$pack_dir" native/packed/build native/libnode_shim/build "$WORKSPACE_ROOT/_build"
+            mkdir -p "$pack_dir"
+            make -C native/packed OUT="$pack_dir" all
+            make -C native/packed test
+            moon update
+            EMOON_LINK_ENABLE_GC_SECTIONS=1 moon run scripts/link_with_libnode.mbtx --target native -- "$LIBNODE_STAGE_DIR"
+            cp "$EMOON_EXE" "$WORK_ROOT/bin/emoon-${label}.exe"
+            cp "$pack_dir/emoon-pack" "$WORK_ROOT/bin/emoon-pack-${label}"
+            local level_args=()
+            if [ -n "$level_override" ]; then
+              level_args=(--level "$level_override")
+            else
+              level_args=(--level 9)
+            fi
+            local t0 t1
+            t0="$(date +%s%3N)"
+            "$WORK_ROOT/bin/emoon-pack-${label}" \
+              --runtime "$WORK_ROOT/bin/emoon-${label}.exe" \
+              --dir "$staged_dir" \
+              "${level_args[@]}" \
+              --out "$WORK_ROOT/dist/dsh-${label}"
+            t1="$(date +%s%3N)"
+            chmod +x "$WORK_ROOT/dist/dsh-${label}"
+            echo "pack_${label}_ms=$((t1 - t0))" | tee -a "$REPORT_DIR/pack-timings.txt"
+          }
+
+          # 1. Build candidate
+          if [ "$CANDIDATE_SHA" != "$WORKFLOW_HEAD_SHA" ]; then
+            git checkout --detach "$CANDIDATE_SHA"
+          fi
+          build_variant "candidate" "$PACK_LEVEL" "$DSH_STAGED_DIR"
+          if [ "$CANDIDATE_SHA" != "$WORKFLOW_HEAD_SHA" ]; then
+            git checkout --detach "$WORKFLOW_HEAD_SHA"
+          fi
+          node scripts/bench/distribution.mjs \
+            --binary "$WORK_ROOT/dist/dsh-candidate" \
+            --runtime "$WORK_ROOT/bin/emoon-candidate.exe" \
+            --json-out "$REPORT_DIR/distribution-candidate.json" \
+            --md-out "$REPORT_DIR/distribution-candidate.md"
+
+          # 2. If ab-compare, build baseline on the exact same runner
+          if [ "$MODE" = "ab-compare" ]; then
+            BASE_STAGED="$DSH_STAGED_DIR"
+            if [ -d "${DSH_STAGED_DIR}-base" ]; then BASE_STAGED="${DSH_STAGED_DIR}-base"; fi
+            git checkout --detach "$BASELINE_REF"
+            BASE_LEVEL="3"
+            if [ "$BASELINE_REF" = "$CANDIDATE_SHA" ]; then BASE_LEVEL="${PACK_LEVEL:-9}"; fi
+            build_variant "baseline" "$BASE_LEVEL" "$BASE_STAGED"
+            git checkout --detach "$WORKFLOW_HEAD_SHA"
+            node scripts/bench/distribution.mjs \
+              --binary "$WORK_ROOT/dist/dsh-baseline" \
+              --runtime "$WORK_ROOT/bin/emoon-baseline.exe" \
+              --json-out "$REPORT_DIR/distribution-baseline.json" \
+              --md-out "$REPORT_DIR/distribution-baseline.md"
+          fi
+
+          # Helper: run one cold+warm+D05 measurement round for a given variant
+          run_one_round() {
+            local label="$1"
+            local round="$2"
+            local bin="$WORK_ROOT/dist/dsh-${label}"
+            local rdir="$REPORT_DIR/round-${label}-${round}"
+            mkdir -p "$rdir"
+
+            # Cold & warm launch with EMOON_PERF_TRACE
+            local cold_home
+            cold_home="$(mktemp -d)"
+            measure_launch() {
+              local phase="$1"
+              local display=":98"
+              Xvfb "$display" -screen 0 1366x900x24 -dpi 96 -nolisten tcp >/dev/null 2>&1 &
+              local xvfb_pid=$!
+              sleep 0.4
+              local t0 t1 mapped=0 extracted=0 published_ms=-1 pid win_id=""
+              t0="$(date +%s%3N)"
+              DISPLAY="$display" HOME="$cold_home" XDG_CACHE_HOME="$cold_home/.cache" \
+                EMOON_PERF_TRACE="$rdir/trace-${phase}.jsonl" \
+                "$bin" > "$rdir/launch-${phase}.log" 2>&1 &
+              pid=$!
+              local cache="$cold_home/.cache/emoon/packed-v1"
+              local deadline=$((SECONDS + 120))
+              while (( SECONDS < deadline )); do
+                if ! kill -0 "$pid" 2>/dev/null; then break; fi
+                if (( ! extracted )); then
+                  for entry in "$cache"/*/resources/app/lib/main.js; do
+                    if [[ -f "$entry" ]]; then
+                      extracted=1
+                      published_ms=$(( $(date +%s%3N) - t0 ))
+                      break
+                    fi
+                  done
+                  if (( ! extracted )); then sleep 0.05; continue; fi
+                fi
+                win_id="$(DISPLAY="$display" xdotool search --onlyvisible --pid "$pid" 2>/dev/null | head -n 1 || true)"
+                if [ -n "$win_id" ] && kill -0 "$pid" 2>/dev/null; then
+                  mapped=1
+                  break
+                fi
+                sleep 0.05
+              done
+              t1="$(date +%s%3N)"
+              kill -TERM "$pid" 2>/dev/null || true
+              wait "$pid" 2>/dev/null || true
+              kill -TERM "$xvfb_pid" 2>/dev/null || true
+              wait "$xvfb_pid" 2>/dev/null || true
+              echo "${phase}_ms=$((t1 - t0)) ${phase}_published_ms=$published_ms mapped=$mapped" >> "$rdir/cold-warm.txt"
+            }
+            measure_launch cold
+            measure_launch warm
+            rm -rf "$cold_home"
+
+            # Full D05 with EMOON_PERF_TRACE + smaps_rollup sampler
+            local d05_env=()
+            if [ "$HOST_RUNTIME" = "node-mbt" ]; then
+              local expect_sha="$NODE_MBT_HELPER_SHA256"
+              if [ "$label" = "baseline" ] && [ -n "${BASE_NODE_MBT_HELPER_SHA256:-}" ]; then
+                expect_sha="$BASE_NODE_MBT_HELPER_SHA256"
+              fi
+              d05_env+=(
+                "EMOON_REQUIRE_CHILD_RUNTIME_HANDOFF=/dsh-desktop-host/lib/index.js,/desktop-host/lib/index.js"
+                "EMOON_EXPECT_HOST_HELPER_SHA256=$expect_sha"
+                "EMOON_EXPECT_HOST_FLAG=--node-mbt-compat=dsh"
+              )
+            fi
+            env "${d05_env[@]}" \
+              EMOON_PACKED_MODE=1 \
+              EMOON_BIN="$bin" \
+              EMOON_PERF_TRACE="$rdir/trace-d05.jsonl" \
+              VRT_XVFB_BIN="$(command -v Xvfb)" \
+              D05_RESULT_DIR="$rdir" \
+              node scripts/vrt/d05.mjs > "$rdir/d05.log" 2>&1 &
+            local d05_pid=$!
+            node scripts/bench/memory.mjs --pid "$d05_pid" --interval-ms 100 --target-bin "$bin" --out "$rdir/memory.json" &
+            local mem_pid=$!
+            local d05_rc=0
+            wait "$d05_pid" || d05_rc=$?
+            kill -TERM "$mem_pid" 2>/dev/null || true
+            wait "$mem_pid" 2>/dev/null || true
+            echo "d05_rc=$d05_rc" > "$rdir/d05-rc.txt"
+            if [ "$d05_rc" -ne 0 ]; then
+              echo "ERROR: D05 failed for ${label} round ${round} (rc=${d05_rc})" >&2
+              tail -n 40 "$rdir/d05.log" >&2 || true
+              return 1
+            fi
+          }
+
+          if [ "$MODE" = "baseline-profile" ]; then
+            run_one_round "candidate" 1
+          elif [ "$MODE" = "ab-compare" ]; then
+            for i in $(seq 1 "$ITERATIONS"); do
+              if (( i % 2 == 1 )); then
+                run_one_round "baseline" "$i"
+                run_one_round "candidate" "$i"
+              else
+                run_one_round "candidate" "$i"
+                run_one_round "baseline" "$i"
+              fi
+            done
+          elif [ "$MODE" = "stability" ]; then
+            node tests/acceptance/node_mode_reentry.mjs "$WORK_ROOT/dist/dsh-candidate"
+            NEG_MODE="optional"
+            if [ "$HOST_RUNTIME" = "node-mbt" ]; then NEG_MODE="required"; fi
+            node tests/acceptance/packed_child_runtime_negative.mjs \
+              --binary "$WORK_ROOT/dist/dsh-candidate" --mode "$NEG_MODE" > "$REPORT_DIR/negative.json"
+            for i in $(seq 1 "$ITERATIONS"); do
+              run_one_round "candidate" "$i"
+            done
+          fi
+
+          # Aggregate per-variant JSON and run compare.mjs if ab-compare
+          node --input-type=module - "$REPORT_DIR" "$MODE" "$ITERATIONS" "$CONFIG_LABEL" << 'AGG_EOF'
+          import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+          import { join } from 'node:path'
+          import { compareSeries, renderComparisonMarkdown } from './scripts/bench/compare.mjs'
+
+          const [reportDir, mode, itersStr, cfgLabel] = process.argv.slice(2)
+          const iters = mode === 'baseline-profile' ? 1 : Number(itersStr)
+
+          function loadVariant(label) {
+            const dist = JSON.parse(readFileSync(join(reportDir, `distribution-${label}.json`), 'utf8'))
+            const runs = []
+            for (let i = 1; i <= iters; i++) {
+              const rdir = join(reportDir, `round-${label}-${i}`)
+              const cw = readFileSync(join(rdir, 'cold-warm.txt'), 'utf8')
+              const coldM = /cold_ms=(\d+)\s+cold_published_ms=(-?\d+)/.exec(cw)
+              const warmM = /warm_ms=(\d+)\s+warm_published_ms=(-?\d+)/.exec(cw)
+              const d05 = JSON.parse(readFileSync(join(rdir, 'd05-emoon-packed.json'), 'utf8'))
+              const mem = existsSync(join(rdir, 'memory.json'))
+                ? JSON.parse(readFileSync(join(rdir, 'memory.json'), 'utf8'))
+                : null
+              const stepMs = (name) => d05.steps?.find((s) => s.name === name)?.durationMs ?? null
+              runs.push({
+                round: i,
+                size: {
+                  totalBytes: dist.totalBytes,
+                  runtimeBytes: dist.runtimeBytes,
+                  imageBytes: dist.imageBytes,
+                  payloadBytes: dist.payloadBytes,
+                },
+                coldLaunchMs: coldM ? Number(coldM[1]) : null,
+                coldCachePublishedMs: coldM ? Number(coldM[2]) : null,
+                warmLaunchMs: warmM ? Number(warmM[1]) : null,
+                warmCachePublishedMs: warmM ? Number(warmM[2]) : null,
+                d05: {
+                  ok: d05.ok,
+                  childExitOk: d05.childExitOk,
+                  startupMs: stepMs('startup'),
+                  turn1Ms: stepMs('provider turn 1'),
+                  turn2Ms: stepMs('provider turn 2'),
+                  restartMs: stepMs('restart'),
+                  startupRssKb: d05.rssKb?.startup?.totalKb ?? null,
+                  turn1RssKb: d05.rssKb?.turn1?.totalKb ?? null,
+                  turn2RssKb: d05.rssKb?.turn2?.totalKb ?? null,
+                  restartRssKb: d05.rssKb?.restart?.totalKb ?? null,
+                },
+                memory: mem?.summary ?? null,
+              })
+            }
+            const out = { label, config: cfgLabel, runs }
+            writeFileSync(join(reportDir, `series-${label}.json`), JSON.stringify(out, null, 2) + '\n')
+            return out
+          }
+
+          const cand = loadVariant('candidate')
+          if (mode === 'ab-compare') {
+            const base = loadVariant('baseline')
+            const rows = compareSeries(base.runs, cand.runs)
+            const md = renderComparisonMarkdown(`Config ${cfgLabel} Same-Runner A/B Comparison`, rows)
+            writeFileSync(join(reportDir, 'ab-comparison.json'), JSON.stringify({ config: cfgLabel, rows }, null, 2) + '\n')
+            writeFileSync(join(reportDir, 'ab-comparison.md'), md)
+            console.log(md)
+          }
+          AGG_EOF
+
+          if [ -f "$REPORT_DIR/ab-comparison.md" ]; then
+            cat "$REPORT_DIR/ab-comparison.md" >> "$GITHUB_STEP_SUMMARY"
+          elif [ -f "$REPORT_DIR/distribution-candidate.md" ]; then
+            cat "$REPORT_DIR/distribution-candidate.md" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload performance benchmark reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: perf-bench-${{ env.MODE }}-config-${{ env.CONFIG_LABEL }}
+          path: ${{ env.REPORT_DIR }}
+          retention-days: 7
+          if-no-files-found: ignore

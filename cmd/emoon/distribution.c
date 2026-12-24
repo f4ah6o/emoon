@@ -8,6 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 #if defined(__APPLE__)
 #include <CommonCrypto/CommonDigest.h>
@@ -207,4 +208,82 @@ int32_t emoon_execv_handoff(
   free(argv);
   free(copy);
   return 127;
+}
+
+// Set an environment variable only if not already set (overwrite = 0).
+void emoon_setenv_if_unset(moonbit_bytes_t name, moonbit_bytes_t value) {
+  size_t nlen = Moonbit_array_length(name);
+  size_t vlen = Moonbit_array_length(value);
+  if (nlen == 0 || nlen >= 256 || vlen >= 4096 ||
+      memchr(name, 0, nlen) != NULL || memchr(value, 0, vlen) != NULL) {
+    return;
+  }
+  char nbuf[256];
+  char vbuf[4096];
+  memcpy(nbuf, name, nlen);
+  nbuf[nlen] = '\0';
+  memcpy(vbuf, value, vlen);
+  vbuf[vlen] = '\0';
+  setenv(nbuf, vbuf, 0);
+}
+
+static size_t emoon_json_escape_copy(
+    char *dst, size_t dst_cap, const unsigned char *src, size_t src_len) {
+  size_t out = 0;
+  if (dst_cap == 0) return 0;
+  for (size_t i = 0; i < src_len; ++i) {
+    unsigned char ch = src[i];
+    const char *esc = NULL;
+    char hex_buf[7];
+    if (ch == '"') esc = "\\\"";
+    else if (ch == '\\') esc = "\\\\";
+    else if (ch == '\n') esc = "\\n";
+    else if (ch == '\r') esc = "\\r";
+    else if (ch == '\t') esc = "\\t";
+    else if (ch < 0x20) {
+      snprintf(hex_buf, sizeof(hex_buf), "\\u%04x", (unsigned int)ch);
+      esc = hex_buf;
+    }
+    if (esc != NULL) {
+      size_t elen = strlen(esc);
+      if (out + elen >= dst_cap) break;
+      memcpy(dst + out, esc, elen);
+      out += elen;
+    } else {
+      if (out + 1 >= dst_cap) break;
+      dst[out++] = (char)ch;
+    }
+  }
+  dst[out] = '\0';
+  return out;
+}
+
+// Opt-in monotonic JSONL performance trace event. Zero-cost when EMOON_PERF_TRACE is unset.
+void emoon_perf_trace_event(moonbit_bytes_t phase, moonbit_bytes_t detail) {
+  const char *target = getenv("EMOON_PERF_TRACE");
+  if (!target || target[0] == '\0') return;
+  struct timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  double ts_ms = (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec / 1000000.0;
+  size_t plen = Moonbit_array_length(phase);
+  size_t dlen = Moonbit_array_length(detail);
+  char pbuf[256];
+  char dbuf[512];
+  emoon_json_escape_copy(pbuf, sizeof(pbuf), (const unsigned char *)phase, plen);
+  emoon_json_escape_copy(dbuf, sizeof(dbuf), (const unsigned char *)detail, dlen);
+  char line[1024];
+  int n = snprintf(line, sizeof(line),
+                   "{\"pid\":%ld,\"ts_ms\":%.3f,\"phase\":\"%s\",\"detail\":\"%s\"}\n",
+                   (long)getpid(), ts_ms, pbuf, dbuf);
+  if (n <= 0 || n >= (int)sizeof(line)) return;
+  size_t len = (size_t)n;
+  if (strcmp(target, "stderr") == 0) {
+    (void)write(STDERR_FILENO, line, len);
+    return;
+  }
+  int fd = open(target, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0600);
+  if (fd >= 0) {
+    (void)write(fd, line, len);
+    close(fd);
+  }
 }

@@ -371,25 +371,75 @@ jobs:
           fi
           test -z "$(git -C "$NODE_MBT_DIR" status --porcelain)"
           NODE_MBT_PROFILE="$(jq -r '.profiles.nodeMbt // "desktop-host-dsh-compat"' integration.lock.json)"
+          LOCK_NM_RUN="$(jq -r '.producers.nodeMbt.runId // empty' integration.lock.json)"
+          LOCK_NM_ART="$(jq -r '.producers.nodeMbt.artifact // "node-mbt-binary"' integration.lock.json)"
+          LOCK_NM_BIN_SHA="$(jq -r '.producers.nodeMbt.binarySha256 // empty' integration.lock.json)"
+          LOCK_NM_BIN_BYTES="$(jq -r '.producers.nodeMbt.binaryBytes // empty' integration.lock.json)"
           PRODUCER_DIR="$DSH_WORK_DIR/node-mbt-producer"
           rm -rf "$PRODUCER_DIR"
           mkdir -p "$PRODUCER_DIR"
-          gh run download "$NODE_MBT_EVIDENCE_RUN_ID" \
-            -R f4ah6o/node.mbt \
-            -D "$PRODUCER_DIR"
-          node scripts/stage_producer_node_mbt.mjs \
-            --artifact-dir "$PRODUCER_DIR" \
-            --expected-revision "$NODE_MBT_SHA" \
-            --expected-profile "$NODE_MBT_PROFILE" \
-            --out "$REPORT_DIR/node-mbt-producer-helper.json" \
+
+          INV_JSON="$(gh api "repos/f4ah6o/node.mbt/actions/runs/${NODE_MBT_EVIDENCE_RUN_ID}/artifacts?per_page=100")"
+          echo "$INV_JSON" | jq -r '.artifacts[] | "  artifact=\(.name) bytes=\(.size_in_bytes) expired=\(.expired)"'
+          echo "$INV_JSON" | jq -e --arg bin "$LOCK_NM_ART" --arg ev "node-mbt-integration-evidence" '
+            (.artifacts | map(select(.name == $bin and .expired == false)) | length) == 1 and
+            (.artifacts | map(select(.name == $ev and .expired == false)) | length) == 1
+          ' >/dev/null
+
+          for art in "$LOCK_NM_ART" "node-mbt-integration-evidence"; do
+            sub="$PRODUCER_DIR/$art"
+            attempt=1
+            ok=0
+            while [ "$attempt" -le 3 ]; do
+              rm -rf "$sub" && mkdir -p "$sub"
+              t0="$(date +%s%3N)"
+              if timeout 120s gh run download "$NODE_MBT_EVIDENCE_RUN_ID" -R f4ah6o/node.mbt -n "$art" -D "$sub"; then
+                t1="$(date +%s%3N)"
+                bytes="$(du -sb "$sub" | awk '{print $1}')"
+                echo "downloaded repo=f4ah6o/node.mbt run=$NODE_MBT_EVIDENCE_RUN_ID artifact=$art bytes=$bytes elapsed_ms=$((t1 - t0)) attempt=$attempt"
+                ok=1
+                break
+              fi
+              echo "WARN: download attempt $attempt/3 failed for $art" >&2
+              attempt=$((attempt + 1))
+              sleep $((attempt * 3))
+            done
+            if [ "$ok" -ne 1 ]; then
+              echo "ERROR: failed to download $art from run $NODE_MBT_EVIDENCE_RUN_ID" >&2
+              exit 1
+            fi
+          done
+
+          STAGE_NM_ARGS=(
+            --artifact-dir "$PRODUCER_DIR"
+            --expected-revision "$NODE_MBT_SHA"
+            --expected-profile "$NODE_MBT_PROFILE"
+            --expected-run-id "$NODE_MBT_EVIDENCE_RUN_ID"
+            --expected-artifact-name "$LOCK_NM_ART"
+            --out "$REPORT_DIR/node-mbt-producer-helper.json"
+          )
+          if [ -z "$NODE_MBT_REF_INPUT" ] && [ "$NODE_MBT_EVIDENCE_RUN_ID" = "$LOCK_NM_RUN" ]; then
+            STAGE_NM_ARGS+=(
+              --mode locked
+              --expected-binary-sha256 "$LOCK_NM_BIN_SHA"
+              --expected-binary-bytes "$LOCK_NM_BIN_BYTES"
+            )
+          else
+            STAGE_NM_ARGS+=(--mode override)
+          fi
+          node scripts/stage_producer_node_mbt.mjs "${STAGE_NM_ARGS[@]}" \
             | tee "$REPORT_DIR/node-mbt-producer-helper-stdout.json"
           HELPER_BIN="$(jq -r '.path' "$REPORT_DIR/node-mbt-producer-helper.json")"
           NODE_MBT_HELPER_SHA256="$(jq -r '.sha256' "$REPORT_DIR/node-mbt-producer-helper.json")"
           NODE_MBT_HELPER_BYTES="$(jq -r '.bytes' "$REPORT_DIR/node-mbt-producer-helper.json")"
+          NODE_MBT_HELPER_MODE="$(jq -r '.mode // "unknown"' "$REPORT_DIR/node-mbt-producer-helper.json")"
+          NODE_MBT_ADOPTION_ELIGIBLE="$(jq -r '.adoptionEligible // false' "$REPORT_DIR/node-mbt-producer-helper.json")"
           echo "NODE_MBT_SHA=$NODE_MBT_SHA" >> "$GITHUB_ENV"
           echo "NODE_MBT_HELPER_PATH=$HELPER_BIN" >> "$GITHUB_ENV"
           echo "NODE_MBT_HELPER_SHA256=$NODE_MBT_HELPER_SHA256" >> "$GITHUB_ENV"
           echo "NODE_MBT_HELPER_BYTES=$NODE_MBT_HELPER_BYTES" >> "$GITHUB_ENV"
+          echo "NODE_MBT_HELPER_MODE=$NODE_MBT_HELPER_MODE" >> "$GITHUB_ENV"
+          echo "NODE_MBT_ADOPTION_ELIGIBLE=$NODE_MBT_ADOPTION_ELIGIBLE" >> "$GITHUB_ENV"
           echo "NODE_MBT_HELPER_SOURCE=producer-artifact" >> "$GITHUB_ENV"
           sha256sum "$HELPER_BIN" | tee "$REPORT_DIR/node-mbt.sha256"
           ldd "$HELPER_BIN" | tee "$REPORT_DIR/node-mbt.ldd.txt"
@@ -618,7 +668,7 @@ jobs:
           time "$PACKER_BUILD_DIR/emoon-pack" \
             --runtime "$EMOON_EXE" \
             --dir "$DSH_STAGED_DIR" \
-            --level 3 \
+            --level 9 \
             --out "$DSH_BIN"
           chmod +x "$DSH_BIN"
           ls -lh "$DSH_BIN"
@@ -911,8 +961,13 @@ jobs:
           // to be byte-identical to the node.mbt producer evidence binary. Only
           // a helper taken from the producer run may be adoption evidence.
           const nodeMbtHelperSource = process.env.NODE_MBT_HELPER_SOURCE || null
+          const nodeMbtHelperMode = process.env.NODE_MBT_HELPER_MODE || null
+          const nodeMbtAdoptionEligible = process.env.NODE_MBT_ADOPTION_ELIGIBLE === 'true'
           const isDiagnosticNodeMbtSource =
-            hostRuntime === 'node-mbt' && nodeMbtHelperSource !== 'producer-artifact'
+            hostRuntime === 'node-mbt' &&
+            (nodeMbtHelperSource !== 'producer-artifact' ||
+              nodeMbtHelperMode !== 'locked' ||
+              !nodeMbtAdoptionEligible)
 
           const dependencies = {
             ...(process.env.NODECUTE_PINNED_SHA ? { nodecute: process.env.NODECUTE_PINNED_SHA } : {}),
@@ -952,6 +1007,8 @@ jobs:
             ...(gpuiProv.errors.length > 0 ? { gpuiProvenanceErrors: gpuiProv.errors } : {}),
             ...(process.env.NODE_MBT_HELPER_BYTES ? { nodeMbtHelperBytes: Number(process.env.NODE_MBT_HELPER_BYTES) } : {}),
             ...(nodeMbtHelperSource ? { nodeMbtHelperSource } : {}),
+            ...(nodeMbtHelperMode ? { nodeMbtHelperMode } : {}),
+            ...(hostRuntime === 'node-mbt' ? { nodeMbtAdoptionEligible } : {}),
             ...(isDiagnosticNodeMbtPin || isDiagnosticNodeMbtSource || !gpuiProv.ok ? { classification: 'diagnostic-only', adoptionAllowed: false } : {}),
             ...(process.env.NODECUTE_PLAN_SHA ? { buildPlanSha256: process.env.NODECUTE_PLAN_SHA } : {}),
           }
@@ -1075,8 +1132,11 @@ jobs:
       DSH_REF: ${{ github.event.inputs.dsh_ref || '5cbf6b8d614020bb10f4c1343b0f26c61a40767f' }}
       NODECUTE_PROFILE: ${{ github.event.inputs.nodecute_profile || 'cute-emoon' }}
       NODECUTE_REF_INPUT: ${{ github.event.inputs.nodecute_ref || '' }}
+      NODECUTE_EVIDENCE_RUN_ID: ${{ github.event.inputs.nodecute_evidence_run_id || '' }}
+      NODECUTE_EVIDENCE_ARTIFACT: ${{ github.event.inputs.nodecute_evidence_artifact || '' }}
       LIBNODE_STAGE_REL: out/libnode-v26.15.0-nodecute-${{ github.event.inputs.nodecute_profile || 'cute-emoon' }}-dsh-linux-x64
       CCACHE_DIR: /home/runner/.ccache
+      GH_TOKEN: ${{ github.token }}
     steps:
       - name: Configure work directories outside emoon checkout and /tmp
         working-directory: .
@@ -1139,6 +1199,55 @@ jobs:
           LOCK_EOF
           fi
           bash scripts/bootstrap_workspace.sh --mode locked --lock "$LOCK_TO_USE" | tee "$REPORT_DIR/workspace-bootstrap.json"
+          if [ -z "$NODECUTE_EVIDENCE_RUN_ID" ] && [ -z "$NODECUTE_REF_INPUT" ]; then
+            LOCK_NC_RUN="$(jq -r '.producers.nodecute.runId // empty' "$LOCK_TO_USE")"
+            if [ -n "$LOCK_NC_RUN" ]; then
+              echo "NODECUTE_EVIDENCE_RUN_ID=$LOCK_NC_RUN" >> "$GITHUB_ENV"
+            fi
+          fi
+
+      - name: Stage producer nodecute SDK artifact without rebuilding (Config R)
+        if: env.NODECUTE_EVIDENCE_RUN_ID != ''
+        run: |
+          set -euo pipefail
+          mkdir -p "$REPORT_DIR"
+          EXPECTED_PROFILE="$NODECUTE_PROFILE"
+          case "$EXPECTED_PROFILE" in
+            *-dsh) ;;
+            *) EXPECTED_PROFILE="${EXPECTED_PROFILE}-dsh" ;;
+          esac
+          ARTIFACT_NAME="$NODECUTE_EVIDENCE_ARTIFACT"
+          LOCK_NC_EVIDENCE_SHA=""
+          LOCK_NC_RUN="$(jq -r '.producers.nodecute.runId // empty' integration.lock.json)"
+          if [ "$NODECUTE_EVIDENCE_RUN_ID" = "$LOCK_NC_RUN" ]; then
+            if [ -z "$ARTIFACT_NAME" ]; then
+              ARTIFACT_NAME="$(jq -r '.producers.nodecute.artifact // empty' integration.lock.json)"
+            fi
+            LOCK_NC_EVIDENCE_SHA="$(jq -r '.producers.nodecute.evidenceSha256 // empty' integration.lock.json)"
+          fi
+          if [ -z "$ARTIFACT_NAME" ]; then
+            ARTIFACT_NAME="moonbit-runtime-verify-${EXPECTED_PROFILE}"
+          fi
+          PRODUCER_SDK_DIR="$DSH_WORK_DIR/nodecute-producer-sdk"
+          rm -rf "$PRODUCER_SDK_DIR" && mkdir -p "$PRODUCER_SDK_DIR"
+          timeout 180s gh run download "$NODECUTE_EVIDENCE_RUN_ID" \
+            -R f4ah6o/nodecute \
+            -n "$ARTIFACT_NAME" \
+            -D "$PRODUCER_SDK_DIR"
+          NODECUTE_SHA="$(git -C "$NODECUTE_DIR" rev-parse HEAD)"
+          STAGE_SDK_ARGS=(
+            --artifact-dir "$PRODUCER_SDK_DIR"
+            --stage-dir "$LIBNODE_STAGE_DIR"
+            --expected-profile "$EXPECTED_PROFILE"
+            --expected-revision "$NODECUTE_SHA"
+            --out "$REPORT_DIR/nodecute-producer-sdk.json"
+          )
+          if [ -n "$LOCK_NC_EVIDENCE_SHA" ]; then
+            STAGE_SDK_ARGS+=(--expected-evidence-sha256 "$LOCK_NC_EVIDENCE_SHA")
+          fi
+          node scripts/stage_producer_sdk.mjs "${STAGE_SDK_ARGS[@]}"
+          PLAN_PATH="$(jq -r '.planPath' "$REPORT_DIR/nodecute-producer-sdk.json")"
+          echo "PRODUCER_SDK_PLAN_PATH=$PLAN_PATH" >> "$GITHUB_ENV"
 
       - name: Resolve build plan from sibling f4ah6o/nodecute
         id: nodecute-meta
@@ -1148,8 +1257,12 @@ jobs:
           NODECUTE_SHA="$(git -C "$NODECUTE_DIR" rev-parse HEAD)"
           test -z "$(git -C "$NODECUTE_DIR" status --porcelain)"
           python3 targets/deepseek-harness/dsh_profile.py "$NODECUTE_DIR/profiles" "$NODECUTE_PROFILE" > "$REPORT_DIR/dsh.toml"
-          PLAN_PATH="${RUNNER_TEMP}/nodecute-plan.json"
-          (cd "$NODECUTE_DIR" && moon update && moon run --target native cmd/cute -- plan-toml "$(cat "$REPORT_DIR/dsh.toml")" > "$PLAN_PATH")
+          if [ -n "$NODECUTE_EVIDENCE_RUN_ID" ]; then
+            PLAN_PATH="$PRODUCER_SDK_PLAN_PATH"
+          else
+            PLAN_PATH="${RUNNER_TEMP}/nodecute-plan.json"
+            (cd "$NODECUTE_DIR" && moon update && moon run --target native cmd/cute -- plan-toml "$(cat "$REPORT_DIR/dsh.toml")" > "$PLAN_PATH")
+          fi
           PLAN_SHA="$(sha256sum "$PLAN_PATH" | awk '{print $1}')"
           BUILD_SCRIPT_SHA="$(sha256sum scripts/build_libnode.mbtx | awk '{print $1}')"
           echo "nodecute_sha=$NODECUTE_SHA" >> "$GITHUB_OUTPUT"
@@ -1159,13 +1272,14 @@ jobs:
 
       - name: Restore staged nodecute static libnode cache
         id: cache-libnode
+        if: env.NODECUTE_EVIDENCE_RUN_ID == ''
         uses: actions/cache/restore@v4
         with:
           path: ${{ env.LIBNODE_STAGE_REL }}
           key: nodecute-libnode-p3-ubuntu2404-${{ env.NODECUTE_PROFILE }}-${{ steps.nodecute-meta.outputs.nodecute_sha }}-${{ steps.nodecute-meta.outputs.plan_sha }}-${{ steps.nodecute-meta.outputs.build_script_sha }}
 
       - name: Build selective static libnode via nodecute (cache miss)
-        if: steps.cache-libnode.outputs.cache-hit != 'true'
+        if: env.NODECUTE_EVIDENCE_RUN_ID == '' && steps.cache-libnode.outputs.cache-hit != 'true'
         run: |
           export CC="ccache gcc"
           export CXX="ccache g++"
@@ -1174,6 +1288,13 @@ jobs:
             --plan "${{ steps.nodecute-meta.outputs.plan_path }}" \
             --patches-dir "$NODECUTE_DIR" \
             --out "$LIBNODE_STAGE_DIR"
+
+      - name: Save staged nodecute static libnode cache
+        if: env.NODECUTE_EVIDENCE_RUN_ID == '' && steps.cache-libnode.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.LIBNODE_STAGE_REL }}
+          key: nodecute-libnode-p3-ubuntu2404-${{ env.NODECUTE_PROFILE }}-${{ steps.nodecute-meta.outputs.nodecute_sha }}-${{ steps.nodecute-meta.outputs.plan_sha }}-${{ steps.nodecute-meta.outputs.build_script_sha }}
 
       - name: Build static-libnode emoon.exe (Config A unpacked)
         run: |
@@ -1508,10 +1629,13 @@ jobs:
               -D "${{ runner.temp }}/producer-nodecute"
           fi
           if [ "$ADOPTION_CONFIG" = "B" ] && [ -n "$NODE_MBT_EVIDENCE_RUN_ID" ]; then
-            mkdir -p "${{ runner.temp }}/producer-node-mbt"
-            gh run download "$NODE_MBT_EVIDENCE_RUN_ID" \
-              -R "f4ah6o/node.mbt" \
-              -D "${{ runner.temp }}/producer-node-mbt"
+            for art in node-mbt-binary node-mbt-integration-evidence node-mbt-dsh-host-reports node-mbt-make-verify-reports; do
+              mkdir -p "${{ runner.temp }}/producer-node-mbt/$art"
+              timeout 120s gh run download "$NODE_MBT_EVIDENCE_RUN_ID" \
+                -R "f4ah6o/node.mbt" \
+                -n "$art" \
+                -D "${{ runner.temp }}/producer-node-mbt/$art"
+            done
           fi
           if [ -n "$GPUI_EVIDENCE_RUN_ID" ]; then
             mkdir -p "${{ runner.temp }}/producer-gpui"

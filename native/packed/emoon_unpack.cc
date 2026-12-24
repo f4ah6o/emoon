@@ -13,18 +13,22 @@
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/types.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cerrno>
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <limits>
+#include <mutex>
 #include <random>
 #include <string>
+#include <thread>
 #include <unordered_set>
 #include <utility>
 #include <vector>
@@ -37,6 +41,45 @@ bool fail(std::string* error, const std::string& message) {
     *error = message;
   }
   return false;
+}
+
+double monotonic_ms() {
+  struct timespec ts {};
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return static_cast<double>(ts.tv_sec) * 1000.0 +
+         static_cast<double>(ts.tv_nsec) / 1000000.0;
+}
+
+void perf_trace(const char* phase, double dur_ms, const std::string& extra = "") {
+  const char* target = getenv("EMOON_PERF_TRACE");
+  if (target == nullptr || target[0] == '\0') {
+    return;
+  }
+  char line[1024];
+  int n = 0;
+  if (extra.empty()) {
+    n = snprintf(line, sizeof(line),
+                 "{\"pid\":%ld,\"ts_ms\":%.3f,\"phase\":\"%s\",\"dur_ms\":%.3f}\n",
+                 static_cast<long>(getpid()), monotonic_ms(), phase, dur_ms);
+  } else {
+    n = snprintf(line, sizeof(line),
+                 "{\"pid\":%ld,\"ts_ms\":%.3f,\"phase\":\"%s\",\"dur_ms\":%.3f,%s}\n",
+                 static_cast<long>(getpid()), monotonic_ms(), phase, dur_ms, extra.c_str());
+  }
+  if (n <= 0) {
+    return;
+  }
+  const std::size_t len = static_cast<std::size_t>(
+      n < static_cast<int>(sizeof(line)) ? n : static_cast<int>(sizeof(line)) - 1);
+  if (std::strcmp(target, "stderr") == 0) {
+    (void)write(STDERR_FILENO, line, len);
+    return;
+  }
+  const int fd = open(target, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0600);
+  if (fd >= 0) {
+    (void)write(fd, line, len);
+    close(fd);
+  }
 }
 
 class Fd {
@@ -762,34 +805,6 @@ bool fsync_staging_directories(int staging_fd, FsyncBatch* sync_batch, std::stri
   }
 }
 
-Fd open_existing_file_no_symlinks(int root_fd,
-                                  const std::string& path,
-                                  std::string* error) {
-  const std::vector<std::string> components = split_relative_path(path);
-  int current_raw = fcntl(root_fd, F_DUPFD_CLOEXEC, 3);
-  if (current_raw < 0) {
-    fail(error, errno_message("duplicate cache directory descriptor", errno));
-    return Fd();
-  }
-  Fd current(current_raw);
-  for (std::size_t index = 0; index + 1 < components.size(); ++index) {
-    const int next = openat(current.get(), components[index].c_str(),
-                            O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
-    if (next < 0) {
-      fail(error, errno_message("open cached directory " + components[index], errno));
-      return Fd();
-    }
-    current.reset(next);
-  }
-  const int file = openat(current.get(), components.back().c_str(),
-                          O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
-  if (file < 0) {
-    fail(error, errno_message("open cached file " + path, errno));
-    return Fd();
-  }
-  return Fd(file);
-}
-
 bool scan_cache_exactly(int directory_fd,
                         const std::string& logical_path,
                         const std::unordered_set<std::string>& expected_directories,
@@ -876,6 +891,136 @@ bool scan_cache_exactly(int directory_fd,
   return true;
 }
 
+std::size_t unpack_worker_count(std::size_t entry_count) {
+  if (entry_count < 32) {
+    return 1;
+  }
+  struct rlimit limit {};
+  if (getrlimit(RLIMIT_NOFILE, &limit) == 0 &&
+      limit.rlim_cur != RLIM_INFINITY && limit.rlim_cur < 256) {
+    return 1;
+  }
+  const unsigned int hw = std::thread::hardware_concurrency();
+  const std::size_t threads = hw > 0 ? static_cast<std::size_t>(hw) : 4;
+  return std::min<std::size_t>(std::max<std::size_t>(1, threads), 8);
+}
+
+void split_dir_and_leaf(const std::string& path, std::string* dir, std::string* leaf) {
+  const std::size_t slash = path.rfind('/');
+  if (slash == std::string::npos) {
+    dir->clear();
+    *leaf = path;
+  } else {
+    dir->assign(path, 0, slash);
+    leaf->assign(path, slash + 1, std::string::npos);
+  }
+}
+
+Fd open_existing_dir_no_symlinks(int root_fd,
+                                 const std::string& dir_path,
+                                 bool* fd_pressure_failure,
+                                 std::string* error) {
+  if (fd_pressure_failure != nullptr) {
+    *fd_pressure_failure = false;
+  }
+  const int duplicated = fcntl(root_fd, F_DUPFD_CLOEXEC, 3);
+  if (duplicated < 0) {
+    const int saved = errno;
+    if (fd_pressure_failure != nullptr) {
+      *fd_pressure_failure = is_fd_pressure(saved);
+    }
+    fail(error, errno_message("duplicate directory descriptor", saved));
+    return Fd();
+  }
+  Fd current(duplicated);
+  if (dir_path.empty()) {
+    return current;
+  }
+  const std::vector<std::string> components = split_relative_path(dir_path);
+  for (const std::string& component : components) {
+    const int next = openat(current.get(), component.c_str(),
+                            O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (next < 0) {
+      const int saved = errno;
+      if (fd_pressure_failure != nullptr) {
+        *fd_pressure_failure = is_fd_pressure(saved);
+      }
+      fail(error, errno_message("open directory " + component, saved));
+      return Fd();
+    }
+    current.reset(next);
+  }
+  return current;
+}
+
+class SingleDirFdCache {
+ public:
+  explicit SingleDirFdCache(int root_fd) : root_fd_(root_fd) {}
+
+  int resolve(const std::string& dir_path, bool* fd_pressure_failure, std::string* error) {
+    if (fd_pressure_failure != nullptr) {
+      *fd_pressure_failure = false;
+    }
+    if (dir_path.empty()) {
+      return root_fd_;
+    }
+    if (cached_fd_ && cached_path_ == dir_path) {
+      return cached_fd_.get();
+    }
+    cached_fd_.reset();
+    cached_path_.clear();
+    Fd opened = open_existing_dir_no_symlinks(root_fd_, dir_path, fd_pressure_failure, error);
+    if (!opened) {
+      return -1;
+    }
+    cached_path_ = dir_path;
+    cached_fd_ = std::move(opened);
+    return cached_fd_.get();
+  }
+
+  void clear() {
+    cached_fd_.reset();
+    cached_path_.clear();
+  }
+
+ private:
+  int root_fd_ = -1;
+  std::string cached_path_;
+  Fd cached_fd_;
+};
+
+bool ensure_staging_directories(int staging_fd,
+                                const std::vector<ManifestEntry>& entries,
+                                std::string* error) {
+  std::unordered_set<std::string> created;
+  created.reserve(entries.size() / 8 + 16);
+  std::string last_dir;
+  std::string dir;
+  std::string leaf;
+  for (const ManifestEntry& entry : entries) {
+    split_dir_and_leaf(entry.path, &dir, &leaf);
+    if (dir.empty() || dir == last_dir) {
+      continue;
+    }
+    last_dir = dir;
+    if (created.count(dir) != 0) {
+      continue;
+    }
+    bool fd_pressure = false;
+    Fd parent = open_output_parent(staging_fd, entry.path, &fd_pressure, error);
+    if (!parent) {
+      return false;
+    }
+    std::string prefix;
+    const std::vector<std::string> parts = split_relative_path(dir);
+    for (const std::string& part : parts) {
+      prefix = prefix.empty() ? part : prefix + "/" + part;
+      created.insert(prefix);
+    }
+  }
+  return true;
+}
+
 bool validate_existing_cache(int root_fd,
                              const std::vector<ManifestEntry>& entries,
                              std::string* error) {
@@ -887,6 +1032,8 @@ bool validate_existing_cache(int root_fd,
 
   std::unordered_set<std::string> expected_directories;
   std::unordered_set<std::string> expected_files;
+  expected_files.reserve(entries.size());
+  expected_directories.reserve(entries.size() / 8 + 16);
   for (const ManifestEntry& entry : entries) {
     expected_files.insert(entry.path);
     const std::vector<std::string> components = split_relative_path(entry.path);
@@ -901,27 +1048,106 @@ bool validate_existing_cache(int root_fd,
     return false;
   }
 
-  for (const ManifestEntry& entry : entries) {
-    Fd file = open_existing_file_no_symlinks(root_fd, entry.path, error);
-    if (!file) {
-      return false;
+  const uid_t expected_uid = geteuid();
+  const std::size_t workers_count = unpack_worker_count(entries.size());
+  constexpr std::size_t kChunkSize = 64;
+  std::atomic<std::size_t> next_index{0};
+  std::atomic<bool> failed{false};
+  std::mutex error_mu;
+  std::string first_error;
+
+  auto worker_fn = [&]() {
+    SingleDirFdCache dir_cache(root_fd);
+    Sha256Stream stream;
+    std::vector<unsigned char> buffer(64 * 1024);
+    std::string dir;
+    std::string leaf;
+    std::string local_err;
+
+    for (;;) {
+      if (failed.load(std::memory_order_relaxed)) {
+        return;
+      }
+      const std::size_t start = next_index.fetch_add(kChunkSize, std::memory_order_relaxed);
+      if (start >= entries.size()) {
+        return;
+      }
+      const std::size_t end = std::min(start + kChunkSize, entries.size());
+      for (std::size_t idx = start; idx < end; ++idx) {
+        if (failed.load(std::memory_order_relaxed)) {
+          return;
+        }
+        const ManifestEntry& entry = entries[idx];
+        split_dir_and_leaf(entry.path, &dir, &leaf);
+        const int parent_fd = dir_cache.resolve(dir, nullptr, &local_err);
+        if (parent_fd < 0) {
+          std::lock_guard<std::mutex> lock(error_mu);
+          if (!failed.exchange(true)) {
+            first_error = local_err;
+          }
+          return;
+        }
+        const int raw = openat(parent_fd, leaf.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+        if (raw < 0) {
+          std::lock_guard<std::mutex> lock(error_mu);
+          if (!failed.exchange(true)) {
+            first_error = errno_message("open cached file " + entry.path, errno);
+          }
+          return;
+        }
+        Fd file(raw);
+        struct stat status {};
+        if (fstat(file.get(), &status) != 0 || !S_ISREG(status.st_mode)) {
+          std::lock_guard<std::mutex> lock(error_mu);
+          if (!failed.exchange(true)) {
+            first_error = "cached path is not a regular file: " + entry.path;
+          }
+          return;
+        }
+        if (status.st_uid != expected_uid || status.st_nlink != 1 ||
+            static_cast<std::uint64_t>(status.st_size) != entry.size ||
+            (status.st_mode & 0777) != (entry.executable ? 0700 : 0600)) {
+          std::lock_guard<std::mutex> lock(error_mu);
+          if (!failed.exchange(true)) {
+            first_error = "cached file metadata mismatch: " + entry.path;
+          }
+          return;
+        }
+        Sha256Digest actual{};
+        if (!sha256_fd_range_with_scratch(file.get(), 0, entry.size, &stream, &buffer,
+                                          &actual, &local_err)) {
+          std::lock_guard<std::mutex> lock(error_mu);
+          if (!failed.exchange(true)) {
+            first_error = local_err;
+          }
+          return;
+        }
+        if (!digest_equal(actual, entry.sha256)) {
+          std::lock_guard<std::mutex> lock(error_mu);
+          if (!failed.exchange(true)) {
+            first_error = "cached file SHA-256 mismatch: " + entry.path;
+          }
+          return;
+        }
+      }
     }
-    struct stat status {};
-    if (fstat(file.get(), &status) != 0 || !S_ISREG(status.st_mode)) {
-      return fail(error, "cached path is not a regular file: " + entry.path);
+  };
+
+  if (workers_count <= 1) {
+    worker_fn();
+  } else {
+    std::vector<std::thread> workers;
+    workers.reserve(workers_count);
+    for (std::size_t t = 0; t < workers_count; ++t) {
+      workers.emplace_back(worker_fn);
     }
-    if (status.st_uid != geteuid() || status.st_nlink != 1 ||
-        static_cast<std::uint64_t>(status.st_size) != entry.size ||
-        (status.st_mode & 0777) != (entry.executable ? 0700 : 0600)) {
-      return fail(error, "cached file metadata mismatch: " + entry.path);
+    for (std::thread& worker : workers) {
+      worker.join();
     }
-    Sha256Digest actual{};
-    if (!sha256_fd_range(file.get(), 0, entry.size, &actual, error)) {
-      return false;
-    }
-    if (!digest_equal(actual, entry.sha256)) {
-      return fail(error, "cached file SHA-256 mismatch: " + entry.path);
-    }
+  }
+
+  if (failed.load(std::memory_order_acquire)) {
+    return fail(error, first_error);
   }
   return true;
 }
@@ -944,61 +1170,57 @@ std::string zstd_error(const std::string& operation, std::size_t code) {
   return operation + ": " + ZSTD_getErrorName(code);
 }
 
-bool decompress_entry(int executable_fd,
-                      const Footer& footer,
-                      const ManifestEntry& entry,
-                      int output_fd,
-                      Sha256Stream* compressed_payload_hash,
-                      std::string* error) {
-  ZstdDecompressionContext decompression;
-  if (decompression.context == nullptr) {
-    return fail(error, "failed to allocate zstd decompression context");
+bool decompress_entry_reused(int executable_fd,
+                             const Footer& footer,
+                             const ManifestEntry& entry,
+                             int output_fd,
+                             ZSTD_DCtx* dctx,
+                             Sha256Stream* plain_hash,
+                             std::vector<unsigned char>* compressed,
+                             std::vector<unsigned char>* plain,
+                             std::string* error) {
+  std::size_t reset_code = ZSTD_DCtx_reset(dctx, ZSTD_reset_session_only);
+  if (zstd_failed(reset_code)) {
+    return fail(error, zstd_error("zstd reset decompression context", reset_code));
   }
-  Sha256Stream plain_hash;
-  if (!plain_hash.valid()) {
+  if (!plain_hash->reset()) {
     return fail(error, "failed to initialize file SHA-256 context");
   }
 
-  std::vector<unsigned char> compressed(64 * 1024);
-  std::vector<unsigned char> plain(ZSTD_DStreamOutSize());
   std::uint64_t input_position = footer.payload_offset + entry.compressed_offset;
   if (entry.compressed_length < 4) {
     return fail(error, "compressed zstd frame is shorter than its magic: " + entry.path);
   }
-  std::array<unsigned char, 4> frame_magic{};
-  if (!pread_all(executable_fd, frame_magic.data(), frame_magic.size(), input_position,
-                 "read zstd frame magic", error)) {
-    return false;
-  }
   constexpr std::array<unsigned char, 4> kZstdMagic{0x28, 0xb5, 0x2f, 0xfd};
-  if (frame_magic != kZstdMagic) {
-    return fail(error, "compressed extent is not a regular zstd frame: " + entry.path);
-  }
   std::uint64_t remaining = entry.compressed_length;
   std::uint64_t produced = 0;
   bool frame_finished = false;
+  bool checked_magic = false;
 
   while (remaining > 0) {
     if (frame_finished) {
       return fail(error, "zstd frame ends before the recorded compressed extent");
     }
     const std::size_t wanted = static_cast<std::size_t>(
-        std::min<std::uint64_t>(remaining, compressed.size()));
-    if (!pread_all(executable_fd, compressed.data(), wanted, input_position,
+        std::min<std::uint64_t>(remaining, compressed->size()));
+    if (!pread_all(executable_fd, compressed->data(), wanted, input_position,
                    "read compressed payload", error)) {
       return false;
     }
-    if (!compressed_payload_hash->update(compressed.data(), wanted)) {
-      return fail(error, "compressed payload SHA-256 update failed");
+    if (!checked_magic) {
+      if (wanted < 4 || std::memcmp(compressed->data(), kZstdMagic.data(), 4) != 0) {
+        return fail(error, "compressed extent is not a regular zstd frame: " + entry.path);
+      }
+      checked_magic = true;
     }
     input_position += wanted;
     remaining -= wanted;
 
-    ZSTD_inBuffer in{compressed.data(), wanted, 0};
+    ZSTD_inBuffer in{compressed->data(), wanted, 0};
     for (;;) {
-      ZSTD_outBuffer out{plain.data(), plain.size(), 0};
+      ZSTD_outBuffer out{plain->data(), plain->size(), 0};
       const std::size_t input_before = in.pos;
-      const std::size_t code = ZSTD_decompressStream(decompression.context, &out, &in);
+      const std::size_t code = ZSTD_decompressStream(dctx, &out, &in);
       if (zstd_failed(code)) {
         return fail(error, zstd_error("zstd decompress", code));
       }
@@ -1006,10 +1228,10 @@ bool decompress_entry(int executable_fd,
         return fail(error, "decompressed file exceeds manifest size: " + entry.path);
       }
       if (out.pos != 0) {
-        if (!write_all(output_fd, plain.data(), out.pos, error)) {
+        if (!write_all(output_fd, plain->data(), out.pos, error)) {
           return false;
         }
-        if (!plain_hash.update(plain.data(), out.pos)) {
+        if (!plain_hash->update(plain->data(), out.pos)) {
           return fail(error, "file SHA-256 update failed");
         }
         produced += out.pos;
@@ -1037,7 +1259,7 @@ bool decompress_entry(int executable_fd,
     return fail(error, "decompressed file size mismatch: " + entry.path);
   }
   Sha256Digest actual{};
-  if (!plain_hash.finish(&actual)) {
+  if (!plain_hash->finish(&actual)) {
     return fail(error, "file SHA-256 finalization failed");
   }
   if (!digest_equal(actual, entry.sha256)) {
@@ -1049,86 +1271,195 @@ bool decompress_entry(int executable_fd,
   return true;
 }
 
-bool extract_entry(int executable_fd,
-                   const Footer& footer,
-                   const ManifestEntry& entry,
-                   int staging_fd,
-                   FsyncBatch* sync_batch,
-                   Sha256Stream* compressed_payload_hash,
-                   std::string* error) {
-  const std::vector<std::string> components = split_relative_path(entry.path);
-  Fd parent;
-  for (;;) {
-    bool fd_pressure_failure = false;
-    parent = open_output_parent(staging_fd, entry.path, &fd_pressure_failure, error);
-    if (parent || !fd_pressure_failure || sync_batch->empty()) {
-      break;
+class ScopedThread {
+ public:
+  template <typename Fn>
+  explicit ScopedThread(Fn&& fn) : thread_(std::forward<Fn>(fn)) {}
+  ~ScopedThread() { join(); }
+
+  ScopedThread(const ScopedThread&) = delete;
+  ScopedThread& operator=(const ScopedThread&) = delete;
+
+  void join() {
+    if (thread_.joinable()) {
+      thread_.join();
     }
-    if (!sync_batch->flush(error)) {
-      return false;
-    }
-    sync_batch->reduce_capacity();
-  }
-  if (!parent) {
-    return false;
   }
 
-  int output_raw = -1;
-  int output_error = 0;
-  for (;;) {
-    output_raw = openat(parent.get(), components.back().c_str(),
-                        O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC,
-                        entry.executable ? 0700 : 0600);
-    if (output_raw >= 0) {
-      break;
-    }
-    output_error = errno;
-    if (!is_fd_pressure(output_error) || sync_batch->empty()) {
-      break;
-    }
-    if (!sync_batch->flush(error)) {
-      return false;
-    }
-    sync_batch->reduce_capacity();
-  }
-  if (output_raw < 0) {
-    return fail(error, errno_message("create extracted file " + entry.path, output_error));
-  }
-
-  Fd output(output_raw);
-  if (!decompress_entry(executable_fd, footer, entry, output.get(),
-                        compressed_payload_hash, error)) {
-    return false;
-  }
-  return sync_batch->add(std::move(output), "fsync extracted file " + entry.path, error);
-}
+ private:
+  std::thread thread_;
+};
 
 bool extract_all(int executable_fd,
                  const Container& container,
                  int staging_fd,
                  std::string* error) {
-  Sha256Stream compressed_payload_hash;
-  if (!compressed_payload_hash.valid()) {
-    return fail(error, "failed to initialize compressed payload SHA-256 context");
-  }
-  FsyncBatch sync_batch(initial_fsync_batch_capacity());
-  for (const ManifestEntry& entry : container.entries) {
-    if (!extract_entry(executable_fd, container.footer, entry, staging_fd,
-                       &sync_batch, &compressed_payload_hash, error)) {
-      return false;
-    }
-  }
-  Sha256Digest actual{};
-  if (!compressed_payload_hash.finish(&actual)) {
-    return fail(error, "compressed payload SHA-256 finalization failed");
-  }
-  if (!digest_equal(actual, container.footer.payload_sha256)) {
-    return fail(error, "compressed payload SHA-256 mismatch");
-  }
-  if (!sync_batch.flush(error)) {
+  if (!ensure_staging_directories(staging_fd, container.entries, error)) {
     return false;
   }
-  return fsync_staging_directories(staging_fd, &sync_batch, error);
+
+  Sha256Digest payload_actual{};
+  std::string payload_error;
+  bool payload_ok = false;
+  ScopedThread payload_thread([&]() {
+    payload_ok = sha256_fd_range(executable_fd, container.footer.payload_offset,
+                                 container.footer.payload_length, &payload_actual,
+                                 &payload_error);
+  });
+
+  const std::size_t workers_count = unpack_worker_count(container.entries.size());
+  const std::size_t total_batch_cap = initial_fsync_batch_capacity();
+  const std::size_t per_worker_batch_cap =
+      std::max<std::size_t>(1, total_batch_cap / workers_count);
+  constexpr std::size_t kChunkSize = 64;
+
+  std::atomic<std::size_t> next_index{0};
+  std::atomic<bool> failed{false};
+  std::mutex error_mu;
+  std::string first_error;
+
+  auto worker_fn = [&]() {
+    ZstdDecompressionContext decompression;
+    if (decompression.context == nullptr) {
+      std::lock_guard<std::mutex> lock(error_mu);
+      if (!failed.exchange(true)) {
+        first_error = "failed to allocate zstd decompression context";
+      }
+      return;
+    }
+    Sha256Stream plain_hash;
+    std::vector<unsigned char> compressed(128 * 1024);
+    std::vector<unsigned char> plain(ZSTD_DStreamOutSize());
+    SingleDirFdCache dir_cache(staging_fd);
+    FsyncBatch sync_batch(per_worker_batch_cap);
+    std::string dir;
+    std::string leaf;
+    std::string local_err;
+
+    for (;;) {
+      if (failed.load(std::memory_order_relaxed)) {
+        return;
+      }
+      const std::size_t start = next_index.fetch_add(kChunkSize, std::memory_order_relaxed);
+      if (start >= container.entries.size()) {
+        break;
+      }
+      const std::size_t end = std::min(start + kChunkSize, container.entries.size());
+      for (std::size_t idx = start; idx < end; ++idx) {
+        if (failed.load(std::memory_order_relaxed)) {
+          return;
+        }
+        const ManifestEntry& entry = container.entries[idx];
+        split_dir_and_leaf(entry.path, &dir, &leaf);
+        int parent_fd = -1;
+        for (;;) {
+          bool fd_pressure = false;
+          parent_fd = dir_cache.resolve(dir, &fd_pressure, &local_err);
+          if (parent_fd >= 0 || !fd_pressure || sync_batch.empty()) {
+            break;
+          }
+          if (!sync_batch.flush(&local_err)) {
+            std::lock_guard<std::mutex> lock(error_mu);
+            if (!failed.exchange(true)) {
+              first_error = local_err;
+            }
+            return;
+          }
+          sync_batch.reduce_capacity();
+        }
+        if (parent_fd < 0) {
+          std::lock_guard<std::mutex> lock(error_mu);
+          if (!failed.exchange(true)) {
+            first_error = local_err;
+          }
+          return;
+        }
+
+        int output_raw = -1;
+        int output_error = 0;
+        for (;;) {
+          output_raw = openat(parent_fd, leaf.c_str(),
+                              O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC,
+                              entry.executable ? 0700 : 0600);
+          if (output_raw >= 0) {
+            break;
+          }
+          output_error = errno;
+          if (!is_fd_pressure(output_error) || sync_batch.empty()) {
+            break;
+          }
+          if (!sync_batch.flush(&local_err)) {
+            std::lock_guard<std::mutex> lock(error_mu);
+            if (!failed.exchange(true)) {
+              first_error = local_err;
+            }
+            return;
+          }
+          sync_batch.reduce_capacity();
+        }
+        if (output_raw < 0) {
+          std::lock_guard<std::mutex> lock(error_mu);
+          if (!failed.exchange(true)) {
+            first_error = errno_message("create extracted file " + entry.path, output_error);
+          }
+          return;
+        }
+
+        Fd output(output_raw);
+        if (!decompress_entry_reused(executable_fd, container.footer, entry, output.get(),
+                                     decompression.context, &plain_hash, &compressed, &plain,
+                                     &local_err)) {
+          std::lock_guard<std::mutex> lock(error_mu);
+          if (!failed.exchange(true)) {
+            first_error = local_err;
+          }
+          return;
+        }
+        if (!sync_batch.add(std::move(output), "fsync extracted file " + entry.path, &local_err)) {
+          std::lock_guard<std::mutex> lock(error_mu);
+          if (!failed.exchange(true)) {
+            first_error = local_err;
+          }
+          return;
+        }
+      }
+    }
+
+    dir_cache.clear();
+    if (!sync_batch.flush(&local_err)) {
+      std::lock_guard<std::mutex> lock(error_mu);
+      if (!failed.exchange(true)) {
+        first_error = local_err;
+      }
+    }
+  };
+
+  if (workers_count <= 1) {
+    worker_fn();
+  } else {
+    std::vector<std::thread> workers;
+    workers.reserve(workers_count);
+    for (std::size_t t = 0; t < workers_count; ++t) {
+      workers.emplace_back(worker_fn);
+    }
+    for (std::thread& worker : workers) {
+      worker.join();
+    }
+  }
+
+  payload_thread.join();
+
+  if (failed.load(std::memory_order_acquire)) {
+    return fail(error, first_error);
+  }
+  if (!payload_ok) {
+    return fail(error, payload_error);
+  }
+  if (!digest_equal(payload_actual, container.footer.payload_sha256)) {
+    return fail(error, "compressed payload SHA-256 mismatch");
+  }
+  FsyncBatch dir_sync_batch(total_batch_cap);
+  return fsync_staging_directories(staging_fd, &dir_sync_batch, error);
 }
 
 bool unpack_container(int executable_fd,
@@ -1190,24 +1521,41 @@ bool unpack_container(int executable_fd,
                                        : cache_base + "/emoon/packed-v1";
   const std::string final_path = cache_prefix + "/" + final_name;
 
+  const double t_cache_start = monotonic_ms();
   bool final_exists = false;
   bool final_valid = false;
   Fd final_directory(openat(packed_directory.get(), final_name.c_str(),
                             O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
   std::string validation_error;
+  Sha256Digest warm_payload_actual{};
+  std::string warm_payload_error;
+  bool warm_payload_ok = false;
   if (final_directory) {
     final_exists = true;
+    // Overlap full payload SHA-256 with parallel cache tree validation so warm
+    // launches keep 100% fail-closed integrity without serializing both passes.
+    ScopedThread warm_hash_thread([&]() {
+      warm_payload_ok = sha256_fd_range(executable_fd, container.footer.payload_offset,
+                                        container.footer.payload_length, &warm_payload_actual,
+                                        &warm_payload_error);
+    });
     final_valid = validate_existing_cache(final_directory.get(), container.entries,
                                           &validation_error);
+    warm_hash_thread.join();
   } else if (errno != ENOENT) {
     final_exists = true;
   }
+  perf_trace("unpack.cache_validate", monotonic_ms() - t_cache_start,
+             std::string("\"exists\":") + (final_exists ? "true" : "false") +
+                 ",\"valid\":" + (final_valid ? "true" : "false") +
+                 ",\"entries\":" + std::to_string(container.entries.size()));
 
   if (final_valid) {
-    Sha256Digest actual{};
-    if (!sha256_fd_range(executable_fd, container.footer.payload_offset,
-                         container.footer.payload_length, &actual, error) ||
-        !digest_equal(actual, container.footer.payload_sha256)) {
+    if (!warm_payload_ok) {
+      return fail(error, warm_payload_error.empty() ? "failed to hash cached payload"
+                                                    : warm_payload_error);
+    }
+    if (!digest_equal(warm_payload_actual, container.footer.payload_sha256)) {
       return fail(error, "cached payload SHA-256 mismatch");
     }
     *distribution_root = final_path;
@@ -1226,10 +1574,15 @@ bool unpack_container(int executable_fd,
   }
   StagingCleanup cleanup{packed_directory.get(), staging_name, true};
 
+  const double t_extract_start = monotonic_ms();
   if (!extract_all(executable_fd, container, staging.get(), error)) {
     return false;
   }
+  perf_trace("unpack.extract_all", monotonic_ms() - t_extract_start,
+             "\"entries\":" + std::to_string(container.entries.size()) +
+                 ",\"payload_bytes\":" + std::to_string(container.footer.payload_length));
 
+  const double t_pub_start = monotonic_ms();
   std::string publish_error;
   if (renameat(packed_directory.get(), staging_name.c_str(),
                packed_directory.get(), final_name.c_str()) != 0) {
@@ -1247,6 +1600,7 @@ bool unpack_container(int executable_fd,
   if (!fsync_fd(packed_directory.get(), "fsync cache publish directory", error)) {
     return false;
   }
+  perf_trace("unpack.publish", monotonic_ms() - t_pub_start);
 
   *distribution_root = final_path;
   return true;
@@ -1258,11 +1612,13 @@ int unpack_self_impl(char* root, std::size_t capacity) {
   }
   root[0] = '\0';
 
+  const double t_total_start = monotonic_ms();
   Fd executable(open("/proc/self/exe", O_RDONLY | O_CLOEXEC));
   if (!executable) {
     return -1;
   }
 
+  const double t_load_start = monotonic_ms();
   Container container;
   std::string error;
   const LoadResult load_result = load_container(executable.get(), &container, &error);
@@ -1272,11 +1628,15 @@ int unpack_self_impl(char* root, std::size_t capacity) {
   if (load_result == LoadResult::invalid) {
     return -1;
   }
+  perf_trace("unpack.load_container", monotonic_ms() - t_load_start,
+             "\"entries\":" + std::to_string(container.entries.size()) +
+                 ",\"manifest_bytes\":" + std::to_string(container.footer.manifest_length));
 
   std::string distribution_root;
   if (!unpack_container(executable.get(), container, &distribution_root, &error)) {
     return -1;
   }
+  perf_trace("unpack.total", monotonic_ms() - t_total_start);
   if (distribution_root.size() + 1 > capacity) {
     return -1;
   }
