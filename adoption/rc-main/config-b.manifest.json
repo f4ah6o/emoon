@@ -1,0 +1,77 @@
+{
+  "expectedRevisions": {
+    "f4ah6o/emoon": "7f8e2af4d0adf1489d29a57fa2b7c164dbed1ca1",
+    "f4ah6o/nodecute": "2f4c22cf46cb7caff76660d5b3e309029e86ddf9",
+    "gpui-mbt/gpui.mbt": "3c06956ffdc714300be562906684ab9f14138740",
+    "f4ah6o/node.mbt": "f81a5bf3ec1430712d8c26d612d841a489df81ee"
+  },
+  "expectedProfiles": {
+    "f4ah6o/emoon": "config-b",
+    "f4ah6o/nodecute": "cute-emoon-dsh",
+    "gpui-mbt/gpui.mbt": "x11-egl-xvfb-mesa-software",
+    "f4ah6o/node.mbt": "desktop-host-dsh-compat"
+  },
+  "expectedBuildPlanSha256": "ebd0d4a613b3b90ce21a0629d09f119a05fb6b15a9f9645a087eb4afd9ad6be4",
+  "expectedArtifacts": {
+    "f4ah6o/nodecute": {
+      "lib/libnode.a": {
+        "sha256": "bc6b4a1c8a1c2371f0c130a4ae4863789e01e8c55c33c5d60197637493dc5a75",
+        "bytes": 1680
+      },
+      "sdk-manifest.json": {
+        "sha256": "6562b11b3e7b7bb150068dda7ba287533b536069b25dd0c476c831ebecd45274",
+        "bytes": 36272
+      },
+      "build-plan.json": {
+        "sha256": "ebd0d4a613b3b90ce21a0629d09f119a05fb6b15a9f9645a087eb4afd9ad6be4",
+        "bytes": 2095
+      },
+      "lib/nodecute-napi.dynamic-list": {
+        "sha256": "5eb42191d4dd42b3054901c97e015c5636887157b336abe11a0e4b8d5c05cf38",
+        "bytes": 258
+      }
+    },
+    "f4ah6o/emoon": {
+      "lib/libnode.a": {
+        "sha256": "bc6b4a1c8a1c2371f0c130a4ae4863789e01e8c55c33c5d60197637493dc5a75",
+        "bytes": 1680
+      },
+      "sdk-manifest.json": {
+        "sha256": "6562b11b3e7b7bb150068dda7ba287533b536069b25dd0c476c831ebecd45274",
+        "bytes": 36272
+      },
+      "build-plan.json": {
+        "sha256": "ebd0d4a613b3b90ce21a0629d09f119a05fb6b15a9f9645a087eb4afd9ad6be4",
+        "bytes": 2095
+      },
+      "lib/nodecute-napi.dynamic-list": {
+        "sha256": "5eb42191d4dd42b3054901c97e015c5636887157b336abe11a0e4b8d5c05cf38",
+        "bytes": 258
+      },
+      "dist/dsh": {
+        "sha256": "b322271e8a68fb77602c53171f9f8e861e2d101a1fc445e2337da6ddfc5709d1",
+        "bytes": 355999670
+      },
+      "node-mbt": {
+        "sha256": "e2d636071e5b32bb6189ad2b38cde0ca61a8e6d6564466957f20dc745bb7cf11",
+        "bytes": 19461088
+      }
+    },
+    "f4ah6o/node.mbt": {
+      "dist/node-mbt": {
+        "sha256": "e2d636071e5b32bb6189ad2b38cde0ca61a8e6d6564466957f20dc745bb7cf11",
+        "bytes": 19461088
+      }
+    }
+  },
+  "os": "linux",
+  "arch": "x64",
+  "config": "B",
+  "expectedHelperSha256": "e2d636071e5b32bb6189ad2b38cde0ca61a8e6d6564466957f20dc745bb7cf11",
+  "expectedHelperBytes": 19461088,
+  "producerRunIds": {
+    "gpui-mbt/gpui.mbt": 51540048911,
+    "f4ah6o/nodecute": 51617262890,
+    "f4ah6o/node.mbt": 51617491903
+  }
+}
