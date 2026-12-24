@@ -227,6 +227,37 @@ void emoon_setenv_if_unset(moonbit_bytes_t name, moonbit_bytes_t value) {
   setenv(nbuf, vbuf, 0);
 }
 
+static size_t emoon_json_escape_copy(
+    char *dst, size_t dst_cap, const unsigned char *src, size_t src_len) {
+  size_t out = 0;
+  if (dst_cap == 0) return 0;
+  for (size_t i = 0; i < src_len; ++i) {
+    unsigned char ch = src[i];
+    const char *esc = NULL;
+    char hex_buf[7];
+    if (ch == '"') esc = "\\\"";
+    else if (ch == '\\') esc = "\\\\";
+    else if (ch == '\n') esc = "\\n";
+    else if (ch == '\r') esc = "\\r";
+    else if (ch == '\t') esc = "\\t";
+    else if (ch < 0x20) {
+      snprintf(hex_buf, sizeof(hex_buf), "\\u%04x", (unsigned int)ch);
+      esc = hex_buf;
+    }
+    if (esc != NULL) {
+      size_t elen = strlen(esc);
+      if (out + elen >= dst_cap) break;
+      memcpy(dst + out, esc, elen);
+      out += elen;
+    } else {
+      if (out + 1 >= dst_cap) break;
+      dst[out++] = (char)ch;
+    }
+  }
+  dst[out] = '\0';
+  return out;
+}
+
 // Opt-in monotonic JSONL performance trace event. Zero-cost when EMOON_PERF_TRACE is unset.
 void emoon_perf_trace_event(moonbit_bytes_t phase, moonbit_bytes_t detail) {
   const char *target = getenv("EMOON_PERF_TRACE");
@@ -236,20 +267,16 @@ void emoon_perf_trace_event(moonbit_bytes_t phase, moonbit_bytes_t detail) {
   double ts_ms = (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec / 1000000.0;
   size_t plen = Moonbit_array_length(phase);
   size_t dlen = Moonbit_array_length(detail);
-  char pbuf[128];
-  char dbuf[256];
-  if (plen >= sizeof(pbuf)) plen = sizeof(pbuf) - 1;
-  if (dlen >= sizeof(dbuf)) dlen = sizeof(dbuf) - 1;
-  memcpy(pbuf, phase, plen);
-  pbuf[plen] = '\0';
-  memcpy(dbuf, detail, dlen);
-  dbuf[dlen] = '\0';
-  char line[512];
+  char pbuf[256];
+  char dbuf[512];
+  emoon_json_escape_copy(pbuf, sizeof(pbuf), (const unsigned char *)phase, plen);
+  emoon_json_escape_copy(dbuf, sizeof(dbuf), (const unsigned char *)detail, dlen);
+  char line[1024];
   int n = snprintf(line, sizeof(line),
                    "{\"pid\":%ld,\"ts_ms\":%.3f,\"phase\":\"%s\",\"detail\":\"%s\"}\n",
                    (long)getpid(), ts_ms, pbuf, dbuf);
-  if (n <= 0) return;
-  size_t len = (size_t)(n < (int)sizeof(line) ? n : (int)sizeof(line) - 1);
+  if (n <= 0 || n >= (int)sizeof(line)) return;
+  size_t len = (size_t)n;
   if (strcmp(target, "stderr") == 0) {
     (void)write(STDERR_FILENO, line, len);
     return;

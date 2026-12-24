@@ -218,7 +218,7 @@ jobs:
             if [ -n "$level_override" ]; then
               level_args=(--level "$level_override")
             else
-              level_args=(--level 3)
+              level_args=(--level 9)
             fi
             local t0 t1
             t0="$(date +%s%3N)"

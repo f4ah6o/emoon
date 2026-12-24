@@ -1271,6 +1271,25 @@ bool decompress_entry_reused(int executable_fd,
   return true;
 }
 
+class ScopedThread {
+ public:
+  template <typename Fn>
+  explicit ScopedThread(Fn&& fn) : thread_(std::forward<Fn>(fn)) {}
+  ~ScopedThread() { join(); }
+
+  ScopedThread(const ScopedThread&) = delete;
+  ScopedThread& operator=(const ScopedThread&) = delete;
+
+  void join() {
+    if (thread_.joinable()) {
+      thread_.join();
+    }
+  }
+
+ private:
+  std::thread thread_;
+};
+
 bool extract_all(int executable_fd,
                  const Container& container,
                  int staging_fd,
@@ -1282,7 +1301,7 @@ bool extract_all(int executable_fd,
   Sha256Digest payload_actual{};
   std::string payload_error;
   bool payload_ok = false;
-  std::thread payload_thread([&]() {
+  ScopedThread payload_thread([&]() {
     payload_ok = sha256_fd_range(executable_fd, container.footer.payload_offset,
                                  container.footer.payload_length, &payload_actual,
                                  &payload_error);
@@ -1515,7 +1534,7 @@ bool unpack_container(int executable_fd,
     final_exists = true;
     // Overlap full payload SHA-256 with parallel cache tree validation so warm
     // launches keep 100% fail-closed integrity without serializing both passes.
-    std::thread warm_hash_thread([&]() {
+    ScopedThread warm_hash_thread([&]() {
       warm_payload_ok = sha256_fd_range(executable_fd, container.footer.payload_offset,
                                         container.footer.payload_length, &warm_payload_actual,
                                         &warm_payload_error);
@@ -1532,8 +1551,11 @@ bool unpack_container(int executable_fd,
                  ",\"entries\":" + std::to_string(container.entries.size()));
 
   if (final_valid) {
-    if (!warm_payload_ok ||
-        !digest_equal(warm_payload_actual, container.footer.payload_sha256)) {
+    if (!warm_payload_ok) {
+      return fail(error, warm_payload_error.empty() ? "failed to hash cached payload"
+                                                    : warm_payload_error);
+    }
+    if (!digest_equal(warm_payload_actual, container.footer.payload_sha256)) {
       return fail(error, "cached payload SHA-256 mismatch");
     }
     *distribution_root = final_path;

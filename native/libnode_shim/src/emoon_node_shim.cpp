@@ -2177,11 +2177,13 @@ EmoonResult emoon_v8_eval_script(
     const bool cacheable = source.len > 0 && source.len <= 256 && filename.len <= 128;
     std::string cache_key;
     if (cacheable) {
-      cache_key.reserve(filename.len + 1 + source.len);
+      const std::string len_prefix = std::to_string(filename.len);
+      cache_key.reserve(len_prefix.size() + 1 + filename.len + source.len);
+      cache_key.append(len_prefix);
+      cache_key.push_back(':');
       if (filename.len > 0) {
         cache_key.append(reinterpret_cast<const char*>(filename.ptr), filename.len);
       }
-      cache_key.push_back('\0');
       cache_key.append(reinterpret_cast<const char*>(source.ptr), source.len);
       auto cached = it->second->script_cache.find(cache_key);
       if (cached != it->second->script_cache.end()) {

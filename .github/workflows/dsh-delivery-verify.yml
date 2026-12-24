@@ -618,7 +618,7 @@ jobs:
           time "$PACKER_BUILD_DIR/emoon-pack" \
             --runtime "$EMOON_EXE" \
             --dir "$DSH_STAGED_DIR" \
-            --level 3 \
+            --level 9 \
             --out "$DSH_BIN"
           chmod +x "$DSH_BIN"
           ls -lh "$DSH_BIN"
