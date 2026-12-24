@@ -554,15 +554,15 @@ test('memory P1: distinguishes exited_during_sampling, pid_reused, permission_de
   const statAfterFailFs = {
     readdirSync(p) { return p === '/proc' ? ['200', '201'] : ['0'] },
     readFileSync(p) {
-      if (p === '/proc/200/status') return 'Name:\\tdsh-candidate\\nPPid:\\t1\\nVmRSS:\\t50000 kB\\nVmHWM:\\t50000 kB\\nThreads:\\t1\\n'
-      if (p === '/proc/200/smaps_rollup') return 'Rss: 50000 kB\\nPss: 40000 kB\\nPss_Anon: 30000 kB\\nPss_File: 10000 kB\\nPrivate_Dirty: 25000 kB\\n'
+      if (p === '/proc/200/status') return 'Name:\tdsh-candidate\nPPid:\t1\nVmRSS:\t50000 kB\nVmHWM:\t50000 kB\nThreads:\t1\n'
+      if (p === '/proc/200/smaps_rollup') return 'Rss: 50000 kB\nPss: 40000 kB\nPss_Anon: 30000 kB\nPss_File: 10000 kB\nPrivate_Dirty: 25000 kB\n'
       if (p === '/proc/200/stat') {
         afterErrReads += 1
         if (afterErrReads === 1) return '200 (dsh-candidate) S 1 1 1 0 -1 0 0 0 0 0 1 1 0 0 20 0 1 0 1000 0'
         throw eacces
       }
-      if (p === '/proc/201/status') return 'Name:\\tchild\\nPPid:\\t200\\nVmRSS:\\t10000 kB\\nVmHWM:\\t10000 kB\\nThreads:\\t1\\n'
-      if (p === '/proc/201/smaps_rollup') return 'Rss: 10000 kB\\nPss: 8000 kB\\nPss_Anon: 7000 kB\\nPss_File: 1000 kB\\nPrivate_Dirty: 5000 kB\\n'
+      if (p === '/proc/201/status') return 'Name:\tchild\nPPid:\t200\nVmRSS:\t10000 kB\nVmHWM:\t10000 kB\nThreads:\t1\n'
+      if (p === '/proc/201/smaps_rollup') return 'Rss: 10000 kB\nPss: 8000 kB\nPss_Anon: 7000 kB\nPss_File: 1000 kB\nPrivate_Dirty: 5000 kB\n'
       if (p === '/proc/201/stat') return '201 (child) S 200 200'
       if (p.endsWith('/cmdline')) return '/tmp/dsh-candidate'
       throw enoent
