@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "status": "candidate",
-  "note": "Candidate integration lock for 4-repo MoonBit workspace. emoon's own SHA is recorded by CI at runtime rather than pinned inside this file.",
+  "note": "Candidate integration lock for 4-repo MoonBit workspace pinned to merged main heads. emoon's own SHA is recorded by CI at runtime rather than pinned inside this file.",
   "workspaceMembers": [
     "./emoon",
     "./gpui.mbt",
@@ -21,14 +21,14 @@
       "module": "f4ah6o/nodecute",
       "dir": "nodecute",
       "url": "https://github.com/f4ah6o/nodecute.git",
-      "sha": "553f193d339788403e33114a1f1bd5148660a364"
+      "sha": "2f4c22cf46cb7caff76660d5b3e309029e86ddf9"
     },
     "nodeMbt": {
       "name": "f4ah6o/node.mbt",
       "module": "f4ah6o/node",
       "dir": "node.mbt",
       "url": "https://github.com/f4ah6o/node.mbt.git",
-      "sha": "76acc83138698f43ace0c3c17ae4663e3d68700c"
+      "sha": "f81a5bf3ec1430712d8c26d612d841a489df81ee"
     }
   },
   "upstream": {
@@ -59,20 +59,20 @@
   },
   "producers": {
     "nodeMbt": {
-      "runId": "51539168973",
-      "headSha": "76acc83138698f43ace0c3c17ae4663e3d68700c",
+      "runId": "51617491903",
+      "headSha": "f81a5bf3ec1430712d8c26d612d841a489df81ee",
       "artifact": "node-mbt-binary",
-      "binarySha256": "8eb914da36c0c650bf93ee77b5e12353d5ff3d966ad0e16839a1b033a8af0cb0",
-      "binaryBytes": 50537464
+      "binarySha256": "e2d636071e5b32bb6189ad2b38cde0ca61a8e6d6564466957f20dc745bb7cf11",
+      "binaryBytes": 19461088
     },
     "nodecute": {
-      "runId": "51557440152",
-      "headSha": "553f193d339788403e33114a1f1bd5148660a364",
+      "runId": "51617262890",
+      "headSha": "2f4c22cf46cb7caff76660d5b3e309029e86ddf9",
       "artifact": "moonbit-runtime-verify-cute-emoon-dsh",
-      "artifactZipSha256": "9694099d82b50d556d374edafe5843704906385d34286d52fff241cbac345eff",
-      "artifactBytes": 56557461,
+      "artifactZipSha256": "4542cf038e95b2241367b03024f761624c5a129cbbfb97184043c37f300dbc7b",
+      "artifactBytes": 56557410,
       "evidence": "integration-evidence-cute-emoon-dsh.json",
-      "evidenceSha256": "d9baf442f2d4f18d5fe5c372e2b983ff1a2c897be680919e9b51d638ccef09f8"
+      "evidenceSha256": "a20e94102ac1ff17451c8f9ebe9b70682c0a576d3dd99493b81974aa736e3c50"
     }
   }
 }
