@@ -61,7 +61,9 @@
     "nodeMbt": {
       "runId": "51539168973",
       "headSha": "76acc83138698f43ace0c3c17ae4663e3d68700c",
-      "artifact": "node-mbt-binary"
+      "artifact": "node-mbt-binary",
+      "binarySha256": "8eb914da36c0c650bf93ee77b5e12353d5ff3d966ad0e16839a1b033a8af0cb0",
+      "binaryBytes": 50537464
     },
     "nodecute": {
       "runId": "51557440152",
