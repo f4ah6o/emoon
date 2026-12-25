@@ -12,6 +12,10 @@ src=node-v24.22.3.tar.xz
 curl -fsSL --retry 3 "https://nodejs.org/dist/v24.22.3/$src" -o "$src"
 printf '%s  %s\n' "$NODE_SHA256" "$src" | shasum -a 256 -c -
 tar -xf "$src" --strip-components 1
+export SDKROOT="$(xcrun --sdk macosx --show-sdk-path)"
+export CFLAGS="-isysroot $SDKROOT"
+export CXXFLAGS="$CFLAGS"
+export LDFLAGS="$CFLAGS"
 export CC="$(xcrun --sdk macosx --find clang)"
 export CXX="$(xcrun --sdk macosx --find clang++)"
 ./configure --dest-os=mac --dest-cpu=arm64 --without-npm --without-corepack \
