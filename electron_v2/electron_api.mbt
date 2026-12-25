@@ -12,24 +12,26 @@ pub(all) struct NativeEvent {
 enum GpuiBackendHost {
   Headless(@headless_egl.Host)
   X11(@x11.Host)
+  Macos(@macos.Host, Bool)
 }
 
 ///|
-let active_gpui_host : Ref[GpuiBackendHost?] = { val: None }
+let active_gpui_host : Ref[GpuiBackendHost?] = { val: None, }
 
 ///|
 fn GpuiBackendHost::backend_name(self : GpuiBackendHost) -> String {
   match self {
     Headless(_) => "gpui-headless-egl"
     X11(_) => "gpui-x11"
+    Macos(_, _) => "gpui-macos"
   }
 }
 
 ///|
 fn GpuiBackendHost::create_window(
   self : GpuiBackendHost,
-  width : Int,
-  height : Int,
+  width : Int32,
+  height : Int32,
   title : String,
   visible~ : Bool = true,
 ) -> Result[@platform.WindowId, String] {
@@ -43,6 +45,16 @@ fn GpuiBackendHost::create_window(
       match h.create_window(width, height, title, visible~) {
         Ok(id) => Ok(id)
         Err(_) => Err("gpui x11 create_window failed")
+      }
+    Macos(h, is_bg) =>
+      match h.create_window(title, width.to_double(), height.to_double()) {
+        Ok(id) => {
+          if is_bg && visible {
+            let _ = h.show_window_unfocused(id)
+          }
+          Ok(id)
+        }
+        Err(_) => Err("gpui macos create_window failed")
       }
   }
 }
@@ -64,6 +76,12 @@ fn GpuiBackendHost::set_visible(
         Ok(_) => Ok(())
         Err(_) => Err("gpui x11 set_visible failed")
       }
+    Macos(h, is_bg) => {
+      if is_bg && visible {
+        let _ = h.show_window_unfocused(wid)
+      }
+      Ok(())
+    }
   }
 }
 
@@ -84,6 +102,11 @@ fn GpuiBackendHost::set_title(
         Ok(_) => Ok(())
         Err(_) => Err("gpui x11 set_title failed")
       }
+    Macos(h, _) =>
+      match h.set_title(wid, title) {
+        Ok(_) => Ok(())
+        Err(_) => Err("gpui macos set_title failed")
+      }
   }
 }
 
@@ -103,6 +126,11 @@ fn GpuiBackendHost::destroy_window(
         Ok(_) => Ok(())
         Err(_) => Err("gpui x11 destroy_window failed")
       }
+    Macos(h, _) =>
+      match h.destroy_window(wid) {
+        Ok(_) => Ok(())
+        Err(_) => Err("gpui macos destroy_window failed")
+      }
   }
 }
 
@@ -110,8 +138,8 @@ fn GpuiBackendHost::destroy_window(
 fn GpuiBackendHost::set_size(
   self : GpuiBackendHost,
   wid : @platform.WindowId,
-  width : Int,
-  height : Int,
+  width : Int32,
+  height : Int32,
 ) -> Result[Unit, String] {
   match self {
     Headless(h) =>
@@ -124,6 +152,11 @@ fn GpuiBackendHost::set_size(
         Ok(_) => Ok(())
         Err(_) => Err("gpui x11 set_size failed")
       }
+    Macos(h, _) =>
+      match h.set_size(wid, width.to_double(), height.to_double()) {
+        Ok(_) => Ok(())
+        Err(_) => Err("gpui macos set_size failed")
+      }
   }
 }
 
@@ -131,9 +164,9 @@ fn GpuiBackendHost::set_size(
 fn GpuiBackendHost::upload_image(
   self : GpuiBackendHost,
   resource_id : UInt64,
-  frame_index : Int,
-  width : Int,
-  height : Int,
+  frame_index : Int32,
+  width : Int32,
+  height : Int32,
   rgba : Bytes,
 ) -> Result[Unit, String] {
   match self {
@@ -146,6 +179,11 @@ fn GpuiBackendHost::upload_image(
       match h.upload_image(resource_id, frame_index, width, height, rgba) {
         Ok(_) => Ok(())
         Err(_) => Err("gpui x11 upload_image failed")
+      }
+    Macos(h, _) =>
+      match h.upload_image(resource_id, frame_index, width, height, rgba) {
+        Ok(_) => Ok(())
+        Err(_) => Err("gpui macos upload_image failed")
       }
   }
 }
@@ -169,7 +207,8 @@ fn GpuiBackendHost::present(
         Err(err) => {
           let code = err.code().label()
           match err.message() {
-            Some(msg) => Err("gpui headless_egl present failed: \{code} (\{msg})")
+            Some(msg) =>
+              Err("gpui headless_egl present failed: \{code} (\{msg})")
             None => Err("gpui headless_egl present failed: \{code}")
           }
         }
@@ -186,6 +225,18 @@ fn GpuiBackendHost::present(
           }
         }
       }
+    Macos(h, _) =>
+      match h.present(wid, snapshot) {
+        Err(err) if err.code() is @diagnostics.Busy => Ok(Deferred)
+        Ok(_) => Ok(Presented)
+        Err(err) => {
+          let code = err.code().label()
+          match err.message() {
+            Some(msg) => Err("gpui macos present failed: \{code} (\{msg})")
+            None => Err("gpui macos present failed: \{code}")
+          }
+        }
+      }
   }
 }
 
@@ -194,7 +245,7 @@ fn GpuiBackendHost::present_and_capture(
   self : GpuiBackendHost,
   wid : @platform.WindowId,
   snapshot : @scene.SceneSnapshot,
-) -> Result[(Int, Int, FixedArray[Byte]), String] {
+) -> Result[(Int32, Int32, FixedArray[Byte]), String] {
   match self {
     Headless(h) =>
       match h.present_and_capture(wid, snapshot) {
@@ -205,6 +256,11 @@ fn GpuiBackendHost::present_and_capture(
       match h.present_and_capture(wid, snapshot) {
         Ok(frame) => Ok(frame)
         Err(_) => Err("gpui x11 present_and_capture failed")
+      }
+    Macos(h, _) =>
+      match h.present_and_capture(wid, snapshot) {
+        Ok(frame) => Ok(frame)
+        Err(_) => Err("gpui macos present_and_capture failed")
       }
   }
 }
@@ -222,6 +278,11 @@ fn GpuiBackendHost::set_candidate_rect(
         Ok(_) => Ok(())
         Err(_) => Err("gpui x11 set_candidate_rect failed")
       }
+    Macos(h, _) =>
+      match h.set_text_composition_caret(wid, rect) {
+        Ok(_) => Ok(())
+        Err(_) => Err("gpui macos set_text_composition_caret failed")
+      }
   }
 }
 
@@ -237,13 +298,18 @@ fn GpuiBackendHost::write_clipboard(
         Ok(_) => Ok(())
         Err(_) => Err("gpui x11 write_clipboard failed")
       }
+    Macos(h, _) =>
+      match h.write_clipboard(text) {
+        Ok(_) => Ok(())
+        Err(_) => Err("gpui macos write_clipboard failed")
+      }
   }
 }
 
 ///|
 fn GpuiBackendHost::next_event(
   self : GpuiBackendHost,
-  timeout_ms : Int,
+  timeout_ms : Int32,
 ) -> Result[@platform.Event?, String] {
   match self {
     Headless(h) =>
@@ -255,6 +321,11 @@ fn GpuiBackendHost::next_event(
       match h.next_event(timeout_ms~) {
         Ok(ev) => Ok(ev)
         Err(_) => Err("gpui x11 next_event failed")
+      }
+    Macos(h, _) =>
+      match h.next_event(timeout_ms~) {
+        Ok(ev) => Ok(ev)
+        Err(_) => Err("gpui macos next_event failed")
       }
   }
 }
@@ -272,6 +343,11 @@ fn GpuiBackendHost::wake(self : GpuiBackendHost) -> Result[Unit, String] {
         Ok(_) => Ok(())
         Err(_) => Err("gpui x11 wake failed")
       }
+    Macos(h, _) =>
+      match h.wake() {
+        Ok(_) => Ok(())
+        Err(_) => Err("gpui macos wake failed")
+      }
   }
 }
 
@@ -287,6 +363,11 @@ fn GpuiBackendHost::stop(self : GpuiBackendHost) -> Result[Unit, String] {
       match h.stop() {
         Ok(_) => Ok(())
         Err(_) => Err("gpui x11 stop failed")
+      }
+    Macos(h, _) =>
+      match h.stop() {
+        Ok(_) => Ok(())
+        Err(_) => Err("gpui macos stop failed")
       }
   }
 }
@@ -422,6 +503,22 @@ pub struct ElectronV2Runtime {
 
 ///|
 fn start_gpui_host(native_window : Bool) -> Result[GpuiBackendHost, String] {
+  let macos_res = if native_window {
+    @macos.Host::start()
+  } else {
+    @macos.Host::start_background()
+  }
+  match macos_res {
+    Ok(h) => return Ok(Macos(h, !native_window))
+    Err(err) =>
+      if !(err.code() is @diagnostics.UnsupportedCapability) {
+        let code = err.code().label()
+        return match err.message() {
+          Some(msg) => Err("gpui macos Host::start failed: \{code} (\{msg})")
+          None => Err("gpui macos Host::start failed: \{code}")
+        }
+      }
+  }
   if native_window {
     let has_display = match @env.get_env_var("DISPLAY") {
       Some(d) => d != ""

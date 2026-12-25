@@ -40,7 +40,9 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
     schemaVersion: 1,
     version: manifest(app).version,
     hostProtocolVersion: DESKTOP_HOST_PROTOCOL_VERSION,
-    nodeVersion: LIBNODE_STAGE_DIR.match(/libnode-v(\d+\.\d+\.\d+)-/)[1],
+    nodeVersion: LIBNODE_STAGE_DIR
+      ? LIBNODE_STAGE_DIR.match(/libnode-v(\d+\.\d+\.\d+)-/)[1]
+      : process.versions.node,
     pnpmVersion: manifest(join(app, 'node_modules/pnpm')).version,
   };
   const shared = placeRuntime(DSH_RUNTIME_RAW_DIR, output, release.version);

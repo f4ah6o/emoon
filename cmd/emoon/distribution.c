@@ -12,6 +12,21 @@
 #include <unistd.h>
 #if defined(__APPLE__)
 #include <CommonCrypto/CommonDigest.h>
+#include <limits.h>
+#include <mach-o/dyld.h>
+
+// Single-binary macOS runtime links gpui.mbt's native Objective-C backend
+// directly into the main Mach-O executable. Point GPUI_MACOS_LIBRARY at the
+// running executable when unset so gpui's loader dlopen()s our own image.
+__attribute__((constructor)) static void emoon_init_macos_gpui_self(void) {
+  const char *existing = getenv("GPUI_MACOS_LIBRARY");
+  if (existing && existing[0] != '\0') return;
+  char path[PATH_MAX];
+  uint32_t size = (uint32_t)sizeof(path);
+  if (_NSGetExecutablePath(path, &size) == 0 && path[0] != '\0') {
+    setenv("GPUI_MACOS_LIBRARY", path, 1);
+  }
+}
 #else
 #include <openssl/evp.h>
 #endif

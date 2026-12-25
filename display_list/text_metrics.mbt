@@ -1,4 +1,104 @@
 ///|
+priv enum MacosLineMeasure {
+  Measured(Double, Double)
+  UnsupportedPlatform
+  Failed
+}
+
+///|
+fn measure_single_line_macos(
+  line : String,
+  family : String,
+  size : Double,
+) -> MacosLineMeasure {
+  let sample = if line == "" { " " } else { line }
+  let doc = match @text.TextDocument::new(sample) {
+    Ok(d) => d
+    Err(_) => return Failed
+  }
+  match @macos_text.measure(doc, family, size) {
+    Ok(m) => {
+      let rect = m.logical_rect()
+      let w = if line == "" { 0.0 } else { rect.size.width }
+      Measured(w, rect.size.height)
+    }
+    Err(UnsupportedPlatform) => UnsupportedPlatform
+    Err(_) => Failed
+  }
+}
+
+///|
+fn measure_run_macos(
+  text_str : String,
+  family : String,
+  size : Double,
+  width : Double,
+) -> Int32? {
+  let clamped_size = if size > @macos_text.max_font_size_px {
+    @macos_text.max_font_size_px
+  } else {
+    size
+  }
+  let lines : Array[String] = []
+  for part in text_str.split("\n") {
+    let s = part.to_owned()
+    let clean = if s.has_suffix("\r") {
+      s[:s.length() - 1].to_owned()
+    } else {
+      s
+    }
+    lines.push(clean)
+  }
+  if lines.length() == 0 {
+    lines.push("")
+  }
+  let mut max_w = 0.0
+  let mut max_h = 0.0
+  let mut total_lines = 0
+  for line in lines {
+    match measure_single_line_macos(line, family, clamped_size) {
+      UnsupportedPlatform => return None
+      Failed => return Some(-1)
+      Measured(w, h) => {
+        if w > max_w {
+          max_w = w
+        }
+        if h > max_h {
+          max_h = h
+        }
+        if width > 0.0 {
+          let wrapped = if w <= width { 1 } else { (w / width).ceil().to_int() }
+          total_lines = total_lines + (if wrapped > 0 { wrapped } else { 1 })
+        }
+      }
+    }
+  }
+  if width == -2.0 {
+    Some(max_h.ceil().to_int())
+  } else if width < 0.0 {
+    Some(max_w.ceil().to_int())
+  } else if width == 0.0 {
+    let mut min_w = 0.0
+    for line in lines {
+      for word in line.split(" ") {
+        let w_str = word.to_owned()
+        if w_str == "" {
+          continue
+        }
+        match measure_single_line_macos(w_str, family, clamped_size) {
+          UnsupportedPlatform => return None
+          Failed => return Some(-1)
+          Measured(w, _) => if w > min_w { min_w = w }
+        }
+      }
+    }
+    Some(min_w.ceil().to_int())
+  } else {
+    Some(total_lines)
+  }
+}
+
+///|
 /// Measure a UTF-8 text run using `f4ah6o/gpui/platform/linux_text::measure_styled_run`:
 /// - `width == -2.0`: returns natural single-line height in px
 /// - `width < 0.0`: returns unwrapped logical width in px
@@ -42,6 +142,10 @@ fn measure_run(
     }
   } else {
     "sans-serif"
+  }
+  match measure_run_macos(text_str, family_str, size, width) {
+    Some(v) => return v
+    None => ()
   }
   let clamped_size = if size > @linux_text.max_font_size_px {
     @linux_text.max_font_size_px

@@ -7,6 +7,7 @@ import {
   "f4ah6o/gpui/headless_egl",
   "f4ah6o/gpui/x11",
   "f4ah6o/gpui/platform",
+  "f4ah6o/gpui/platform/macos",
   "f4ah6o/gpui/primitives",
   "f4ah6o/gpui/scene",
   "moonbitlang/core/env",
