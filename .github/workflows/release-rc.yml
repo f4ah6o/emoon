@@ -1,0 +1,301 @@
+name: Publish Experimental RC Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: "Release tag name (e.g. v0.1.0-rc.1)"
+        required: true
+        default: "v0.1.0-rc.1"
+      release_name:
+        description: "GitHub Release title"
+        required: true
+        default: "emoon v0.1.0-rc.1 (Experimental Linux x86_64 Pre-release)"
+      delivery_run_id:
+        description: "Verified dsh-delivery-verify.yml run ID supplying dsh-deliverable-A and dsh-deliverable-B"
+        required: true
+        default: "51622193615"
+      adoption_run_id:
+        description: "Formal --require-files adoption gate run ID supplying evaluation JSONs"
+        required: true
+        default: "51625218948"
+      prerelease:
+        description: "Publish as a GitHub Pre-release"
+        required: false
+        type: boolean
+        default: true
+      draft:
+        description: "Publish as a Draft release"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  publish-rc-release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: emoon
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG_NAME: ${{ github.event.inputs.tag_name }}
+      RELEASE_NAME: ${{ github.event.inputs.release_name }}
+      DELIVERY_RUN_ID: ${{ github.event.inputs.delivery_run_id }}
+      ADOPTION_RUN_ID: ${{ github.event.inputs.adoption_run_id }}
+      IS_PRERELEASE: ${{ github.event.inputs.prerelease }}
+      IS_DRAFT: ${{ github.event.inputs.draft }}
+      LIBNODE_STAGE_REL: out/libnode-v26.15.0-nodecute-cute-emoon-dsh-linux-x64
+    steps:
+      - name: Configure release work directories
+        working-directory: .
+        run: |
+          WORK_ROOT="${RUNNER_TEMP}/emoon-release-work"
+          mkdir -p "$WORK_ROOT/stage" "$WORK_ROOT/dl" "$WORK_ROOT/packed-build" "$WORK_ROOT/standalone" "$WORK_ROOT/evidence"
+          {
+            echo "WORK_ROOT=${WORK_ROOT}"
+            echo "STAGE_DIR=${WORK_ROOT}/stage"
+            echo "DL_DIR=${WORK_ROOT}/dl"
+            echo "PACKER_BUILD_DIR=${WORK_ROOT}/packed-build"
+            echo "STANDALONE_DIR=${WORK_ROOT}/standalone"
+            echo "EVIDENCE_DIR=${WORK_ROOT}/evidence"
+            echo "LIBNODE_STAGE_DIR=${GITHUB_WORKSPACE}/${LIBNODE_STAGE_REL}"
+            echo "EMOON_EXE=${GITHUB_WORKSPACE}/_build/native/release/build/f4ah6o/emoon/cmd/emoon/emoon.exe"
+          } >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@v4
+        with:
+          path: emoon
+
+      - name: Verify release tag does not already exist
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG_NAME" >/dev/null 2>&1; then
+            echo "ERROR: Release $TAG_NAME already exists." >&2
+            exit 1
+          fi
+
+      - name: Install native build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            cmake ninja-build pkg-config \
+            libx11-dev libssl-dev libzstd-dev libegl1-mesa-dev libgles2-mesa-dev \
+            libxkbcommon-dev libpango1.0-dev libfontconfig1-dev fontconfig \
+            libuv1-dev libnghttp2-dev libbrotli-dev libicu-dev
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Install MoonBit CLI
+        run: |
+          curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
+          echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
+          echo "MOON_HOME=$HOME/.moon" >> "$GITHUB_ENV"
+
+      - name: Download and verify RC DSH-packed executables (Config A and Config B)
+        run: |
+          set -euo pipefail
+          mkdir -p "$DL_DIR/A" "$DL_DIR/B" "$DL_DIR/adoption-A" "$DL_DIR/adoption-B"
+
+          gh run download "$DELIVERY_RUN_ID" -R "${{ github.repository }}" -n dsh-deliverable-A -D "$DL_DIR/A"
+          gh run download "$DELIVERY_RUN_ID" -R "${{ github.repository }}" -n dsh-deliverable-B -D "$DL_DIR/B"
+          gh run download "$ADOPTION_RUN_ID" -R "${{ github.repository }}" -n dsh-adoption-evidence-evaluation-A -D "$DL_DIR/adoption-A"
+          gh run download "$ADOPTION_RUN_ID" -R "${{ github.repository }}" -n dsh-adoption-evidence-evaluation-B -D "$DL_DIR/adoption-B"
+
+          verify_file() {
+            local file="$1"
+            local expected_sha="$2"
+            local expected_bytes="$3"
+            local actual_sha actual_bytes
+            actual_sha="$(sha256sum "$file" | awk '{print $1}')"
+            actual_bytes="$(stat -c '%s' "$file")"
+            if [ "$actual_sha" != "$expected_sha" ] || [ "$actual_bytes" != "$expected_bytes" ]; then
+              echo "ERROR: Integrity mismatch for $file (got sha=$actual_sha bytes=$actual_bytes, expected sha=$expected_sha bytes=$expected_bytes)" >&2
+              exit 1
+            fi
+            echo "VERIFIED: $file ($actual_bytes bytes, sha256=$actual_sha)"
+          }
+
+          EXP_A_SHA="$(jq -r '.expectedArtifacts["f4ah6o/emoon"]["dist/dsh"].sha256' adoption/rc-main/config-a.manifest.json)"
+          EXP_A_BYTES="$(jq -r '.expectedArtifacts["f4ah6o/emoon"]["dist/dsh"].bytes' adoption/rc-main/config-a.manifest.json)"
+          verify_file "$DL_DIR/A/dist/dsh" "$EXP_A_SHA" "$EXP_A_BYTES"
+
+          EXP_B_SHA="$(jq -r '.expectedArtifacts["f4ah6o/emoon"]["dist/dsh"].sha256' adoption/rc-main/config-b.manifest.json)"
+          EXP_B_BYTES="$(jq -r '.expectedArtifacts["f4ah6o/emoon"]["dist/dsh"].bytes' adoption/rc-main/config-b.manifest.json)"
+          verify_file "$DL_DIR/B/dist/dsh" "$EXP_B_SHA" "$EXP_B_BYTES"
+
+          EXP_NM_SHA="$(jq -r '.expectedArtifacts["f4ah6o/emoon"]["node-mbt"].sha256' adoption/rc-main/config-b.manifest.json)"
+          EXP_NM_BYTES="$(jq -r '.expectedArtifacts["f4ah6o/emoon"]["node-mbt"].bytes' adoption/rc-main/config-b.manifest.json)"
+          verify_file "$DL_DIR/B/node-mbt" "$EXP_NM_SHA" "$EXP_NM_BYTES"
+
+          cp "$DL_DIR/A/dist/dsh" "$STAGE_DIR/emoon-dsh-config-a-linux-x86_64"
+          cp "$DL_DIR/B/dist/dsh" "$STAGE_DIR/emoon-dsh-config-b-linux-x86_64"
+          chmod +x "$STAGE_DIR/emoon-dsh-config-a-linux-x86_64" "$STAGE_DIR/emoon-dsh-config-b-linux-x86_64"
+
+          cp -a adoption/rc-main "$EVIDENCE_DIR/rc-main"
+          cp -a "$DL_DIR/adoption-A" "$EVIDENCE_DIR/adoption-gate-config-a"
+          cp -a "$DL_DIR/adoption-B" "$EVIDENCE_DIR/adoption-gate-config-b"
+          tar -C "$EVIDENCE_DIR" -czf "$STAGE_DIR/rc-main-adoption-evidence.tar.gz" .
+
+      - name: Build standalone emoon runtime and emoon-pack from locked workspace
+        run: |
+          set -euo pipefail
+          bash scripts/bootstrap_workspace.sh --mode locked --lock "$PWD/integration.lock.json"
+
+          NODECUTE_RUN_ID="$(jq -r '.producers.nodecute.runId' integration.lock.json)"
+          NODECUTE_ARTIFACT="$(jq -r '.producers.nodecute.artifact' integration.lock.json)"
+          NODECUTE_SHA="$(jq -r '.repositories.nodecute.sha' integration.lock.json)"
+          NODECUTE_EVIDENCE_SHA="$(jq -r '.producers.nodecute.evidenceSha256' integration.lock.json)"
+
+          PRODUCER_SDK_DIR="$WORK_ROOT/nodecute-producer-sdk"
+          mkdir -p "$PRODUCER_SDK_DIR"
+          gh run download "$NODECUTE_RUN_ID" \
+            -R f4ah6o/nodecute \
+            -n "$NODECUTE_ARTIFACT" \
+            -D "$PRODUCER_SDK_DIR"
+
+          node scripts/stage_producer_sdk.mjs \
+            --artifact-dir "$PRODUCER_SDK_DIR" \
+            --stage-dir "$LIBNODE_STAGE_DIR" \
+            --expected-profile cute-emoon-dsh \
+            --expected-revision "$NODECUTE_SHA" \
+            --expected-evidence-sha256 "$NODECUTE_EVIDENCE_SHA" \
+            --out "$WORK_ROOT/nodecute-producer-sdk.json"
+
+          make -C native/packed OUT="$PACKER_BUILD_DIR" all
+          moon update
+          EMOON_LINK_ENABLE_GC_SECTIONS=1 moon run scripts/link_with_libnode.mbtx --target native -- "$LIBNODE_STAGE_DIR"
+
+          node tests/acceptance/node_mode_reentry.mjs "$EMOON_EXE"
+
+          mkdir -p "$STANDALONE_DIR/emoon-standalone-linux-x86_64"
+          cp "$EMOON_EXE" "$STANDALONE_DIR/emoon-standalone-linux-x86_64/emoon"
+          cp "$PACKER_BUILD_DIR/emoon-pack" "$STANDALONE_DIR/emoon-standalone-linux-x86_64/emoon-pack"
+          cp "$DL_DIR/B/node-mbt" "$STANDALONE_DIR/emoon-standalone-linux-x86_64/node-mbt"
+          chmod +x \
+            "$STANDALONE_DIR/emoon-standalone-linux-x86_64/emoon" \
+            "$STANDALONE_DIR/emoon-standalone-linux-x86_64/emoon-pack" \
+            "$STANDALONE_DIR/emoon-standalone-linux-x86_64/node-mbt"
+
+      - name: Fetch upstream licenses, write notices, and compute SHA256SUMS
+        run: |
+          set -euo pipefail
+          DSH_REF="$(jq -r '.upstream.dsh.ref' integration.lock.json)"
+          curl -fsSL "https://raw.githubusercontent.com/deepseek-ai/deepseek-harness/${DSH_REF}/LICENSE" \
+            -o "$STAGE_DIR/LICENSE-deepseek-harness.txt"
+          grep -qi "MIT License" "$STAGE_DIR/LICENSE-deepseek-harness.txt"
+
+          cat <<EOF > "$STAGE_DIR/THIRD_PARTY_NOTICES.txt"
+          emoon ${TAG_NAME} - Third-Party Notices
+
+          This experimental pre-release bundles or links the following third-party components:
+
+          1. DeepSeek Harness Desktop (bundled in emoon-dsh-config-a-linux-x86_64 and emoon-dsh-config-b-linux-x86_64)
+             - Upstream: https://github.com/deepseek-ai/deepseek-harness
+             - Pinned commit: ${DSH_REF} (@deepseek-ai/dsh-desktop@0.3.0-rc.2)
+             - License: MIT License (see LICENSE-deepseek-harness.txt)
+             - Redistribution note: Unmodified upstream DeepSeek Harness Desktop application files are packaged as a zstd-compressed payload inside the self-extracting executables.
+
+          2. Node.js / V8 static runtime (built selectively via f4ah6o/nodecute)
+             - Upstream Node.js tag: v26.15.0 (commit d818f1a89471e73fe9d139b743784b7a9d24224c)
+             - License: MIT License (Node.js) and BSD-3-Clause (V8)
+             - Builder repository: https://github.com/f4ah6o/nodecute (commit $(jq -r '.repositories.nodecute.sha' integration.lock.json))
+
+          3. gpui.mbt (Native GPU windowing and text rendering backend)
+             - Repository: https://github.com/gpui-mbt/gpui.mbt (commit $(jq -r '.repositories.gpui.sha' integration.lock.json))
+
+          4. node.mbt (Experimental MoonBit-based Node.js child-process runtime)
+             - Repository: https://github.com/f4ah6o/node.mbt (commit $(jq -r '.repositories.nodeMbt.sha' integration.lock.json))
+
+          5. System shared libraries (dynamically linked at runtime on Linux x86_64)
+             - X11, EGL/GLESv2, xkbcommon, Pango, Fontconfig, OpenSSL, zstd, and glibc.
+          EOF
+
+          cp "$STAGE_DIR/THIRD_PARTY_NOTICES.txt" "$STANDALONE_DIR/emoon-standalone-linux-x86_64/THIRD_PARTY_NOTICES.txt"
+          tar -C "$STANDALONE_DIR" -czf "$STAGE_DIR/emoon-standalone-linux-x86_64.tar.gz" emoon-standalone-linux-x86_64
+
+          (cd "$STAGE_DIR" && ls -1 | grep -v '^SHA256SUMS.txt$' | sort | xargs sha256sum) > "$STAGE_DIR/SHA256SUMS.txt"
+          cat "$STAGE_DIR/SHA256SUMS.txt"
+
+      - name: Publish GitHub Release
+        run: |
+          set -euo pipefail
+          NOTES_FILE="$WORK_ROOT/release-notes.md"
+          cat <<'EOF' > "$NOTES_FILE"
+          > **Experimental Pre-release Disclaimer:** `emoon` is a personal hobby project, not a production-ready replacement for Electron.
+          > Automated verification has confirmed launch, multi-turn mock conversation, restart, and child-process exit checks for DeepSeek Harness Desktop, but full day-to-day interactive usage, live DeepSeek API sessions, and real OS Japanese IME input have **not** been verified.
+
+          ## Assets
+
+          - **`emoon-dsh-config-a-linux-x86_64`** (~332 MiB) — Single self-extracting Linux x86_64 executable containing an unmodified build of [DeepSeek Harness Desktop](https://github.com/deepseek-ai/deepseek-harness) (`5cbf6b8d`, MIT License). Main process, preload, renderer, and child processes run on embedded `libnode` (`nodecute` `cute-emoon-dsh`).
+          - **`emoon-dsh-config-b-linux-x86_64`** (~340 MiB) — Experimental variant that runs the DeepSeek Harness Desktop Host child process on [`node.mbt`](https://github.com/f4ah6o/node.mbt) while keeping main, preload, renderer, and standard child processes on embedded `libnode`.
+          - **`emoon-standalone-linux-x86_64.tar.gz`** — Standalone `emoon` runtime binary, `emoon-pack` (v1 zstd single-file packer), `node-mbt` helper binary, and `THIRD_PARTY_NOTICES.txt`.
+          - **`rc-main-adoption-evidence.tar.gz`** — Pinned 4-repository manifests (`adoption/rc-main/`) and formal `--require-files` adoption gate evaluation reports.
+          - **`LICENSE-deepseek-harness.txt`**, **`THIRD_PARTY_NOTICES.txt`**, and **`SHA256SUMS.txt`**.
+
+          ## Quick Start (Linux x86_64)
+
+          ```bash
+          # Verify checksums
+          sha256sum -c --ignore-missing SHA256SUMS.txt
+
+          # Run Config A (Default)
+          chmod +x emoon-dsh-config-a-linux-x86_64
+          ./emoon-dsh-config-a-linux-x86_64
+          ```
+
+          On first launch, the executable extracts the application payload into `$XDG_CACHE_HOME/emoon/packed-v1` (or `~/.cache/emoon/packed-v1`) and verifies cached files with SHA-256 on subsequent launches.
+
+          ## Prerequisites
+
+          - Linux on `x86_64` with an X11 display environment.
+          - Standard Linux desktop shared libraries: X11, EGL/GLESv2, xkbcommon, Pango, Fontconfig, OpenSSL, zstd, and glibc.
+          - Writable user cache directory (`~/.cache` or `$XDG_CACHE_HOME`) with execute permission and free disk space for extracted files.
+
+          ## Pinned Revisions & Verification
+
+          - `f4ah6o/emoon`: RC build `7f8e2af4d0adf1489d29a57fa2b7c164dbed1ca1`
+          - `f4ah6o/nodecute`: `2f4c22cf46cb7caff76660d5b3e309029e86ddf9` (`cute-emoon-dsh`, Node.js `v26.15.0`)
+          - `f4ah6o/node.mbt`: `f81a5bf3ec1430712d8c26d612d841a489df81ee` (`desktop-host-dsh-compat`, known-diff profile)
+          - `gpui-mbt/gpui.mbt`: `3c06956ffdc714300be562906684ab9f14138740`
+          - Upstream DSH: `deepseek-ai/deepseek-harness@5cbf6b8d614020bb10f4c1343b0f26c61a40767f` (MIT License)
+          - Delivery Verification Run: https://github.com/f4ah6o/emoon/actions/runs/51622193615
+          - 5/5 Stability Run: https://github.com/f4ah6o/emoon/actions/runs/51622195056
+          - Formal Adoption Gate (`--require-files`): https://github.com/f4ah6o/emoon/actions/runs/51625218948
+
+          ## Known Limitations
+
+          - Everyday interactive use of DeepSeek Harness Desktop and live API sessions are not yet verified.
+          - Physical OS Japanese IME input is `NOT_RUN` (only automated Xvfb / adapter tests have been executed).
+          - Cold and warm startup times remain slow for daily desktop use.
+          - `node.mbt` (Config B) is experimental and accepts a documented set of known behavioral differences.
+          - Linux `x86_64` only; macOS support is partial and experimental.
+          EOF
+
+          ARGS=(
+            "$TAG_NAME"
+            "$STAGE_DIR/emoon-dsh-config-a-linux-x86_64"
+            "$STAGE_DIR/emoon-dsh-config-b-linux-x86_64"
+            "$STAGE_DIR/emoon-standalone-linux-x86_64.tar.gz"
+            "$STAGE_DIR/rc-main-adoption-evidence.tar.gz"
+            "$STAGE_DIR/LICENSE-deepseek-harness.txt"
+            "$STAGE_DIR/THIRD_PARTY_NOTICES.txt"
+            "$STAGE_DIR/SHA256SUMS.txt"
+            --target "$GITHUB_SHA"
+            --title "$RELEASE_NAME"
+            --notes-file "$NOTES_FILE"
+          )
+          if [ "$IS_PRERELEASE" = "true" ]; then
+            ARGS+=(--prerelease)
+          fi
+          if [ "$IS_DRAFT" = "true" ]; then
+            ARGS+=(--draft)
+          fi
+          gh release create "${ARGS[@]}"
