@@ -1,6 +1,6 @@
 # emoon
 
-`emoon` is an experimental hobby project that explores running unmodified Electron apps as a single Linux executable without bundling Chromium.
+`emoon` is an experimental hobby project that explores running unmodified Electron apps as a single executable on Linux and Apple Silicon Macs without bundling Chromium.
 
 > **Disclaimer:** This is a personal hobby project, not a production-ready replacement for Electron.
 > Automated tests can launch and run basic conversation flows with DeepSeek Harness Desktop, but full day-to-day operation of DeepSeek Harness has not been verified.
@@ -8,13 +8,23 @@
 
 ## Demo
 
-These recordings show an unmodified build of DeepSeek Harness Desktop running on `emoon` under Linux X11 without Chromium.
+These recordings show DeepSeek Harness Desktop running on `emoon` without Chromium.
 
-### Workspace & Settings Navigation
+### macOS (Apple Silicon)
+
+The experimental macOS renderer still clips some labels and overlaps controls.
+
+![Settings navigation on macOS](docs/assets/emoon-macos-dsh-settings-operation.gif)
+
+![Exploring plugins on macOS](docs/assets/emoon-macos-dsh-plugins-exploration.gif)
+
+### Linux (X11)
+
+#### Workspace & Settings Navigation
 
 ![DeepSeek Harness Desktop workspace and settings operation on emoon](docs/assets/emoon-dsh-settings-operation.gif)
 
-### Plugins View Exploration
+#### Plugins View Exploration
 
 ![DeepSeek Harness Desktop plugins view exploration on emoon](docs/assets/emoon-dsh-plugins-exploration.gif)
 

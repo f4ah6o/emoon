@@ -15,7 +15,7 @@ for (const file of globSync(workspace.packages.map(p => p + '/package.json'), { 
 
 // A single pnpm deploy omits workspace peers supplied by the Desktop assembly.
 // Use upstream's target selection against the already built, locked workspace.
-const selected = selectDesktopPackageClosure(available, { platform: 'linux', arch: 'x64' });
+const selected = selectDesktopPackageClosure(available, { platform: process.platform, arch: process.arch });
 const raw = join(DSH_WORK_DIR, 'dsh-host-raw');
 mkdirSync(raw, { recursive: true });
 writeFileSync(join(raw, 'package.json'), JSON.stringify({ private: true }));

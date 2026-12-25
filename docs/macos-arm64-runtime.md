@@ -41,9 +41,31 @@ With a staged **Darwin arm64 static libnode** and the MoonBit dependency
 cache already available, use `EMOON_LIBNODE_DIR=/path/to/stage
 scripts/build_macos_runtime.sh _build/macos-runtime`. The stage requires the
 corresponding public headers, `lib/libnode.a`, and its dependent static archives.
-The installed Node CLI is not a substitute. This path is for `--app-dir`, not
-a self-extracting app; ELF packing is Linux only. A stage-free green AppKit
-smoke is not approval of the final runtime link or of DeepSeek Harness.
+The installed Node CLI is not a substitute. This produces an `--app-dir`
+runtime. A stage-free green AppKit smoke does not verify the final runtime
+link or DeepSeek Harness.
+
+### Experimental single-file DSH build
+
+On Apple Silicon with Xcode command-line tools, Python 3 and native Node
+24.22.3, set `runtime` to the executable path printed by the build above.
+Keep `emoon-open-dialog` beside it. From the repository root run:
+
+```bash
+corepack enable
+bash scripts/stage_macos_dsh.sh "$PWD/_build/dsh-app"
+bash scripts/pack_macos.sh "$runtime" "$PWD/_build/dsh-app" "$PWD/_build/dsh"
+codesign --verify --strict _build/dsh
+ELECTRON_RUN_AS_NODE=1 _build/dsh -p 'process.arch'
+```
+
+Staging downloads and builds a pinned upstream checkout and requires a new
+output directory. Unlike the Linux ELF packer, the Mach-O launcher embeds
+the runtime, helper and app in a section and extracts them to a private
+temporary directory on every launch. Allow disk space for a full copy per
+instance. The launcher removes the directory after its child exits; forced
+termination may leave files behind. The signature is ad hoc, not Developer
+ID or notarized. Node mode alone does not verify the GUI.
 
 For real DeepSeek Harness verification, use a disposable profile and a
 loopback-only mock after network isolation has been verified.

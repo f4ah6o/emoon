@@ -1,0 +1,128 @@
+name: DSH macOS arm64 runtime
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths: ['.github/workflows/dsh-macos-arm64.yml', 'scripts/*macos*', 'native/macos_pack/**', 'tests/pack_macos.sh', 'targets/deepseek-harness/*runtime.mjs']
+permissions:
+  contents: read
+jobs:
+  stage:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.22.3'
+      - run: bash tests/pack_macos.sh
+      - run: |
+          corepack enable
+          bash scripts/stage_macos_dsh.sh "$RUNNER_TEMP/app"
+          tar -C "$RUNNER_TEMP" -czf app.tar.gz app
+      - uses: actions/upload-artifact@v4
+        with:
+          name: staged-dsh
+          path: app.tar.gz
+          retention-days: 2
+          if-no-files-found: error
+  runtime:
+    runs-on: macos-15
+    timeout-minutes: 340
+    defaults:
+      run:
+        working-directory: emoon
+        shell: bash
+    env:
+      EMOON_LIBNODE_DIR: ${{ github.workspace }}/libnode
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: emoon
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.22.3'
+      - name: Install MoonBit
+        run: |
+          curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
+          echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
+          echo "MOON_HOME=$HOME/.moon" >> "$GITHUB_ENV"
+      - name: Prepare locked workspace
+        run: |
+          bash scripts/bootstrap_workspace.sh --mode locked --lock "$PWD/integration.lock.json"
+          moon update
+          moon check --target native cmd/emoon
+      - name: Identify Apple toolchain
+        id: sdk
+        run: echo "version=$(xcodebuild -version | shasum -a 256 | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@v4
+        id: node-cache
+        if: github.event_name == 'pull_request'
+        with:
+          path: libnode
+          key: darwin-arm64-node-${{ steps.sdk.outputs.version }}-${{ hashFiles('emoon/scripts/stage_macos_node.sh') }}
+      - name: Build static Node
+        if: steps.node-cache.outputs.cache-hit != 'true'
+        env:
+          NODE_SHA256: 48ca3aa8a9b02133356922ef4fc80200e00598c80a4ef446f7c39a459222593d
+        run: bash scripts/stage_macos_node.sh
+      - uses: actions/cache/save@v4
+        if: github.event_name == 'pull_request' && steps.node-cache.outputs.cache-hit != 'true'
+        with:
+          path: libnode
+          key: ${{ steps.node-cache.outputs.cache-primary-key }}
+      - name: Build and smoke test runtime
+        run: |
+          bash scripts/build_macos_runtime.sh "$RUNNER_TEMP/runtime" | tee "$RUNNER_TEMP/build.log"
+          exe=$(tail -n 1 "$RUNNER_TEMP/build.log")
+          mkdir dist
+          cp "$exe" dist/emoon
+          cp "$(dirname "$exe")/emoon-open-dialog" dist/
+          codesign --verify --strict dist/emoon
+          ELECTRON_RUN_AS_NODE=1 dist/emoon -e 'require("node:assert/strict").equal(process.platform,"darwin")'
+          tar -C dist -czf runtime.tar.gz emoon emoon-open-dialog
+      - uses: actions/upload-artifact@v4
+        with:
+          name: runtime
+          path: emoon/runtime.tar.gz
+          retention-days: 2
+          if-no-files-found: error
+  pack:
+    needs: [stage, runtime]
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: staged-dsh
+      - uses: actions/download-artifact@v4
+        with:
+          name: runtime
+      - name: Pack DSH
+        shell: bash
+        run: |
+          mkdir dist
+          tar -C dist -xzf runtime.tar.gz
+          tar -C "$RUNNER_TEMP" -xzf app.tar.gz
+          bash scripts/pack_macos.sh "$PWD/dist/emoon" "$RUNNER_TEMP/app" "$PWD/dist/dsh"
+          codesign --verify --strict dist/dsh
+          lipo dist/dsh -verify_arch arm64
+          otool -L dist/dsh
+          tar -C dist -czf dsh-darwin-arm64.tar.gz dsh
+          mkdir "$RUNNER_TEMP/moved app"
+          tar -C "$RUNNER_TEMP/moved app" -xzf dsh-darwin-arm64.tar.gz
+          cd "$RUNNER_TEMP/moved app"
+          ELECTRON_RUN_AS_NODE=1 ./dsh -e 'require("node:assert/strict").equal(process.arch,"arm64"); console.log("node-ok")' | grep -Fx node-ok
+      - name: Verify DSH opens an AppKit window outside the checkout
+        run: python3 tests/macos_desktop_smoke.py "$RUNNER_TEMP/moved app/dsh"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dsh-darwin-arm64
+          path: dsh-darwin-arm64.tar.gz
+          if-no-files-found: error

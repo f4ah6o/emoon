@@ -36,6 +36,15 @@ for arg; do
   args+=("$arg")
 done
 if [ "$node_link" = 1 ]; then
-  args+=("$EMOON_LIBNODE_DIR"/lib/*.a -lc++ -lresolv -framework Security -framework CoreFoundation)
+  if [ -f "$EMOON_BUILD_ROOT/shim/libgpui_macos_native.a" ]; then
+    args+=("-Wl,-force_load,$EMOON_BUILD_ROOT/shim/libgpui_macos_native.a")
+  fi
+  args+=(
+    "$EMOON_LIBNODE_DIR"/lib/*.a
+    -lc++ -lresolv
+    -framework AppKit -framework QuartzCore -framework Metal
+    -framework CoreText -framework CoreGraphics -framework CoreFoundation
+    -framework Security -framework UniformTypeIdentifiers
+  )
 fi
 "$EMOON_REAL_CC" -isysroot "$EMOON_SDKROOT" "${args[@]}"

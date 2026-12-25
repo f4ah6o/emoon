@@ -12,6 +12,39 @@ if [ -z "$compiler" ]; then
   exit 2
 fi
 
+if [ "$(uname -s)" = "Darwin" ]; then
+  script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
+  stub_src="$script_dir/darwin_linux_gpui_stubs.c"
+  stub_macro=""
+  for arg in "$@"; do
+    case "$arg" in
+      */x11/backend.c) stub_macro="-DGPUI_DARWIN_STUB_X11" ;;
+      */headless_egl/backend.c) stub_macro="-DGPUI_DARWIN_STUB_HEADLESS_EGL" ;;
+      */platform/linux_text/linux_text.c) stub_macro="-DGPUI_DARWIN_STUB_LINUX_TEXT" ;;
+    esac
+  done
+  if [ -n "$stub_macro" ]; then
+    set -- "$stub_macro" "$@"
+    # Replace the Linux C source path with the Darwin stub source path.
+    for arg in "$@"; do
+      case "$arg" in
+        */x11/backend.c|*/headless_egl/backend.c|*/platform/linux_text/linux_text.c)
+          set -- "$@" "$stub_src"
+          ;;
+        *)
+          set -- "$@" "$arg"
+          ;;
+      esac
+      shift
+    done
+  fi
+  if [ -f "$compiler" ]; then
+    exec "$compiler" "$@"
+  else
+    exec $compiler "$@"
+  fi
+fi
+
 discovery_missing() {
   printf '%s\n' "Linux text measurement requires pkg-config metadata for pangoft2 and fontconfig. Install the development packages first." >&2
   exit 2

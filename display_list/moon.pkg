@@ -1,6 +1,7 @@
 import {
   "f4ah6o/emoon/css_prepare",
   "f4ah6o/gpui/platform/linux_text",
+  "f4ah6o/gpui/platform/macos_text",
   "f4ah6o/gpui/text",
   "mizchi/crater-dom/html",
   "mizchi/crater-renderer/renderer",

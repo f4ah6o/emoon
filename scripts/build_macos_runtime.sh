@@ -11,9 +11,7 @@ stage="$(cd "$stage" && pwd -P)"
 test -f "$stage/include/node/node_version.h" && test -f "$stage/lib/libnode.a" || {
   echo "Expected include/node/node_version.h and lib/libnode.a in $stage" >&2; exit 2;
 }
-for archive in "$stage"/lib/*.a; do
-  /usr/bin/lipo "$archive" -verify_arch arm64
-done
+python3 scripts/verify_macos_archives.py "$stage"/lib/*.a
 out=${1:?provide a new build directory}
 mkdir -- "$out"
 export EMOON_BUILD_ROOT="$(cd "$out" && pwd -P)"
@@ -21,6 +19,26 @@ export EMOON_LIBNODE_DIR="$stage"
 export EMOON_SDKROOT="$(/usr/bin/xcrun --sdk macosx --show-sdk-path)"
 export EMOON_REAL_CC="$(/usr/bin/xcrun --sdk macosx --find clang)"
 mkdir "$EMOON_BUILD_ROOT/shim" "$EMOON_BUILD_ROOT/bin"
+gpui_dir="${EMOON_GPUI_DIR:-}"
+if [ -z "$gpui_dir" ]; then
+  for candidate in "../gpui.mbt" ".mooncakes/f4ah6o/gpui"; do
+    if [ -f "$candidate/platform/macos/native.m" ]; then
+      gpui_dir="$(cd "$candidate" && pwd -P)"
+      break
+    fi
+  done
+fi
+if [ -z "$gpui_dir" ] || [ ! -f "$gpui_dir/platform/macos/native.m" ]; then
+  echo "Expected gpui.mbt checkout with platform/macos/native.m (set EMOON_GPUI_DIR or run scripts/bootstrap_workspace.sh)" >&2
+  exit 2
+fi
+/usr/bin/xcrun --sdk macosx clang -arch arm64 -O2 -fobjc-arc -Wall -Wextra \
+  -c "$gpui_dir/platform/macos/native.m" -o "$EMOON_BUILD_ROOT/shim/gpui_macos_native.o"
+/usr/bin/xcrun --sdk macosx clang -arch arm64 -O2 -fobjc-arc -Wall -Wextra \
+  -c "$gpui_dir/platform/macos/accessibility.m" -o "$EMOON_BUILD_ROOT/shim/gpui_macos_accessibility.o"
+/usr/bin/ar rcs "$EMOON_BUILD_ROOT/shim/libgpui_macos_native.a" \
+  "$EMOON_BUILD_ROOT/shim/gpui_macos_native.o" \
+  "$EMOON_BUILD_ROOT/shim/gpui_macos_accessibility.o"
 /usr/bin/xcrun --sdk macosx clang++ -arch arm64 -std=c++20 -O2 -fno-rtti \
   -DEMOON_HAS_LIBNODE=1 -Inative/libnode_shim/include -Inative/libnode_shim/src \
   -I"$stage/include/node" -I"$stage/include" -c native/libnode_shim/src/emoon_node_shim.cpp \
@@ -31,8 +49,19 @@ chmod +x "$EMOON_BUILD_ROOT/bin/cc"
 ln -s /usr/bin/ar "$EMOON_BUILD_ROOT/bin/ar"
 PATH="$EMOON_BUILD_ROOT/bin:$PATH" moon build --frozen --jobs 2 --target native --release \
   --target-dir "$EMOON_BUILD_ROOT/moon" cmd/emoon
-exe="$EMOON_BUILD_ROOT/moon/native/release/build/cmd/emoon/emoon.exe"
-test -x "$exe"
+exe=""
+for candidate in \
+  "$EMOON_BUILD_ROOT/moon/native/release/build/f4ah6o/emoon/cmd/emoon/emoon.exe" \
+  "$EMOON_BUILD_ROOT/moon/native/release/build/cmd/emoon/emoon.exe"; do
+  if [ -x "$candidate" ]; then
+    exe="$candidate"
+    break
+  fi
+done
+if [ -z "$exe" ]; then
+  echo "No executable found below $EMOON_BUILD_ROOT/moon" >&2
+  exit 1
+fi
 dialog_helper="$(dirname "$exe")/emoon-open-dialog"
 "$EMOON_REAL_CC" -isysroot "$EMOON_SDKROOT" -arch arm64 -O2 -fobjc-arc \
   -framework AppKit -framework UniformTypeIdentifiers native/macos_dialog/open_dialog.m -o "$dialog_helper"
