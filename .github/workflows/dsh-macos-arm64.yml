@@ -55,10 +55,25 @@ jobs:
           bash scripts/bootstrap_workspace.sh --mode locked --lock "$PWD/integration.lock.json"
           moon update
           moon check --target native cmd/emoon
+      - name: Identify Apple toolchain
+        id: sdk
+        run: echo "version=$(xcodebuild -version | shasum -a 256 | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@v4
+        id: node-cache
+        if: github.event_name == 'pull_request'
+        with:
+          path: libnode
+          key: darwin-arm64-node-${{ steps.sdk.outputs.version }}-${{ hashFiles('emoon/scripts/stage_macos_node.sh') }}
       - name: Build static Node
+        if: steps.node-cache.outputs.cache-hit != 'true'
         env:
           NODE_SHA256: 48ca3aa8a9b02133356922ef4fc80200e00598c80a4ef446f7c39a459222593d
         run: bash scripts/stage_macos_node.sh
+      - uses: actions/cache/save@v4
+        if: github.event_name == 'pull_request' && steps.node-cache.outputs.cache-hit != 'true'
+        with:
+          path: libnode
+          key: ${{ steps.node-cache.outputs.cache-primary-key }}
       - name: Build and smoke test runtime
         run: |
           bash scripts/build_macos_runtime.sh "$RUNNER_TEMP/runtime" | tee "$RUNNER_TEMP/build.log"
@@ -104,6 +119,8 @@ jobs:
           tar -C "$RUNNER_TEMP/moved app" -xzf dsh-darwin-arm64.tar.gz
           cd "$RUNNER_TEMP/moved app"
           ELECTRON_RUN_AS_NODE=1 ./dsh -e 'require("node:assert/strict").equal(process.arch,"arm64"); console.log("node-ok")' | grep -Fx node-ok
+      - name: Verify DSH opens an AppKit window outside the checkout
+        run: python3 tests/macos_desktop_smoke.py "$RUNNER_TEMP/moved app/dsh"
       - uses: actions/upload-artifact@v4
         with:
           name: dsh-darwin-arm64
