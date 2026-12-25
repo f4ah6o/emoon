@@ -2,6 +2,7 @@
 set -euo pipefail
 [[ $(uname -s) == Darwin && $(uname -m) == arm64 ]] || exit 2
 [[ ${NODE_SHA256:?} =~ ^[0-9a-f]{64}$ ]] || exit 2
+scripts=$(cd "$(dirname "$0")" && pwd)
 stage=${EMOON_LIBNODE_DIR:?}
 [[ $stage == /* ]] || exit 2
 mkdir "$stage"
@@ -13,14 +14,14 @@ curl -fsSL --retry 3 "https://nodejs.org/dist/v24.22.3/$src" -o "$src"
 printf '%s  %s\n' "$NODE_SHA256" "$src" | shasum -a 256 -c -
 tar -xf "$src" --strip-components 1
 export SDKROOT="$(xcrun --sdk macosx --show-sdk-path)"
-export CFLAGS="-isysroot $SDKROOT"
+export CFLAGS="-isysroot $SDKROOT -g0"
 export CXXFLAGS="$CFLAGS"
 export LDFLAGS="$CFLAGS"
 export CC="$(xcrun --sdk macosx --find clang)"
 export CXX="$(xcrun --sdk macosx --find clang++)"
 ./configure --dest-os=mac --dest-cpu=arm64 --without-npm --without-corepack \
   --without-node-snapshot --with-intl=small-icu
-nice -n 10 make -j2
+nice -n 10 make -j3
 cp src/{node,node_version,node_api,node_api_types,js_native_api,js_native_api_types}.h "$stage/include/node/"
 cp -R deps/v8/include/. deps/uv/include/. "$stage/include/node/"
 python3 - "$stage/lib" <<'PY'
@@ -36,6 +37,4 @@ for archive in sorted(Path('out/Release').rglob('*.a')):
         shutil.copyfile(archive, target)
 PY
 test -s "$stage/lib/libnode.a"
-for archive in "$stage"/lib/*.a; do
-  lipo "$archive" -verify_arch arm64
-done
+python3 "$scripts/verify_macos_archives.py" "$stage"/lib/*.a

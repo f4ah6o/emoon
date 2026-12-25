@@ -11,9 +11,7 @@ stage="$(cd "$stage" && pwd -P)"
 test -f "$stage/include/node/node_version.h" && test -f "$stage/lib/libnode.a" || {
   echo "Expected include/node/node_version.h and lib/libnode.a in $stage" >&2; exit 2;
 }
-for archive in "$stage"/lib/*.a; do
-  /usr/bin/lipo "$archive" -verify_arch arm64
-done
+python3 scripts/verify_macos_archives.py "$stage"/lib/*.a
 out=${1:?provide a new build directory}
 mkdir -- "$out"
 export EMOON_BUILD_ROOT="$(cd "$out" && pwd -P)"
