@@ -201,7 +201,7 @@ fn main {
     println("emoon: --dump-layout requires --html-file and a separate --dump-rgba path")
     c_exit(1)
   }
-  let mut packaged = false
+  let mut packaged = app_dir != "" && @env.get_env_var("EMOON_PACKAGED_APP_DIR") == Some(app_dir)
   if args.length() == 1 {
     perf_trace("main.unpack.start", "")
     let root = distribution_root()

@@ -77,9 +77,7 @@ static int launch(const unsigned char *data, size_t size, int argc, char **argv)
     int next = 1;
     const char *node = getenv("ELECTRON_RUN_AS_NODE");
     if (!node || strcmp(node, "1")) {
-        char runtime[80];
-        snprintf(runtime, sizeof runtime, "%s/dsh", app);
-        if (setenv("DSH_DESKTOP_PRIMARY_RUNTIME_DIR", runtime, 1)) {
+        if (setenv("EMOON_PACKAGED_APP_DIR", app, 1)) {
             free(args);
             goto done;
         }
