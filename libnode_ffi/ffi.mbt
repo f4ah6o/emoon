@@ -636,6 +636,15 @@ pub fn post_menu_quit(id : UInt64) -> Int {
 }
 
 ///|
+extern "C" fn c_install_send_sync(ctx : UInt64, window_id : Int) -> Int = "emoon_ffi_install_send_sync"
+
+///|
+/// Install synchronous IPC host callback (`__emoonSendSync`) on a Preload Context.
+pub fn V8Context::install_send_sync(self : V8Context, window_id : Int) -> Bool {
+  c_install_send_sync(self.raw, window_id) == 0
+}
+
+///|
 #borrow(source, filename)
 extern "C" fn c_eval_json(
   ctx : UInt64,

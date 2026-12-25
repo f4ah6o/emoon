@@ -989,19 +989,37 @@ fn run_renderer(
   } else {
     "globalThis.__emoonInputDiagEnabled=false;"
   }
+  let diag = @env.get_env_var("EMOON_RENDERER_DIAGNOSTICS") == Some("1")
   let setup = input_diag_flag +
     renderer_dom_bootstrap() +
     ";" + @electron_v2.web_primitives_js() +
     ";\n" + @electron_v2.svg_parser_js() + ";\n" +
     "document.readyState = 'loading';"
-  guard win.renderer_ctx.eval_script(setup, page) is Ok(_) else { return -7 }
-  guard win.renderer_ctx.eval_script(renderer_location_script(input), page)
-    is Ok(_) else { return -7 }
+  match win.renderer_ctx.eval_script(setup, page) {
+    Ok(_) => ()
+    Err(e) => {
+      if diag { println("emoon: renderer setup error: " + e) }
+      return -7
+    }
+  }
+  match win.renderer_ctx.eval_script(renderer_location_script(input), page) {
+    Ok(_) => ()
+    Err(e) => {
+      if diag { println("emoon: renderer location error: " + e) }
+      return -7
+    }
+  }
   guard register_navigation_modules(win, input.resources) == 0 else { return -7 }
   let body_call = "globalThis.innerWidth=\{live.viewport_w};globalThis.innerHeight=\{live.viewport_h};__emoonSetBodyHtml(" +
     Json::string(input.html).stringify() +
     ");"
-  guard win.renderer_ctx.eval_script(body_call, page) is Ok(_) else { return -7 }
+  match win.renderer_ctx.eval_script(body_call, page) {
+    Ok(_) => ()
+    Err(e) => {
+      if diag { println("emoon: renderer body error: " + e) }
+      return -7
+    }
+  }
   install_renderer_resources(win)
   guard win.isolate.perform_microtask_checkpoint() is Ok(_) else { return -7 }
   let mut renderer_log_path = page
@@ -1022,10 +1040,35 @@ fn run_renderer(
       None => (script.code, page)
     }
     let result = match script.kind {
-      Classic => win.renderer_ctx.eval_script(code, filename)
+      Classic => {
+        let script_url = match script.reference {
+          Some(_) =>
+            if filename.contains("://") {
+              filename
+            } else if filename.has_prefix("/") {
+              "file://" + filename
+            } else {
+              "file:///" + filename
+            }
+          None => ""
+        }
+        let enter_script = "(() => { const s = document.createElement('script'); s._emoonEvaluated = true; const u = " +
+          Json::string(script_url).stringify() +
+          "; if (u) s.src = u; document.head.appendChild(s); document.currentScript = s; })()"
+        ignore(win.renderer_ctx.eval_script(enter_script, "<script-enter>"))
+        let res = win.renderer_ctx.eval_script(code, filename)
+        ignore(win.renderer_ctx.eval_script("document.currentScript = null;", "<script-exit>"))
+        res
+      }
       Module => win.renderer_ctx.eval_module(code, filename)
     }
-    guard result is Ok(_) else { return -7 }
+    match result {
+      Ok(_) => ()
+      Err(e) => {
+        if diag { println("emoon: renderer script error (" + filename + "): " + e) }
+        return -7
+      }
+    }
     guard win.isolate.perform_microtask_checkpoint() is Ok(_) else { return -7 }
   }
   // wait_dispatch owns this document until we return. Main is still
@@ -1042,7 +1085,13 @@ fn run_renderer(
     if has_preload {
       guard win.preload_ctx.eval_script(task, page) is Ok(_) else { return -5 }
     }
-    guard win.renderer_ctx.eval_script(task, page) is Ok(_) else { return -7 }
+    match win.renderer_ctx.eval_script(task, page) {
+      Ok(_) => ()
+      Err(e) => {
+        if diag { println("emoon: renderer lifecycle error: " + e) }
+        return -7
+      }
+    }
     guard win.isolate.perform_microtask_checkpoint() is Ok(_) else { return -7 }
   }
   ipc_stage_outbox(rt, id, true)

@@ -79,9 +79,13 @@ fn run_preload(
     #|  document.baseURI = currentLocation.href;
     #|  document.readyState = 'loading';
     #|  globalThis.navigation = new EventTarget();
+    #|  const sendSyncNative = typeof globalThis.__emoonSendSync === 'function'
+    #|    ? globalThis.__emoonSendSync : null;
+    #|  delete globalThis.__emoonSendSync;
     #|  globalThis.process = Object.freeze({
     #|    argv: Object.freeze(['emoon', ...preloadArgs]),
     #|    platform: String(preloadPlatform),
+    #|    arch: 'x64',
     #|    env: Object.freeze({}),
     #|    versions: Object.freeze({}),
     #|    cwd: () => '/',
@@ -251,6 +255,14 @@ fn run_preload(
     #|      const id = nextInvokeId++;
     #|      ipcOutbox.push([id, RENDERER_SEND_CHANNEL, argsJson]);
     #|    },
+    #|    sendSync(channel, ...args) {
+    #|      if (!isPublicIpcChannel(channel)) throw Error('IPC denied');
+    #|      const argsJson = serializeIpcArguments(args);
+    #|      if (!sendSyncNative) return undefined;
+    #|      const raw = sendSyncNative(channel, argsJson);
+    #|      if (raw === undefined || raw === 'undefined') return undefined;
+    #|      return JSON.parse(String(raw));
+    #|    },
     #|    on(channel, listener) {
     #|      if (typeof listener !== 'function') throw TypeError('Expected listener');
     #|      bucket(channel).push({ listener, once: false });
@@ -294,11 +306,14 @@ fn run_preload(
     ";\n" + @electron_v2.svg_parser_js(),
     "<preload-document>",
   ) is Ok(_) else { return -5 }
+  ignore(win.preload_ctx.install_send_sync(id.to_int()))
   guard win.preload_ctx.eval_script(setup, path) is Ok(_) else { return -5 }
-  let code = "Function('require', " +
+  let run_code = "Function('require', " +
     Json::Json(source).stringify() +
-    ")(__emoonPreload.require); __emoonPreload.names()"
-  guard win.preload_ctx.eval_json(code, path) is Some(json) else { return -5 }
+    ")(__emoonPreload.require)"
+  guard win.preload_ctx.eval_script(run_code, path) is Ok(_) else { return -5 }
+  ignore(win.isolate.perform_microtask_checkpoint())
+  guard win.preload_ctx.eval_json("__emoonPreload.names()", path) is Some(json) else { return -5 }
   let keys = @json.parse(json) catch { _ => return -5 }
   guard keys is Array(names) else { return -5 }
   for name in names {

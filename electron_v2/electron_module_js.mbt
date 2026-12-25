@@ -64,6 +64,7 @@ pub fn electron_virtual_module_js() -> String {
     #|    once: (...a) => appEmitter.once(...a),
     #|    off: (...a) => appEmitter.off(...a),
     #|    removeListener: (...a) => appEmitter.removeListener(...a),
+    #|    removeAllListeners: (...a) => appEmitter.removeAllListeners(...a),
     #|    emit: (...a) => appEmitter.emit(...a),
     #|    whenReady: () => readyPromise,
     #|    isReady: () => readyResolved,
@@ -72,6 +73,7 @@ pub fn electron_virtual_module_js() -> String {
     #|    getName: () => appName,
     #|    setName(n) { appName = String(n); },
     #|    get name() { return appName; },
+    #|    set name(n) { appName = String(n); },
     #|    getAppPath: () => appPath,
     #|    getLocale: () => locale,
     #|    getPreferredSystemLanguages: () => Array.isArray(hostBridge.systemLanguages)
@@ -79,6 +81,13 @@ pub fn electron_virtual_module_js() -> String {
     #|      : [locale],
     #|    getSystemLocale: () => locale,
     #|    isInApplicationsFolder: () => true,
+    #|    moveToApplicationsFolder: () => true,
+    #|    getAppMetrics: () => [],
+    #|    addRecentDocument() {},
+    #|    clearRecentDocuments() {},
+    #|    focus() {},
+    #|    hide() {},
+    #|    show() {},
     #|    setAppUserModelId() {},
     #|    getApplicationNameForProtocol: () => '',
     #|    getApplicationInfoForProtocol: async () => ({}),
@@ -90,14 +99,19 @@ pub fn electron_virtual_module_js() -> String {
     #|    getPath(name) {
     #|      switch (name) {
     #|        case 'userData': return userDataDir;
+    #|        case 'sessionData': return userDataDir;
     #|        case 'logs': return logsDir;
     #|        case 'temp': return tmpdir();
     #|        case 'home': return homedir();
     #|        case 'appData': return userDataDir;
+    #|        case 'exe':
+    #|        case 'module': return process.execPath;
+    #|        case 'crashDumps': return join(userDataDir, 'Crashpad');
     #|        default: return join(userDataDir, String(name));
     #|      }
     #|    },
     #|    setAppLogsPath() {},
+    #|    isDefaultProtocolClient: () => false,
     #|    setAsDefaultProtocolClient: () => true,
     #|    removeAsDefaultProtocolClient: () => true,
     #|    getLoginItemSettings: () => ({ ...loginItemSettings }),
@@ -184,6 +198,32 @@ pub fn electron_virtual_module_js() -> String {
     #|      const fn = ipcHandlers.get(channel);
     #|      if (!fn) throw new Error(`No handler registered for '${channel}'`);
     #|      return await fn(event, ...args);
+    #|    },
+    #|    _sendSync(windowId, channel, argsJson) {
+    #|      assertPublicIpcChannel(channel);
+    #|      const args = JSON.parse(String(argsJson));
+    #|      if (!Array.isArray(args)) throw TypeError('Invalid IPC arguments');
+    #|      let senderWin = null;
+    #|      for (const w of windows) {
+    #|        if (w.id === Number(windowId)) { senderWin = w; break; }
+    #|      }
+    #|      const senderWc = senderWin ? senderWin.webContents : null;
+    #|      const event = {
+    #|        type: 'frame',
+    #|        processId: senderWc ? senderWc.mainFrame.processId : 0,
+    #|        frameId: senderWc ? senderWc.mainFrame.routingId : 0,
+    #|        sender: senderWc,
+    #|        senderFrame: senderWc ? senderWc.mainFrame : null,
+    #|        ports: [],
+    #|        returnValue: undefined,
+    #|        reply(replyChannel, ...replyArgs) {
+    #|          if (senderWc) senderWc.send(replyChannel, ...replyArgs);
+    #|        },
+    #|      };
+    #|      ipcEmitter.emit(channel, event, ...args);
+    #|      if (event.returnValue === undefined) return 'undefined';
+    #|      const json = JSON.stringify(event.returnValue);
+    #|      return json === undefined ? 'undefined' : json;
     #|    },
     #|  });
     #|
@@ -1010,6 +1050,21 @@ pub fn electron_virtual_module_js() -> String {
     #|    }),
     #|    setPermissionRequestHandler() {},
     #|    setPermissionCheckHandler() {},
+    #|    clearCache: async () => {},
+    #|    clearStorageData: async () => {},
+    #|    setSpellCheckerEnabled() {},
+    #|    getUserAgent: () => 'Mozilla/5.0 (X11; Linux x86_64) emoon',
+    #|    setUserAgent() {},
+    #|    getAllExtensions: () => [],
+    #|    getExtension: () => null,
+    #|    loadExtension: async () => ({ id: '', name: '', path: '', version: '' }),
+    #|    removeExtension() {},
+    #|    extensions: {
+    #|      getAllExtensions: () => [],
+    #|      getExtension: () => null,
+    #|      loadExtension: async () => ({ id: '', name: '', path: '', version: '' }),
+    #|      removeExtension() {},
+    #|    },
     #|    cookies: makeUnimplementedProxy('session.cookies', {
     #|      get: async () => [],
     #|      set: async () => {},
@@ -1023,6 +1078,7 @@ pub fn electron_virtual_module_js() -> String {
     #|  });
     #|
     #|  let nextWcId = 1;
+    #|  const allWebContents = new Map();
     #|  const invalidateDocument = new WeakMap();
     #|  function createWebContents(owner) {
     #|    const wcId = nextWcId++;
@@ -1205,13 +1261,21 @@ pub fn electron_virtual_module_js() -> String {
     #|      once: (...a) => wcEmitter.once(...a),
     #|      off: (...a) => wcEmitter.off(...a),
     #|      removeListener: (...a) => wcEmitter.removeListener(...a),
+    #|      removeAllListeners: (...a) => wcEmitter.removeAllListeners(...a),
     #|      send(channel, ...args) {
     #|        enqueueSend(channel, args);
     #|        wcEmitter.emit('ipc-send', channel, args);
     #|      },
+    #|      postMessage(channel, message) {
+    #|        enqueueSend(channel, [message]);
+    #|        wcEmitter.emit('ipc-send', channel, [message]);
+    #|      },
     #|      isDestroyed: () => owner._destroyed,
     #|      isLoading: () => loading,
     #|      getURL: () => currentUrl,
+    #|      getTitle: () => owner._title || '',
+    #|      getUserAgent: () => 'Mozilla/5.0 (X11; Linux x86_64) emoon',
+    #|      setUserAgent() {},
     #|      setZoomFactor(f) { zoomFactor = Number(f) || 1.0; },
     #|      getZoomFactor: () => zoomFactor,
     #|      setWindowOpenHandler(fn) { windowOpenHandler = fn; },
@@ -1220,6 +1284,11 @@ pub fn electron_virtual_module_js() -> String {
     #|      },
     #|      openDevTools() {},
     #|      closeDevTools() {},
+    #|      toggleDevTools() {},
+    #|      isDevToolsOpened: () => false,
+    #|      isDevToolsFocused: () => false,
+    #|      inspectElement() {},
+    #|      devToolsWebContents: null,
     #|      focus() { wcEmitter.emit('focus'); },
     #|      blur() { wcEmitter.emit('blur'); },
     #|      isFocused: () => focusedWindow === owner,
@@ -1231,9 +1300,18 @@ pub fn electron_virtual_module_js() -> String {
     #|      reload() { invalidate(); wcEmitter.emit('did-finish-load'); },
     #|      executeJavaScript: async (code) => (typeof hostBridge.executeJavaScript === 'function' ? hostBridge.executeJavaScript(wcId, code) : undefined),
     #|      loadURL: async (url) => {
+    #|        const target = String(url);
+    #|        if (target.startsWith('file://')) {
+    #|          let localPath;
+    #|          try {
+    #|            localPath = decodeURIComponent(new URL(target).pathname);
+    #|          } catch {
+    #|            localPath = target.slice('file://'.length);
+    #|          }
+    #|          return wc.loadFile(localPath);
+    #|        }
     #|        invalidate();
     #|        if (owner._destroyed) throw Error('Window destroyed');
-    #|        const target = String(url);
     #|        const nav = navigationLogParts(target);
     #|        const document = generation;
     #|        const navBase = `window=${wcId} generation=${document} kind=loadURL`;
@@ -1261,7 +1339,9 @@ pub fn electron_virtual_module_js() -> String {
     #|            updateKeepAlive();
     #|            loading = false;
     #|            if (ipcDiagnostics) console.error(`emoon: navigation-done ${navBase} ok=true`);
+    #|            wcEmitter.emit('dom-ready');
     #|            wcEmitter.emit('did-finish-load');
+    #|            if (typeof owner.emit === 'function') owner.emit('ready-to-show');
     #|            return result;
     #|          } catch (error) {
     #|            if (document === generation || owner._destroyed) loading = false;
@@ -1279,12 +1359,15 @@ pub fn electron_virtual_module_js() -> String {
     #|        loading = false;
     #|        owner._loaded = true;
     #|        updateKeepAlive();
+    #|        wcEmitter.emit('dom-ready');
     #|        wcEmitter.emit('did-finish-load');
+    #|        if (typeof owner.emit === 'function') owner.emit('ready-to-show');
     #|      },
     #|      loadFile: async (file) => {
     #|        invalidate();
     #|        if (owner._destroyed) throw Error('Window destroyed');
     #|        if (hostBridge.onLoadFile) {
+    #|          loading = true;
     #|          const document = generation;
     #|          const id = owner.id;
     #|          const { enqueue, commit, cancel } = receiver(document, id);
@@ -1293,28 +1376,43 @@ pub fn electron_virtual_module_js() -> String {
     #|            const current = () => !owner._destroyed && document === generation;
     #|            const result = await hostBridge.onLoadFile(id, file, owner._preload, enqueue, current, owner._additionalArguments);
     #|            if (current()) {
+    #|              currentUrl = String(file).startsWith('file://') ? String(file) : 'file://' + String(file);
+    #|              wc.mainFrame.url = currentUrl;
     #|              hostBridge.onFileLoaded?.(id, document, enqueue);
     #|              commit();
     #|              owner._loaded = true;
     #|              updateKeepAlive();
+    #|              loading = false;
+    #|              wcEmitter.emit('dom-ready');
+    #|              wcEmitter.emit('did-finish-load');
+    #|              if (typeof owner.emit === 'function') owner.emit('ready-to-show');
     #|            }
     #|            return result;
     #|          } catch (error) {
+    #|            if (document === generation || owner._destroyed) loading = false;
     #|            if (document === generation) invalidate();
     #|            throw error;
     #|          }
     #|        }
     #|        loading = true;
-    #|        currentUrl = 'file://' + String(file);
+    #|        currentUrl = String(file).startsWith('file://') ? String(file) : 'file://' + String(file);
     #|        wc.mainFrame.url = currentUrl;
     #|        loading = false;
     #|        owner._loaded = true;
     #|        updateKeepAlive();
+    #|        wcEmitter.emit('dom-ready');
     #|        wcEmitter.emit('did-finish-load');
+    #|        if (typeof owner.emit === 'function') owner.emit('ready-to-show');
     #|      },
     #|    });
+    #|    allWebContents.set(wcId, wc);
     #|    return wc;
     #|  }
+    #|  const webContents = makeUnimplementedProxy('webContents', {
+    #|    fromId: (id) => allWebContents.get(Number(id)),
+    #|    getAllWebContents: () => [...allWebContents.values()],
+    #|    getFocusedWebContents: () => (focusedWindow && !focusedWindow._destroyed ? focusedWindow.webContents : null),
+    #|  });
     #|
     #|  class View extends EventEmitter {
     #|    constructor() {
@@ -1393,6 +1491,7 @@ pub fn electron_virtual_module_js() -> String {
     #|      windows.add(this);
     #|      updateKeepAlive();
     #|      if (this._visible) focusedWindow = this;
+    #|      appEmitter.emit('browser-window-created', {}, this);
     #|    }
     #|    static getAllWindows() { return [...windows]; }
     #|    static getFocusedWindow() { return focusedWindow && !focusedWindow._destroyed ? focusedWindow : null; }
@@ -1434,6 +1533,24 @@ pub fn electron_virtual_module_js() -> String {
     #|    }
     #|    setBackgroundColor(color) { this._backgroundColor = String(color); }
     #|    setMinimumSize() {}
+    #|    setAutoHideMenuBar() {}
+    #|    isMenuBarAutoHide() { return false; }
+    #|    setMenuBarVisibility() {}
+    #|    isMenuBarVisible() { return true; }
+    #|    setProgressBar() {}
+    #|    setResizable() {}
+    #|    isResizable() { return true; }
+    #|    setSkipTaskbar() {}
+    #|    center() {}
+    #|    setSize(w, h) { this._bounds.width = Number(w) || this._bounds.width; this._bounds.height = Number(h) || this._bounds.height; }
+    #|    getSize() { return [this._bounds.width, this._bounds.height]; }
+    #|    getContentSize() { return [this._bounds.width, this._bounds.height]; }
+    #|    setPosition(x, y) { this._bounds.x = Number(x) || 0; this._bounds.y = Number(y) || 0; }
+    #|    getPosition() { return [this._bounds.x, this._bounds.y]; }
+    #|    getNormalBounds() { return { ...this._bounds }; }
+    #|    setSheetOffset() {}
+    #|    setDocumentEdited() {}
+    #|    setRepresentedFilename() {}
     #|    setMenu(m) { this._menu = m; }
     #|    setContentView(v) { this.contentView = v; }
     #|    setTitle(t) { this._title = String(t); }
@@ -1450,6 +1567,7 @@ pub fn electron_virtual_module_js() -> String {
     #|    destroy() {
     #|      if (this._destroyed) return;
     #|      this._destroyed = true;
+    #|      allWebContents.delete(this.webContents.id);
     #|      invalidateDocument.get(this)();
     #|      hostBridge.onWindowDestroyed?.(this.id);
     #|      windows.delete(this);
@@ -1474,6 +1592,8 @@ pub fn electron_virtual_module_js() -> String {
     #|    on: (...a) => themeEmitter.on(...a),
     #|    once: (...a) => themeEmitter.once(...a),
     #|    off: (...a) => themeEmitter.off(...a),
+    #|    removeListener: (...a) => themeEmitter.removeListener(...a),
+    #|    removeAllListeners: (...a) => themeEmitter.removeAllListeners(...a),
     #|  });
     #|
     #|  function normalizeOpenDialogOptions(input) {
@@ -1588,11 +1708,30 @@ pub fn electron_virtual_module_js() -> String {
     #|  });
     #|
     #|  let appMenu = null;
+    #|  class MenuItem {
+    #|    constructor(opts = {}) { Object.assign(this, opts); }
+    #|  }
     #|  class Menu {
     #|    constructor(items = []) {
     #|      this.items = items;
     #|    }
     #|    popup() {}
+    #|    append(item) { this.items.push(item); }
+    #|    insert(pos, item) { this.items.splice(Number(pos) || 0, 0, item); }
+    #|    getMenuItemById(id) {
+    #|      const walk = (list) => {
+    #|        for (const item of list || []) {
+    #|          if (item && item.id === id) return item;
+    #|          if (item && item.submenu) {
+    #|            const sub = Array.isArray(item.submenu) ? item.submenu : item.submenu.items;
+    #|            const found = walk(sub);
+    #|            if (found) return found;
+    #|          }
+    #|        }
+    #|        return null;
+    #|      };
+    #|      return walk(this.items);
+    #|    }
     #|    static buildFromTemplate(template = []) {
     #|      return new Menu(Array.isArray(template) ? [...template] : []);
     #|    }
@@ -1621,6 +1760,8 @@ pub fn electron_virtual_module_js() -> String {
     #|    on: (...a) => powerEmitter.on(...a),
     #|    once: (...a) => powerEmitter.once(...a),
     #|    off: (...a) => powerEmitter.off(...a),
+    #|    removeListener: (...a) => powerEmitter.removeListener(...a),
+    #|    removeAllListeners: (...a) => powerEmitter.removeAllListeners(...a),
     #|    getSystemIdleState: () => 'active',
     #|    getSystemIdleTime: () => 0,
     #|    isOnBatteryPower: () => false,
@@ -1656,6 +1797,26 @@ pub fn electron_virtual_module_js() -> String {
     #|    getMediaAccessStatus: () => 'granted',
     #|    isDarkMode: () => nativeTheme.shouldUseDarkColors,
     #|    getAccentColor: () => '58a6ffff',
+    #|    getUserDefault(_key, type) {
+    #|      switch (type) {
+    #|        case 'string':
+    #|        case 'url': return '';
+    #|        case 'boolean': return false;
+    #|        case 'integer':
+    #|        case 'float':
+    #|        case 'double': return 0;
+    #|        case 'array': return [];
+    #|        case 'dictionary': return {};
+    #|        default: return undefined;
+    #|      }
+    #|    },
+    #|    setUserDefault() {},
+    #|    getColor: () => '#000000',
+    #|    getAnimationSettings: () => ({
+    #|      shouldRenderRichAnimation: true,
+    #|      scrollAnimationsEnabledBySystem: true,
+    #|      prefersReducedMotion: false,
+    #|    }),
     #|    subscribeNotification: () => 0,
     #|    unsubscribeNotification() {},
     #|  });
@@ -1676,9 +1837,122 @@ pub fn electron_virtual_module_js() -> String {
     #|  const screen = makeUnimplementedProxy('screen', {
     #|    on: (...a) => screenEmitter.on(...a),
     #|    off: (...a) => screenEmitter.off(...a),
+    #|    removeListener: (...a) => screenEmitter.removeListener(...a),
     #|    getPrimaryDisplay: () => ({ ...primaryDisplay }),
     #|    getAllDisplays: () => [{ ...primaryDisplay }],
+    #|    getDisplayMatching: () => ({ ...primaryDisplay }),
+    #|    getDisplayNearestPoint: () => ({ ...primaryDisplay }),
     #|    getCursorScreenPoint: () => ({ x: 0, y: 0 }),
+    #|  });
+    #|
+    #|  class MessagePortMain extends EventEmitter {
+    #|    constructor() {
+    #|      super();
+    #|      this._peer = null;
+    #|      this._started = false;
+    #|      this._queue = [];
+    #|    }
+    #|    start() {
+    #|      if (this._started) return;
+    #|      this._started = true;
+    #|      const pending = this._queue.splice(0);
+    #|      for (const msg of pending) queueMicrotask(() => this.emit('message', { data: msg, ports: [] }));
+    #|    }
+    #|    close() {
+    #|      this._peer = null;
+    #|      this.emit('close');
+    #|    }
+    #|    postMessage(data) {
+    #|      const peer = this._peer;
+    #|      if (!peer) return;
+    #|      if (peer._started) queueMicrotask(() => peer.emit('message', { data, ports: [] }));
+    #|      else peer._queue.push(data);
+    #|    }
+    #|  }
+    #|  class MessageChannelMain {
+    #|    constructor() {
+    #|      this.port1 = new MessagePortMain();
+    #|      this.port2 = new MessagePortMain();
+    #|      this.port1._peer = this.port2;
+    #|      this.port2._peer = this.port1;
+    #|    }
+    #|  }
+    #|
+    #|  const crashExtraParams = new Map();
+    #|  let crashUploadToServer = false;
+    #|  const crashReporter = makeUnimplementedProxy('crashReporter', {
+    #|    start(opts = {}) {
+    #|      if (opts && opts.extra && typeof opts.extra === 'object') {
+    #|        for (const [k, v] of Object.entries(opts.extra)) crashExtraParams.set(String(k), String(v));
+    #|      }
+    #|      if (opts && typeof opts.uploadToServer === 'boolean') crashUploadToServer = opts.uploadToServer;
+    #|    },
+    #|    addExtraParameter(k, v) { crashExtraParams.set(String(k), String(v)); },
+    #|    removeExtraParameter(k) { crashExtraParams.delete(String(k)); },
+    #|    getParameters: () => Object.fromEntries(crashExtraParams),
+    #|    getLastCrashReport: () => null,
+    #|    getUploadedReports: () => [],
+    #|    getUploadToServer: () => crashUploadToServer,
+    #|    setUploadToServer(v) { crashUploadToServer = Boolean(v); },
+    #|  });
+    #|
+    #|  class ClientRequest extends EventEmitter {
+    #|    constructor(opts = {}) {
+    #|      super();
+    #|      const cfg = typeof opts === 'string' ? { url: opts } : (opts || {});
+    #|      this._url = cfg.url || `${cfg.protocol || 'https:'}//${cfg.hostname || cfg.host || ''}${cfg.port ? ':' + cfg.port : ''}${cfg.path || '/'}`;
+    #|      this._method = String(cfg.method || 'GET').toUpperCase();
+    #|      this._headers = new Map();
+    #|      this._chunks = [];
+    #|      this._aborted = false;
+    #|    }
+    #|    setHeader(name, value) { this._headers.set(String(name).toLowerCase(), String(value)); }
+    #|    getHeader(name) { return this._headers.get(String(name).toLowerCase()); }
+    #|    removeHeader(name) { this._headers.delete(String(name).toLowerCase()); }
+    #|    write(chunk) {
+    #|      if (chunk !== undefined && chunk !== null) {
+    #|        this._chunks.push(typeof chunk === 'string' ? new TextEncoder().encode(chunk) : new Uint8Array(chunk));
+    #|      }
+    #|      return true;
+    #|    }
+    #|    abort() { this._aborted = true; this.emit('abort'); }
+    #|    end(chunk) {
+    #|      if (chunk !== undefined) this.write(chunk);
+    #|      if (this._aborted) return;
+    #|      const headers = Object.fromEntries(this._headers);
+    #|      let body;
+    #|      if (this._chunks.length > 0 && this._method !== 'GET' && this._method !== 'HEAD') {
+    #|        const total = this._chunks.reduce((sum, c) => sum + c.byteLength, 0);
+    #|        body = new Uint8Array(total);
+    #|        let off = 0;
+    #|        for (const c of this._chunks) { body.set(c, off); off += c.byteLength; }
+    #|      }
+    #|      if (typeof globalThis.fetch !== 'function') {
+    #|        queueMicrotask(() => this.emit('error', new Error('emoon: fetch unavailable')));
+    #|        return;
+    #|      }
+    #|      globalThis.fetch(this._url, { method: this._method, headers, body }).then(async (res) => {
+    #|        if (this._aborted) return;
+    #|        const incoming = new EventEmitter();
+    #|        incoming.statusCode = res.status;
+    #|        incoming.statusMessage = res.statusText || '';
+    #|        incoming.headers = {};
+    #|        res.headers.forEach((v, k) => { incoming.headers[k.toLowerCase()] = v; });
+    #|        this.emit('response', incoming);
+    #|        const buf = new Uint8Array(await res.arrayBuffer());
+    #|        if (buf.byteLength > 0) incoming.emit('data', buf);
+    #|        incoming.emit('end');
+    #|        this.emit('close');
+    #|      }).catch((err) => {
+    #|        if (!this._aborted) this.emit('error', err);
+    #|      });
+    #|    }
+    #|  }
+    #|  const net = makeUnimplementedProxy('net', {
+    #|    online: true,
+    #|    isOnline: () => true,
+    #|    fetch: (...a) => globalThis.fetch(...a),
+    #|    request: (opts) => new ClientRequest(opts),
     #|  });
     #|
     #|  const autoUpdater = makeUnimplementedProxy('autoUpdater', new EventEmitter());
@@ -1708,6 +1982,13 @@ pub fn electron_virtual_module_js() -> String {
     #|    dialog,
     #|    shell,
     #|    Menu,
+    #|    MenuItem,
+    #|    MessageChannelMain,
+    #|    MessagePortMain,
+    #|    crashReporter,
+    #|    net,
+    #|    ClientRequest,
+    #|    webContents,
     #|    nativeImage,
     #|    powerMonitor,
     #|    Tray,

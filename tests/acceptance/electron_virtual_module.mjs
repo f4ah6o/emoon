@@ -525,3 +525,87 @@ if (mode === 'invalid-json') {
     rmSync(tempDir, { recursive: true, force: true })
   }
 }
+
+// Regression coverage for generic Electron runtime APIs added for multi-app support
+{
+  const loadedFiles = []
+  const events = []
+  const mod = factoryMod.createElectronModule({
+    appName: 'GenericApp',
+    appVersion: '1.2.3',
+    onCreateWindow() {
+      return 77
+    },
+    onLoadFile(id, filePath) {
+      loadedFiles.push({ id, filePath })
+    },
+  })
+
+  let createdWin = null
+  mod.app.on('browser-window-created', (_ev, w) => {
+    createdWin = w
+    events.push('browser-window-created')
+  })
+
+  const win = new mod.BrowserWindow({ show: false, width: 800, height: 600 })
+  assert.equal(createdWin, win)
+  assert.equal(mod.webContents.fromId(win.webContents.id), win.webContents)
+  assert.ok(mod.webContents.getAllWebContents().includes(win.webContents))
+
+  win.webContents.on('dom-ready', () => events.push('dom-ready'))
+  win.webContents.on('did-finish-load', () => events.push('did-finish-load'))
+  win.on('ready-to-show', () => events.push('ready-to-show'))
+
+  await win.loadURL('file:///tmp/my%20app/index.html?tab=1#main')
+  assert.deepEqual(loadedFiles, [{ id: 77, filePath: '/tmp/my app/index.html' }])
+  assert.deepEqual(events, [
+    'browser-window-created',
+    'dom-ready',
+    'did-finish-load',
+    'ready-to-show',
+  ])
+
+  // Synchronous IPC handler (_sendSync)
+  mod.ipcMain.on('sync-add', (ev, a, b) => {
+    ev.returnValue = { sum: a + b, senderId: ev.sender.id }
+  })
+  const syncRes = JSON.parse(mod.ipcMain._sendSync(win.id, 'sync-add', JSON.stringify([4, 9])))
+  assert.deepEqual(syncRes, { sum: 13, senderId: win.webContents.id })
+
+  // app.name setter & extra paths
+  mod.app.name = 'RenamedApp'
+  assert.equal(mod.app.getName(), 'RenamedApp')
+  assert.equal(mod.app.name, 'RenamedApp')
+  assert.equal(typeof mod.app.getPath('desktop'), 'string')
+  assert.equal(typeof mod.app.getPath('documents'), 'string')
+
+  // MenuItem & Menu mutation helpers
+  const menu = new mod.Menu()
+  const itemA = new mod.MenuItem({ id: 'file-new', label: 'New' })
+  const itemB = new mod.MenuItem({ id: 'file-open', label: 'Open' })
+  menu.append(itemA)
+  menu.insert(0, itemB)
+  assert.equal(menu.items.length, 2)
+  assert.equal(menu.items[0].id, 'file-open')
+  assert.equal(menu.getMenuItemById('file-new'), itemA)
+
+  // MessageChannelMain
+  const { port1, port2 } = new mod.MessageChannelMain()
+  const received = []
+  port2.on('message', (ev) => received.push(ev.data))
+  port2.start()
+  port1.postMessage({ hello: 'world' })
+  await Promise.resolve()
+  assert.deepEqual(received, [{ hello: 'world' }])
+  port1.close()
+  port2.close()
+
+  // crashReporter & systemPreferences
+  mod.crashReporter.start({ submitURL: 'https://example.invalid', uploadToServer: false })
+  assert.equal(mod.crashReporter.getLastCrashReport(), null)
+  assert.equal(typeof mod.systemPreferences.getUserDefault('AppleInterfaceStyle', 'string'), 'string')
+
+  win.destroy()
+  assert.equal(mod.webContents.fromId(77), undefined)
+  console.log('Generic Electron multi-app API coverage PASS')
+}

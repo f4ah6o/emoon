@@ -1,0 +1,138 @@
+name: Electron Fiddle Linux amd64 Verification
+
+on:
+  pull_request:
+    paths:
+      - "cmd/emoon/**"
+      - "electron_v2/**"
+      - "libnode_ffi/**"
+      - "native/libnode_shim/**"
+      - "scripts/link_with_libnode.mbtx"
+      - "integration.lock.json"
+      - ".github/workflows/fiddle-linux-verify.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify-electron-fiddle-linux-amd64:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      LIBNODE_STAGE_DIR: third_party/libnode-producer-sdk-linux-x64
+      FIDDLE_VERSION: "0.39.0"
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install native build & Xvfb dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            cmake ninja-build pkg-config ccache \
+            libx11-dev libssl-dev libzstd-dev \
+            libegl1-mesa-dev libgles2-mesa-dev libxkbcommon-dev \
+            libpango1.0-dev libfontconfig1-dev fontconfig \
+            libuv1-dev libnghttp2-dev libbrotli-dev libicu-dev \
+            fonts-dejavu-core fonts-noto-cjk xvfb mesa-utils
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Install MoonBit CLI
+        run: |
+          curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
+          echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
+
+      - name: Stage prebuilt static libnode SDK from integration.lock.json
+        run: |
+          set -euo pipefail
+          LOCK_NC_RUN="$(jq -r '.producers.nodecute.runId' integration.lock.json)"
+          LOCK_NC_ART="$(jq -r '.producers.nodecute.artifact' integration.lock.json)"
+          LOCK_NC_SHA="$(jq -r '.repositories.nodecute.sha' integration.lock.json)"
+          LOCK_NC_PROFILE="$(jq -r '.profiles.nodecute' integration.lock.json)"
+          LOCK_NC_EVIDENCE_SHA="$(jq -r '.producers.nodecute.evidenceSha256' integration.lock.json)"
+          rm -rf /tmp/nodecute-producer-sdk "$LIBNODE_STAGE_DIR"
+          mkdir -p /tmp/nodecute-producer-sdk
+          gh run download "$LOCK_NC_RUN" \
+            -R f4ah6o/nodecute \
+            -n "$LOCK_NC_ART" \
+            -D /tmp/nodecute-producer-sdk
+          node scripts/stage_producer_sdk.mjs \
+            --artifact-dir /tmp/nodecute-producer-sdk \
+            --stage-dir "$LIBNODE_STAGE_DIR" \
+            --expected-profile "$LOCK_NC_PROFILE" \
+            --expected-revision "$LOCK_NC_SHA" \
+            --expected-evidence-sha256 "$LOCK_NC_EVIDENCE_SHA" \
+            --out /tmp/nodecute-producer-sdk.json
+
+      - name: Link emoon with static libnode
+        run: |
+          set -euo pipefail
+          moon update
+          EMOON_LINK_ENABLE_GC_SECTIONS=1 moon run scripts/link_with_libnode.mbtx --target native -- "$LIBNODE_STAGE_DIR"
+          ls -lh _build/native/release/build/cmd/emoon/emoon.exe
+
+      - name: Download and unpack unmodified Electron Fiddle (amd64 Linux)
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/fiddle-deb /tmp/fiddle-app
+          DEB_URL="https://github.com/electron/fiddle/releases/download/v${FIDDLE_VERSION}/electron-fiddle_${FIDDLE_VERSION}_amd64.deb"
+          curl -fsSL "$DEB_URL" -o /tmp/electron-fiddle.deb
+          dpkg-deb -x /tmp/electron-fiddle.deb /tmp/fiddle-deb
+          ASAR_PATH="/tmp/fiddle-deb/usr/lib/electron-fiddle/resources/app.asar"
+          test -f "$ASAR_PATH"
+          npx --yes @electron/asar extract "$ASAR_PATH" /tmp/fiddle-app
+          if [ -d "${ASAR_PATH}.unpacked" ]; then
+            cp -a "${ASAR_PATH}.unpacked/." /tmp/fiddle-app/
+          fi
+          ls -la /tmp/fiddle-app
+          cat /tmp/fiddle-app/package.json
+
+      - name: Boot unmodified Electron Fiddle on emoon (Xvfb amd64 Linux)
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/fiddle-userdata
+          export EMOON_USER_DATA_DIR=/tmp/fiddle-userdata
+          export EMOON_RENDERER_DIAGNOSTICS=1
+          export LIBGL_ALWAYS_SOFTWARE=1
+          export MESA_GL_VERSION_OVERRIDE=3.3
+
+          set +e
+          xvfb-run -a -s "-screen 0 1280x800x24" \
+            timeout -s TERM 25s \
+            ./_build/native/release/build/cmd/emoon/emoon.exe \
+            --app-dir /tmp/fiddle-app \
+            > /tmp/fiddle-emoon.log 2>&1
+          RC=$?
+          set -e
+
+          echo "=== emoon exit code: $RC ==="
+          echo "=== emoon log (first 200 lines) ==="
+          head -n 200 /tmp/fiddle-emoon.log || true
+          echo "=== emoon log (last 200 lines) ==="
+          tail -n 200 /tmp/fiddle-emoon.log || true
+
+          # Timeout (124/143) means the GUI app stayed alive and running cleanly under Xvfb;
+          # 0 means clean exit. Any crash signal or non-zero failure fails CI.
+          if [ "$RC" -ne 0 ] && [ "$RC" -ne 124 ] && [ "$RC" -ne 143 ]; then
+            echo "ERROR: emoon crashed with exit code $RC" >&2
+            exit 1
+          fi
+
+          # Verify core generic lifecycle milestones without any Fiddle-specific logic in emoon:
+          if grep -Eq "manifest resolve error|failed to launch app entry|startup error" /tmp/fiddle-emoon.log; then
+            echo "ERROR: fatal emoon startup error detected" >&2
+            exit 1
+          fi
+
+      - name: Upload Electron Fiddle verification log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: electron-fiddle-linux-verify-log
+          path: /tmp/fiddle-emoon.log

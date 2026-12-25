@@ -775,7 +775,7 @@ fn renderer_resources_js() -> String {
     #|  }
     #|
     #|  function maybeStartScript(node) {
-    #|    if (started.has(node) || !isConnected(node)) return;
+    #|    if (node._emoonEvaluated || started.has(node) || !isConnected(node)) return;
     #|    const reference = scriptReference(node);
     #|    if (!reference) {
     #|      const source = node.text || node.textContent;
@@ -881,6 +881,20 @@ fn renderer_resources_js() -> String {
     #|    }
     #|    globalThis.URLSearchParams = EmoonURLSearchParams;
     #|    globalThis.URL = EmoonURL;
+    #|  }
+    #|  if (typeof globalThis.URL === 'function') {
+    #|    const objectUrls = new Map();
+    #|    let nextObjectUrlId = 1;
+    #|    if (typeof globalThis.URL.createObjectURL !== 'function') {
+    #|      globalThis.URL.createObjectURL = (obj) => {
+    #|        const url = 'blob:emoon/' + (nextObjectUrlId++);
+    #|        objectUrls.set(url, obj);
+    #|        return url;
+    #|      };
+    #|    }
+    #|    if (typeof globalThis.URL.revokeObjectURL !== 'function') {
+    #|      globalThis.URL.revokeObjectURL = (url) => { objectUrls.delete(String(url)); };
+    #|    }
     #|  }
     #|  /* socket-client */
     #|  if (typeof installSocketClient === 'function') installSocketClient(g, command => new Promise((resolve, reject) => {

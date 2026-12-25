@@ -1,6 +1,8 @@
 #define _XOPEN_SOURCE 700
 #include "window_handler.h"
 #include <limits.h>
+#include <stdio.h>
+#include <stdlib.h>
 
 moonbit_bytes_t emoon_ffi_real_path(moonbit_bytes_t path, int32_t len) {
   if (path == NULL || len <= 0) return moonbit_make_bytes(0, 0);
@@ -136,6 +138,14 @@ int32_t emoon_ffi_eval_script(
   EmoonSlice f = {(const uint8_t*)filename, (size_t)filename_len};
   EmoonOwnedBuf out = {NULL, 0};
   EmoonResult r = emoon_v8_eval_script(ctx, s, f, &out);
+  if (r.status != 0 && r.error.ptr != NULL && r.error.len > 0) {
+    const char* diag = getenv("EMOON_RENDERER_DIAGNOSTICS");
+    if (diag != NULL && diag[0] == '1') {
+      fprintf(stderr, "emoon: v8_eval_script error (%.*s): %.*s\n",
+              filename_len, (const char*)filename,
+              (int)r.error.len, (const char*)r.error.ptr);
+    }
+  }
   emoon_buf_free(out);
   emoon_buf_free(r.error);
   return r.status;
@@ -151,6 +161,14 @@ int32_t emoon_ffi_eval_module(
   EmoonSlice f = {(const uint8_t*)specifier, (size_t)specifier_len};
   EmoonOwnedBuf out = {NULL, 0};
   EmoonResult r = emoon_v8_eval_module(ctx, s, f, &out);
+  if (r.status != 0 && r.error.ptr != NULL && r.error.len > 0) {
+    const char* diag = getenv("EMOON_RENDERER_DIAGNOSTICS");
+    if (diag != NULL && diag[0] == '1') {
+      fprintf(stderr, "emoon: v8_eval_module error (%.*s): %.*s\n",
+              specifier_len, (const char*)specifier,
+              (int)r.error.len, (const char*)r.error.ptr);
+    }
+  }
   emoon_buf_free(out);
   emoon_buf_free(r.error);
   return r.status;
@@ -387,6 +405,10 @@ int32_t emoon_ffi_install_measure(uint64_t ctx, void* handler,
   moonbit_incref(handler);
   *h = (LayoutHandler){handler, invoke};
   return emoon_v8_install_measure(ctx, h, measure_layout, release_layout);
+}
+
+int32_t emoon_ffi_install_send_sync(uint64_t ctx, int32_t window_id) {
+  return emoon_v8_install_send_sync(ctx, window_id);
 }
 
 // Empty bytes signal failure or an absent JSON result.

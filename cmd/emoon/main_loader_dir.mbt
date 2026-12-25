@@ -117,7 +117,7 @@ fn main_bootstrap_dir(
     #|    });
     #|    export const {
     #|      app, BrowserWindow, ipcMain, protocol, session, clipboard,
-    #|      nativeTheme, dialog, shell, Menu, nativeImage, powerMonitor,
+    #|      nativeTheme, dialog, shell, Menu, MenuItem, nativeImage, powerMonitor,
     #|      Tray, Notification, systemPreferences, sharedTexture, webUtils,
     #|      WebContentsView, View, screen, contextBridge, ipcRenderer,
     #|      webFrame, webFrameMain, net, safeStorage, globalShortcut,
@@ -146,9 +146,23 @@ fn main_bootstrap_dir(
     #|      const win = BrowserWindow.getAllWindows().find(candidate => candidate.id === id);
     #|      if (win && !win.isDestroyed()) win.close();
     #|    };
+    #|    globalThis.__emoonHandleSyncIpc = (windowId, channel, argsJson) =>
+    #|      api.ipcMain._sendSync(windowId, channel, argsJson);
     #|    export default api;
     #|  `;
     #|  process.resourcesPath = options.resourcesPath;
+    #|  if (process.type === undefined) process.type = 'browser';
+    #|  if (process.defaultApp === undefined) process.defaultApp = !options.isPackaged;
+    #|  if (process.mas === undefined) process.mas = false;
+    #|  if (process.windowsStore === undefined) process.windowsStore = false;
+    #|  if (process.versions && typeof process.versions === 'object') {
+    #|    if (!process.versions.electron) {
+    #|      try { Object.defineProperty(process.versions, 'electron', { value: '40.0.0', enumerable: true }); } catch {}
+    #|    }
+    #|    if (!process.versions.chrome) {
+    #|      try { Object.defineProperty(process.versions, 'chrome', { value: '134.0.0.0', enumerable: true }); } catch {}
+    #|    }
+    #|  }
     #|  if (process.env.EMOON_TEST_CHILD_EXIT === '1') {
     #|    const cp = require('child_process');
     #|    const observedChildren = new WeakSet();
@@ -186,6 +200,10 @@ fn main_bootstrap_dir(
     #|    resolve(id, ctx, next) {
     #|      if (id === 'electron')
     #|        return { url: electronURL, format: 'module', shortCircuit: true };
+    #|      if (id === 'original-fs' || id === 'node:original-fs')
+    #|        return next('node:fs', ctx);
+    #|      if (id === 'original-fs/promises' || id === 'node:original-fs/promises')
+    #|        return next('node:fs/promises', ctx);
     #|      if (id === bootstrapURL)
     #|        return { url: bootstrapURL, format: 'module', shortCircuit: true };
     #|      return next(id, ctx);

@@ -152,7 +152,7 @@ const probe = JSON.parse(probeJson)
 assert.deepEqual(probe, {
   readyState: 'loading',
   platformAttribute: preloadPlatform,
-  processKeys: ['argv', 'cwd', 'env', 'isMainFrame', 'platform', 'versions'],
+  processKeys: ['arch', 'argv', 'cwd', 'env', 'isMainFrame', 'platform', 'versions'],
   processFrozen: true,
   envKeys: [],
   navigationIsEventTarget: true,

@@ -45,3 +45,32 @@ test "resolve_app_manifest_dir reads an unmodified application directory" {
   assert_true(m.is_esm)
   assert_true(resolve_app_manifest_dir("tests/fixtures/missing-app-dir") is Err(_))
 }
+
+///|
+test "resolve_app_manifest resolves directory and extensionless package.json main entries" {
+  let vfs_dir = @assets.Vfs::new()
+    .add_utf8(
+      "package.json",
+      "{\"name\":\"webpack-app\",\"version\":\"1.0.0\",\"main\":\"./.webpack/main\"}",
+    )
+    .add_utf8(".webpack/main/index.js", "module.exports = {}\n")
+  let m_dir = match resolve_app_manifest(vfs_dir) {
+    Ok(v) => v
+    Err(e) => fail(e)
+  }
+  assert_eq(m_dir.main_entry, ".webpack/main/index.js")
+  assert_false(m_dir.is_esm)
+
+  let vfs_extless = @assets.Vfs::new()
+    .add_utf8(
+      "package.json",
+      "{\"name\":\"extless-app\",\"version\":\"1.0.0\",\"main\":\"./dist/main\"}",
+    )
+    .add_utf8("dist/main.cjs", "module.exports = {}\n")
+  let m_ext = match resolve_app_manifest(vfs_extless) {
+    Ok(v) => v
+    Err(e) => fail(e)
+  }
+  assert_eq(m_ext.main_entry, "dist/main.cjs")
+  assert_false(m_ext.is_esm)
+}

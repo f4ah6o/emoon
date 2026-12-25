@@ -217,6 +217,9 @@ typedef size_t (*EmoonMeasureFn)(void*, EmoonSlice, char*, size_t);
 int32_t emoon_v8_install_measure(EmoonV8ContextHandle ctx, void* user,
     EmoonMeasureFn measure, void (*release)(void*));
 
+/** Install synchronous IPC host binding (`__emoonSendSync`) on a Preload Context. */
+int32_t emoon_v8_install_send_sync(EmoonV8ContextHandle ctx, int32_t window_id);
+
 /** Evaluate a classic script (e.g. CJS sandboxed preload or IIFE bundle) in a Context. */
 EmoonResult emoon_v8_eval_script(
     EmoonV8ContextHandle ctx,

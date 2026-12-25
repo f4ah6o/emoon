@@ -84,7 +84,7 @@ fn main_bootstrap(
     #|    });
     #|    export const {
     #|      app, BrowserWindow, ipcMain, protocol, session, clipboard,
-    #|      nativeTheme, dialog, shell, Menu, nativeImage, powerMonitor,
+    #|      nativeTheme, dialog, shell, Menu, MenuItem, nativeImage, powerMonitor,
     #|      Tray, Notification, systemPreferences, sharedTexture, webUtils,
     #|      WebContentsView, View, screen, contextBridge, ipcRenderer,
     #|      webFrame, webFrameMain, net, safeStorage, globalShortcut,
@@ -93,6 +93,8 @@ fn main_bootstrap(
     #|      utilityProcess, BrowserView, IncomingMessage, ClientRequest,
     #|      webContents
     #|    } = api;
+    #|    globalThis.__emoonHandleSyncIpc = (windowId, channel, argsJson) =>
+    #|      api.ipcMain._sendSync(windowId, channel, argsJson);
     #|    export default api;
     #|  `);
     #|  modules.set(moduleURL, `
@@ -155,6 +157,15 @@ fn main_bootstrap(
     #|      return { format: 'module', source: modules.get(url), shortCircuit: true };
     #|    }
     #|  });
+    #|  if (process.type === undefined) process.type = 'browser';
+    #|  if (process.versions && typeof process.versions === 'object') {
+    #|    if (!process.versions.electron) {
+    #|      try { Object.defineProperty(process.versions, 'electron', { value: '40.0.0', enumerable: true }); } catch {}
+    #|    }
+    #|    if (!process.versions.chrome) {
+    #|      try { Object.defineProperty(process.versions, 'chrome', { value: '134.0.0.0', enumerable: true }); } catch {}
+    #|    }
+    #|  }
     #|  globalThis.__emoonModule = facade;
     #|  try {
     #|    const start = createRequire('/emoon-app/bootstrap.cjs');

@@ -189,6 +189,17 @@ struct NodeEnvState {
   std::vector<std::pair<std::string, std::string>> inbox;
   std::vector<OwnerJob> owner_jobs;
   std::list<Notification> notifications;
+  struct SyncIpcRequest {
+    bool pending = false;
+    bool done = false;
+    int32_t window = 0;
+    std::string channel;
+    std::string args_json;
+    bool ok = false;
+    std::string reply_json;
+  };
+  SyncIpcRequest sync_ipc;
+  std::condition_variable sync_changed;
   std::atomic<bool> stopping{false};
   node::Environment* env = nullptr;
 };
@@ -279,6 +290,62 @@ struct WindowCalls {
     ready.remove_if([id](const Invoke& job) { return job.window == id; });
     if (ready.empty() && state->loop)
       uv_unref(reinterpret_cast<uv_handle_t*>(&state->wakeup));
+  }
+
+  void service_sync_ipc() {
+    if (!on_worker() || state->stopping.load()) return;
+    int32_t win_id = 0;
+    std::string channel;
+    std::string args_json;
+    {
+      std::lock_guard lock(state->queue_mu);
+      if (!state->sync_ipc.pending) return;
+      win_id = state->sync_ipc.window;
+      channel = state->sync_ipc.channel;
+      args_json = state->sync_ipc.args_json;
+    }
+    bool ok = false;
+    std::string reply_json = "undefined";
+    {
+      v8::HandleScope scope(worker_isolate);
+      auto ctx = worker_isolate->GetCurrentContext();
+      if (!ctx.IsEmpty()) {
+        v8::TryCatch caught(worker_isolate);
+        v8::Local<v8::Value> handler_val;
+        v8::Local<v8::String> ch_str;
+        v8::Local<v8::String> args_str;
+        if (ctx->Global()->Get(ctx, v8::String::NewFromUtf8Literal(
+                worker_isolate, "__emoonHandleSyncIpc")).ToLocal(&handler_val) &&
+            handler_val->IsFunction() &&
+            decode(worker_isolate, channel, 256, &ch_str) &&
+            decode(worker_isolate, args_json, 65536, &args_str)) {
+          v8::Local<v8::Value> argv[3] = {
+            v8::Int32::New(worker_isolate, win_id),
+            ch_str,
+            args_str,
+          };
+          v8::Local<v8::Value> res;
+          if (handler_val.As<v8::Function>()->Call(
+                  ctx, v8::Undefined(worker_isolate), 3, argv).ToLocal(&res) &&
+              !caught.HasCaught() && res->IsString() &&
+              res.As<v8::String>()->Length() <= 1024 * 1024) {
+            v8::String::Utf8Value utf8(worker_isolate, res);
+            if (*utf8) {
+              reply_json.assign(*utf8, utf8.length());
+              ok = true;
+            }
+          }
+        }
+      }
+    }
+    {
+      std::lock_guard lock(state->queue_mu);
+      state->sync_ipc.ok = ok;
+      state->sync_ipc.reply_json = std::move(reply_json);
+      state->sync_ipc.pending = false;
+      state->sync_ipc.done = true;
+    }
+    state->sync_changed.notify_one();
   }
 
   // V8 replaces malformed UTF-8. Never turn invalid bytes into another channel.
@@ -636,9 +703,17 @@ void window_call(const v8::FunctionCallbackInfo<v8::Value>& args) {
     }
     state->request.assign(*json, json.length());
     state->changed.notify_one();
-    state->changed.wait(lock, [&] {
-      return state->request.empty() || state->stopping.load();
-    });
+    while (!state->request.empty() && !state->stopping.load()) {
+      if (state->sync_ipc.pending) {
+        lock.unlock();
+        calls->service_sync_ipc();
+        lock.lock();
+        continue;
+      }
+      state->changed.wait(lock, [&] {
+        return state->request.empty() || state->sync_ipc.pending || state->stopping.load();
+      });
+    }
     if (state->stopping.load()) return;
     const auto reply = state->response;
     lock.unlock();
@@ -1537,6 +1612,7 @@ EmoonResult emoon_node_env_start(const EmoonNodeEnvConfig* config) {
             auto* s = callbacks->state;
             if (s->stopping.load()) node::Stop(s->env);
             else {
+              callbacks->service_sync_ipc();
               if (!callbacks->ready.empty()) callbacks->drain();
               callbacks->drain_owner();
             }
@@ -1583,6 +1659,7 @@ EmoonResult emoon_node_env_start(const EmoonNodeEnvConfig* config) {
           raw->loop = nullptr;
           raw->stopping.store(true);
         }
+        raw->sync_changed.notify_all();
         calls.ready.clear();
         calls.documents.clear();
         {
@@ -2116,6 +2193,77 @@ int32_t emoon_v8_install_measure(EmoonV8ContextHandle id, void* user,
   (void)measure;
   release(user);
   return -1;
+#endif
+}
+
+int32_t emoon_v8_install_send_sync(EmoonV8ContextHandle id, int32_t window_id) {
+#ifdef EMOON_HAS_LIBNODE
+  try {
+    std::lock_guard<std::mutex> lock(g_state_mu);
+    auto it = g_contexts.find(id);
+    if (it == g_contexts.end()) return -1;
+    auto& state = *it->second;
+    if (state.kind != EMOON_CTX_PRELOAD || state.revoked->load() ||
+        state.owner != std::this_thread::get_id() || window_id <= 0) return -1;
+    auto* iso = state.isolate;
+    v8::Locker locker(iso);
+    v8::Isolate::Scope scope(iso);
+    v8::HandleScope handles(iso);
+    auto ctx = state.context.Get(iso);
+    v8::Context::Scope context_scope(ctx);
+    v8::Local<v8::Function> fn;
+    auto callback = [](const v8::FunctionCallbackInfo<v8::Value>& args) {
+      auto* isolate = args.GetIsolate();
+      if (args.Length() != 2 || !args[0]->IsString() || !args[1]->IsString()) return;
+      auto* env_state = current_owner_env;
+      if (!env_state || env_state->stopping.load()) return;
+      if (args[0].As<v8::String>()->Length() > 256 ||
+          args[1].As<v8::String>()->Length() > 65536) return;
+      v8::String::Utf8Value ch(isolate, args[0]);
+      v8::String::Utf8Value payload(isolate, args[1]);
+      if (!*ch || !*payload) return;
+      const int32_t win = args.Data().As<v8::Int32>()->Value();
+      std::string reply_json;
+      bool ok = false;
+      {
+        std::unique_lock<std::mutex> lk(env_state->queue_mu);
+        if (env_state->stopping.load()) return;
+        env_state->sync_ipc.window = win;
+        env_state->sync_ipc.channel.assign(*ch, ch.length());
+        env_state->sync_ipc.args_json.assign(*payload, payload.length());
+        env_state->sync_ipc.ok = false;
+        env_state->sync_ipc.reply_json.clear();
+        env_state->sync_ipc.done = false;
+        env_state->sync_ipc.pending = true;
+        env_state->changed.notify_one();
+        if (env_state->loop) {
+          uv_async_send(&env_state->wakeup);
+        }
+        env_state->sync_changed.wait(lk, [&] {
+          return env_state->sync_ipc.done || env_state->stopping.load();
+        });
+        if (!env_state->stopping.load() && env_state->sync_ipc.ok) {
+          ok = true;
+          reply_json = std::move(env_state->sync_ipc.reply_json);
+        }
+      }
+      if (ok) {
+        v8::Local<v8::String> value;
+        if (v8::String::NewFromUtf8(isolate, reply_json.data(),
+                v8::NewStringType::kNormal, static_cast<int>(reply_json.size())).ToLocal(&value)) {
+          args.GetReturnValue().Set(value);
+        }
+      }
+    };
+    if (!v8::Function::New(ctx, callback, v8::Int32::New(iso, window_id)).ToLocal(&fn) ||
+        !ctx->Global()->CreateDataProperty(ctx, v8::String::NewFromUtf8Literal(iso,
+            "__emoonSendSync"), fn).FromMaybe(false)) return -1;
+    return 0;
+  } catch (...) { return -1; }
+#else
+  (void)id;
+  (void)window_id;
+  return 0;
 #endif
 }
 

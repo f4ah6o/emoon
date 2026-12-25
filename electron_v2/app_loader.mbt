@@ -35,18 +35,14 @@ pub fn resolve_app_manifest(vfs : @assets.Vfs) -> Result[AppManifest, String] {
         Some(String(s)) => s
         _ => "index.js"
       }
-      let main_entry = if main_raw.has_prefix("./") {
-        main_raw.exact_view(start=2).to_owned()
-      } else {
-        main_raw
+      let main_entry = normalize_main_entry(main_raw)
+      if !is_valid_relative_entry(main_entry) {
+        return Err("invalid package.json main entry")
       }
-      let is_esm = match obj.get("type") {
-        Some(String(t)) => t == "module"
-        _ => main_entry.has_suffix(".mjs")
-      }
-      match vfs.stat(main_entry) {
+      match resolve_vfs_main_entry(vfs, main_entry) {
         None => Err("package.json main entry not found in VFS: " + main_entry)
-        Some(_) => Ok({ name, version, main_entry, is_esm })
+        Some(resolved) =>
+          Ok({ name, version, main_entry: resolved, is_esm: detect_is_esm(obj, resolved) })
       }
     }
     _ => Err("package.json root must be a JSON object")
@@ -68,7 +64,159 @@ fn normalize_main_entry(main_raw : String) -> String {
   while entry.has_prefix("./") {
     entry = entry.exact_view(start=2).to_owned()
   }
+  while entry.length() > 1 && entry.has_suffix("/") {
+    entry = entry.exact_view(start=0, end=entry.length() - 1).to_owned()
+  }
   entry
+}
+
+///|
+fn is_valid_relative_entry(entry : String) -> Bool {
+  entry != "" && !entry.has_prefix("/") && !entry.split("/").contains("..")
+}
+
+///|
+fn resolve_vfs_main_entry(vfs : @assets.Vfs, entry : String) -> String? {
+  if vfs.stat(entry) is Some(_) {
+    return Some(entry)
+  }
+  for ext in [".js", ".cjs", ".mjs"] {
+    let candidate = entry + ext
+    if vfs.stat(candidate) is Some(_) {
+      return Some(candidate)
+    }
+  }
+  let sub_pkg = entry + "/package.json"
+  if vfs.get_utf8(sub_pkg) is Some(sub_raw) {
+    let sub_parsed = try {
+      Some(@json.parse(sub_raw))
+    } catch {
+      _ => None
+    }
+    match sub_parsed {
+      Some(Object(sub_obj)) =>
+        match sub_obj.get("main") {
+          Some(String(sub_main)) => {
+            let rel = normalize_main_entry(sub_main)
+            if is_valid_relative_entry(rel) {
+              let nested = entry + "/" + rel
+              if vfs.stat(nested) is Some(_) {
+                return Some(nested)
+              }
+              for ext in [".js", ".cjs", ".mjs"] {
+                if vfs.stat(nested + ext) is Some(_) {
+                  return Some(nested + ext)
+                }
+              }
+            }
+          }
+          _ => ()
+        }
+      _ => ()
+    }
+  }
+  for idx in ["/index.js", "/index.cjs", "/index.mjs"] {
+    let candidate = entry + idx
+    if vfs.stat(candidate) is Some(_) {
+      return Some(candidate)
+    }
+  }
+  None
+}
+
+///|
+fn is_existing_file(path : String) -> Bool {
+  try {
+    @fs.is_file(path)
+  } catch {
+    _ => false
+  }
+}
+
+///|
+fn is_existing_dir(path : String) -> Bool {
+  try {
+    @fs.is_dir(path)
+  } catch {
+    _ => false
+  }
+}
+
+///|
+fn resolve_dir_main_entry(app_dir : String, entry : String) -> String? {
+  let base = join_app_path(app_dir, entry)
+  if is_existing_file(base) {
+    return Some(entry)
+  }
+  for ext in [".js", ".cjs", ".mjs"] {
+    let candidate = entry + ext
+    if is_existing_file(join_app_path(app_dir, candidate)) {
+      return Some(candidate)
+    }
+  }
+  if is_existing_dir(base) {
+    let sub_pkg = join_app_path(base, "package.json")
+    if is_existing_file(sub_pkg) {
+      let sub_raw = try {
+        Some(@fs.read_file_to_string(sub_pkg))
+      } catch {
+        _ => None
+      }
+      match sub_raw {
+        Some(text) => {
+          let sub_parsed = try {
+            Some(@json.parse(text))
+          } catch {
+            _ => None
+          }
+          match sub_parsed {
+            Some(Object(sub_obj)) =>
+              match sub_obj.get("main") {
+                Some(String(sub_main)) => {
+                  let rel = normalize_main_entry(sub_main)
+                  if is_valid_relative_entry(rel) {
+                    let nested = entry + "/" + rel
+                    if is_existing_file(join_app_path(app_dir, nested)) {
+                      return Some(nested)
+                    }
+                    for ext in [".js", ".cjs", ".mjs"] {
+                      let with_ext = nested + ext
+                      if is_existing_file(join_app_path(app_dir, with_ext)) {
+                        return Some(with_ext)
+                      }
+                    }
+                  }
+                }
+                _ => ()
+              }
+            _ => ()
+          }
+        }
+        None => ()
+      }
+    }
+    for idx in ["/index.js", "/index.cjs", "/index.mjs"] {
+      let candidate = entry + idx
+      if is_existing_file(join_app_path(app_dir, candidate)) {
+        return Some(candidate)
+      }
+    }
+  }
+  None
+}
+
+///|
+fn detect_is_esm(obj : Map[String, Json], resolved_entry : String) -> Bool {
+  if resolved_entry.has_suffix(".mjs") {
+    true
+  } else if resolved_entry.has_suffix(".cjs") {
+    false
+  } else {
+    match obj.get("type") {
+      Some(String(t)) => t == "module"
+      _ => false
+    }
+  }
 }
 
 ///|
@@ -107,19 +255,15 @@ pub fn resolve_app_manifest_dir(
         _ => "index.js"
       }
       let main_entry = normalize_main_entry(main_raw)
-      if main_entry == "" ||
-        main_entry.has_prefix("/") ||
-        main_entry.split("/").contains("..") {
+      if !is_valid_relative_entry(main_entry) {
         return Err("invalid package.json main entry")
       }
-      let is_esm = match obj.get("type") {
-        Some(String(t)) => t == "module"
-        _ => main_entry.has_suffix(".mjs")
+      match resolve_dir_main_entry(app_dir, main_entry) {
+        None =>
+          Err("package.json main entry not found in application directory: " + main_entry)
+        Some(resolved) =>
+          Ok({ name, version, main_entry: resolved, is_esm: detect_is_esm(obj, resolved) })
       }
-      if !@fs.path_exists(join_app_path(app_dir, main_entry)) {
-        return Err("package.json main entry not found in application directory: " + main_entry)
-      }
-      Ok({ name, version, main_entry, is_esm })
     }
     _ => Err("package.json root must be a JSON object")
   }
