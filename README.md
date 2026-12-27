@@ -129,7 +129,18 @@ The application can be distributed as a single executable, although additional d
 | [`f4ah6o/emoon`](https://github.com/f4ah6o/emoon) | Electron compatibility layer, runtime integration, rendering pipeline, and single-binary packaging |
 | [`f4ah6o/nodecute`](https://github.com/f4ah6o/nodecute) | Selective static `libnode` builder that removes unused Node.js subsystems |
 | [`f4ah6o/node.mbt`](https://github.com/f4ah6o/node.mbt) | Experimental MoonBit-based Node.js runtime for selected child processes |
+| [`f4ah6o/qute`](https://github.com/f4ah6o/qute) | Experimental QuickJS ahead-of-time compiler project for `node.mbt` (design stage) |
 | [`gpui-mbt/gpui.mbt`](https://github.com/gpui-mbt/gpui.mbt) | Native GPU windowing and text rendering backend |
+
+### Optional compiler development
+
+`qute` is the fifth ecosystem repository. It can be checked out alongside the four repositories managed by [the workspace bootstrap script](scripts/bootstrap_workspace.sh). From the workspace root, run
+
+```sh
+git clone https://github.com/f4ah6o/qute.git
+```
+
+The existing `moon.work` and [integration lock](integration.lock.json) stay unchanged. Config A and Config B both build without qute. The planned compiler targets functions executed by `node.mbt`. The main process, preload and renderer still run on V8.
 
 ## Prerequisites
 
