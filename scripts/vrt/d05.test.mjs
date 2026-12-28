@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { isolated } from './d05-isolation.mjs'
 import { fixture } from './d05-model.mjs'
-import { diffPixels, hasDisplayDelta } from './d05-diag.mjs'
+import { createKeyDiagnostics, diffPixels, hasDisplayDelta, parseKeyDiagLine } from './d05-diag.mjs'
 import {
   evaluateQuitOutcome,
   parseChildExitLine,
@@ -616,4 +616,39 @@ test('D05 R3 verifies Config A (libnode) Host child identity, rejects external n
   })
   assert.equal(reusedQuit.ok, false)
   assert.ok(reusedQuit.failures.some(f => f.includes('reused previous quit host PID')))
+})
+
+test('D05 key diagnostics preserve actual Escape status without payload or arbitrary fields', () => {
+  const message = { key: { key: 'Escape', targetTag: 'DIV', targetEditable: true,
+    keydownAllowed: false, keyupAllowed: true, secret: 'draft-data' },
+    ws: { sendCount: 7, lastReadyState: 1, payload: 'private' } }
+  for (const wire of [JSON.stringify(message), JSON.stringify(JSON.stringify(message))]) {
+    const record = parseKeyDiagLine('emoon: key-diag id=2 key=Escape diag=' + wire)
+    assert.equal(record.windowId, '2')
+    assert.equal(record.rendererKey, 'Escape')
+    assert.equal(record.targetEditable, true)
+    assert.equal(record.keydownAllowed, false)
+    assert.equal(record.ws.sendCount, 7)
+    assert.equal(record.ws.lastReadyState, 1)
+    assert.equal(record.ws.messageCount, null)
+    assert.equal(record.actionHandled, null)
+    assert.doesNotMatch(JSON.stringify(record), /draft-data|private/)
+  }
+  assert.equal(parseKeyDiagLine('emoon: key-diag id=2 key=Escape diag=invalid'), null)
+  assert.equal(parseKeyDiagLine('emoon: key-diag id=2 key=printable diag={}'), null)
+})
+test('D05 key diagnostic ring survives large layouts, records invalid lines and preserves bounded sequence', () => {
+  const collector = createKeyDiagnostics(3)
+  assert.equal(collector.observe('emoon: layout ' + 'x'.repeat(65536), 0), false)
+  const line = 'emoon: key-diag id=1 key=Escape diag={"key":{"key":"Escape"}}'
+  for (let i = 1; i <= 5; i++) {
+    assert.equal(collector.observe(line, i), true)
+    collector.observe('emoon: layout ' + 'x'.repeat(65536), i)
+  }
+  collector.observe('emoon: key-diag corrupt', 6)
+  const sample = collector.snapshot()
+  assert.equal(sample.count, 5)
+  assert.equal(sample.invalid, 1)
+  assert.deepEqual(sample.records.map(r => r.elapsedMs), [3,4,5])
+  assert.ok(sample.records.every(r => r.rendererKey === 'Escape'))
 })
