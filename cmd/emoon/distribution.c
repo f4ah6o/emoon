@@ -31,6 +31,13 @@ __attribute__((constructor)) static void emoon_init_macos_gpui_self(void) {
 #include <openssl/evp.h>
 #endif
 #include "../../native/packed/emoon_unpack.h"
+#include "layout_diagnostics.h"
+
+void emoon_write_layout_line(moonbit_bytes_t line) {
+  if (!emoon_write_diagnostic_line(stdout, line, Moonbit_array_length(line))) {
+    fputs("emoon: layout diagnostic write failed\n", stderr);
+  }
+}
 
 // The directory is supplied by the host. Resolve each relative component
 // against an open directory, never following an untrusted symbolic link.

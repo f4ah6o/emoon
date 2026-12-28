@@ -1101,6 +1101,10 @@ fn run_renderer(
 }
 
 ///|
+#borrow(line)
+extern "C" fn write_layout_line(line : Bytes) -> Unit = "emoon_write_layout_line"
+
+///|
 /// Serialize the live renderer DOM and submit it to Crater/GPUI as the new
 /// layout input. Returns true when the update was submitted.
 fn sync_renderer_dom(rt : @electron_v2.ElectronV2Runtime, id : UInt64, notify? : Bool = true) -> Bool {
@@ -1142,7 +1146,7 @@ fn sync_renderer_dom(rt : @electron_v2.ElectronV2Runtime, id : UInt64, notify? :
   if win.layout.dirty && @env.get_env_var("EMOON_TEST_LAYOUT") == Some("1") {
     println("emoon: sheets initial=\{win.css.length()} live=\{styles.length()}")
     let suffixes = @env.get_env_var("EMOON_TEST_CLASS_SUFFIXES").unwrap_or("").split(",").filter(fn(s) { !s.is_empty() }).map(fn(s) { s.to_owned() }).to_array()
-    println("emoon: layout \{win.layout.prepare_diagnostic_layout(live=true, suffixes~, class_text=@env.get_env_var("EMOON_TEST_CLASS_TEXT") == Some("1"))}")
+    write_layout_line(@utf8.encode("emoon: layout \{win.layout.prepare_diagnostic_layout(live=true, suffixes~, class_text=@env.get_env_var("EMOON_TEST_CLASS_TEXT") == Some("1"))}"))
   }
   // Scroll listeners and observers must see the same committed sizes and
   // offsets. Coalesce both kinds of mutation into one extra layout.
