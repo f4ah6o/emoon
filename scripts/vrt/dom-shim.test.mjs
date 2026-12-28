@@ -405,3 +405,59 @@ test('desktop pointer media is case-insensitive and simple negation fails closed
   for (const query of ['(POINTER: COARSE)', 'NOT (POINTER: FINE)', 'not (unknown-feature: none)', 'not ((hover:none) or (pointer:coarse))'])
     assert.equal(win.matchMedia(query).matches, false, query)
 })
+
+test('native window leave clears hover and stationary re-hit state, even inside old bounds', () => {
+  const win = renderer(), doc = win.document, parent = doc.createElement('div'), child = doc.createElement('span')
+  parent.appendChild(child)
+  doc.body.appendChild(parent)
+  win.__emoonLayoutSnapshot(400, 300)
+  const events = []
+  for (const type of ['pointerout', 'pointerleave', 'mouseout', 'mouseleave', 'pointermove', 'mousemove'])
+    child.addEventListener(type, ev => events.push([ev.type, ev.clientX, ev.clientY, ev.relatedTarget]))
+  assert.equal(win.__emoonPointerAt(child._uid, 20, 30, true), true)
+  events.length = 0
+  // Another window may cover the pointer while its local coordinates are
+  // still inside the original window. This is a real leave, not a stale hit.
+  assert.equal(win.__emoonPointerLeave(20, 30), true)
+  assert.deepEqual(events, ['pointerout', 'pointerleave', 'mouseout', 'mouseleave'].map(type => [type, 20, 30, null]))
+  assert.equal(child.matches(':hover'), false)
+  assert.equal(parent.matches(':hover'), false)
+  assert.equal(win.__emoonLayoutSnapshot(420, 320).pointer, null)
+  assert.equal(win.__emoonPointerLeave(20, 30), false)
+  assert.equal(events.length, 4)
+  assert.equal(win.__emoonPointerAt(child._uid, 20, 30, true), true)
+  assert.equal(child.matches(':hover'), true)
+})
+
+test('leave handler microtasks update DOM without reviving the stationary pointer', async () => {
+  const win = renderer(), doc = win.document, child = doc.createElement('div')
+  doc.body.appendChild(child)
+  win.__emoonLayoutSnapshot(200, 100)
+  win.__emoonPointerAt(child._uid, 8, 12, true)
+  child.onpointerleave = () => win.queueMicrotask(() => { child.textContent = 'left' })
+  assert.equal(win.__emoonPointerLeave(-1, 12), true)
+  await Promise.resolve()
+  const snap = win.__emoonLayoutSnapshot()
+  assert.match(snap.html, />left</)
+  assert.equal(snap.pointer, null)
+  assert.equal(child.matches(':hover'), false)
+})
+
+test('native pointer fixture does not advertise readiness before its actual renderer listeners', () => {
+  const win = renderer()
+  const fixture = name => readFileSync(new URL('../../tests/fixtures/app-dir-pointer-leave/' + name, import.meta.url), 'utf8')
+  win.__emoonSetBodyHtml(fixture('index.html'))
+  const status = win.document.getElementById('status')
+  assert.equal(status.textContent, 'loading')
+  runInNewContext(fixture('renderer.js'), win)
+  assert.equal(status.textContent, 'outside:0:0:0:0:0')
+  win.__emoonLayoutSnapshot(240,200)
+  const uid = win.document.getElementById('target')._uid
+  assert.equal(win.__emoonPointerAt(uid,30,30,true),true)
+  assert.equal(status.textContent, 'inside:1:0:1:30:30')
+  win.__emoonLayoutSnapshot(240,200)
+  assert.equal(win.__emoonPointerAt(uid,31,31,true),true)
+  assert.equal(status.textContent, 'inside:1:0:2:31:31')
+  assert.equal(win.__emoonPointerLeave(700,500),true)
+  assert.equal(status.textContent, 'outside:1:1:2:700:500')
+})

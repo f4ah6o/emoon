@@ -7,7 +7,12 @@ on:
       - "electron_v2/**"
       - "libnode_ffi/**"
       - "native/libnode_shim/**"
+      - "script/linux_text_cc.sh"
+      - "script/x11_pointer_leave.h"
       - "scripts/link_with_libnode.mbtx"
+      - "scripts/pair/**"
+      - "tests/fixtures/app-dir-pointer-leave/**"
+      - "tests/fixtures/x11-pointer-leave/**"
       - "integration.lock.json"
       - ".github/workflows/fiddle-linux-verify.yml"
   workflow_dispatch:
@@ -36,7 +41,7 @@ jobs:
             libegl1-mesa-dev libgles2-mesa-dev libxkbcommon-dev \
             libpango1.0-dev libfontconfig1-dev fontconfig \
             libuv1-dev libnghttp2-dev libbrotli-dev libicu-dev \
-            fonts-dejavu-core fonts-noto-cjk xvfb mesa-utils
+            fonts-dejavu-core fonts-noto-cjk xvfb xauth xdotool mesa-utils
 
       - name: Setup Node.js 24
         uses: actions/setup-node@v4
@@ -76,6 +81,15 @@ jobs:
           moon update
           EMOON_LINK_ENABLE_GC_SECTIONS=1 moon run scripts/link_with_libnode.mbtx --target native -- "$LIBNODE_STAGE_DIR"
           ls -lh _build/native/release/build/cmd/emoon/emoon.exe
+
+      - name: Verify real X11 pointer-leave routing on emoon
+        run: |
+          set -euo pipefail
+          cc -std=c11 -Wall -Wextra -Werror tests/fixtures/x11-pointer-leave/crossings.c -lX11 -o /tmp/emoon-crossings-fixed
+          cc -std=c11 -Wall -Wextra -Werror -DEMOON_TEST_RAW_XLIB tests/fixtures/x11-pointer-leave/crossings.c -lX11 -o /tmp/emoon-crossings-before
+          xvfb-run -a -s "-screen 0 1024x768x24 -nolisten tcp" sh -c 'rc=0; /tmp/emoon-crossings-before || rc=$?; test "$rc" = 1 && /tmp/emoon-crossings-fixed'
+          npm ci --prefix scripts/pair --ignore-scripts
+          EMOON_BIN="$PWD/_build/native/release/build/cmd/emoon/emoon.exe" node scripts/pair/test/x11-pointer-leave.mjs
 
       - name: Download and unpack unmodified Electron Fiddle (amd64 Linux)
         run: |

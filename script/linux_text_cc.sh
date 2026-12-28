@@ -90,6 +90,20 @@ if [ "$cflags_status" -ne 0 ]; then
 fi
 libs=$(run_discovery --libs pangoft2 fontconfig)
 
+# GPUI's pinned X11 backend subscribes to LeaveWindowMask but does not expose
+# LeaveNotify. Inject our adapter only into that backend's translation unit;
+# do not interpose Xlib globally or rewrite dependency sources. Both registry
+# and locked sibling-workspace paths are supported.
+script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
+for arg in "$@"; do
+  case "$arg" in
+    */.mooncakes/f4ah6o/gpui/x11/backend.c|.mooncakes/f4ah6o/gpui/x11/backend.c|*/gpui.mbt/x11/backend.c)
+      set -- -include "$script_dir/x11_pointer_leave.h" "$@"
+      break
+      ;;
+  esac
+done
+
 main() {
   set -- $cflags ${CPPFLAGS:-} "$@" ${CFLAGS:-} ${LDFLAGS:-} $libs
   if [ -f "$compiler" ]; then
