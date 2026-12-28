@@ -160,6 +160,8 @@ fn LiveDomLayout::sync_page_offset(self : LiveDomLayout) -> Unit {
 ///|
 pub fn LiveDomLayout::reset_scroll(self : LiveDomLayout) -> Unit {
   self.source = None
+  self.sheets = None
+  self.recent_icons = None
   self.scroll.native_page = false
   self.scroll.ports.clear()
   self.scroll.by_id.clear()
@@ -231,6 +233,14 @@ fn matching_child(node : @node.Node, start : Int32) -> Int32 {
 }
 
 ///|
+/// The layout tree retains SVG shapes to paint the image. Their local
+/// coordinates (and whitespace between them) are not HTML flow boxes.
+/// Only the SVG viewport participates in an ancestor's scrollable area.
+fn svg_viewport(node : @node.Node) -> Bool {
+  node.id == "svg" || node.id.has_prefix("svg#") || node.id.has_prefix("svg.")
+}
+
+///|
 /// Use the visible overflow of descendants. A clipped grandchild cannot
 /// lengthen the outer scroller. Absolute children contribute, viewport-fixed
 /// layers do not. Layout coordinates are relative to the parent border box.
@@ -240,6 +250,7 @@ fn overflow_end(
   x_axis : Bool,
   cache? : Map[Int32, Double],
 ) -> Double {
+  if svg_viewport(node) { return 0.0 }
   // Ancestors and descendants can both ask for their scroll dimensions.
   // Share each axis within a placement, never across reflows.
   if cache is Some(values) && values.get(node.uid) is Some(value) {
@@ -261,6 +272,12 @@ fn overflow_end(
     // Visible overflow propagates border edges. Margins participate only
     // in the containing flow, never in a passive element's own extent.
     end = end.max(a + (if x_axis { child.width } else { child.height }))
+    // The line box (including the font descent) may overflow a fixed-height
+    // parent even when the only image fits. Ordinary trailing block margins
+    // still do not extend passive scroll bounds.
+    if !x_axis && single_image_line(node, src) {
+      end = end.max(a + child.height + child.margin.bottom)
+    }
     if (if x_axis { child.overflow_x } else { child.overflow_y }) == Visible &&
       !child.children.is_empty() {
       end = end.max(a + overflow_end(src, child, x_axis, cache?))
@@ -379,6 +396,7 @@ fn scroll_limit(
   origin : Double,
   cache? : Map[Int32, Double],
 ) -> Double {
+  if svg_viewport(src) { return 0.0 }
   let flow = flow_end(src, b, horizontal)
   let padded = if horizontal {
     flow + b.padding.right + b.border.right - b.width

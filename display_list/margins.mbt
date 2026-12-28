@@ -2,7 +2,10 @@
 // Crater's button UA fallback treats four Length(0) sides as an absent
 // declaration. Preserve an explicit author reset as the equivalent 0% so
 // it survives that check, without changing specificity or rule order.
-fn normalize_box_edges(prepared : @renderer.PreparedRenderDocument) -> Unit {
+fn normalize_box_edges(
+  prepared : @renderer.PreparedRenderDocument,
+  restore : Array[() -> Unit],
+) -> Unit {
   for sheet in prepared.stylesheets {
     for rule in sheet.rules {
       for i, d in rule.declarations {
@@ -18,10 +21,12 @@ fn normalize_box_edges(prepared : @renderer.PreparedRenderDocument) -> Unit {
             }
             p.to_owned()
           }).collect()
+          restore.push(fn() { rule.declarations[i] = d })
           rule.declarations[i] = { ..d, value: Value(parts.join(" ")) }
         }
         if d.property is ("padding" | "padding-left" | "padding-right" | "padding-top" | "padding-bottom") &&
            d.value is Value(raw) && raw.trim() is ("0" | "0px" | "0 0" | "0 0 0" | "0 0 0 0") {
+          restore.push(fn() { rule.declarations[i] = d })
           rule.declarations[i] = { ..d, value: Value("0%") }
         }
       }
@@ -61,7 +66,10 @@ fn margin_components(raw : String) -> Array[String] {
 ///|
 // Cascade each side before computing styles. Crater otherwise applies the
 // winning shorthand after the longhands regardless of selector specificity.
-fn expand_box_rules(prepared : @renderer.PreparedRenderDocument) -> Unit {
+fn expand_box_rules(
+  prepared : @renderer.PreparedRenderDocument,
+  restore : Array[() -> Unit],
+) -> Unit {
   for sheet in prepared.stylesheets {
     for rule in sheet.rules {
       if rule.declarations.any(fn(d) { d.property is ("writing-mode" | "direction") }) { return }
@@ -72,6 +80,10 @@ fn expand_box_rules(prepared : @renderer.PreparedRenderDocument) -> Unit {
       let declarations = rule.declarations
       if !declarations.any(fn(d) { d.property is ("margin" | "margin-block" | "padding" | "border-inline") }) { continue }
       let orig = declarations.copy()
+      restore.push(fn() {
+        declarations.clear()
+        declarations.append(orig)
+      })
       declarations.clear()
       for d in orig {
         // Logical borders otherwise preserve the thickness but lose the

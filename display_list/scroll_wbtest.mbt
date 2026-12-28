@@ -575,3 +575,197 @@ test "empty editing hosts reserve a caret line before script or wheel input" {
   }
   assert_false(page.scroll.ports.contains(92))
 }
+
+///|
+test "reusing an edited sheet array still invalidates the previous layout" {
+  let page = LiveDomLayout::new(320, 200)
+  let html = "<div id='box' data-crater-domid='109'></div>"
+  let sheets = ["#box{width:81px;height:19px}"]
+  page.set_document(html, css=sheets)
+  assert_eq(scrolled_box(page, "box").width, 81.0)
+  sheets[0] = "#box{width:87px;height:22px}"
+  page.set_document(html, css=sheets)
+  let b = scrolled_box(page, "box")
+  assert_eq((b.width, b.height), (87.0, 22.0))
+  assert_eq(page.reflow_count(), 2)
+}
+
+///|
+test "repeated sheets still honor inline variables descendants and viewport changes" {
+  let page = LiveDomLayout::new(320, 200)
+  let css = [
+    "main{height:12px;width:50vw}main:has(.selected){height:27px}#box{width:var(--size, 80px);height:12px}",
+  ]
+  fn show(attrs : String, name : String) -> (Double, Double, Double) raise {
+    let html = "<main id='bar' \{attrs}><div id='box' class='\{name}'></div></main>"
+    page.set_document(html, css~)
+    let bar = scrolled_box(page, "bar")
+    (bar.width, bar.height, scrolled_box(page, "box").width)
+  }
+  assert_eq(show("", "item"), (160.0, 12.0, 80.0))
+  assert_eq(show("", "selected"), (160.0, 27.0, 80.0))
+  assert_eq(show("style='--size:93px'", "selected"), (160.0, 27.0, 93.0))
+  assert_eq(show("style='--size:81px'", "item"), (160.0, 12.0, 81.0))
+  assert_eq(show("", "item"), (160.0, 12.0, 80.0))
+  page.set_viewport(400, 200)
+  assert_eq(show("", "item"), (200.0, 12.0, 80.0))
+}
+
+///|
+test "a baseline-aligned image contributes the descent of its parent's line" {
+  guard @linux_text.require_grayscale_raster() is Ok(_) else { return }
+  let page = LiveDomLayout::new(340, 240)
+  let html =
+    #|<div id="tall"><img id="photo" width="48" height="48" src="photo.svg"></div>
+    #|<div id="tiny"><svg id="badge" width="48" height="6"></svg></div>
+    #|<div id="next"></div>
+  page.set_document(html, css=[
+    "body{margin:0;font:16px/23px Arial}div{width:80px}#next{height:1px}",
+  ])
+  let tall = scrolled_box(page, "tall")
+  let tiny = scrolled_box(page, "tiny")
+  let photo = scrolled_box(page, "photo")
+  let badge = scrolled_box(page, "badge")
+  assert_eq((tall.height, tiny.height), (54.0, 23.0))
+  assert_eq((photo.y, photo.height), (0.0, 48.0))
+  assert_eq((badge.y - tiny.y, badge.height), (11.0, 6.0))
+  assert_eq(scrolled_box(page, "next").y, 77.0)
+}
+
+///|
+test "media line bounds affect passive overflow and clamp the wheel at the line edge" {
+  guard @linux_text.require_grayscale_raster() is Ok(_) else { return }
+  let page = LiveDomLayout::new(300, 200)
+  let html =
+    #|<div data-crater-domid="241"><img width="48" height="48" src="photo.svg"></div>
+    #|<div data-crater-domid="242" id="pane"><svg width="48" height="48" id="art"></svg></div>
+  page.set_document(html, css=[
+    "body{margin:0}div{width:64px;height:48px;font:16px/23px Arial}#pane{overflow:auto;scrollbar-width:none}",
+  ])
+  let start = scrolled_box(page, "art")
+  for id in [241, 242] {
+    guard page.scroll.ports.get(id) is Some(port) else { fail("line overflow") }
+    assert_eq(port.max_y, 6.0)
+  }
+  assert_eq(page.wheel(8, 54, 0, 100), Some(242))
+  assert_eq(scrolled_box(page, "art").y, start.y - 6)
+  assert_eq(page.wheel(8, 54, 0, 100), None)
+  assert_eq(page.scroll_y, 0.0)
+}
+
+///|
+test "a block, flex item or top-aligned image gets no extra baseline space" {
+  let page = LiveDomLayout::new(320, 240)
+  for item in ["svg{display:block}", "div{display:flex}", "svg{vertical-align:top}",
+               "div{font-size:0;line-height:0}"] {
+    page.set_document("<div id='row'><svg width='48' height='48'></svg></div>",
+      css=["body{margin:0}div{font:16px/23px Arial}" + item])
+    assert_eq(scrolled_box(page, "row").height, 48.0)
+  }
+}
+
+///|
+test "embedded SVG gets a local viewport unless the author allows overflow" {
+  let page = LiveDomLayout::new(300, 200)
+  let html =
+    #|<section><svg data-crater-domid="260" width="60" height="30"></svg>
+    #|<svg data-crater-domid="261" style="overflow:visible" width="60" height="30"></svg>
+    #|<svg data-crater-domid="262" class="wide" width="60" height="30"></svg>
+    #|<svg data-crater-domid="263" overflow="visible" width="60" height="30"></svg></section>
+  page.set_document(html, css=["body{margin:0}svg{display:block}.wide{overflow:visible}"])
+  ignore(page.ensure_layout())
+  guard page.scroll.ports.get(260) is Some(p) else { fail("SVG viewport") }
+  assert_eq((p.rect.width, p.rect.height, p.max_x, p.max_y), (60.0, 30.0, 0.0, 0.0))
+  assert_false(p.wheel_x || p.wheel_y)
+  for id in [261, 262, 263] {
+    assert_true(page.committed_geometry(id) is Some(_))
+    assert_true(page.scroll.ports.get(id) is None)
+  }
+}
+
+///|
+test "a style bundle lives for one page and never caches DOM matches" {
+  let page = LiveDomLayout::new(320, 200)
+  let css = ["div{width:125px;height:24px}div:empty{height:16px}"]
+  page.set_document("<div id='bar'></div>", css~)
+  assert_eq(scrolled_box(page, "bar").height, 16.0)
+  let first = page.sheets.unwrap()
+  page.set_document("<div id='bar'>Text</div>", css=css.copy())
+  assert_eq(scrolled_box(page, "bar").height, 24.0)
+  let second = page.sheets.unwrap()
+  assert_true(physical_equal(first.normalized, second.normalized))
+  assert_true(physical_equal(first.bundle.stylesheets, second.bundle.stylesheets))
+  page.reset_scroll()
+  assert_true(page.sheets is None)
+  assert_eq(scrolled_box(page, "bar").height, 24.0)
+  assert_false(physical_equal(first.normalized, page.sheets.unwrap().normalized))
+}
+
+///|
+test "SVG graphics use drawing coordinates, never HTML scroll dimensions" {
+  let page = LiveDomLayout::new(320, 300)
+  let html =
+    #|<div data-crater-domid="270"><svg id="badge" data-crater-domid="271" width="108" height="60">
+    #|  <rect x="80" y="40" width="82" height="56"></rect>
+    #|  <rect width="202" height="124"></rect>
+    #|</svg></div>
+  for overflow in ["hidden", "auto", "scroll", "visible", "clip"] {
+    page.set_document(html, css=[
+      "body{margin:0}div{width:114px;height:72px;overflow:auto}svg{display:block;overflow:" +
+      overflow + ";scrollbar-width:none}",
+    ])
+    page.request_scroll(271, 55, 38)
+    ignore(page.ensure_layout())
+    guard page.scroll.ports.get(270) is Some(parent) else { fail("container") }
+    assert_eq((parent.max_x, parent.max_y), (0.0, 0.0))
+    if overflow is ("visible" | "clip") {
+      assert_true(page.scroll.ports.get(271) is None)
+    } else {
+      guard page.scroll.ports.get(271) is Some(p) else { fail("viewport") }
+      assert_eq((p.rect.width, p.rect.height), (108.0, 60.0))
+      assert_eq((p.max_x, p.max_y, p.x, p.y), (0.0, 0.0, 0.0, 0.0))
+    }
+    assert_eq(page.wheel(16, 20, 0, 120), None)
+  }
+}
+
+///|
+test "box rewrites do not mutate cached external declarations for the next DOM" {
+  let page = LiveDomLayout::new(320, 180)
+  let css = [
+    "body{margin:0}div{border:1.5px solid red;padding:0;margin:4px 8px;margin-block:6px;width:52px;height:16px}",
+  ]
+  let first = "<div id='item'>A</div>"
+  let second = "<style>body{direction:rtl}</style><div id='item'>B</div>"
+  let fresh = LiveDomLayout::new(320, 180)
+  fresh.set_document(second, css~)
+  let expected = scrolled_box(fresh, "item")
+  page.set_document(first, css~)
+  let before = scrolled_box(page, "item")
+  let sheets = page.sheets.unwrap()
+  page.set_document(second, css~)
+  let after = scrolled_box(page, "item")
+  assert_eq((after.x, after.y, after.width, after.height),
+    (expected.x, expected.y, expected.width, expected.height))
+  assert_true(physical_equal(page.sheets.unwrap().bundle.stylesheets, sheets.bundle.stylesheets))
+  // Crater caches parsed external bundles globally. Parse the authored
+  // stylesheet independently so we cannot compare the same shared array.
+  let original = @css.parse_stylesheet(sheets.rewritten[1])
+  let cached = sheets.bundle.stylesheets[1].rules
+  assert_eq(original.rules.length(), 2)
+  for i, rule in original.rules {
+    let current = cached[i].declarations
+    assert_eq(current.length(), rule.declarations.length())
+    for j, d in rule.declarations {
+      assert_eq(current[j].property, d.property)
+      if d.value is Value(value) {
+        guard current[j].value is Value(raw) else { fail("missing declaration") }
+        assert_eq(raw, value)
+      }
+    }
+  }
+  page.set_document(first, css~)
+  let again = scrolled_box(page, "item")
+  assert_eq((again.x, again.y, again.width, again.height),
+    (before.x, before.y, before.width, before.height))
+}

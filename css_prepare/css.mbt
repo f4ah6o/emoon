@@ -1176,6 +1176,15 @@ fn index_custom_names(source : String, names : Map[String, String]) -> Unit {
 }
 
 ///|
+/// A layout may reuse processed external CSS when this index is unchanged.
+/// Include conflicting declarations and their literal values, not just names.
+pub fn inline_property_hints(html : String) -> Map[String, String] {
+  let hints = Map([])
+  index_custom_names(html, hints)
+  hints
+}
+
+///|
 // The shorthand parser splits on spaces inside calc(), and the font parser
 // consumes var() before applying a missing length's fallback. Leave every
 // possibly scoped property to the cascade; substitute only absent px values.

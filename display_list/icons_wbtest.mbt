@@ -228,3 +228,108 @@ test "image rotation requires the complete quarter-turn corner order" {
   assert_eq(image_turns({ ..node, visual_polygon: [(8.0,0.0),(8.0,16.0),(2.0,16.0),(0.0,0.0)] }), 0)
   assert_eq(image_turns({ ..node, visual_polygon: [(8.0,0.0),(8.0,16.0)] }), 0)
 }
+
+///|
+test "adjacent reflows reuse only matching icon bytes and revalidate local files" {
+  let page = LiveDomLayout::new(320, 200)
+  let icon = "<img src='icon.svg' style='width:12px;height:12px'/>"
+  let red = "<svg viewBox='0 0 12 12'><rect width='12' height='12' fill='#ff0000'/></svg>"
+  let asset : Ref[String] = { val: red }
+  let reads : Ref[Int] = { val: 0 }
+  page.set_icon_reader(_ => {
+    reads.val += 1
+    Some(asset.val)
+  })
+  fn raster(index : Int) -> Bytes raise {
+    page.set_document("<div style='height:\{index}px'></div>" + icon)
+    ignore(page.ensure_layout())
+    let cache = page.source.unwrap().icons
+    assert_eq(cache.images.length(), 1)
+    for _, data in cache.images { return data }
+    fail("missing raster")
+  }
+  let first = raster(1)
+  let second = raster(2)
+  assert_true(physical_equal(first, second))
+  assert_eq(reads.val, 2)
+  page.set_viewport(300, 180)
+  assert_true(physical_equal(first, raster(3)))
+  asset.val = red.replace(old="#ff0000", new="#0000ff")
+  let blue = raster(4)
+  assert_eq(blue[2], b'\xff')
+  assert_false(physical_equal(first, blue))
+  asset.val = "<svg><foreignObject/></svg>"
+  page.set_document(icon)
+  assert_false(page.ensure_layout().cmds.any(c => c.op == 6))
+  assert_eq(page.source.unwrap().icons.images.length(), 0)
+  asset.val = red
+  let later = raster(5)
+  assert_false(physical_equal(first, later))
+  page.reset_scroll()
+  let after_reset = raster(6)
+  assert_false(physical_equal(later, after_reset))
+  page.set_icon_reader(_ => Some(red))
+  assert_false(physical_equal(after_reset, raster(7)))
+}
+
+///|
+test "SVG rectangles copy a lone corner radius without overriding explicit zero" {
+  fn picture(size : String) -> @svg.Image {
+    let raw = "<svg viewBox='0 0 20 20'><rect width='20' height='20' " +
+      size + " fill='#145283'/></svg>"
+    let xml = icon_source("data:image/svg+xml," + raw).unwrap()
+    render_icon(@svg.parse_svg_document(xml).unwrap(), 40, 40)
+  }
+  for radius in ["rx='8'", "ry='8'", "rx='8' ry='8'"] {
+    let img = picture(radius)
+    assert_eq(img.get_pixel(1, 1).a, 0)
+    assert_eq(img.get_pixel(38, 38).a, 0)
+    assert_eq(img.get_pixel(1, 20).a, 255)
+    assert_eq(img.get_pixel(20, 1).a, 255)
+  }
+  for radius in ["", "rx='0' ry='8'", "rx='8' ry='0'"] {
+    assert_eq(picture(radius).get_pixel(1, 1).a, 255)
+  }
+  assert_true(icon_source("data:image/svg+xml,<svg><rect rx='url(#bad)'/></svg>") is None)
+}
+
+///|
+test "gradient and solid rectangles retain separate radii and opacity" {
+  let raw =
+    #|<svg viewBox="0 0 40 40"><defs>
+    #|<linearGradient id="a" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="0" y2="20"><stop stop-color="#ff0000"/><stop offset="1" stop-color="#0000ff"/></linearGradient>
+    #|</defs><rect width="20" height="20" rx="6" fill="url(#a)"/>
+    #|<rect x="20" y="20" width="20" height="20" ry="6" fill="#00ff00" fill-opacity="0.5"/></svg>
+  let xml = icon_source("data:image/svg+xml," + raw).unwrap()
+  let img = render_icon(@svg.parse_svg_document(xml).unwrap(), 40, 40)
+  assert_eq(img.get_pixel(0, 0).a, 0)
+  assert_true(img.get_pixel(10, 1).r > 220)
+  assert_true(img.get_pixel(10, 18).b > 220)
+  assert_eq(img.get_pixel(39, 39).a, 0)
+  assert_true(img.get_pixel(30, 30).a is (127 | 128))
+}
+
+///|
+test "inline SVG keeps user-space gradients and alpha composites overlapping shapes" {
+  let html =
+    #|<svg width="32" height="32" viewbox="0 0 32 32">
+    #|<rect width="32" height="32" rx="8" fill="url(#fade)"></rect>
+    #|<defs><lineargradient id="fade" gradientunits="userSpaceOnUse" x1="0" y1="0" x2="32" y2="0"><stop stop-color="#ff0000"></stop><stop offset="1" stop-color="#0000ff"></stop></lineargradient></defs></svg>
+    #|<svg width="32" height="32" viewbox="0 0 32 32">
+    #|<rect width="32" height="32" fill="#0000ff"></rect>
+    #|<rect x="10" y="10" width="20" height="20" fill="#ff0000" fill-opacity="0.5"></rect></svg>
+  let dl = render_html_to_display_list(html, ["body{margin:0}svg{display:block;width:32px;height:32px}"], 160, 100)
+  guard dl.cmds.filter(c => c.op == 6) is [fade, layers] else { fail("icons") }
+  for image in [fade, layers] {
+    assert_eq((image.w, image.h, image.text_len), (32.0, 32.0, 4096U))
+  }
+  fn channel(c : DrawCmd, x : Int, y : Int, offset : Int) -> Int {
+    dl.text_pool[c.text_offset.reinterpret_as_int() + (y * 32 + x) * 4 + offset].to_int()
+  }
+  assert_true(channel(fade, 0, 0, 3) == 0)
+  assert_true(channel(fade, 2, 16, 0) > 215)
+  assert_true(channel(fade, 29, 16, 2) > 215)
+  assert_true(channel(layers, 12, 12, 0) is (127 | 128))
+  assert_true(channel(layers, 12, 12, 2) is (127 | 128))
+  assert_eq(channel(layers, 12, 12, 3), 255)
+}

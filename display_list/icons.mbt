@@ -14,6 +14,18 @@ fn is_svg_path(src : String) -> Bool {
 /// keep an explicit inherited fill of none on stroked descendants: the
 /// serializer otherwise substitutes the enclosing CSS text color.
 fn prepare_inline_svg(el : @html.Element, no_fill : Bool) -> Unit {
+  fn restore_attribute(lower : String, name : String) -> Unit {
+    if el.attributes.get(lower) is Some(value) {
+      el.attributes.remove(lower)
+      if !el.attributes.contains(name) { el.attributes[name] = value }
+    }
+  }
+  if el.tag == "svg" {
+    restore_attribute("viewbox", "viewBox")
+  } else if el.tag is ("linearGradient" | "lineargradient") {
+    restore_attribute("gradientunits", "gradientUnits")
+    restore_attribute("spreadmethod", "spreadMethod")
+  }
   let inherit_none = if el.tag is ("svg" | "g") {
     match el.attributes.get("fill") {
       Some(fill) => fill.trim().to_owned().to_lower() == "none"
@@ -187,6 +199,8 @@ fn icon_source(src : String) -> String? {
   let mut rest = xml[:]
   let stack : Array[String] = []
   let mut tags = 0
+  let normalized = StringBuilder()
+  let mut start = 0
   while rest is [_, ..] {
     rest = lexmatch rest with longest {
       (re"^[ \n\t\r]+", after=tail) => tail
@@ -203,6 +217,8 @@ fn icon_source(src : String) -> String? {
         if stack is ["svg","defs",("clipPath"|"clippath"), ..] && stack.length() > 3 { return None }
         tags += 1
         stack.push(tag)
+        let mut rx : String? = None
+        let mut ry : String? = None
         let mut attrs = tail
         while true {
           attrs = lexmatch attrs with longest {
@@ -222,6 +238,10 @@ fn icon_source(src : String) -> String? {
               if name == "clip-path" && (!(stack is ["svg","g"]) || !value.has_prefix("url(#") || !value.has_suffix(")")) { return None }
               if name == "mask" && (!(stack is ["svg", "g", "path"]) || !value.has_prefix("url(#") || !value.has_suffix(")")) { return None }
               if ["d", "points", "viewbox", "stroke-width", "x", "y", "cx", "cy", "r", "rx", "ry", "x1", "x2", "y1", "y2", "width", "height"].contains(name) && !icon_geometry(value, name == "d") { return None }
+              if tag == "rect" {
+                if key == "rx=" { rx = Some(value.to_owned()) }
+                if key == "ry=" { ry = Some(value.to_owned()) }
+              }
               let lower = value.to_owned().to_lower()
               if lower.contains("url(") && !lower.has_prefix("url(#") { return None }
               if name == "style" && (lower.contains("transform") || lower.contains("stroke-width") || lower.contains("url(")) { return None }
@@ -230,12 +250,29 @@ fn icon_source(src : String) -> String? {
             _ => return None
           }
         }
+        // The SVG parser collapses both an omitted radius and explicit
+        // zero to 0. Copy a lone validated radius while they still differ.
+        match (rx, ry) {
+          (Some(radius), None) | (None, Some(radius)) => {
+            let pos = xml.length() - tail.length()
+            normalized.write_string(xml[start:pos].to_owned())
+            normalized.write_string(if rx is None { " rx=\"" } else { " ry=\"" })
+            normalized.write_string(radius)
+            normalized.write_char('"')
+            start = pos
+          }
+          _ => ()
+        }
         attrs
       }
       _ => return None
     }
   }
-  if stack.is_empty() { Some(xml) } else { None }
+  if !stack.is_empty() { return None }
+  if start == 0 { return Some(xml) }
+  normalized.write_string(xml[start:].to_owned())
+  let result = normalized.to_string()
+  if result.length() <= 32768 { Some(result) } else { None }
 }
 
 ///|
@@ -310,18 +347,19 @@ fn image_turns(n : @model.PaintNode) -> Int {
   }
 }
 
-///| Raster pixels outlive a single scroll frame, but not their layout.
+///| A new layout can borrow matching rasters during its first paint.
 /// Always re-read local assets and validate the XML before lookup. A path
 /// may name different content over time. Neither position nor display-list
 /// offsets belong to the reusable pixels.
 priv struct IconRasterCache {
   images : Map[(String, (Int, Int), Int, UInt?, Double), Bytes]
   mut bytes : Int
+  mut previous : IconRasterCache?
 }
 
 ///|
 fn IconRasterCache::new() -> IconRasterCache {
-  { images: {}, bytes: 0 }
+  { images: {}, bytes: 0, previous: None }
 }
 
 ///|
@@ -346,12 +384,20 @@ fn IconRasterCache::emit_svg(
   if self.images.get(key) is Some(data) {
     for b in data { pool.push(b) }
   } else {
-    append_icon_pixels(xml, iw, ih, opacity, tint, pool, turns)
+    let reused = self.previous.bind(old => old.images.get(key))
+    if reused is Some(data) {
+      for b in data { pool.push(b) }
+    } else {
+      append_icon_pixels(xml, iw, ih, opacity, tint, pool, turns)
+    }
     if pool.length() == start { return }
     // Include UTF-16 keys in the budget. A full cache only costs time.
     let cost = pool.length() - start + 2 * xml.length()
     if self.images.length() < 64 && self.bytes + cost <= 1048576 {
-      self.images[key] = Bytes::from_array(pool[start:])
+      self.images[key] = match reused {
+        Some(data) => data
+        None => Bytes::from_array(pool[start:])
+      }
       self.bytes += cost
     }
   }
@@ -447,9 +493,14 @@ fn render_icon(doc : @svg.SVGDocument, width : Int, height : Int) -> @svg.Image 
     return result
   }
   if !doc.masks.masks.is_empty() { return @svg.Image::new(width, height) }
-  // A gradient backdrop and solid foreground must not share a coverage map.
+  // The SVG backend writes solid shapes directly into its output image.
+  // Composite translucent siblings in painter order, as for paint servers
+  // that require separate coverage maps. Keep intermediate images bounded.
   if shapes.length() > 1 && shapes.length() <= 8 && width <= 256 && height <= 256 &&
-     shapes.any(fn(n) { n.fill is PaintServerRef(_, _) || n.stroke.paint is PaintServerRef(_, _) }) &&
+     shapes.any(fn(n) {
+       n.fill is PaintServerRef(_, _) || n.stroke.paint is PaintServerRef(_, _) ||
+       n.opacity < 1 || n.fill_opacity < 1 || n.stroke_opacity < 1
+     }) &&
      shapes.all(fn(n) { n.children.is_empty() && !(n.shape is Group) }) {
     let mut result = @svg.Image::new(width, height)
     for shape in shapes {
