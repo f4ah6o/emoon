@@ -62,6 +62,13 @@ function loadFrame(src, dest, folder, side, step, frame, previous, reference) {
   if (frame.complete && action?.type === 'key' && frame.input.key !== action.key) fail('Key mismatch at ' + name)
   if (frame.complete && action?.type === 'type' && frame.input.length !== action.text.length)
     fail('Text length mismatch at ' + name)
+  if (frame.complete && action?.type === 'click' && previous?.window === frame.window &&
+      previous?.clicks !== undefined) {
+    if (!Number.isSafeInteger(previous.clicks) || previous.clicks < 0 ||
+        !Number.isSafeInteger(frame.clicks) || frame.clicks !== previous.clicks + 1 ||
+        !validVector(frame.lastClick, 2) || !isDeepStrictEqual(frame.lastClick, frame.input.point))
+      fail('Unverified click at ' + name)
+  }
   if (frame.complete && action?.type === 'wheel') {
     const { lastWheel, direction, ticks, point } = frame.input
     if (

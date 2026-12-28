@@ -112,10 +112,10 @@ test "web ink keeps nested clips, scale fallback and the original display list" 
   guard display_list_to_scene(dl, 200, 100) is Ok(defaults) else {
     fail("plain scene")
   }
-  guard display_list_to_scene(dl, 200, 100, web_text=true) is Ok(frame) else {
+  guard display_list_to_scene(dl, 200, 100, web_paint=true) is Ok(frame) else {
     fail("web scene")
   }
-  guard display_list_to_scene(dl, 200, 100, web_text=true, scale=2) is Ok(hidpi) else {
+  guard display_list_to_scene(dl, 200, 100, web_paint=true, scale=2) is Ok(hidpi) else {
     fail("scaled scene")
   }
   assert_true(dl.cmds == original)
@@ -157,7 +157,7 @@ test "document images take precedence over optional glyph textures" {
   for _ in 0..<256 {
     dl.cmds.push(make_cmd(6, 0, 0, 1, 1, 0U, text_len=4U))
   }
-  guard display_list_to_scene(dl, 200, 100, web_text=true) is Ok(scene) else {
+  guard display_list_to_scene(dl, 200, 100, web_paint=true) is Ok(scene) else {
     fail("scene")
   }
   assert_eq(scene.images.length(), 1)
@@ -167,4 +167,26 @@ test "document images take precedence over optional glyph textures" {
     .items()
     .any(fn(i) { i is @scene.StyledTextRunItem(text="Budget", ..) }),
   )
+}
+
+///|
+test "adjacent web fills and borders share a snapped edge without altering hit coordinates" {
+  let fill = make_cmd(1, 0.25, 30.5, 20.5, 36, 0xff0000ffU)
+  let line = make_cmd(2, 20.75, 30.5, 32.5, 36, 0x00000029U, border_width=1)
+  let first = snap_web_box(fill)
+  let second = snap_web_box(line)
+  assert_eq(first.y, 31.0)
+  assert_eq(second.y + second.h, 67.0)
+  assert_eq(first.x + first.w, second.x)
+  assert_eq(second.w, 32.0)
+  assert_eq(second.border_width, 1.0)
+  assert_eq(fill.x + fill.w, 20.75)
+  assert_eq(fill.y, 30.5)
+  let subtle = make_cmd(1, 2.5, 0.25, 90, 0.25, 0x303030ffU)
+  assert_eq(snap_web_box(subtle).h, 0.25)
+  for op in [3, 4, 5, 6] {
+    let other = make_cmd(op, 0.25, 30.5, 20.5, 36, 0x000000ffU)
+    assert_eq(snap_web_box(other).x, 0.25)
+    assert_eq(snap_web_box(other).y, 30.5)
+  }
 }

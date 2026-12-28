@@ -12,6 +12,8 @@ pub fn react19_dom_bootstrap_js() -> String {
   let s =
     #|(() => {
     #|  const g = globalThis;
+    #|  let hovered = new Set();
+    #|  let domRevision = 0;
     #|  class Event {
     #|    constructor(type, init = {}) {
     #|      this.type = String(type);
@@ -59,6 +61,8 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|  class MouseEvent extends ModifierEvent {
     #|    constructor(type, init = {}) {
     #|      super(type, init);
+    #|      this.relatedTarget = init.relatedTarget ?? null;
+    #|      this.buttons = typeof init.buttons === 'number' ? init.buttons : 0;
     #|      this.button = typeof init.button === 'number' ? init.button : 0;
     #|      this.clientX = typeof init.clientX === 'number' ? init.clientX : 0;
     #|      this.clientY = typeof init.clientY === 'number' ? init.clientY : 0;
@@ -203,7 +207,8 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    if (!capturePhase && ev.type === 'click' && typeof node._onclick === 'function' && !ev._stoppedImmediate) {
     #|      node._onclick.call(node, ev);
     #|    }
-    #|    if (!capturePhase && !ev._stoppedImmediate && (ev.type === 'wheel' || ev.type === 'scroll')) {
+    #|    if (!capturePhase && !ev._stoppedImmediate && (ev.type === 'wheel' || ev.type === 'scroll' ||
+    #|        /^(?:pointer|mouse)(?:over|out|enter|leave|move|down|up)$/.test(ev.type))) {
     #|      const handler = node['on' + ev.type];
     #|      if (typeof handler === 'function' && handler.call(node, ev) === false) ev.preventDefault();
     #|    }
@@ -327,7 +332,7 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|      if (idx < 0) return this.appendChild(child);
     #|      child.parentNode = this;
     #|      this.childNodes.splice(idx, 0, child);
-    #|      if (typeof g.__emoonMarkDirty === 'function') g.__emoonMarkDirty();
+    #|      markDirty();
     #|      return child;
     #|    }
     #|    _collectNodes(nodes) {
@@ -354,13 +359,13 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|      if (child.parentNode) child.parentNode.removeChild(child);
     #|      child.parentNode = this;
     #|      this.childNodes.push(child);
-    #|      if (typeof g.__emoonMarkDirty === 'function') g.__emoonMarkDirty();
+    #|      markDirty();
     #|      return child;
     #|    }
     #|    removeChild(child) {
     #|      const i = this.childNodes.indexOf(child);
     #|      if (i >= 0) { this.childNodes.splice(i, 1); child.parentNode = null; }
-    #|      if (typeof g.__emoonMarkDirty === 'function') g.__emoonMarkDirty();
+    #|      markDirty();
     #|      return child;
     #|    }
     #|    get textContent() {
@@ -371,7 +376,7 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|      for (const c of this.childNodes) c.parentNode = null;
     #|      this.childNodes = [];
     #|      if (v !== '' && v != null) this.appendChild(new Text(String(v)));
-    #|      if (typeof g.__emoonMarkDirty === 'function') g.__emoonMarkDirty();
+    #|      markDirty();
     #|    }
     #|  }
     #|  Node.ELEMENT_NODE = 1;
@@ -382,7 +387,7 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|  class Text extends Node {
     #|    constructor(data) { super(3, '#text'); this.data = String(data); }
     #|    get nodeValue() { return this.data; }
-    #|    set nodeValue(v) { this.data = String(v); if (typeof g.__emoonMarkDirty === 'function') g.__emoonMarkDirty(); }
+    #|    set nodeValue(v) { this.data = String(v); markDirty(); }
     #|    cloneNode() { return new Text(this.data); }
     #|  }
     #|  class Comment extends Node {
@@ -424,9 +429,9 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|        const key = toKebab(k), p = String(priority ?? '').toLowerCase();
     #|        if (p && p !== 'important') return;
     #|        if (p) important.add(key); else important.delete(key);
-    #|        map.set(key, String(v)); if (typeof g.__emoonMarkDirty === 'function') g.__emoonMarkDirty(); },
+    #|        map.set(key, String(v)); markDirty(); },
     #|      getPropertyValue(k) { return map.get(toKebab(k)) || ''; },
-    #|      removeProperty(k) { const key = toKebab(k); const prev = map.get(key) || ''; important.delete(key); map.delete(key); if (typeof g.__emoonMarkDirty === 'function') g.__emoonMarkDirty(); return prev; },
+    #|      removeProperty(k) { const key = toKebab(k); const prev = map.get(key) || ''; important.delete(key); map.delete(key); markDirty(); return prev; },
     #|      get cssText() { return [...map.entries()].map(([k, v]) => `${k}:${v}${important.has(k) ? ' !important' : ''}`).join(';'); },
     #|      set cssText(v) {
     #|        map.clear(); important.clear();
@@ -438,7 +443,7 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|          if (suffix.test(value)) important.add(key); else important.delete(key);
     #|          map.set(key, value.replace(suffix, '').trim());
     #|        }
-    #|        if (typeof g.__emoonMarkDirty === 'function') g.__emoonMarkDirty();
+    #|        markDirty();
     #|      },
     #|    };
     #|    return new Proxy(target, {
@@ -448,7 +453,7 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|        important.delete(toKebab(prop));
     #|        if (val === '' || val == null) map.delete(toKebab(prop));
     #|        else map.set(toKebab(prop), String(val));
-    #|        if (typeof g.__emoonMarkDirty === 'function') g.__emoonMarkDirty();
+    #|        markDirty();
     #|        return true;
     #|      },
     #|    });
@@ -571,7 +576,7 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|      for (const c of this.childNodes) c.parentNode = null;
     #|      this.childNodes = [];
     #|      if (v != null && v !== '') parseInto(this, String(v));
-    #|      if (typeof g.__emoonMarkDirty === 'function') g.__emoonMarkDirty();
+    #|      markDirty();
     #|    }
     #|    get outerHTML() { return serializeNode(this, null); }
     #|    before(...nodes) {
@@ -702,7 +707,7 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    set selected(v) {
     #|      if (v) this.attributes.set('selected', '');
     #|      else this.attributes.delete('selected');
-    #|      if (typeof g.__emoonMarkDirty === 'function') g.__emoonMarkDirty();
+    #|      markDirty();
     #|    }
     #|    getAnimations() { return []; }
     #|    cloneNode(deep) {
@@ -734,9 +739,8 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|      const val = String(v);
     #|      if (key === 'style') this.style.cssText = val;
     #|      this.attributes.set(key, val);
-    #|      if (this.localName === 'input' && key === 'type') this.type = val || 'text';
     #|      if (this.localName === 'input' && key === 'value' && !this._valueDirty) this._value = val;
-    #|      if (typeof g.__emoonMarkDirty === 'function') g.__emoonMarkDirty();
+    #|      markDirty();
     #|    }
     #|    getAttribute(k) { return this.attributes.get(this._attributeKey(k)) ?? null; }
     #|    removeAttribute(k) {
@@ -744,9 +748,8 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|      if (this._layoutRect && this.attributes.has(key)) this._needsMeasure = true;
     #|      this.attributes.delete(key);
     #|      if (key === 'style') this.style.cssText = '';
-    #|      if (this.localName === 'input' && key === 'type') this.type = 'text';
     #|      if (this.localName === 'input' && key === 'value' && !this._valueDirty) this._value = '';
-    #|      if (typeof g.__emoonMarkDirty === 'function') g.__emoonMarkDirty();
+    #|      markDirty();
     #|    }
     #|    toggleAttribute(k, force) {
     #|      const key = this._attributeKey(k);
@@ -754,7 +757,7 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|      const next = force === undefined ? !has : Boolean(force);
     #|      if (next) this.attributes.set(key, '');
     #|      else this.attributes.delete(key);
-    #|      if (typeof g.__emoonMarkDirty === 'function') g.__emoonMarkDirty();
+    #|      markDirty();
     #|      return next;
     #|    }
     #|    matches(sel) {
@@ -774,6 +777,7 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|      };
     #|      return selectors.some(s =>
     #|        s === '*' ||
+    #|        (s.endsWith(':hover') && hovered.has(this) && (s.length === 6 || this._matchesAny([s.slice(0, -6)]))) ||
     #|        (/^(?:button|input|select|textarea):not\(:disabled\)$/.test(s) && this.localName === s.split(':')[0] && !this.disabled && !this.hasAttribute('disabled')) ||
     #|        (s.includes('=') && matchAttribute(s)) ||
     #|        (/^\[[\w:-]+\]$/.test(s) && this.hasAttribute(s.slice(1, -1))) ||
@@ -983,13 +987,14 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|      this._value = '';
     #|      this._valueDirty = false;
     #|      this._checked = false;
-    #|      this.type = 'text';
     #|      this.disabled = false;
     #|      this.readOnly = false;
     #|      this.selectionStart = 0;
     #|      this.selectionEnd = 0;
     #|      this.selectionDirection = 'none';
     #|    }
+    #|    get type() { return (this.getAttribute('type') || 'text').toLowerCase(); }
+    #|    set type(value) { this.setAttribute('type', value); }
     #|    setSelectionRange(start, end) {
     #|      const len = this.value.length;
     #|      this.selectionStart = clampSelectionOffset(start, len);
@@ -1002,13 +1007,13 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    configurable: true,
     #|    enumerable: true,
     #|    get() { return this._value; },
-    #|    set(v) { this._value = String(v); this._valueDirty = true; if (typeof g.__emoonMarkDirty === 'function') g.__emoonMarkDirty(); }
+    #|    set(v) { this._value = String(v); this._valueDirty = true; markDirty(); }
     #|  });
     #|  Object.defineProperty(HTMLInputElement.prototype, 'checked', {
     #|    configurable: true,
     #|    enumerable: true,
     #|    get() { return this._checked; },
-    #|    set(v) { this._checked = Boolean(v); if (typeof g.__emoonMarkDirty === 'function') g.__emoonMarkDirty(); }
+    #|    set(v) { this._checked = Boolean(v); markDirty(); }
     #|  });
     #|  class HTMLTextAreaElement extends HTMLElement {
     #|    constructor() {
@@ -1033,7 +1038,7 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    configurable: true,
     #|    enumerable: true,
     #|    get() { return this._value; },
-    #|    set(v) { this._value = String(v); this._valueDirty = true; if (typeof g.__emoonMarkDirty === 'function') g.__emoonMarkDirty(); }
+    #|    set(v) { this._value = String(v); this._valueDirty = true; markDirty(); }
     #|  });
     #|  const inputValueDescriptor = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
     #|  const textareaValueDescriptor = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value');
@@ -1046,7 +1051,10 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|  const NON_TEXT_INPUT_TYPES = new Set([
     #|    'button', 'checkbox', 'color', 'file', 'hidden', 'image', 'radio', 'range', 'reset', 'submit',
     #|  ]);
-    #|  function markDirty() { if (typeof g.__emoonMarkDirty === 'function') g.__emoonMarkDirty(); }
+    #|  function markDirty() {
+    #|    domRevision++;
+    #|    if (typeof g.__emoonMarkDirty === 'function') g.__emoonMarkDirty();
+    #|  }
     #|  function clampSelectionOffset(v, len) {
     #|    const n = Number(v);
     #|    if (!Number.isFinite(n)) return 0;
@@ -1933,7 +1941,8 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|  };
     #|  g.__emoonRunTimers = () => {
     #|    const now = Date.now();
-    #|    let ran = false;
+    #|    let ran = pendingMove !== null && pendingMove !== domRevision;
+    #|    pendingMove = null;
     #|    for (const [id, timer] of [...__timerState.timers]) {
     #|      if (timer.due > now) continue;
     #|      if (timer.interval === null) __timerState.timers.delete(id);
@@ -1988,11 +1997,13 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|      targets.uids.set(n._uid, n);
     #|      attrs += ' data-crater-domid="' + (paragraph ? 'p:' : '') + n._uid + '"';
     #|    }
+    #|    if (targets?.uids && hovered.has(n)) attrs += ' data-emoon-hover=""';
     #|    if (targets && n === document.activeElement && n !== document.body) attrs += ' data-emoon-focus=""';
+    #|    const password = n.localName === 'input' && n.type === 'password';
     #|    for (const [k, v] of n.attributes.entries()) {
     #|      if (targets && k === 'data-emoon-focus') continue;
-    #|      if (targets?.uids && k === 'data-crater-domid') continue;
-    #|      if (targets?.uids && n.localName === 'input' && k === 'value') continue;
+    #|      if (targets?.uids && (k === 'data-crater-domid' || k === 'data-emoon-hover')) continue;
+    #|      if ((targets?.uids || (targets && password)) && n.localName === 'input' && k === 'value') continue;
     #|      if (anonymous && k === 'id') continue;
     #|      if (k !== 'style') attrs += ` ${k}="${escapeAttr(v)}"`;
     #|    }
@@ -2009,8 +2020,12 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    if (css) attrs += ` style="${escapeAttr(css)}"`;
     #|    // input is void. Its current value is part of the replaced control,
     #|    // never a text node in the parent's layout or accessibility text.
-    #|    if (targets?.uids && n.localName === 'input') {
-    #|      if (n.value || n.hasAttribute('value')) attrs += ' value="' + escapeAttr(n.value) + '"';
+    #|    if (n.localName === 'input' && (targets?.uids || password)) {
+    #|      if (targets && (n.value || n.hasAttribute('value'))) {
+    #|        // Only the mask length is needed to paint password fields.
+    #|        const value = password ? n.value.replace(/[\s\S]/gu, '*') : n.value;
+    #|        attrs += ' value="' + escapeAttr(value) + '"';
+    #|      }
     #|      return '<input' + attrs + '>';
     #|    }
     #|    if (n.localName === 'input' || n.localName === 'textarea') {
@@ -2495,6 +2510,8 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|      const terms = q.trim().replace(/^only\s+/, '').split(/\s+and\s+/);
     #|      return terms.every(term => {
     #|        if (term === 'screen' || term === 'all') return true;
+    #|        const device = term.match(/^\(\s*(?:any-)?(hover|pointer)\s*(?::\s*([\w-]+)\s*)?\)$/);
+    #|        if (device) return !device[2] || device[2] === (device[1] === 'hover' ? 'hover' : 'fine');
     #|        const scheme = term.match(/^\(\s*prefers-color-scheme\s*:\s*(light|dark)\s*\)$/);
     #|        if (scheme) return scheme[1] === preferredScheme;
     #|        const size = term.match(/^\(\s*(min-|max-)?(width|height)\s*:\s*(\d+(?:\.\d+)?)px\s*\)$/);
@@ -2589,7 +2606,68 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|      if (el.isConnected) scrolls.push([el === document.documentElement ? -1 : el._uid, el.scrollLeft, el.scrollTop]);
     #|    }
     #|    scrollRequests.clear();
-    #|    return {html, styles, measures, scrolls};
+    #|    pendingMove = null;
+    #|    return {html, styles, measures, scrolls, pointer};
+    #|  };
+    #|  // Keep layout identities and the hovered ancestor chain private. A resize
+    #|  // or scroll can change the target even when the mouse has not moved.
+    #|  let pointer = null;
+    #|  let pendingMove = null;
+    #|  g.__emoonPointerAt = (uid, clientX, clientY, moved) => {
+    #|    pointer = [clientX, clientY];
+    #|    const target = uid === null ? null : layoutTargets.uids?.get(uid) || document.body;
+    #|    const previous = [...hovered];
+    #|    const next = [];
+    #|    for (let node = target; node; node = node.parentElement) next.push(node);
+    #|    let leave = previous.length, enter = next.length;
+    #|    while (leave && enter && previous[leave - 1] === next[enter - 1]) { leave--; enter--; }
+    #|    const changed = leave !== 0 || enter !== 0;
+    #|    if (!changed && !moved) return false;
+    #|    const before = domRevision;
+    #|    const old = previous[0] || null;
+    #|    const point = { clientX, clientY, view: g, buttons: 0 };
+    #|    if (changed) {
+    #|      hovered = new Set(next);
+    #|      // Boundary events bubble only for over/out. A transition between
+    #|      // siblings must not send leave or enter to their shared ancestors.
+    #|      for (const kind of ['pointer', 'mouse']) {
+    #|        const Ctor = kind === 'pointer' ? PointerEvent : MouseEvent;
+    #|        const send = (el, suffix, relatedTarget, bubbles) => {
+    #|          if (!el?.isConnected) return;
+    #|          el.dispatchEvent(new Ctor(kind + suffix, {
+    #|            ...point, relatedTarget, bubbles, cancelable: bubbles, composed: bubbles,
+    #|            button: kind === 'pointer' ? -1 : 0,
+    #|          }));
+    #|        };
+    #|        if (old !== target) send(old, 'out', target, true);
+    #|        for (let i = 0; i < leave; i++) send(previous[i], 'leave', target, false);
+    #|        if (old !== target) send(target, 'over', old, true);
+    #|        for (let i = enter - 1; i >= 0; i--) send(next[i], 'enter', old, false);
+    #|      }
+    #|    }
+    #|    if (moved && target?.isConnected) {
+    #|      const options = { ...point, bubbles: true, cancelable: true, composed: true };
+    #|      target.dispatchEvent(new PointerEvent('pointermove', { ...options, button: -1 }));
+    #|      target.dispatchEvent(new MouseEvent('mousemove', options));
+    #|      // A handler may queue a microtask. Avoid serializing and repainting
+    #|      // the page for motion with no layout or content changes.
+    #|      pendingMove = before;
+    #|    }
+    #|    return changed || before !== domRevision;
+    #|  };
+    #|  g.__emoonPointerClick = (key, clientX, clientY, uid) => {
+    #|    // The nearest named control wins. Anonymous areas still receive a
+    #|    // bubbling click, including clicks used to dismiss a popup.
+    #|    const el = key ? g.__emoonHitTarget(key) : layoutTargets.uids?.get(uid) || document.body;
+    #|    if (!el) return false;
+    #|    const init = { clientX, clientY, button: 0, buttons: 1, view: g, bubbles: true, cancelable: true, composed: true };
+    #|    const mouse = el.dispatchEvent(new PointerEvent('pointerdown', init));
+    #|    if (mouse) el.dispatchEvent(new MouseEvent('mousedown', init));
+    #|    init.buttons = 0;
+    #|    el.dispatchEvent(new PointerEvent('pointerup', init));
+    #|    if (mouse) el.dispatchEvent(new MouseEvent('mouseup', init));
+    #|    if (el.isConnected) el.dispatchEvent(new PointerEvent('click', init));
+    #|    return true;
     #|  };
     #|  g.__emoonWheel = (uid, clientX, clientY, deltaX, deltaY) => {
     #|    const target = layoutTargets.uids?.get(uid) || document.body;

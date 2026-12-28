@@ -544,3 +544,36 @@ test "transparent sRGB fills resolve scoped variables without applying alpha twi
   assert_true(fills.contains(0x9854121aU))
   assert_true(fills.contains(0x887766ffU))
 }
+
+///|
+test "hover selectors honor the desktop media type and retained ancestor chain" {
+  let page = LiveDomLayout::new(240, 120)
+  let css =
+    #|body{margin:0}section{height:50px;background:#123456}i{display:block;height:12px}
+    #|@media (hover:hover) and (pointer:fine){section:hover{background:#445566}section:hover i{height:24px}}
+    #|@media (hover:none),(any-pointer:coarse){section{background:#119900}section i{height:38px}}
+  let plain =
+    #|<section data-crater-domid="7"><i id="label" data-crater-domid="8"></i></section>
+  let hot =
+    #|<section data-crater-domid="7" data-emoon-hover=""><i id="label" data-crater-domid="8" data-emoon-hover=""></i></section>
+  for entry in [(plain, 12.0, 0x123456ffU), (hot, 24.0, 0x445566ffU), (plain, 12.0, 0x123456ffU)] {
+    let (html, height, color) = entry
+    page.set_document(html, css=[css])
+    assert_eq(scrolled_box(page, "label").height, height)
+    assert_eq(page.wheel_target(20, 8), 8)
+    let dl = page.ensure_layout()
+    assert_true(dl.cmds.any(fn(c) { c.op == 1 && c.rgba == color }))
+  }
+}
+
+///|
+test "a password field paints only masked text and never contributes a probe value" {
+  let page = LiveDomLayout::new(240, 120)
+  let html =
+    #|<input type="password" id="pin" value="Example">
+  page.set_document(html, css=["input{width:120px;height:24px;line-height:20px}"])
+  let rows = page.prepare_diagnostic_layout(live=true)
+  assert_false(rows.contains("Example"))
+  assert_false(rows.contains("*******"))
+  assert_eq(only_painted_run(page), "*******")
+}

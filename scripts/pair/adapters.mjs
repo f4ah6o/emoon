@@ -22,6 +22,15 @@ export function frameReader() {
       for (const line of lines) {
         if (!line.startsWith(prefix)) continue
         const f = JSON.parse(line.slice(prefix.length))
+        const previous = frames.get(f.window)
+        // Older binaries do not advertise click acknowledgements. Once
+        // advertised, the counter must remain present and monotonic.
+        if (f.clicks !== undefined || f.lastClick !== undefined || previous?.clicks !== undefined) {
+          if (!Number.isSafeInteger(f.clicks) || f.clicks < (previous?.clicks ?? 0) ||
+              (f.clicks === 0 ? f.lastClick !== null :
+                !Array.isArray(f.lastClick) || f.lastClick.length !== 2 || !f.lastClick.every(Number.isFinite)))
+            throw Error('Malformed or out-of-order emoon click frame')
+        }
         if (
           f.version !== 1 ||
           typeof f.window !== 'string' ||
@@ -106,6 +115,7 @@ export async function withEmoon({ bin, app, s, d }, run) {
         scroll: f.scroll,
         wheels: f.wheels,
         lastWheel: f.lastWheel,
+        ...(f.clicks === undefined ? {} : { clicks: f.clicks, lastClick: f.lastClick }),
         ...(f.scrollMetrics || Object.keys(scrollers).length ? { scrollers } : {}),
         ...result,
       }

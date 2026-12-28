@@ -7,7 +7,19 @@ import { equalPair, withElectron, withEmoon } from './adapters.mjs'
 import { inside, aim } from './scenario.mjs'
 
 const buttons = { up: 4, down: 5, left: 6, right: 7 }
-async function act(d, a, handle, previous, reference, timeout) {
+// Stable pixels can still belong to the previous action if the renderer is
+// busy. Require a submitted frame for this exact native click when supported.
+export async function waitForClick(sample, previous, point, timeout) {
+  if (previous.clicks === undefined) return
+  const frame = await until('click delivery', timeout, async () => {
+    const current = await sample()
+    return current && current.clicks > previous.clicks && current
+  }, 30)
+  if (frame.clicks !== previous.clicks + 1) throw Error('Unexpected extra click input')
+  if (!equalPair(frame.lastClick, point)) throw Error('Click reached different coordinates')
+}
+
+async function act(d, a, handle, previous, reference, timeout, changedWindow) {
   const { id, sample } = handle
   const info = { type: a.type }
   d.focus(id)
@@ -23,6 +35,9 @@ async function act(d, a, handle, previous, reference, timeout) {
       break
     case 'click':
       d.x('click', 1)
+      // An action that closes the old window is acknowledged by binding
+      // the new surface. No further frame is required on a closed window.
+      if (!changedWindow) await waitForClick(sample, previous, info.point, timeout)
       break
     case 'key':
       info.key = a.key
@@ -119,9 +134,9 @@ export async function capture({ s, app, engine, bin, dir, side, setup, libraryDi
           try {
             if (reference && !reference.steps[i]?.complete)
               throw Error('No complete reference step for paired input')
-            if (step.action)
-              input = await act(d, step.action, handle, prior, reference?.steps[i], s.settle.timeoutMs)
             const changed = !handle || s.steps[i - 1].window !== step.window
+            if (step.action)
+              input = await act(d, step.action, handle, prior, reference?.steps[i], s.settle.timeoutMs, changed)
             // Reuse the selected surface, but bind the new step's probes.
             handle = await adapter.open(step, s.settle.timeoutMs)
             if (changed) {

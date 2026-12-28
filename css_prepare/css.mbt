@@ -927,14 +927,67 @@ pub fn resolve_has_lists(css : String, resolve : (String) -> String?) -> String 
 }
 
 ///|
+// The desktop host has a fine pointer with hover. Crater treats unknown
+// discrete values as true, even for "(hover: none)". Resolve false terms in
+// simple desktop media queries while retaining other branches and conditions.
+fn desktop_pointer_media(query : String) -> String? {
+  let lower = query.to_lower()
+  if !(lower.contains("hover") || lower.contains("pointer")) ||
+     lower.contains("/*") || lower.contains("\"") || lower.contains("'") ||
+     lower.contains("\\") {
+    return None
+  }
+  let branches : Array[String] = []
+  let mut changed = false
+  for part in query.split(",") {
+    let branch = part.trim().to_owned()
+    if branch.is_empty() { return None }
+    let text = branch.to_lower()
+    let mut start = 0
+    let mut mismatch = false
+    while text[start:].find("(") is Some(i) {
+      let prefix = text[start:start+i].trim().to_owned()
+      // Preserve grouped conditions, disjunctions, and nested negations.
+      if (start > 0 && prefix != "and") ||
+         (start == 0 && !prefix.is_empty() && prefix != "not" && !prefix.has_suffix(" and")) {
+        return None
+      }
+      let left = start + i + 1
+      guard text[left:].find(")") is Some(j) else { return None }
+      let term = text[left:left+j]
+      if term.contains("(") { return None }
+      if term.find(":") is Some(colon) {
+        let feature = term[:colon].trim().to_owned()
+        let value = term[colon+1:].trim().to_owned()
+        if (feature is ("hover" | "any-hover") && value == "none") ||
+           (feature is ("pointer" | "any-pointer") && value is ("none" | "coarse")) {
+          mismatch = true
+        }
+      }
+      start = left + j + 1
+    }
+    if start > 0 && !text[start:].trim().is_empty() { return None }
+    if mismatch {
+      changed = true
+      branches.push(if text.has_prefix("not ") { "all" } else { "not all" })
+    } else {
+      branches.push(branch)
+    }
+  }
+  if changed { Some(" " + branches.join(", ")) } else { None }
+}
+
+///|
 fn normalize_selectors(css : String, scoped : Bool, has_list? : ((String) -> String?)? = None) -> String {
   if has_list is None && !css.contains(":empty") && !css.contains(":where(:scope,*)") &&
-     !(scoped && (css.contains("::-webkit-scrollbar") || css.contains(":disabled") || css.contains(":focus"))) { return css }
+     !(scoped && (css.contains("::-webkit-scrollbar") || css.contains(":disabled") || css.contains(":focus") || css.contains(":hover") ||
+         (css.contains("@media") && (css.contains("hover") || css.contains("pointer"))))) { return css }
   let chars = css.to_array()
   let n = chars.length()
   let output = StringBuilder()
   let pending : Array[(Int, Int, String)] = []
   let mut inactive_depth = 0
+  let mut at_rule = false
   let mut start = 0
   let mut i = 0
   while i < n {
@@ -953,9 +1006,10 @@ fn normalize_selectors(css : String, scoped : Bool, has_list? : ((String) -> Str
       if ch == '{' { inactive_depth += 1 }
       if ch == '}' {
         inactive_depth -= 1
-        if inactive_depth == 0 { start = i + 1 }
+        if inactive_depth == 0 { start = i + 1; at_rule = false }
       }
     } else if scoped && ch == '@' && i+9 <= n && chars[i:i+9] is ['@','s','u','p','p','o','r','t','s'] {
+      at_rule = true
       // Crater flattens @supports. Exclude the fallback for the scrollbar
       // selector we support, including nested rules but not quoted braces.
       let query = StringBuilder()
@@ -970,7 +1024,25 @@ fn normalize_selectors(css : String, scoped : Bool, has_list? : ((String) -> Str
         inactive_depth = 1
         i = j
       }
+    } else if scoped && ch == '@' && i+6 < n &&
+      chars[i:i+6] is ['@','m','e','d','i','a'] &&
+      chars[i+6] is (' ' | '\t' | '\n' | '\r' | '(') {
+      at_rule = true
+      let mut j = i + 6
+      let query = StringBuilder()
+      while j < n && j-i < 1024 && !(chars[j] is ('{' | '}' | ';' | '"' | '\'' | '\\' | '/')) {
+        query.write_char(chars[j])
+        j += 1
+      }
+      if j < n && chars[j] == '{' &&
+         desktop_pointer_media(query.to_string()) is Some(replacement) {
+        pending.push((i+6, j-i-6, replacement))
+        i = j - 1
+      }
+    } else if ch == '@' {
+      at_rule = true
     } else if ch == '{' {
+      at_rule = false
       for entry in pending {
         let (at, count, replacement) = entry
         for j in start..<at { output.write_char(chars[j]) }
@@ -979,6 +1051,7 @@ fn normalize_selectors(css : String, scoped : Bool, has_list? : ((String) -> Str
       }
       pending.clear()
     } else if ch == '}' || ch == ';' {
+      at_rule = false
       pending.clear()
     } else if ch == ':' {
       if has_list is Some(resolve) && i+5 <= n && chars[i:i+5] is [':','h','a','s','('] {
@@ -996,6 +1069,8 @@ fn normalize_selectors(css : String, scoped : Bool, has_list? : ((String) -> Str
           pending.push((i,j-i+1,replacement))
           i = j
         }
+      } else if scoped && !at_rule && i+6 <= n && chars[i:i+6] is [':','h','o','v','e','r'] && (i+6 == n || !is_ident_char(chars[i+6])) {
+        pending.push((i, 6, "[data-emoon-hover]"))
       } else if scoped && i+6 <= n && chars[i:i+6] is [':','f','o','c','u','s'] && (i+6 == n || !is_ident_char(chars[i+6])) {
         pending.push((i, 6, "[data-emoon-focus]"))
       } else if scoped && i+9 <= n && chars[i:i+9] is [':','d','i','s','a','b','l','e','d'] && (i+9 == n || !is_ident_char(chars[i+9])) {

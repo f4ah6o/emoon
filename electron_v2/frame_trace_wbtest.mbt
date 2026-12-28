@@ -74,3 +74,27 @@ test "frame aliases retain author IDs, test IDs, class and tag in document order
   assert_true(rows.contains("topchild"))
   assert_eq(layout.ensure_layout().hit_test_id(2, 2), Some("row"))
 }
+
+///|
+test "click acknowledgements wait for a successful frame even without layout changes" {
+  guard FrameTrace::parse("[]") is Some(trace) else { fail("config") }
+  let layout = @display_list.LiveDomLayout::new(300, 180)
+  trace.prepare(layout)
+  guard trace.submitted(1UL, layout) is Some(initial) else { fail("initial") }
+  assert_true(initial.contains("\"clicks\":0"))
+  assert_true(initial.contains("\"lastClick\":null"))
+  let passes = layout.layout_pass_count()
+  trace.click(126, 62)
+  trace.prepare(layout)
+  guard trace.submitted(1UL, layout) is Some(first) else { fail("click") }
+  assert_true(first.contains("\"clicks\":1"))
+  assert_true(first.contains("\"lastClick\":[126,62]"))
+  assert_true(first.contains("\"wheels\":0"))
+  assert_eq(trace.submitted(1UL, layout), None)
+  trace.click(6, 8)
+  trace.click(20, 72)
+  guard trace.submitted(1UL, layout) is Some(next) else { fail("deferred") }
+  assert_true(next.contains("\"clicks\":3"))
+  assert_true(next.contains("\"lastClick\":[20,72]"))
+  assert_eq(layout.layout_pass_count(), passes)
+}

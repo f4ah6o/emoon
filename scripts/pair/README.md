@@ -74,6 +74,17 @@ node cli.mjs run --scenario examples/panes.json --app examples/panes-app \
   --electron "$ELECTRON_BIN" --emoon "$EMOON_BIN" --repeat 3 --out nested
 ```
 
+`examples/preferences.json` では、DOM から挿入した段落、単一行の入力欄とリセット操作、ウィンドウの幅に応じたラベルの省略を確認します。省略したラベルもテキストプローブでは全文を検証します。
+
+`examples/pointer.json` では、書棚の上でポインターを動かさずにリサイズやスクロールを行います。`:hover` の対象とプレビューの見出しが一緒に切り替わり、書棚から出ると元に戻ることを確認します。
+
+```sh
+node cli.mjs run --scenario examples/preferences.json --app examples/preferences-app \
+  --electron "$ELECTRON_BIN" --emoon "$EMOON_BIN" --repeat 3 --out preferences
+node cli.mjs run --scenario examples/pointer.json --app examples/pointer-app \
+  --electron "$ELECTRON_BIN" --emoon "$EMOON_BIN" --repeat 3 --out pointer
+```
+
 テキスト入力の例は emoon の既存フィクスチャ `tests/fixtures/app-dir-edit` を使います。入力欄に移動してクリックし、`abc`、BackSpace、`d` の順で実際に入力し、アプリが表示した編集履歴を照合します。
 
 ```sh
@@ -186,6 +197,8 @@ node cli.mjs run --scenario examples/dsh.json \
 | `settle` | 既定で `samples: 3`、`intervalMs: 110`、`timeoutMs: 30000`。連続する画像と計測値が一致するまで待ちます。アプリの終了やタイムアウトはエラーです。 |
 
 一連の操作で観測する同じ論理要素には常に同じキーを使います。位置はビューポート左上を原点とした px、右と下が正です。スクロールによって内容が上に動くと、要素の Δy は負、対応する scrollTop の変化は正です。矩形はクリッピング前の座標で、他の要素による遮蔽までは判定しません。
+
+クリックの直後は、見た目が安定していても直前の操作の画面が残っている場合があります。`clicks` と `lastClick` を通知する emoon では、同じウィンドウのクリックが 1 回だけ指定座標に届き、ハンドラーの処理後のフレームが提出されてから安定判定を始めます。ウィンドウを切り替える操作では新しい画面を待ちます。旧バイナリや Electron 側の記録にはこの確認がないため、アプリ状態を特定できる `ready` も指定してください。クリック数と座標は対応するトレースの再採点時にも検証します。
 
 ## 判定と再採点
 
