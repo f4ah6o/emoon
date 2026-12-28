@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8">
+  <title>Inline artwork</title>
+  <style>
+    body { margin: 0; background: #fff; color: #214467; font: 16px/23px Arial, sans-serif }
+    section { position: absolute; top: 18px; width: 152px; --ink: #258b7e }
+    #left { left: 20px }
+    #right { left: 204px }
+    #pane, #row, #fixed { background: #dcebf4; width: 128px }
+    #pane { height: 88px; overflow: auto; scrollbar-width: none }
+    #fixed { height: 23px }
+    #frames { top: 162px; width: 324px; display: flex; left: 20px; gap: 16px }
+    #frames div {
+      width: 68px; height: 48px; flex: none; border-radius: 14px;
+      background: #dcebf4; box-shadow: inset 0 0 0 var(--ring, 4px) var(--ink, #11456a);
+    }
+    #frames #join { border: 2px solid #16394c; border-radius: 14px 0 0 14px }
+    #frames #layer { box-shadow: inset 0 0 0 3px #245679, inset 0 0 0 8px #91c5dc }
+    #frames #pill { border-radius: 30px; --ink: #353f96 }
+    @media (max-width: 415px) {
+      body { line-height: 35px }
+      section { --ink: #a65038; --ring: 6px }
+    }
+  </style>
+  <body>
+    <section id="left">
+      <div>Artwork</div>
+      <div id="pane"><svg id="art" width="128" height="88" viewBox="0 0 128 88">
+        <defs>
+          <linearGradient id="wash" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="128" y2="88">
+            <stop stop-color="#17416b"></stop>
+            <stop offset="1" stop-color="#419dc0"></stop>
+          </linearGradient>
+        </defs>
+        <rect width="128" height="88" rx="20" fill="url(#wash)"></rect>
+        <rect x="28" y="20" width="72" height="48" ry="12" fill="#59dcb4" fill-opacity=".68"></rect>
+      </svg></div>
+    </section>
+    <section id="right">
+      <div>Short image</div>
+      <div id="row"><img id="line" width="64" height="6" src="accent.svg" alt=""></div>
+      <div>Fixed row</div>
+      <div id="fixed"><img id="other" width="64" height="6" src="accent.svg" alt=""></div>
+    </section>
+    <section id="frames">
+      <div id="ring"></div><div id="join"></div><div id="layer"></div><div id="pill"></div>
+    </section>
+  </body>
+</html>

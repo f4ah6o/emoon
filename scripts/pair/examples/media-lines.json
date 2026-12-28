@@ -1,0 +1,96 @@
+{
+  "schema": 1,
+  "name": "Image baselines and inset rings",
+  "windows": {
+    "main": {"size": [470, 252]}
+  },
+  "probes": {
+    "pane": {"id": "pane"},
+    "art": {"id": "art"},
+    "row": {"id": "row"},
+    "line": {"id": "line"},
+    "fixed": {"id": "fixed"},
+    "other": {"id": "other"},
+    "ring": {"id": "ring"},
+    "join": {"id": "join"},
+    "layer": {"id": "layer"},
+    "pill": {"id": "pill"}
+  },
+  "steps": [
+    {"id": "open", "window": "main", "observe": ["pane", "art", "row", "line", "fixed", "other", "ring", "join", "layer", "pill"], "ready": ["art", "line", "pill"]},
+    {
+      "id": "down",
+      "action": {"type": "wheel", "at": [80, 80], "direction": "down", "ticks": 1},
+      "observe": ["pane", "art", "row", "line", "fixed", "other", "ring", "join", "layer", "pill"],
+      "ready": ["art", "line", "pill"],
+      "checks": [
+        {"probe": "art", "axis": "y", "range": [-6, -6]},
+        {"probe": "pane", "axis": "y", "range": [0, 0]},
+        {"probe": "line", "axis": "y", "range": [0, 0]},
+        {"probe": "$scroll", "axis": "y", "range": [0, 0]}
+      ]
+    },
+    {
+      "id": "edge",
+      "action": {"type": "wheel", "at": [80, 80], "direction": "down", "ticks": 1},
+      "observe": ["pane", "art", "row", "line", "fixed", "other", "ring", "join", "layer", "pill"],
+      "ready": ["art", "line", "pill"],
+      "checks": [
+        {"probe": "art", "axis": "y", "range": [0, 0]},
+        {"probe": "pane", "axis": "y", "range": [0, 0]},
+        {"probe": "line", "axis": "y", "range": [0, 0]},
+        {"probe": "$scroll", "axis": "y", "range": [0, 0]}
+      ]
+    },
+    {
+      "id": "narrow",
+      "action": {"type": "resize", "size": [390, 252]},
+      "observe": ["pane", "art", "row", "line", "fixed", "other", "ring", "join", "layer", "pill"],
+      "ready": ["art", "line", "pill"],
+      "checks": [
+        {"probe": "pane", "axis": "y", "range": [12, 12]},
+        {"probe": "art", "axis": "y", "range": [12, 12]},
+        {"probe": "line", "axis": "y", "range": [18, 18]},
+        {"probe": "other", "axis": "y", "range": [42, 42]},
+        {"probe": "$scroll", "axis": "y", "range": [0, 0]}
+      ]
+    },
+    {
+      "id": "more",
+      "action": {"type": "wheel", "at": [80, 80], "direction": "down", "ticks": 1},
+      "observe": ["pane", "art", "row", "line", "fixed", "other", "ring", "join", "layer", "pill"],
+      "ready": ["art", "line", "pill"],
+      "checks": [
+        {"probe": "art", "axis": "y", "range": [-6, -6]},
+        {"probe": "pane", "axis": "y", "range": [0, 0]},
+        {"probe": "line", "axis": "y", "range": [0, 0]},
+        {"probe": "$scroll", "axis": "y", "range": [0, 0]}
+      ]
+    },
+    {
+      "id": "wide",
+      "action": {"type": "resize", "size": [470, 252]},
+      "observe": ["pane", "art", "row", "line", "fixed", "other", "ring", "join", "layer", "pill"],
+      "ready": ["art", "line", "pill"],
+      "checks": [
+        {"probe": "pane", "axis": "y", "range": [-12, -12]},
+        {"probe": "art", "axis": "y", "range": [-6, -6]},
+        {"probe": "line", "axis": "y", "range": [-18, -18]},
+        {"probe": "other", "axis": "y", "range": [-42, -42]},
+        {"probe": "$scroll", "axis": "y", "range": [0, 0]}
+      ]
+    },
+    {
+      "id": "home",
+      "action": {"type": "wheel", "at": [80, 80], "direction": "up", "ticks": 1},
+      "observe": ["pane", "art", "row", "line", "fixed", "other", "ring", "join", "layer", "pill"],
+      "ready": ["art", "line", "pill"],
+      "checks": [
+        {"probe": "art", "axis": "y", "range": [6, 6]},
+        {"probe": "pane", "axis": "y", "range": [0, 0]},
+        {"probe": "line", "axis": "y", "range": [0, 0]},
+        {"probe": "$scroll", "axis": "y", "range": [0, 0]}
+      ]
+    }
+  ]
+}

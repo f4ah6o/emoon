@@ -66,6 +66,8 @@ pub struct LiveDomLayout {
   mut scroll_y : Double
   priv scroll : ScrollState
   priv mut source : LayoutSource?
+  priv mut sheets : ExternalSheets?
+  priv mut recent_icons : IconRasterCache?
   priv mut reflows : Int
   mut dirty : Bool
   mut layout_count : Int
@@ -87,6 +89,8 @@ pub fn LiveDomLayout::new(
     scroll_y: 0.0,
     scroll: ScrollState::new(),
     source: None,
+    sheets: None,
+    recent_icons: None,
     reflows: 0,
     dirty: true,
     layout_count: 0,
@@ -98,6 +102,11 @@ pub fn LiveDomLayout::new(
 ///|
 pub fn LiveDomLayout::set_icon_reader(self : LiveDomLayout, reader : (String) -> String?) -> Unit {
   self.icon_reader = reader
+  if self.source is Some(source) {
+    source.icons.images.clear()
+    source.icons.bytes = 0
+  }
+  self.recent_icons = None
   self.dirty = true
 }
 
@@ -110,7 +119,8 @@ pub fn LiveDomLayout::set_document(
   if self.html == html && self.css == css { return }
   self.source = None
   self.html = html
-  self.css = css
+  // Keep the comparison input independent of edits to the caller's array.
+  self.css = css.copy()
   self.dirty = true
 }
 
@@ -243,6 +253,50 @@ priv struct LayoutSource {
 }
 
 ///|
+// A single external sheet bundle per page. Never reuse selectors' matches,
+// computed values or a previous DOM. Inline declarations can change which
+// length fallbacks are safe to simplify even when the sheets are identical.
+priv struct ExternalSheets {
+  inputs : Array[String]
+  width : Double
+  height : Double
+  dark : Bool
+  hints : Map[String, String]
+  normalized : Array[String]
+  rewritten : Array[String]
+  bundle : @renderer.PreparedExternalCss
+}
+
+///|
+fn LiveDomLayout::prepare_styles(
+  self : LiveDomLayout,
+  doc : @html.Document,
+  ctx : @renderer.RenderContext,
+  dark : Bool,
+) -> @renderer.PreparedRenderDocument {
+  let hints = @css_prepare.inline_property_hints(self.html)
+  let css = match self.sheets {
+    Some(old) if old.width == self.viewport_w && old.height == self.viewport_h &&
+      old.dark == dark && old.inputs == self.css && old.hints == hints => old.normalized
+    _ => @css_prepare.prepare_external_css(
+      self.css, self.viewport_w, self.viewport_h, scoped=true, dark~, document_html=self.html)
+  }
+  if css.any(fn(sheet) { sheet.contains("[data-emoon-css-empty]") || sheet.contains("[data-emoon-css-disabled]") }) {
+    mark_css_states(doc.root)
+  }
+  let rewritten = mark_descendant_lists(doc.root, css)
+  let bundle = match self.sheets {
+    Some(old) if old.rewritten == rewritten => old.bundle
+    _ => @renderer.prepare_external_css(rewritten)
+  }
+  self.sheets = Some({
+    inputs: self.css, width: self.viewport_w, height: self.viewport_h,
+    dark, hints, normalized: css, rewritten, bundle,
+  })
+  @renderer.prepare_render_document_with_prepared_external_css(doc, ctx, bundle)
+}
+
+///|
 fn LiveDomLayout::render_layout(
   self : LiveDomLayout,
   probes : (Bool,Array[String],Map[String,Bool]?)?,
@@ -264,9 +318,9 @@ fn LiveDomLayout::render_layout(
       let ctx = { ..@renderer.RenderContext::default(),
         viewport_width:self.viewport_w, viewport_height:self.viewport_h,
         color_scheme:if dark {Dark} else {Light} }
-      let css = @css_prepare.prepare_external_css(
-        self.css,self.viewport_w,self.viewport_h,scoped=true,dark~,document_html=self.html)
-      let prepared = layout_document(doc,ctx,css,probes,ids,prefix)
+      let styles = self.prepare_styles(doc, ctx, dark)
+      let prepared = layout_document(doc,ctx,styles,probes,ids,prefix)
+      prepared.icons.previous = self.recent_icons
       self.source = Some(prepared)
       self.reflows += 1
       prepared
@@ -277,6 +331,9 @@ fn LiveDomLayout::render_layout(
   self.sync_page_offset()
   let list = display_list_from_paint(root,self.viewport_w,self.viewport_h,self.scroll_x,
     self.scroll_y,self.icon_reader,source)
+  // Keep only the rasters used by the current layout after its first paint.
+  source.icons.previous = None
+  self.recent_icons = Some(source.icons)
   // A synthetic probe must never intercept a native click on an ancestor.
   let dl = if probes is Some((true,_,_)) {
     { ..list, hit_boxes: list.hit_boxes.filter(fn(b) { !b.id.has_prefix(source.prefix) }) }
@@ -314,6 +371,10 @@ fn expand_flex_contents(
   }
   if (node.id == "textarea" || node.id.has_prefix("textarea#") || node.id.has_prefix("textarea.")) &&
      s.font_family == "serif" { s.font_family = "monospace" }
+  if node.dom_id is Some(uid) && hints.clip_svg.contains(uid) {
+    s.overflow_x = Hidden
+    s.overflow_y = Hidden
+  }
   // Crater substitutes an opaque placeholder for exactly transparent img
   // backgrounds. Keep SVG transparency below one 8-bit alpha step instead,
   // without suppressing explicit author backgrounds (even placeholder gray).
@@ -614,24 +675,25 @@ fn fix_capped_widths(node : @node.Node, box : @core_layout.Layout, hints : TextL
 
 ///|
 fn layout_document(
-  doc : @html.Document, ctx : @renderer.RenderContext, css : Array[String],
+  doc : @html.Document, ctx : @renderer.RenderContext, prepared : @renderer.PreparedRenderDocument,
   probes : (Bool,Array[String],Map[String,Bool]?)?,
   ids : Map[String,Array[String]], prefix : String,
 ) -> LayoutSource {
   let masks = Map([])
   let insets = Map([])
   let inert = Map([])
-  if css.any(fn(sheet) { sheet.contains("[data-emoon-css-empty]") || sheet.contains("[data-emoon-css-disabled]") }) {
-    mark_css_states(doc.root)
-  }
-  let sheets = mark_descendant_lists(doc.root, css)
-  let prepared = @renderer.prepare_render_document(doc, ctx, sheets)
   let doc = { ..doc, root: resolve_cyclic_vars(doc.root, prepared, ctx) }
-  normalize_box_edges(prepared)
-  expand_box_rules(prepared)
+  // Crater shares declaration arrays between the stylesheet, selector
+  // indexes and other pages using this external CSS. Restore the original
+  // cascade after layout, including when the next DOM changes direction.
+  let restore : Array[() -> Unit] = []
+  normalize_box_edges(prepared, restore)
+  expand_box_rules(prepared, restore)
   let gutters = Map([])
   let effects = Map([])
-  let hints : TextLayoutHints = { normal_text: Map([]), auto_inputs: Map([]), autospace: Map([]) }
+  let hints : TextLayoutHints = {
+    normal_text: Map([]), auto_inputs: Map([]), autospace: Map([]), clip_svg: Map([]),
+  }
   resolve_display_vars(doc.root, prepared, ctx, masks, gutters, inert, effects, hints)
   resolve_pre_fonts(doc.root, prepared, ctx)
   resolve_sprite_icons(doc.root)
@@ -674,6 +736,9 @@ fn layout_document(
     }
   }
   refine(node,layout)
+  for i = restore.length() - 1; i >= 0; i = i - 1 {
+    restore[i]()
+  }
   { root:node,layout,paint:@paint_render.from_node_and_layout(node,layout),
     effects,hints,gutters,masks,insets,inert,probes,ids,prefix,
     icons:IconRasterCache::new(), ink:InkCache::new() }
@@ -891,6 +956,45 @@ fn compare_layers(a : @model.PaintNode,b : @model.PaintNode) -> Int {
 }
 
 ///|
+// A zero-offset, zero-blur inset shadow with positive spread is a ring on
+// the padding edge. It sits above the background, below borders and content,
+// and does not participate in layout, scrolling or pointer hit testing.
+fn paint_inset_rings(
+  cmds : Array[DrawCmd],
+  box : LayoutBox,
+  props : @model.PaintProperties,
+  opacity : Double,
+) -> Unit {
+  if props.box_shadows.is_empty() { return }
+  let l = props.border_left_width
+  let t = props.border_top_width
+  let r = props.border_right_width
+  let b = props.border_bottom_width
+  let width = box.width - l - r
+  let height = box.height - t - b
+  if width <= 0 || height <= 0 { return }
+  let inner = { ..box, x: box.x + l, y: box.y + t, width, height }
+  let (tl, tr, br, bl) = corner_radii(props, box.width, box.height)
+  // DrawCmd has one circular radius per corner. Use the smaller inner
+  // radius when unequal borders would otherwise require an ellipse.
+  let corners = { ..props,
+    border_top_left_radius: (tl - t.max(l)).max(0.0),
+    border_top_right_radius: (tr - t.max(r)).max(0.0),
+    border_bottom_right_radius: (br - b.max(r)).max(0.0),
+    border_bottom_left_radius: (bl - b.max(l)).max(0.0),
+  }
+  for i = props.box_shadows.length() - 1; i >= 0; i = i - 1 {
+    let shadow = props.box_shadows[i]
+    guard shadow.inset && shadow.blur_radius == 0 && shadow.offset_x == 0 &&
+      shadow.offset_y == 0 && shadow.spread_radius > 0 else { continue }
+    let color = pack_rgba_with_opacity(shadow.color, opacity)
+    if (color & 255U) == 0U { continue }
+    let spread = shadow.spread_radius
+    paint_box(cmds, inner, corners, color, if spread * 2 >= width.min(height) { 0.0 } else { spread })
+  }
+}
+
+///|
 fn collect_node(
   node : @model.PaintNode,
   ox : Double,
@@ -946,6 +1050,7 @@ fn collect_node(
         paint_box(cmds, box, node.paint, bg, 0.0)
       }
     }
+    if mask is None { paint_inset_rings(cmds, box, node.paint, opacity) }
     let bt = node.paint.border_top_width
     let br = node.paint.border_right_width
     let bb = node.paint.border_bottom_width

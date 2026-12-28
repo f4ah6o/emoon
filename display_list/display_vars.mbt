@@ -14,6 +14,7 @@ priv struct TextLayoutHints {
   normal_text : Map[Int, Bool]
   auto_inputs : Map[Int, Bool]
   autospace : Map[Int, Bool]
+  clip_svg : Map[Int, Bool]
 }
 
 ///|
@@ -42,6 +43,7 @@ fn resolve_display_vars(
   let mut typography = false
   let mut inputs = false
   let mut mixes = false
+  let mut shadow_vars = false
   let hide_scrollbars = @env.get_env_var("EMOON_HIDE_SCROLLBARS") == Some("1")
   fn gutter_prop(key : String) -> Bool {
     key is ("scrollbar-gutter" | "scrollbar-width" | "overflow" | "overflow-y" | "overflow-x")
@@ -69,6 +71,10 @@ fn resolve_display_vars(
           mixes = true
           collect(v)
         }
+        if decl.property == "box-shadow" && decl.value is Value(v) && v.contains("var(") {
+          shadow_vars = true
+          collect(v)
+        }
         if gutter_prop(decl.property) { scrollbar = true }
         if effect_prop(decl.property) { effects_found = true }
         if ((bar && decl.property is ("width" | "height")) || gutter_prop(decl.property) || effect_prop(decl.property) ||
@@ -85,6 +91,39 @@ fn resolve_display_vars(
     key is ("mask" | "-webkit-mask" | "mask-image" | "-webkit-mask-image")
   }
   let mut has_masks = false
+  // PaintNode retains tag#id only. Reserve existing IDs before temporarily
+  // tagging anonymous masks; these keys must not enter the hit-test map.
+  let reserved : Map[String,Bool] = Map([])
+  fn reserve(el : @html.Element) -> Unit {
+    // Both the first HTML paint and later live snapshots need the same
+    // empty caret line. Add it only to the private rendering tree, after
+    // :empty matching, so it follows line-height and any authored minimum.
+    if el.children.is_empty() && el.attributes.get("contenteditable") is Some(mode) &&
+      mode.to_lower() is ("" | "true" | "plaintext-only") &&
+      !(el.tag is ("input" | "textarea" | "select" | "img" | "svg" | "br" | "hr")) {
+      el.children.push(Text("\u{200b}"))
+    }
+    if el.tag == "input" { inputs = true }
+    if el.tag == "svg" { scrollbar = true }
+    el.attributes.remove("data-emoon-scrollbar")
+    if el.attributes.get(@renderer.crater_dom_id_attr) is Some(id) { reserved[id] = true }
+    if el.attributes.contains("data-emoon-focus") { effects_found = true }
+    if el.style is Some(style) {
+      if style.contains("box-shadow") && style.contains("var(") {
+        shadow_vars = true
+        collect(style)
+      }
+      if style.contains("-webkit-line-clamp") { clamps = true }
+      if style.contains("font") || style.contains("line-height") || style.contains("text-autospace") { typography = true }
+      if style.contains("overflow") || style.contains("scrollbar-") { scrollbar = true }
+      if style.contains("position") || style.contains("translate") || style.contains("overscroll") || style.contains("clip-path") || style.contains("list-style") { effects_found = true }
+    }
+    if el.id is Some(id) { reserved[id] = true }
+    if el.style is Some(style) && style.contains("pointer-events") { pointer = true }
+    if el.style is Some(style) && style.contains("mask") { has_masks = true }
+    for child in el.children { if child is Element(e) { reserve(e) } }
+  }
+  reserve(root)
   for _ in 0..<4 {
     let before = names.length()
     for sheet in prepared.stylesheets {
@@ -106,6 +145,7 @@ fn resolve_display_vars(
       } else { rule.declarations.filter(fn(d) {
         if d.property is ("text-align" | "font-weight" | "line-height" | "font" | "text-autospace") { typography = true; return true }
         if d.property == "pointer-events" { pointer = true; return true }
+        if shadow_vars && d.property == "box-shadow" { return true }
         if mixes && d.property is ("background" | "background-color") { return true }
         if gutter_prop(d.property) || effect_prop(d.property) { return true }
         if mask_prop(d.property) { has_masks = true; return true }
@@ -119,34 +159,6 @@ fn resolve_display_vars(
       }
     }
   }
-  // PaintNode retains tag#id only. Reserve existing IDs before temporarily
-  // tagging anonymous masks; these keys must not enter the hit-test map.
-  let reserved : Map[String,Bool] = Map([])
-  fn reserve(el : @html.Element) -> Unit {
-    // Both the first HTML paint and later live snapshots need the same
-    // empty caret line. Add it only to the private rendering tree, after
-    // :empty matching, so it follows line-height and any authored minimum.
-    if el.children.is_empty() && el.attributes.get("contenteditable") is Some(mode) &&
-      mode.to_lower() is ("" | "true" | "plaintext-only") &&
-      !(el.tag is ("input" | "textarea" | "select" | "img" | "svg" | "br" | "hr")) {
-      el.children.push(Text("\u{200b}"))
-    }
-    if el.tag == "input" { inputs = true }
-    el.attributes.remove("data-emoon-scrollbar")
-    if el.attributes.get(@renderer.crater_dom_id_attr) is Some(id) { reserved[id] = true }
-    if el.attributes.contains("data-emoon-focus") { effects_found = true }
-    if el.style is Some(style) {
-      if style.contains("-webkit-line-clamp") { clamps = true }
-      if style.contains("font") || style.contains("line-height") || style.contains("text-autospace") { typography = true }
-      if style.contains("overflow") || style.contains("scrollbar-") { scrollbar = true }
-      if style.contains("position") || style.contains("translate") || style.contains("overscroll") || style.contains("clip-path") || style.contains("list-style") { effects_found = true }
-    }
-    if el.id is Some(id) { reserved[id] = true }
-    if el.style is Some(style) && style.contains("pointer-events") { pointer = true }
-    if el.style is Some(style) && style.contains("mask") { has_masks = true }
-    for child in el.children { if child is Element(e) { reserve(e) } }
-  }
-  reserve(root)
   if !inputs && !typography && !has_masks && names.is_empty() && !clamps && !scrollbar && !effects_found && !pointer { return }
   let mut serial = 0
   let sheets = [@css.IndexedStylesheet::new(index)]
@@ -163,9 +175,11 @@ fn resolve_display_vars(
       ("" | "text" | "number" | "tel" | "email" | "url" | "password" | "search")
     let inline_mask = inline.contains("mask") && el.children.is_empty()
     let inline_font = inline.contains("font") || inline.contains("line-height") || inline.contains("text-autospace")
+    let inline_shadow = shadow_vars && inline.contains("box-shadow")
     let inline_clamp = clamps && (inline.contains("display") || inline.contains("-webkit-"))
-    let declarations = if !inline.is_empty() && (inline.contains("pointer-events") || inline_mask || text_input || inline_font || inline_clamp || scrollbar || effects_found) && @css.parse_stylesheet("*{" + inline + "}").rules is [rule] {
+    let declarations = if !inline.is_empty() && (inline.contains("pointer-events") || inline_mask || text_input || inline_font || inline_shadow || inline_clamp || scrollbar || effects_found) && @css.parse_stylesheet("*{" + inline + "}").rules is [rule] {
       rule.declarations.filter(fn(d) { mask_prop(d.property) || gutter_prop(d.property) || effect_prop(d.property) || d.property == "pointer-events" ||
+        (inline_shadow && d.property == "box-shadow") ||
         (inline_font && d.property is ("font" | "font-size" | "font-weight" | "line-height" | "text-autospace")) ||
         (inline_clamp && d.property is ("display" | "-webkit-line-clamp" | "-webkit-box-orient")) ||
         (text_input && d.property is ("box-sizing" | "width")) })
@@ -227,6 +241,13 @@ fn resolve_display_vars(
         None => fallback
       }
     }
+    // An embedded SVG has a clipped viewport by default. Respect explicit
+    // presentation attributes and the CSS cascade, including visible.
+    if el.tag == "svg" && parent is Some(_) &&
+      el.attributes.get("overflow").unwrap_or("hidden") == "hidden" &&
+      !rules.has("overflow") && !rules.has("overflow-x") && !rules.has("overflow-y") {
+      hints.clip_svg[dom_id()] = true
+    }
     if effects_found {
       let focus = el.tag is ("textarea"|"input") && el.attributes.contains("data-emoon-focus") &&
         resolved("outline","auto") == "auto" && resolved("outline-style","auto") == "auto" &&
@@ -265,6 +286,19 @@ fn resolve_display_vars(
     }
     let mut style = inline
     // Scoped custom properties can only be expanded after the cascade.
+    // The shorthand parser can split a var() fallback into several shadow
+    // layers. Expand the winning value first, preserving the scope of its
+    // custom properties. Only append a single inert shadow declaration.
+    if shadow_vars && rules.get_value("box-shadow") is Some(raw) && raw.contains("var(") {
+      let value = resolved("box-shadow", "")
+      if value.contains("inset") && !value.contains("var(") &&
+        value.to_array().all(fn(c) {
+          c is ('a'..='z' | 'A'..='Z' | '0'..='9' | '#' | '.' | ',' | '%' | '(' | ')' |
+               '-' | '+' | '/' | ' ' | '\t' | '\n' | '\r')
+        }) {
+        style += ";box-shadow:" + value
+      }
+    }
     // Mixing a solid color with transparent changes alpha once. Reuse
     // the stylesheet normalization here for simple variable-backed fills.
     if mixes && !inline.contains("background") {

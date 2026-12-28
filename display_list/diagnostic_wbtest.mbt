@@ -666,3 +666,58 @@ test "asymmetric corners share clip edges and keep the enclosing scroll clip" {
   assert_eq(dl.hit_test_id(50, 52), Some("row"))
   assert_eq(dl.hit_test_id(50, 56), None)
 }
+
+///|
+test "zero blur inset rings paint inside borders back to front without changing hit geometry" {
+  let dl = render_html_to_display_list(
+    "<div id='pill'></div>",
+    [
+      "body{margin:0}div{width:80px;height:32px;box-sizing:border-box;border:2px solid #123456;border-radius:13px;background:#eeeeee;box-shadow:inset 0 0 0 2px #2468ac, inset 0 0 0 5px #315273}",
+    ],
+    200, 100,
+  )
+  let shapes = dl.cmds.filter(c =>
+    c.rgba == 0x123456ffU || c.rgba == 0xeeeeeeffU ||
+    c.rgba == 0x2468acffU || c.rgba == 0x315273ffU)
+  assert_eq(shapes.map(c => c.rgba), [0xeeeeeeffU, 0x315273ffU, 0x2468acffU, 0x123456ffU])
+  for c in [shapes[1], shapes[2]] {
+    assert_eq((c.op, c.x, c.y, c.w, c.h), (2, 2.0, 2.0, 76.0, 28.0))
+    assert_eq(c.radius, 11.0)
+  }
+  assert_eq(shapes[1].border_width, 5.0)
+  assert_eq(shapes[2].border_width, 2.0)
+  assert_eq(dl.hit_test_id(79, 31), Some("pill"))
+  assert_eq(dl.hit_test_id(81, 31), None)
+}
+
+///|
+test "inset ring opacity and spread respect the padding box and skip unsupported shadows" {
+  let dl = render_html_to_display_list(
+    "<article><div></div><aside></aside></article>",
+    [
+      "body{margin:0}article{opacity:0.5}div,aside{width:50px;height:20px}div{box-shadow:0 0 0 20px #123456, inset 0 0 0 24px #3489ab}aside{box-shadow:inset 0 1px 0 6px #123456, inset 0 0 5px 2px #123456, inset 0 0 0 -1px #123456}",
+    ],
+    200, 100,
+  )
+  assert_false(dl.cmds.any(c => (c.rgba >> 8) == 0x123456U))
+  guard dl.cmds.filter(c => c.rgba == 0x3489ab80U) is [fill] else {
+    fail("spread covers the whole padding box")
+  }
+  assert_eq((fill.op, fill.w, fill.h), (1, 50.0, 20.0))
+}
+
+///|
+test "inset outlines resolve inherited and fallback variables in sheet and inline declarations" {
+  let page = LiveDomLayout::new(240, 180)
+  let html =
+    #|<html style="--hairline:1px"><body><div id="a"></div><aside style="--width:4px;--ink:#247fc8"><div id="b" style="box-shadow:inset 0 0 0 var(--width,2px) var(--ink,#222)"></div></aside></body></html>
+  let css = [
+    "body{margin:0;--border:#0000001f}div{width:80px;height:30px}#a{box-shadow:inset 0 0 0 var(--hairline,.5px) var(--outline,var(--border))}",
+  ]
+  page.set_document(html, css~)
+  let dl = page.ensure_layout()
+  assert_true(dl.cmds.any(c => c.op == 2 && c.rgba == 0x0000001fU && c.border_width == 1.0))
+  assert_true(dl.cmds.any(c => c.op == 2 && c.rgba == 0x247fc8ffU && c.border_width == 4.0))
+  page.set_document(html, css=css + ["#a{--outline:transparent}"])
+  assert_false(page.ensure_layout().cmds.any(c => c.rgba == 0x0000001fU))
+}

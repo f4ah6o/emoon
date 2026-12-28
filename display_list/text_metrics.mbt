@@ -230,10 +230,51 @@ fn align_single_flex_label(
 }
 
 ///|
+// In the absence of text a replaced inline still sits on the baseline
+// of its containing line. Don't apply this to flex/grid items, positioned
+// children, or runs where other inline content determines the baseline.
+fn single_image_line(parent : @node.Node, child : @node.Node) -> Bool {
+  let p = parent.style
+  let s = child.style
+  parent.children.length() == 1 && p.display is (Block | FlowRoot | InlineBlock) &&
+  p.writing_mode == HorizontalTb && s.display is (Inline | InlineBlock) &&
+  s.position == Static && s.vertical_align == Baseline &&
+  (child.id == "img" || child.id.has_prefix("img#") || child.id.has_prefix("img.") ||
+    svg_viewport(child))
+}
+
+///|
+fn align_single_image(
+  parent : @node.Node,
+  child : @node.Node,
+  box : @core_layout.Layout,
+) -> Bool {
+  let p = parent.style
+  let s = child.style
+  guard single_image_line(parent, child) && box.height > 0 &&
+    s.margin.top is Length(top) && s.margin.bottom is Length(bottom) &&
+    p.font_size > 0 && p.line_height > 0 && @linux_text.require_grayscale_raster() is Ok(_) &&
+    ink_measure("Hg", web_family(p.font_family, "Hg"), p.font_size, p.font_weight)
+      is Some(metrics) else { return false }
+  let (ascent, descent) = font_edges(metrics)
+  let line = if (p.line_height - p.font_size * 1.2).abs() < 0.001 {
+    metrics.natural_line_height.ceil()
+  } else { p.line_height }
+  let baseline = ascent + ((line - ascent - descent) * 0.5).floor()
+  let before = (baseline - top - box.height - bottom).max(0.0)
+  let after = (line - baseline).max(0.0)
+  if before == 0 && after == 0 { return false }
+  // Reserve the strut on the line, leaving the painted border box intact.
+  s.margin = { ..s.margin, top: Length(top + before), bottom: Length(bottom + after) }
+  true
+}
+
+///|
 // A line of mixed text gets its strut from surrounding text. A single-line
 // non-replaced inline paints its font box, excluding half-leading. Wait for
 // the first layout so wrapped runs keep their authored baseline spacing.
 fn fit_text_inline(parent : @node.Node, child : @node.Node, box : @core_layout.Layout, hints : TextLayoutHints) -> Bool {
+  if align_single_image(parent, child, box) { return true }
   if align_single_flex_label(parent, child, box) { return true }
   let s = child.style
   guard parent.style.display == Block && (s.display == Inline || s.display == InlineFlex) &&
