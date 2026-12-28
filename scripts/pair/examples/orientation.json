@@ -1,0 +1,45 @@
+{
+  "schema": 1,
+  "name": "Quarter turns and logical box dimensions",
+  "windows": { "main": { "size": [530, 320] } },
+  "probes": {
+    "card": {"id": "card"},
+    "paint116": {"id": "paint", "text": "Bounds 48 x 116"},
+    "client116": {"id": "client", "text": "Client 112 x 44"},
+    "copy116": {"id": "copy", "text": "Copy 112 x 44"},
+    "offset116": {"id": "offset", "text": "Offset 116 x 48"},
+    "border116": {"id": "border", "text": "Border 116 x 48"},
+    "content116": {"id": "content", "text": "Content 100 x 32"},
+    "paint96": {"id": "paint", "text": "Bounds 48 x 96"},
+    "client96": {"id": "client", "text": "Client 92 x 44"},
+    "copy96": {"id": "copy", "text": "Copy 92 x 44"},
+    "offset96": {"id": "offset", "text": "Offset 96 x 48"},
+    "border96": {"id": "border", "text": "Border 96 x 48"},
+    "content96": {"id": "content", "text": "Content 80 x 32"},
+    "right": {"id": "right"},
+    "down": {"id": "down"},
+    "left": {"id": "left"},
+    "up": {"id": "up"},
+    "again": {"id": "again"}
+  },
+  "steps": [
+    {
+      "id": "wide",
+      "observe": ["card", "paint116", "client116", "offset116", "border116", "content116", "copy116", "right", "down", "left", "up", "again"],
+      "ready": ["card", "paint116"],
+      "window": "main"
+    },
+    {
+      "id": "small",
+      "observe": ["card", "paint96", "client96", "offset96", "border96", "content96", "copy96", "right", "down", "left", "up", "again"],
+      "ready": ["card", "paint96"],
+      "action": {"type": "resize", "size": [436, 320]}
+    },
+    {
+      "id": "back",
+      "observe": ["card", "paint116", "client116", "offset116", "border116", "content116", "copy116", "right", "down", "left", "up", "again"],
+      "ready": ["card", "paint116"],
+      "action": {"type": "resize", "size": [530, 320]}
+    }
+  ]
+}

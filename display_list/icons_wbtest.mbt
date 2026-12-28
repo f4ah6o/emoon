@@ -149,3 +149,74 @@ test "SVG scroll checks current local content even when the URL stays the same" 
   assert_eq(page.ensure_layout().cmds.filter(c => c.op == 6).length(), 0)
   assert_eq(page.reflow_count(), 1)
 }
+
+///|
+test "inline SVG rotation paints the right corners without changing the hit area" {
+  let html =
+    #|<svg id="sign" width="20" height="20" viewBox="0 0 20 20">
+    #|  <rect width="10" height="10" fill="#0000ff"></rect>
+    #|</svg>
+  for (angle, x, y) in [(0, 4, 4), (90, 15, 4), (180, 15, 15), (-90, 4, 15)] {
+    let css = "body{margin:0}#sign{display:block;transform:rotate(\{angle}deg)}"
+    let dl = render_html_to_display_list(html, [css], 100, 100)
+    guard dl.cmds.filter(c => c.op == 6) is [img] else { fail("missing icon") }
+    let start = img.text_offset.reinterpret_as_int()
+    assert_eq((img.w, img.h), (20.0, 20.0))
+    assert_eq(dl.text_pool[start + (y * 20 + x) * 4 + 2], b'\xff')
+    assert_eq(dl.text_pool[start + (y * 20 + x) * 4 + 3], b'\xff')
+    assert_eq(dl.text_pool[start + (y * 20 + 19 - x) * 4 + 3], b'\x00')
+    assert_eq(dl.hit_test_id(img.x + 10, img.y + 10), Some("sign"))
+  }
+}
+
+///|
+test "non-square image source is sampled before rotating and cached by orientation" {
+  let page = LiveDomLayout::new(340, 200)
+  let xml =
+    #|<svg viewBox="0 0 16 8"><rect width="6" height="8" fill="#ff0000"/><rect x="6" width="10" height="8" fill="#0000ff"/></svg>
+  page.set_icon_reader(_ => Some(xml))
+  let html =
+    #|<img id="a" src="bar.svg"><img id="b" src="bar.svg"><img id="c" src="bar.svg"><img id="d" src="bar.svg"><img id="e" src="bar.svg">
+  let css =
+    #|body{margin:0}img{display:block;width:16px;height:8px;margin:12px}#b{transform:rotate(90deg)}#c{transform:rotate(-90deg)}#d{transform:rotate(180deg)}#e{transform:rotate(450deg)}
+  page.set_document(html, css=[css])
+  let dl = page.ensure_layout()
+  let icons = dl.cmds.filter(c => c.op == 6)
+  assert_eq(icons.length(), 5)
+  for i, (w, h, red, blue) in [
+    (16, 8, 0, 15), (8, 16, 0, 120), (8, 16, 120, 0),
+    (16, 8, 15, 0), (8, 16, 0, 120),
+  ] {
+    let item = icons[i]
+    assert_eq((item.w, item.h), (w.to_double(), h.to_double()))
+    assert_eq(item.text_len, 512U)
+    let start = item.text_offset.reinterpret_as_int()
+    assert_eq(dl.text_pool[start + 4 * red], b'\xff')
+    assert_eq(dl.text_pool[start + 4 * blue + 2], b'\xff')
+  }
+  assert_eq(page.source.unwrap().icons.images.length(), 4)
+}
+
+///|
+test "a root inline style rotates the outer box once and keeps inner SVG checks" {
+  let svg =
+    #|<svg id="flag" width="16" height="8" style="left:5px; transform:rotate(-90deg)" viewBox="0 0 16 8"><rect width="6" height="8" fill="#ff0000"></rect></svg>
+  let css = "body{margin:0}svg{position:absolute;top:12px;display:block}"
+  let dl = render_html_to_display_list(svg, [css], 80, 80)
+  guard dl.cmds.filter(c => c.op == 6) is [img] else { fail("missing inline icon") }
+  assert_eq((img.x, img.y, img.w, img.h), (9.0, 8.0, 8.0, 16.0))
+  let start = img.text_offset.reinterpret_as_int()
+  assert_eq(dl.text_pool[start + (2 * 8 + 4) * 4 + 3], b'\x00')
+  assert_eq(dl.text_pool[start + (13 * 8 + 4) * 4 + 3], b'\xff')
+  // No general CSS transform support is delegated to the image parser.
+  assert_true(icon_source("data:image/svg+xml," + svg) is None)
+  for raw in [
+    svg.replace_all(old="rotate(-90deg)", new="rotate(-90deg) scale(2)"),
+    svg.replace_all(old="rotate(-90deg)", new="rotate(-90deg);fill:url(other.svg)"),
+    svg.replace_all(old="<rect", new="<rect style=\"transform:rotate(90deg)\""),
+    svg.replace_all(old="<rect", new="<foreignObject></foreignObject><rect"),
+  ] {
+    let rejected = render_html_to_display_list(raw, [css], 80, 80)
+    assert_false(rejected.cmds.any(c => c.op == 6))
+  }
+}

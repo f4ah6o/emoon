@@ -420,3 +420,158 @@ test "an unrelated generated box cannot lengthen the active scroll range" {
   assert_true(page.scroll.ports.get(61) is None)
   assert_eq(page.wheel(40, 10, 0, 120), None)
 }
+
+///|
+test "rotating a card changes visual bounds but not the observed CSS boxes" {
+  let page = LiveDomLayout::new(410, 300)
+  let html =
+    #|<main><div id="card" data-crater-domid="82"></div></main>
+  let css =
+    #|body{margin:0}#card{position:absolute;left:30px;top:68px;box-sizing:border-box;width:116px;height:48px;border:2px solid;padding:6px}
+  for angle in [0, 90, -90, 180] {
+    page.set_document(html, css=[css + "#card{transform:rotate(\{angle}deg)}"])
+    ignore(page.ensure_layout())
+    guard page.committed_geometry(82) is Some(card) else { fail("missing card") }
+    let rotated = angle == 90 || angle == -90
+    let expected = if rotated { (64.0, 34.0, 48.0, 116.0) } else { (30.0, 68.0, 116.0, 48.0) }
+    let b = card.border
+    assert_eq((b.x, b.y, b.width, b.height), expected)
+    assert_eq((card.client_width, card.client_height), (112.0, 44.0))
+    assert_eq((card.content_width, card.content_height), (100.0, 32.0))
+    assert_true(page.scroll.ports.get(82) is None)
+  }
+}
+
+///|
+test "a rotated SVG does not gain horizontal overflow from its own viewport" {
+  let page = LiveDomLayout::new(260, 200)
+  let html =
+    #|<svg id="icon" data-crater-domid="93" width="80" height="44" viewBox="0 0 80 44"><rect width="80" height="44" fill="#0044ff"></rect></svg>
+  page.set_document(html, css=["body{margin:0}svg{display:block;transform:rotate(90deg)}"])
+  ignore(page.ensure_layout())
+  guard page.committed_geometry(93) is Some(icon) else { fail("missing icon") }
+  assert_eq((icon.border.width, icon.border.height), (44.0, 80.0))
+  assert_eq((icon.client_width, icon.client_height), (80.0, 44.0))
+  if page.scroll.ports.get(93) is Some(p) {
+    assert_eq((p.max_x, p.max_y), (0.0, 0.0))
+  }
+}
+
+///|
+test "in-flow trailing margins belong only to their own active scrollport" {
+  let page = LiveDomLayout::new(460, 300)
+  let html =
+    #|<main data-crater-domid="71"><div data-crater-domid="72"><section></section></div></main>
+  let css =
+    #|body{margin:0}main{width:106px;height:62px;overflow:hidden}div{position:relative;box-sizing:content-box;width:96px;height:52px;padding:5px}section{width:112px;height:66px;margin:0 11px 13px 0}
+  for mode in ["visible", "clip", "hidden", "auto"] {
+    page.set_document(html, css=[css + "div{overflow:\{mode};scrollbar-width:none}"])
+    ignore(page.ensure_layout())
+    guard page.scroll.ports.get(72) is Some(p) else { fail("missing extent") }
+    let active = mode == "hidden" || mode == "auto"
+    assert_eq((p.max_x, p.max_y), if active { (27.0, 27.0) } else { (11.0, 9.0) })
+    guard page.scroll.ports.get(71) is Some(outer) else { fail("missing parent") }
+    assert_eq((outer.max_x, outer.max_y), if mode == "visible" { (11.0, 9.0) } else { (0.0, 0.0) })
+  }
+}
+
+///|
+test "positioned overflow reaches its border edge without margins or end padding" {
+  let page = LiveDomLayout::new(360, 240)
+  let html =
+    #|<main data-crater-domid="74"><aside></aside></main>
+  let css =
+    #|body{margin:0}main{position:relative;overflow:hidden;box-sizing:content-box;width:96px;height:52px;padding:5px}aside{position:absolute;left:0;top:0;width:112px;height:66px;margin:0 11px 13px 0}
+  page.set_document(html, css=[css])
+  ignore(page.ensure_layout())
+  guard page.scroll.ports.get(74) is Some(p) else { fail("missing extent") }
+  assert_eq((p.max_x, p.max_y), (6.0, 4.0))
+}
+
+///|
+test "fixed grid tracks set the scrollable area independently of trailing margins" {
+  let page = LiveDomLayout::new(360, 240)
+  let html =
+    #|<main data-crater-domid="77"><section></section></main>
+  let css =
+    #|body{margin:0}main{display:grid;overflow:hidden;box-sizing:content-box;width:96px;height:52px;padding:5px;grid-template-columns:120px;grid-template-rows:72px}section{width:112px;height:66px;margin:0 11px 13px 0}
+  page.set_document(html, css=[css])
+  ignore(page.ensure_layout())
+  guard page.scroll.ports.get(77) is Some(p) else { fail("missing grid") }
+  assert_eq((p.max_x, p.max_y), (24.0, 20.0))
+}
+
+///|
+test "out-of-flow block margins stay inside their independent formatting context" {
+  let page = LiveDomLayout::new(360, 240)
+  let html =
+    #|<main id="parent" data-crater-domid="77"><section id="child"></section></main>
+  let css = "body{margin:0}main{top:4px;left:4px;width:96px}section{height:66px;margin:7px 0 13px}"
+  for position in ["absolute", "fixed"] {
+    page.set_document(html, css=[css + "main{position:\{position}}"])
+    assert_eq(scrolled_box(page, "parent").height, 86.0)
+    assert_eq(scrolled_box(page, "child").y, 11.0)
+    assert_false(page.scroll.ports.contains(77))
+  }
+}
+
+///|
+test "grid scrolling follows aligned fixed tracks with gaps and empty cells" {
+  let page = LiveDomLayout::new(340, 220)
+  let html =
+    #|<main data-crater-domid="75"><section id="child"></section></main>
+  let css =
+    #|body{margin:0}main{display:grid;box-sizing:content-box;width:96px;height:52px;overflow:auto;scrollbar-width:none;padding:4px;border:1px solid;grid-template-columns:52px 60px;grid-template-rows:36px 30px;gap:8px}section{grid-column:2;grid-row:2;width:41px;height:22px;margin:0 11px 13px 0}
+  for (alignment, x, y, mx, my) in [
+    ("start", 65.0, 49.0, 24.0, 22.0),
+    ("center", 53.0, 38.0, 12.0, 11.0),
+    ("end", 41.0, 27.0, 0.0, 0.0),
+  ] {
+    page.set_document(html, css=[css + "main{justify-content:\{alignment};align-content:\{alignment}}"])
+    let child = scrolled_box(page, "child")
+    assert_eq((child.x, child.y), (x, y))
+    guard page.scroll.ports.get(75) is Some(p) else { fail("missing grid") }
+    assert_eq((p.max_x, p.max_y), (mx, my))
+  }
+  page.set_document("<main data-crater-domid=\"75\"></main>", css=[css])
+  ignore(page.ensure_layout())
+  guard page.scroll.ports.get(75) is Some(empty) else { fail("missing empty grid") }
+  assert_eq((empty.max_x, empty.max_y), (24.0, 22.0))
+}
+
+///|
+test "center a grid once even when a child protrudes beyond its track" {
+  let page = LiveDomLayout::new(360, 240)
+  let html =
+    #|<main data-crater-domid="78"><section id="child"></section></main>
+  let css =
+    #|body{margin:0}main{display:grid;align-content:center;justify-content:center;overflow:hidden;box-sizing:content-box;width:96px;height:52px;padding:4px;border:1px solid;grid-template-columns:88px;grid-template-rows:50px}section{width:112px;height:66px;margin:0 11px 13px 0}
+  page.set_document(html, css=[css])
+  let child = scrolled_box(page, "child")
+  assert_eq((child.x, child.y), (9.0, 6.0))
+  guard page.scroll.ports.get(78) is Some(p) else { fail("missing centered grid") }
+  assert_eq((p.max_x, p.max_y), (16.0, 11.0))
+  page.request_scroll(78, 100, 100)
+  let moved = scrolled_box(page, "child")
+  assert_eq((moved.x, moved.y), (-7.0, -5.0))
+}
+
+///|
+test "empty editing hosts reserve a caret line before script or wheel input" {
+  let page = LiveDomLayout::new(520, 390)
+  let html =
+    #|<main data-crater-domid="92"><div id="normal" contenteditable="true"></div><div id="tall" contenteditable=""></div><div id="floor" contenteditable="plaintext-only"></div><div id="full" contenteditable="true">First line</div><div id="off" contenteditable="false"></div></main>
+  let css =
+    #|body{margin:0}main{margin:20px}div{border:2px solid;padding:4px 9px;font:14px/22px sans-serif;margin-bottom:10px}#tall:empty{line-height:34px}#floor{min-height:64px}
+  page.set_document(html, css=[css])
+  for (key, height) in [
+    ("normal", 34.0),
+    ("tall", 46.0),
+    ("floor", 76.0),
+    ("full", 34.0),
+    ("off", 12.0),
+  ] {
+    assert_eq(scrolled_box(page, key).height, height)
+  }
+  assert_false(page.scroll.ports.contains(92))
+}

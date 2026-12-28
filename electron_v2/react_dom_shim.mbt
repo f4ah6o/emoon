@@ -479,19 +479,33 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|  const scrollRequests = new Set();
     #|  // Read the padding box of ordinary elements, including those no
     #|  // ResizeObserver watches. A committed query must not run layout.
+    #|  function temporaryBox(el) {
+    #|    // A clone or its original can be measured before the next live
+    #|    // layout. An observed parent may drop an attribute to expand it.
+    #|    if (cloned.has(el) || cloneSources.has(el)) return true;
+    #|    if (el._layoutRect) for (let p = el; p; p = p.parentElement) {
+    #|      if (p._needsMeasure) return true;
+    #|    }
+    #|    return false;
+    #|  }
+    #|  function nativeBox(el, temporary) {
+    #|    // The normal path reads a committed box by DOM identity. Neither
+    #|    // synchronous path should advance the live layout or observers.
+    #|    if (typeof syncRect !== 'function' ||
+    #|        (!temporary && layoutTargets.uids?.get(el._uid) !== el)) return null;
+    #|    const request = temporary ? layoutSnapshot(el) : {uid: el._uid};
+    #|    const result = syncRect(JSON.stringify(request));
+    #|    return result ? JSON.parse(result) : null;
+    #|  }
     #|  function clientMetric(el, index) {
     #|    if (!el.isConnected) return 0;
-    #|    if (typeof syncRect === 'function' && layoutTargets.uids?.get(el._uid) === el) {
-    #|      const result = syncRect(JSON.stringify({uid: el._uid}));
-    #|      if (result) {
-    #|        const values = JSON.parse(result);
-    #|        if (values[index] != null) return Math.round(values[index]);
-    #|      }
-    #|    }
+    #|    const temporary = temporaryBox(el);
+    #|    const values = nativeBox(el, temporary);
+    #|    if (values?.[index] != null) return Math.round(values[index]);
     #|    if (index === 6 && el._port) return el._port.clientWidth;
     #|    if (index === 7 && el._port) return el._port.clientHeight;
-    #|    if (index === 6) return Math.round(el._clientWidth ?? el.offsetWidth);
-    #|    if (index === 7) return Math.round(el._clientHeight ?? el.offsetHeight);
+    #|    if (index === 6) return Math.round(el._clientWidth ?? values?.[2] ?? el.offsetWidth);
+    #|    if (index === 7) return Math.round(el._clientHeight ?? values?.[3] ?? el.offsetHeight);
     #|    return 0;
     #|  }
     #|  function requestScroll(el, key, value) {
@@ -818,28 +832,18 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|      walk(this);
     #|      return out;
     #|    }
-    #|    get offsetWidth() { return Math.round(this.getBoundingClientRect().width); }
-    #|    get offsetHeight() { return Math.round(this.getBoundingClientRect().height); }
+    #|    get offsetWidth() { return Math.round(this.#readBox(true).width); }
+    #|    get offsetHeight() { return Math.round(this.#readBox(true).height); }
     #|    get clientWidth() { return clientMetric(this, 6); }
     #|    get clientHeight() { return clientMetric(this, 7); }
-    #|    getBoundingClientRect() {
-    #|      // Only clones and their originals need the temporary tree. Avoid
-    #|      // serializing a full document on each caret or pointer query.
-    #|      // An observed ancestor can temporarily drop an attribute to measure expanded content.
-    #|      let refresh = false;
-    #|      if (this._layoutRect) for (let p = this; p; p = p.parentElement) {
-    #|        if (p._needsMeasure) { refresh = true; break; }
-    #|      }
-    #|      const temporary = refresh || cloned.has(this) || cloneSources.has(this);
-    #|      // Normal elements (including anonymous anchors) can read the last
-    #|      // placed border box by the same identity used for input and scroll.
-    #|      if (this.isConnected && typeof syncRect === 'function' &&
-    #|          (temporary || layoutTargets.uids?.get(this._uid) === this)) {
-    #|        const result = syncRect(JSON.stringify(temporary ? layoutSnapshot(this) : {uid: this._uid}));
-    #|        if (result) {
-    #|          const [x,y,width,height] = JSON.parse(result);
-    #|          return {x,y,width,height,top:y,left:x,right:x+width,bottom:y+height};
-    #|        }
+    #|    getBoundingClientRect() { return this.#readBox(false); }
+    #|    #readBox(layoutSize) {
+    #|      const values = this.isConnected && nativeBox(this, temporaryBox(this));
+    #|      if (values) {
+    #|        if (layoutSize && values[8] != null && values[9] != null)
+    #|          return {width: values[8], height: values[9]};
+    #|        const [x,y,width,height] = values;
+    #|        return {x,y,width,height,top:y,left:x,right:x+width,bottom:y+height};
     #|      }
     #|      // Legacy hosts return a rectangle object for an element ID.
     #|      if (this.isConnected && this.id && typeof rectById === 'function') {
@@ -849,7 +853,10 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|          return {x,y,width,height,top:y,left:x,right:x+width,bottom:y+height};
     #|        }
     #|      }
-    #|      if (this.isConnected && this._layoutRect) return {...this._layoutRect};
+    #|      if (this.isConnected && this._layoutRect) {
+    #|        if (layoutSize && this._borderSize) return this._borderSize;
+    #|        return {...this._layoutRect};
+    #|      }
     #|      return { x: 0, y: 0, width: 0, height: 0, top: 0, left: 0, right: 0, bottom: 0 };
     #|    }
     #|    focus() {
@@ -1918,6 +1925,8 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|      measured.set(el, metrics);
     #|      el._clientWidth = clientWidth;
     #|      el._clientHeight = metrics?.clientHeight ?? height;
+    #|      const [w, h] = metrics?.layout ?? [width, height];
+    #|      el._borderSize = {width: w, height: h};
     #|      el._needsMeasure = false;
     #|      el._layoutRect = {x,y,width,height,top:y,left:x,right:x+width,bottom:y+height};
     #|    }
@@ -1928,7 +1937,7 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|        // A target observed during this pass can have a cached rectangle
     #|        // from a previous mount. Wait for its new measurement.
     #|        if (!measured.has(target) || target.getRootNode() !== document) continue;
-    #|        const {width,height} = target._layoutRect;
+    #|        const {width,height} = target._borderSize;
     #|        const metrics = measured.get(target);
     #|        const [x,y,w,h] = metrics?.content ?? [0,0,target._clientWidth,height];
     #|        const size = (a, b) => metrics?.vertical
@@ -2066,8 +2075,9 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    // Crater omits invisible boxes from paint. Keep them in the private
     #|    // measurement tree; display:none still suppresses layout.
     #|    if (targets?.query && (cloned.has(n) || targets.chain.has(n))) css += ';visibility:visible!important';
-    #|    // Empty editing hosts need one line for the caret even before text exists.
-    #|    if (targets && !n.childNodes.length && n.hasAttribute('contenteditable') && n.isContentEditable) {
+    #|    // Legacy serialization has no UID table. Live snapshots reserve the
+    #|    // caret line in native layout after CSS has tested :empty.
+    #|    if (targets && !targets.uids && !n.childNodes.length && n.hasAttribute('contenteditable') && n.isContentEditable) {
     #|      // Reserve a line without overriding the author's min-height.
     #|      if (css) attrs += ` style="${escapeAttr(css)}"`;
     #|      return `<${n.localName}${attrs}>\u200b</${n.localName}>`;
@@ -2659,7 +2669,7 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    const html = serializeNode(document.documentElement, targets);
     #|    if (query) {
     #|      const key = query.id || measures.find(k => targets.get(k) === query);
-    #|      return {html, styles, key};
+    #|      return {html, styles, key, queryUid: query._uid};
     #|    }
     #|    layoutTargets = targets;
     #|    const scrolls = [];

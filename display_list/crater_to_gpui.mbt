@@ -290,8 +290,19 @@ fn LiveDomLayout::render_layout(
 ///|
 // Preserve the DOM through selector matching and inheritance. Flex layout and
 // painting must then see the same child order, including out-of-flow siblings.
-fn expand_flex_contents(node : @node.Node, hints : TextLayoutHints, intrinsic_parent? : Bool = false) -> Unit {
+fn expand_flex_contents(
+  node : @node.Node,
+  hints : TextLayoutHints,
+  grids : Array[(@node.Node, @values.Overflow, @values.Overflow)],
+  intrinsic_parent? : Bool = false,
+) -> Unit {
   let s = node.style
+  if s.display is (Grid | InlineGrid) && s.writing_mode == HorizontalTb &&
+     s.direction == Ltr && (s.justify_content is (Center | End | FlexEnd) ||
+     s.align_content is (Center | End | FlexEnd)) &&
+     (s.overflow_x is (Auto | Scroll | Hidden) || s.overflow_y is (Auto | Scroll | Hidden)) {
+    grids.push((node, s.overflow_x, s.overflow_y))
+  }
   // A fixed flex container stretched between zero block insets has a
   // definite cross size before alignment, not just at paint time.
   if s.position == Fixed && s.display == Flex && s.height is Auto &&
@@ -412,7 +423,7 @@ fn expand_flex_contents(node : @node.Node, hints : TextLayoutHints, intrinsic_pa
         c.flex_basis = Auto
       }
       // flex-basis does not participate in block formatting contexts.
-      expand_flex_contents(child, hints, intrinsic_parent=intrinsic && (s.display == Block || (column && c.flex_basis is Auto)))
+      expand_flex_contents(child, hints, grids, intrinsic_parent=intrinsic && (s.display == Block || (column && c.flex_basis is Auto)))
     }
   }
   match node.style.display {
@@ -439,6 +450,15 @@ fn expand_flex_contents(node : @node.Node, hints : TextLayoutHints, intrinsic_pa
              a.margin.bottom is Length(x) && x > 0 && b.margin.top is Length(y) && y > 0 {
             if x <= y { a.margin = { ..a.margin, bottom: Length(0.0) } } else { b.margin = { ..b.margin, top: Length(0.0) } }
           }
+        }
+        // Absolutely positioned blocks establish an independent formatting
+        // context. Keep child margins inside their intrinsic height.
+        if s.position is (Absolute | Fixed) && s.overflow_x == Visible &&
+           s.overflow_y == Visible && node.children.any(fn(c) {
+             !(c.style.position is (Absolute | Fixed)) &&
+             (!(c.style.margin.top is Length(0.0)) || !(c.style.margin.bottom is Length(0.0)))
+           }) {
+          s.display = FlowRoot
         }
       }
       if s.display == Grid {
@@ -617,13 +637,34 @@ fn layout_document(
   resolve_sprite_icons(doc.root)
   let node = @renderer.build_render_root_node(doc, ctx, prepared)
   if !gutters.is_empty() { apply_scrollbar_gutters(node, gutters) }
-  expand_flex_contents(node, hints)
-  let first = @renderer.compute_layout_from_render_root(node, prepared, ctx)
+  let grids = []
+  expand_flex_contents(node, hints, grids)
+  fn compute(root : @node.Node) -> @core_layout.Layout {
+    // Crater first aligns the tracks, then applies alignment again to the
+    // union of the items of a scroll container. Suppress only the second
+    // shift. Restore actual scrollability before reserving bars and paint.
+    for (grid, x, y) in grids {
+      let style = grid.style
+      if x is (Auto | Scroll | Hidden) && style.justify_content is (Center | End | FlexEnd) {
+        style.overflow_x = Clip
+      }
+      if y is (Auto | Scroll | Hidden) && style.align_content is (Center | End | FlexEnd) {
+        style.overflow_y = Clip
+      }
+    }
+    let box = @renderer.compute_layout_from_render_root(root, prepared, ctx)
+    for (grid, x, y) in grids {
+      grid.style.overflow_x = x
+      grid.style.overflow_y = y
+    }
+    box
+  }
+  let first = compute(node)
   let (node, auto) = apply_auto_gutters(node, first, gutters, insets)
   let (node,layout) = if fix_capped_widths(node, first, hints) || auto {
-    let second = @renderer.compute_layout_from_render_root(node, prepared, ctx)
+    let second = compute(node)
     let (node,coupled) = apply_auto_gutters(node,second,gutters,insets)
-    (node, if coupled { @renderer.compute_layout_from_render_root(node, prepared, ctx) } else { second })
+    (node, if coupled { compute(node) } else { second })
   } else { (node,first) }
   fn refine(n : @node.Node, box : @core_layout.Layout) -> Unit {
     if n.children.length() != box.children.length() { return }
@@ -900,7 +941,7 @@ fn collect_node(
     if !node.paint.background_color.is_transparent() {
       let bg = pack_rgba_with_opacity(node.paint.background_color, opacity)
       if mask is Some((src,_)) {
-        source.icons.emit_svg(if is_svg_path(src) { local_icon(src) } else { src }, x, y, w, h, (bg & 255U).to_double() / 255.0, cmds, text_bytes, tint=Some(bg))
+        source.icons.emit_svg(if is_svg_path(src) { local_icon(src) } else { src }, x, y, w, h, (bg & 255U).to_double() / 255.0, cmds, text_bytes, tint=Some(bg), turns=image_turns(node))
       } else if (bg & 0xFFU) > 0U {
         paint_box(cmds, box, node.paint, bg, 0.0)
       }
@@ -957,7 +998,14 @@ fn collect_node(
     }
     if node.src is Some(src) {
       let before = cmds.length()
-      source.icons.emit_svg(if is_svg_path(src) { local_icon(src) } else { src }, x, y, w, h, opacity, cmds, text_bytes)
+      let image = if node.tag == "svg" {
+        inline_svg_source(src)
+      } else if is_svg_path(src) {
+        local_icon(src)
+      } else {
+        src
+      }
+      source.icons.emit_svg(image, x, y, w, h, opacity, cmds, text_bytes, turns=image_turns(node))
       image_painted = cmds.length() > before
     }
     match node.text {

@@ -80,7 +80,11 @@ node cli.mjs run --scenario examples/panes.json --app examples/panes-app \
 
 `examples/measure.json` では、同じ ID の要素が一時的に存在する複製と元の要素を `ResizeObserver` で個別に計測します。枠線と余白を含む外寸を保って余白だけを変え、内容領域の寸法と位置、表示領域の寸法を確認します。監視していない要素の枠線を除いた寸法、親の右端から張り出した複製による内容幅、非表示にした複製の幅 0 と再表示後の幅も比較します。
 
+`examples/orientation.json` は、回転した SVG の向きと、回転前後で異なる寸法を比較します。幅を縮めて戻すたびに、`getBoundingClientRect()` の外接矩形、`clientWidth`、`offsetWidth`、`ResizeObserver` の枠線と内容の寸法を確認します。
+
 `examples/typography.json` は同じ文字を直接配置した列と、`display:contents` とインラインのフレックス要素を経由する列で比較します。小さいラベルの縦位置、文字の太さ、正負の字間、和欧混植と結合文字、幅の変更後の再配置を確認します。
+
+`examples/overflow.json` は、子の余白とスクロール領域、はみ出した絶対配置の子、空の列を含むグリッド、空の編集欄の初期の高さを比較します。一覧とグリッドを別々にスクロールし、下端で追加入力した際に周囲が動かないことも確認します。
 
 `examples/gutter.json` は、一覧より幅の広い固定見出しと行がスクロールバーを覆わないことを確認します。ホイールで 120px、下端までの残り 12px と移動し、先頭に戻ります。
 
@@ -91,8 +95,12 @@ node cli.mjs run --scenario examples/pointer.json --app examples/pointer-app \
   --electron "$ELECTRON_BIN" --emoon "$EMOON_BIN" --repeat 3 --out pointer
 node cli.mjs run --scenario examples/measure.json --app examples/measure-app \
   --electron "$ELECTRON_BIN" --emoon "$EMOON_BIN" --repeat 3 --out measure
+node cli.mjs run --scenario examples/orientation.json --app examples/orientation-app \
+  --electron "$ELECTRON_BIN" --emoon "$EMOON_BIN" --repeat 3 --out orientation
 node cli.mjs run --scenario examples/typography.json --app examples/typography-app \
   --electron "$ELECTRON_BIN" --emoon "$EMOON_BIN" --repeat 3 --out typography
+node cli.mjs run --scenario examples/overflow.json --app examples/overflow-app \
+  --electron "$ELECTRON_BIN" --emoon "$EMOON_BIN" --repeat 3 --out overflow
 node cli.mjs run --scenario examples/gutter.json --app examples/gutter-app \
   --electron "$ELECTRON_BIN" --emoon "$EMOON_BIN" --repeat 3 --out gutter
 ```

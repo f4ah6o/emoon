@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8">
+  <title>Scroll extents</title>
+  <style>
+    body { margin: 0; background: white }
+    section {
+      position: absolute;
+      top: 16px;
+      width: 96px;
+      height: 52px;
+      padding: 5px;
+      border: 1px solid #253c5a;
+      background: #deecf9;
+      overflow: auto;
+      scrollbar-width: none;
+    }
+    article { width: 112px; height: 66px; margin: 0 11px 13px 0; background: #375580 }
+    #active, #track { left: 16px }
+    #passive, #empty { left: 168px }
+    #positioned, #spill { left: 320px }
+    #passive { overflow: visible }
+    #positioned article { position: absolute; left: 0; top: 0 }
+    .grid {
+      display: grid;
+      top: 120px;
+      padding: 4px;
+      grid-template-columns: 52px 60px;
+      grid-template-rows: 36px 30px;
+      gap: 8px;
+      justify-content: center;
+      align-content: center;
+    }
+    #cell { grid-column: 2; grid-row: 2; width: 41px; height: 22px; background: #116054 }
+    #spill { grid-template-columns: 88px; grid-template-rows: 50px }
+    #spill article { background: #116054 }
+    main { margin: 222px 16px 0 }
+    div {
+      margin-bottom: 10px;
+      border: 2px solid #253c5a;
+      padding: 4px;
+      font: 14px/22px sans-serif;
+      background: #deecf9;
+    }
+    #minimum { min-height: 48px }
+  </style>
+  <body>
+    <section id="active"><article id="moving"></article></section>
+    <section id="passive"><article></article></section>
+    <section id="positioned"><article></article></section>
+    <section id="track" class="grid"><article id="cell"></article></section>
+    <section id="empty" class="grid"></section>
+    <section id="spill" class="grid"><article></article></section>
+    <main id="editors">
+      <div id="line" contenteditable="true"></div>
+      <div id="minimum" contenteditable="true"></div>
+    </main>
+  </body>
+</html>

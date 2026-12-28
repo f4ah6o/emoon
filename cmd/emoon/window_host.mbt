@@ -970,6 +970,17 @@ fn run_renderer(
   let initial = win.css.copy()
   let scratch = @display_list.LiveDomLayout::new(live.viewport_w, live.viewport_h)
   scratch.set_icon_reader(live.icon_reader)
+  fn geometry(m : @display_list.BoxGeometry) -> String {
+    let b = m.border
+    // Preserve the original visual rectangle for getBoundingClientRect.
+    // Clients use the local padding box and offsets use the layout border.
+    Json::array([
+      Json::number(b.x), Json::number(b.y), Json::number(b.width), Json::number(b.height),
+      Json::number(m.client_left), Json::number(m.client_top),
+      Json::number(m.client_width), Json::number(m.client_height),
+      Json::number(m.layout_width), Json::number(m.layout_height),
+    ]).stringify()
+  }
   guard win.renderer_ctx.install_measure(fn(request) {
     let snapshot = try { @json.parse(request) } catch { _ => return "" }
     if snapshot is { "uid": Number(uid,..), .. } {
@@ -977,13 +988,7 @@ fn run_renderer(
         // A known live UID without a committed box is not a legacy host.
         return "[0,0,0,0,0,0,0,0]"
       }
-      let b = m.border
-      // Keep the original border tuple first for getBoundingClientRect.
-      return Json::array([
-        Json::number(b.x), Json::number(b.y), Json::number(b.width), Json::number(b.height),
-        Json::number(m.client_left), Json::number(m.client_top),
-        Json::number(m.client_width), Json::number(m.client_height),
-      ]).stringify()
+      return geometry(m)
     }
     guard snapshot is { "html": String(html), "styles": Array(styles), "key": String(key), .. } else { return "" }
     let css = initial.copy()
@@ -994,6 +999,14 @@ fn run_renderer(
     scratch.set_viewport(live.viewport_w, live.viewport_h)
     scratch.set_scroll(live.scroll_x, live.scroll_y)
     scratch.set_document(html, css~)
+    if snapshot is { "queryUid": Number(uid,..), .. } {
+      ignore(scratch.ensure_layout())
+      if scratch.committed_geometry(uid.to_int()) is Some(m) {
+        return geometry(m)
+      }
+      // Do not fall back to another element with the same author ID.
+      return "[0,0,0,0,0,0,0,0]"
+    }
     guard scratch.get_bounding_client_rect(key) is Some(b) else { return "" }
     Json::array([Json::number(b.x), Json::number(b.y), Json::number(b.width), Json::number(b.height)]).stringify()
   }) else { return -7 }
@@ -1137,6 +1150,7 @@ fn resize_row(layout : @display_list.LiveDomLayout, key : Json, uid : Double) ->
       "uid": Json::number(uid),
       "clientHeight": Json::number(m.client_height),
       "vertical": Json::boolean(m.vertical),
+      "layout": Json::array([Json::number(m.layout_width), Json::number(m.layout_height)]),
       "content": Json::array([
         Json::number(m.content_x), Json::number(m.content_y),
         Json::number(m.content_width), Json::number(m.content_height),

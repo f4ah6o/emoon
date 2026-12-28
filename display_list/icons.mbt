@@ -238,12 +238,84 @@ fn icon_source(src : String) -> String? {
   if stack.is_empty() { Some(xml) } else { None }
 }
 
+///|
+/// Inline SVG includes the outer element's style in its serialized image.
+/// The CSS box has already consumed a quarter turn. Remove just that
+/// declaration from its root before applying the usual image checks.
+/// Do not change nested markup or the source of an img or mask.
+fn inline_svg_source(src : String) -> String {
+  guard src.length() <= 45000 && src.has_prefix("data:image/svg+xml,<svg") &&
+    src.find(" style=\"") is Some(i) && src.find(">") is Some(end) &&
+    i < end else { return src }
+  let start = i + 8
+  guard src[start:].find("\"") is Some(n) && start + n < end else { return src }
+  let keep : Array[String] = []
+  let mut removed = false
+  for field in src[start:start+n].split(";") {
+    if field.find(":") is Some(j) &&
+      field[:j].trim().to_owned().to_lower() == "transform" {
+      let value = field[j+1:].trim().to_owned().to_lower()
+      guard value.length() <= 18 && value.has_prefix("rotate(") &&
+        value.has_suffix("deg)") else { return src }
+      let degrees = @string.parse_int(value[7:value.length()-4]) catch { _ => return src }
+      if degrees % 90 != 0 { return src }
+      removed = true
+    } else {
+      keep.push(field.to_owned())
+    }
+  }
+  if removed {
+    // The serializer can emit the same style from both the parsed
+    // property and the original attribute map. Limit both to the root.
+    let old = src[i:start+n+1].to_owned()
+    let new = " style=\"" + keep.join(";") + "\""
+    src[:end].to_owned().replace_all(old~, new~) + src[end:].to_owned()
+  } else {
+    src
+  }
+}
+
+///|
+/// Crater computes the transformed bounds but elides the polygon for
+/// axis-aligned rectangles. Retain the source corner order for images so
+/// that a quarter turn rotates the pixels as well as the destination box.
+fn image_corners(
+  src : @node.Node,
+  n : @model.PaintNode,
+) -> Array[(Double, Double)] {
+  let t = src.style.transform
+  if !n.visual_polygon.is_empty() || t.rotate_degrees == 0 ||
+    (n.src is None && n.paint.background_color.is_transparent()) {
+    return n.visual_polygon
+  }
+  let w = n.width
+  let h = n.height
+  match t.quarter_turns() {
+    1 => [(w, 0), (w, h), (0, h), (0, 0)]
+    2 => [(w, h), (0, h), (0, 0), (w, 0)]
+    3 => [(0, h), (0, 0), (w, 0), (w, h)]
+    _ => n.visual_polygon
+  }
+}
+
+///|
+fn image_turns(n : @model.PaintNode) -> Int {
+  let w = n.width
+  let h = n.height
+  match n.visual_polygon {
+    [(x, 0.0), (u, v), ..] if x == w && u == w && v == h => 1
+    [(x, y), (0.0, v), ..] if x == w && y == h && v == h => 2
+    [(0.0, y), (0.0, 0.0), ..] if y == h => 3
+    _ => 0
+  }
+}
+
 ///| Raster pixels outlive a single scroll frame, but not their layout.
 /// Always re-read local assets and validate the XML before lookup. A path
 /// may name different content over time. Neither position nor display-list
 /// offsets belong to the reusable pixels.
 priv struct IconRasterCache {
-  images : Map[(String, Int, Int, UInt?, Double), Bytes]
+  images : Map[(String, (Int, Int), Int, UInt?, Double), Bytes]
   mut bytes : Int
 }
 
@@ -264,16 +336,17 @@ fn IconRasterCache::emit_svg(
   cmds : Array[DrawCmd],
   pool : Array[Byte],
   tint? : UInt? = None,
+  turns? : Int = 0,
 ) -> Unit {
   guard w >= 1 && h >= 1 && w <= 1024 && h <= 1024 && w*h <= 65536 && pool.length() < 8388608 && icon_source(src) is Some(xml) else { return }
   let iw = (w + 0.5).to_int()
   let ih = (h + 0.5).to_int()
-  let key = (xml, iw, ih, tint, opacity)
+  let key = (xml, (iw, ih), turns, tint, opacity)
   let start = pool.length()
   if self.images.get(key) is Some(data) {
     for b in data { pool.push(b) }
   } else {
-    append_icon_pixels(xml, iw, ih, opacity, tint, pool)
+    append_icon_pixels(xml, iw, ih, opacity, tint, pool, turns)
     if pool.length() == start { return }
     // Include UTF-16 keys in the budget. A full cache only costs time.
     let cost = pool.length() - start + 2 * xml.length()
@@ -293,25 +366,35 @@ fn append_icon_pixels(
   opacity : Double,
   tint : UInt?,
   pool : Array[Byte],
+  turns : Int,
 ) -> Unit {
   guard @svg.parse_svg_document(xml) is Some(doc) else { return }
+  let (sw, sh) = if turns is (1 | 3) { (ih, iw) } else { (iw, ih) }
   if doc.root.view_box is Some(v) {
     if v.width < 1 || v.height < 1 { return }
   } else {
-    doc.root.view_box = Some({ min_x: 0, min_y: 0, width: iw.to_double(), height: ih.to_double() })
+    doc.root.view_box = Some({ min_x: 0, min_y: 0, width: sw.to_double(), height: sh.to_double() })
   }
   let scale = if iw <= 64 && ih <= 64 { 4 } else { 2 }
   let samples = scale * scale
-  let img = render_icon(doc, iw * scale, ih * scale)
+  let img = render_icon(doc, sw * scale, sh * scale)
   for row in 0..<ih {
     for col in 0..<iw {
+      // Invert once per destination pixel. Quarter turns preserve the
+      // entire square of supersamples without further interpolation.
+      let (sx, sy) = match turns {
+        1 => (row, sh - 1 - col)
+        2 => (sw - 1 - col, sh - 1 - row)
+        3 => (sw - 1 - row, col)
+        _ => (col, row)
+      }
       let mut r = 0
       let mut g = 0
       let mut b = 0
       let mut alpha = 0
       for dy in 0..<scale {
         for dx in 0..<scale {
-          let c = img.get_pixel(col * scale + dx, row * scale + dy)
+          let c = img.get_pixel(sx * scale + dx, sy * scale + dy)
           alpha += c.a
           r += c.r * c.a
           g += c.g * c.a
