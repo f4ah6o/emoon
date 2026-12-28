@@ -99,7 +99,8 @@ fn diagnostic_boxes(
   for child in node.children {
     text.write_string(diagnostic_boxes(child, x, y, opacity, ids, ports, rows, class_text, requested))
   }
-  let value = text.to_string()
+  // An input's value and placeholder are painted, not DOM textContent.
+  let value = if node.tag == "input" { "" } else { text.to_string() }
   for i, key in aliases {
     let text_out = if !class_text && key.has_prefix("@class:") {
       ""

@@ -123,3 +123,26 @@ fn text_ink(
   let top = (y + leading).floor() + ascent - (m.baseline + 0.5).floor()
   (x, top, w.max(m.logical_width + 1.0), h.max(m.logical_height + 1.0))
 }
+
+///|
+#borrow(text, family)
+extern "C" fn web_ellipsis(
+  text : Bytes,
+  len : Int32,
+  family : Bytes,
+  family_len : Int32,
+  size : Double,
+  weight : Int32,
+  room : Double,
+) -> Int32 = "emoon_web_ellipsis"
+
+///|
+fn elide_label(text : String, p : @model.PaintProperties, room : Double) -> String {
+  let family = @utf8.encode(web_family(p.font_family, text))
+  let bytes = @utf8.encode(text)
+  let weight = if p.is_bold && p.font_weight < 600 { 700 } else { p.font_weight.to_int() }
+  let cut = web_ellipsis(bytes, bytes.length(), family, family.length(), p.font_size, weight, room)
+  if cut < 0 || cut >= bytes.length() { return text }
+  let prefix = @utf8.decode(bytes[:cut]) catch { _ => return text }
+  prefix + "…"
+}

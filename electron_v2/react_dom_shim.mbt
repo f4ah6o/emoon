@@ -1979,14 +1979,20 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|      attrs += ` id="${key}"`;
     #|    }
     #|    if (observed && n.id) targets.measures.push(n.id);
+    #|    // appendChild can put a block under a paragraph. Reparsing its outerHTML
+    #|    // would implicitly close the paragraph, detach the child and add a stray
+    #|    // empty paragraph. Use a neutral tag only on the private layout wire.
+    #|    // The typed DOM id distinguishes it from an author's custom element.
+    #|    const paragraph = targets?.uids && n.localName === 'p' && n.childNodes.some(c => c.nodeType === 1);
     #|    if (targets?.uids && n !== document.documentElement && n !== document.body) {
     #|      targets.uids.set(n._uid, n);
-    #|      attrs += ' data-crater-domid="' + n._uid + '"';
+    #|      attrs += ' data-crater-domid="' + (paragraph ? 'p:' : '') + n._uid + '"';
     #|    }
     #|    if (targets && n === document.activeElement && n !== document.body) attrs += ' data-emoon-focus=""';
     #|    for (const [k, v] of n.attributes.entries()) {
     #|      if (targets && k === 'data-emoon-focus') continue;
     #|      if (targets?.uids && k === 'data-crater-domid') continue;
+    #|      if (targets?.uids && n.localName === 'input' && k === 'value') continue;
     #|      if (anonymous && k === 'id') continue;
     #|      if (k !== 'style') attrs += ` ${k}="${escapeAttr(v)}"`;
     #|    }
@@ -2001,10 +2007,17 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|      return `<${n.localName}${attrs}>\u200b</${n.localName}>`;
     #|    }
     #|    if (css) attrs += ` style="${escapeAttr(css)}"`;
+    #|    // input is void. Its current value is part of the replaced control,
+    #|    // never a text node in the parent's layout or accessibility text.
+    #|    if (targets?.uids && n.localName === 'input') {
+    #|      if (n.value || n.hasAttribute('value')) attrs += ' value="' + escapeAttr(n.value) + '"';
+    #|      return '<input' + attrs + '>';
+    #|    }
     #|    if (n.localName === 'input' || n.localName === 'textarea') {
     #|      return `<${n.localName}${attrs}>${escapeHtml(n.value)}</${n.localName}>`;
     #|    }
-    #|    return `<${n.localName}${attrs}>${n.childNodes.map(c => serializeNode(c, targets)).join('')}</${n.localName}>`;
+    #|    const tag = paragraph ? 'emoon-p' : n.localName;
+    #|    return `<${tag}${attrs}>${n.childNodes.map(c => serializeNode(c, targets)).join('')}</${tag}>`;
     #|  }
     #|  const VOID_TAGS = new Set(['area','base','br','col','embed','hr','img','input','link','meta','param','source','track','wbr']);
     #|  function decodeEntities(s) {

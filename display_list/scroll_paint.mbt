@@ -237,3 +237,38 @@ fn append_focus_ring(
     )
   }
 }
+
+///|
+// A single-line input paints its value inside its content box. This is a
+// paint-only run: it must never contribute a sibling or a scroll extent.
+fn place_input_text(
+  input : @model.PaintNode,
+  box : @core_layout.Layout,
+  value : String,
+) -> @model.PaintNode {
+  let x = box.border.left + box.padding.left
+  let y = box.border.top + box.padding.top
+  let w = input.width - x - box.border.right - box.padding.right
+  let h = input.height - y - box.border.bottom - box.padding.bottom
+  let p = input.paint
+  if w > 0 && h > 0 && p.line_height > 0 {
+    let leading = (h - p.line_height) / 2
+    let paint = {
+      ..@model.PaintProperties::default(),
+      color: p.color,
+      font_family: p.font_family,
+      font_weight: p.font_weight,
+      is_bold: p.is_bold,
+      font_size: p.font_size,
+      line_height: p.line_height,
+    }
+    input.children.push(
+      @model.PaintNode::new(
+        "#text", "#text", x, y + leading, w, p.line_height, paint, [],
+        text=Some(value),
+        clip=Rect(left=0.0, top= -leading, right=w, bottom=h - leading),
+      ),
+    )
+  }
+  { ..input, text: None }
+}

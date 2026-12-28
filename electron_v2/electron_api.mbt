@@ -844,6 +844,9 @@ fn ElectronV2Runtime::render_window_scene(
       Err(e) => return Err(e)
     }
   }
+  // Registered images share the Linux upload budget with transient
+  // scene resources. Keep the standard text path if any are registered.
+  let linux = self.gpui_host is (Headless(_) | X11(_))
   let converted = match
     @display_list_gpui.display_list_to_scene(
       dl,
@@ -852,12 +855,25 @@ fn ElectronV2Runtime::render_window_scene(
       // Electron's default BrowserWindow canvas is opaque white. Composite
       // transparent document and page colors over it, including on resize.
       background=0xffffffffU,
+      web_text=linux && self.next_image_id == 1U,
     ) {
     Ok(c) => c
     Err(e) => return Err(e)
   }
   if !capture && converted.snapshot.items().is_empty() {
     return Ok(dl.cmds.length())
+  }
+  // Frame-local images are uploaded on every presentation, including
+  // deferred redraws. Do not let unused slots from an earlier, larger
+  // scene consume the next window's budget. Registered ids use bit 63.
+  defer {
+    for img in converted.images {
+      match self.gpui_host {
+        Headless(h) => ignore(h.release_image(img.resource_id))
+        X11(h) => ignore(h.release_image(img.resource_id))
+        Macos(_, _) => ()
+      }
+    }
   }
   for img in converted.images {
     match

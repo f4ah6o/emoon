@@ -1,13 +1,41 @@
 ///|
+// An inherited number scales with the child's font, while a computed length
+// stays fixed. Only explicit requests for normal leading need native metrics.
+priv enum WebLeading {
+  DefaultNormal
+  FontMetrics
+  Fixed(Double)
+  Multiple(String)
+}
+
+///|
+// Hints lost when Crater resolves CSS to lengths and intrinsic control sizes.
+priv struct TextLayoutHints {
+  normal_text : Map[Int, Bool]
+  auto_inputs : Map[Int, Bool]
+}
+
+///|
 // Crater selects the formatting context before expanding display:var().
 // Use a small index of formatting declarations and their custom properties
 // rather than running a second full cascade over every element.
-fn resolve_display_vars(root : @html.Element, prepared : @renderer.PreparedRenderDocument, ctx : @renderer.RenderContext, masks : Map[String,(String,Bool)], gutters : Map[Int,ScrollbarGutter], inert : Map[String,Bool], effects : Map[Int,ScrollStyle]) -> Unit {
+fn resolve_display_vars(
+  root : @html.Element,
+  prepared : @renderer.PreparedRenderDocument,
+  ctx : @renderer.RenderContext,
+  masks : Map[String,(String,Bool)],
+  gutters : Map[Int,ScrollbarGutter],
+  inert : Map[String,Bool],
+  effects : Map[Int,ScrollStyle],
+  hints : TextLayoutHints,
+) -> Unit {
   let names : Map[String,Bool] = Map([])
   let mut scrollbar = false
   let mut effects_found = false
   let mut pointer = false
   let mut typography = false
+  let mut inputs = false
+  let mut mixes = false
   let hide_scrollbars = @env.get_env_var("EMOON_HIDE_SCROLLBARS") == Some("1")
   fn gutter_prop(key : String) -> Bool {
     key is ("scrollbar-gutter" | "scrollbar-width" | "overflow" | "overflow-y" | "overflow-x")
@@ -30,6 +58,11 @@ fn resolve_display_vars(root : @html.Element, prepared : @renderer.PreparedRende
       let bar = rule.selector_text.contains("[data-emoon-scrollbar]")
       if bar { scrollbar = true }
       for decl in rule.declarations {
+        if decl.property is ("background" | "background-color") &&
+           decl.value is Value(v) && v.has_prefix("color-mix(") && v.contains("var(") {
+          mixes = true
+          collect(v)
+        }
         if gutter_prop(decl.property) { scrollbar = true }
         if effect_prop(decl.property) { effects_found = true }
         if ((bar && decl.property is ("width" | "height")) || gutter_prop(decl.property) || effect_prop(decl.property) ||
@@ -39,7 +72,7 @@ fn resolve_display_vars(root : @html.Element, prepared : @renderer.PreparedRende
       }
     }
   }
-  let clamps = prepared.stylesheets.any(fn(sheet) {
+  let mut clamps = prepared.stylesheets.any(fn(sheet) {
     sheet.rules.any(fn(rule) { rule.declarations.any(fn(d) { d.property == "-webkit-line-clamp" }) })
   })
   fn mask_prop(key : String) -> Bool {
@@ -67,9 +100,10 @@ fn resolve_display_vars(root : @html.Element, prepared : @renderer.PreparedRende
       } else { rule.declarations.filter(fn(d) {
         if d.property is ("text-align" | "font-weight" | "line-height" | "font") { typography = true; return true }
         if d.property == "pointer-events" { pointer = true; return true }
+        if mixes && d.property is ("background" | "background-color") { return true }
         if gutter_prop(d.property) || effect_prop(d.property) { return true }
         if mask_prop(d.property) { has_masks = true; return true }
-        d.property is ("display" | "font-size" | "-webkit-line-clamp" | "-webkit-box-orient") || names.contains(d.property)
+        d.property is ("width" | "box-sizing" | "display" | "font-size" | "-webkit-line-clamp" | "-webkit-box-orient") || names.contains(d.property)
       }) }
       if !decls.is_empty() {
         match rule.media_query {
@@ -83,10 +117,13 @@ fn resolve_display_vars(root : @html.Element, prepared : @renderer.PreparedRende
   // tagging anonymous masks; these keys must not enter the hit-test map.
   let reserved : Map[String,Bool] = Map([])
   fn reserve(el : @html.Element) -> Unit {
+    if el.tag == "input" { inputs = true }
     el.attributes.remove("data-emoon-scrollbar")
     if el.attributes.get(@renderer.crater_dom_id_attr) is Some(id) { reserved[id] = true }
     if el.attributes.contains("data-emoon-focus") { effects_found = true }
     if el.style is Some(style) {
+      if style.contains("-webkit-line-clamp") { clamps = true }
+      if style.contains("font") || style.contains("line-height") { typography = true }
       if style.contains("overflow") || style.contains("scrollbar-") { scrollbar = true }
       if style.contains("position") || style.contains("translate") || style.contains("overscroll") || style.contains("clip-path") || style.contains("list-style") { effects_found = true }
     }
@@ -96,20 +133,28 @@ fn resolve_display_vars(root : @html.Element, prepared : @renderer.PreparedRende
     for child in el.children { if child is Element(e) { reserve(e) } }
   }
   reserve(root)
-  if !typography && !has_masks && names.is_empty() && !clamps && !scrollbar && !effects_found && !pointer { return }
+  if !inputs && !typography && !has_masks && names.is_empty() && !clamps && !scrollbar && !effects_found && !pointer { return }
   let mut serial = 0
   let sheets = [@css.IndexedStylesheet::new(index)]
   let media = Some(@css.MediaEnvironment::with_color_scheme(ctx.viewport_width, ctx.viewport_height, ctx.color_scheme))
-  fn visit(el : @html.Element, parent : @css.Element?, inherited : Map[String,String], parent_leading : Double?, centered : Bool, weight : String?, blocked : Bool) -> @html.Element {
+  fn visit(el : @html.Element, parent : @css.Element?, inherited : Map[String,String], parent_leading : WebLeading?, centered : Bool, weight : String?, blocked : Bool) -> @html.Element {
     let mut sel = @css.Element::with_classes(el.tag, el.classes)
     if el.id is Some(id) { sel = sel.set_id(id) }
     if parent is Some(p) { sel = sel.set_parent(p) }
     el.attributes.each(fn(k,v) { if k != @renderer.crater_dom_id_attr { sel = sel.set_attribute(k,v) } })
     if scrollbar { sel = sel.set_attribute("data-emoon-scrollbar", "") }
     let inline = el.style.unwrap_or("")
+    let input_type = if el.tag == "input" { el.attributes.get("type").unwrap_or("text").to_lower() } else { "" }
+    let text_input = el.tag == "input" && input_type is
+      ("" | "text" | "number" | "tel" | "email" | "url" | "password" | "search")
     let inline_mask = inline.contains("mask") && el.children.is_empty()
-    let declarations = if !inline.is_empty() && (inline.contains("pointer-events") || inline_mask || scrollbar || effects_found) && @css.parse_stylesheet("*{" + inline + "}").rules is [rule] {
-      rule.declarations.filter(fn(d) { mask_prop(d.property) || gutter_prop(d.property) || effect_prop(d.property) || d.property == "pointer-events" })
+    let inline_font = inline.contains("font") || inline.contains("line-height")
+    let inline_clamp = clamps && (inline.contains("display") || inline.contains("-webkit-"))
+    let declarations = if !inline.is_empty() && (inline.contains("pointer-events") || inline_mask || text_input || inline_font || inline_clamp || scrollbar || effects_found) && @css.parse_stylesheet("*{" + inline + "}").rules is [rule] {
+      rule.declarations.filter(fn(d) { mask_prop(d.property) || gutter_prop(d.property) || effect_prop(d.property) || d.property == "pointer-events" ||
+        (inline_font && d.property is ("font" | "font-size" | "line-height")) ||
+        (inline_clamp && d.property is ("display" | "-webkit-line-clamp" | "-webkit-box-orient")) ||
+        (text_input && d.property is ("box-sizing" | "width")) })
     } else { [] }
     let rules = @css.cascade_element_indexed(sel, sheets, declarations, media)
     let disabled = match rules.get_value("pointer-events") {
@@ -205,6 +250,29 @@ fn resolve_display_vars(root : @html.Element, prepared : @renderer.PreparedRende
       }
     }
     let mut style = inline
+    // Scoped custom properties can only be expanded after the cascade.
+    // Mixing a solid color with transparent changes alpha once. Reuse
+    // the stylesheet normalization here for simple variable-backed fills.
+    if mixes && !inline.contains("background") {
+      let key = if rules.has("background") { "background" } else { "background-color" }
+      if !(rules.has("background") && rules.has("background-color")) &&
+         rules.get_value(key) is Some(raw) && raw.has_prefix("color-mix(in srgb,") {
+        let value = resolved(key, "")
+        let color = @css_prepare.resolve_color_mix(value)
+        if color.has_prefix("rgba(") && color.has_suffix(")") &&
+           !color.contains(";") && !color[5:color.length() - 1].contains(")") {
+          style += ";" + key + ":" + color
+        }
+      }
+    }
+    if text_input {
+      // Search fields use border-box in Chromium. Other single-line edit
+      // controls default to content-box unless the author has changed it.
+      if !rules.has("box-sizing") && input_type != "search" {
+        style += ";box-sizing:content-box"
+      }
+      if resolved("width", "auto") == "auto" { hints.auto_inputs[dom_id()] = true }
+    }
     // Preserve inherited centering unless the child specifies its own alignment.
     let center = !inline.contains("text-align") && (match rules.get_value("text-align") {
       Some("center") => true
@@ -222,41 +290,59 @@ fn resolve_display_vars(root : @html.Element, prepared : @renderer.PreparedRende
       style += ";font-weight:" + w
     }
     // Single-line legacy boxes with plain text can use the existing ellipsis path.
-    if !explicit && !inline.contains("-webkit-") && !inline.contains("white-space") &&
+    if clamps && !inline.contains("white-space") &&
        rules.get_value("display") == Some("-webkit-box") &&
        rules.get_value("-webkit-line-clamp") == Some("1") &&
        rules.get_value("-webkit-box-orient") == Some("vertical") &&
        !el.children.any(fn(ch) { ch is Element(_) }) {
       style += ";display:block;white-space:nowrap;text-overflow:ellipsis"
     }
-    let mut leading = None
-    if !inline.contains("font") && !inline.contains("line-height") && el.tag != "pre" {
-      // Crater parses explicit inherit as a fresh line-height. Carry only
-      // known absolute lengths, never a unitless multiplier or percentage.
-      if rules.get_value("line-height") == Some("inherit") ||
-         (!rules.has("line-height") && (!rules.has("font") || rules.get_value("font") == Some("inherit"))) {
+    let mut leading : WebLeading? = None
+    if el.tag != "pre" {
+      let font = rules.get_value("font")
+      let height = rules.get_value("line-height")
+      let inherits = height is Some("inherit" | "unset") ||
+        (height is None && font is Some("inherit" | "unset"))
+      if inherits || (height is None && font is None) {
         leading = parent_leading
-        if (rules.has("line-height") || rules.get_value("font") == Some("inherit")) && leading is Some(lh) { style += ";line-height:\{lh}px" }
-      }
-      if rules.get_value("font") is Some(font) && font.has_prefix("var(") && !rules.has("line-height") {
-        if absolute_font_pair(@css_prepare.resolve_css_variables(font, vars)) is Some((px, lh)) {
-          leading = Some(lh)
+        match parent_leading {
+          Some(Fixed(lh)) if inherits => style += ";line-height:\{lh}px"
+          Some(Multiple(value)) if inherits || rules.has("font-size") =>
+            style += ";line-height:" + value
+          Some(DefaultNormal) if inherits => leading = Some(FontMetrics)
+          _ => ()
+        }
+      } else if height is Some(raw) {
+        let value = resolved("line-height", "")
+        if value is ("normal" | "initial") {
+          leading = Some(FontMetrics)
+        } else if font_px(value, 0) is Some(lh) && lh >= 0 {
+          leading = Some(Fixed(lh))
+          if raw != value || raw.has_prefix("calc(") {
+            if rules.get_value("font-size") is Some(size) && size.has_prefix("calc(") &&
+               font_px(resolved("font-size", ""),0) is Some(px) && px > 0 {
+              style += ";font-size:\{px}px"
+            }
+            style += ";line-height:\{lh}px"
+          }
+        } else {
+          let multiple = @string.parse_double(value) catch { _ => -1.0 }
+          if multiple >= 0 && !multiple.is_inf() {
+            leading = Some(Multiple(value))
+            if raw != value { style += ";line-height:" + value }
+          }
+        }
+      } else if font is Some(raw) && raw.has_prefix("var(") {
+        if absolute_font_pair(@css_prepare.resolve_css_variables(raw, vars)) is Some((px, lh)) {
+          leading = Some(Fixed(lh))
           // A font-size override does not reset the shorthand’s leading.
           if !rules.has("font-size") { style += ";font-size:\{px}px" }
           style += ";line-height:\{lh}px"
         }
-      } else if rules.get_value("line-height") is Some(px) && px.has_suffix("px") {
-        leading = font_px(px, 0)
-      } else if rules.get_value("line-height") is Some(height) && height.has_prefix("calc(") {
-        if font_px(@css_prepare.resolve_css_variables(height, vars),0) is Some(lh) && lh > 0 {
-          leading = Some(lh)
-          if rules.get_value("font-size") is Some(size) && size.has_prefix("calc(") &&
-             font_px(@css_prepare.resolve_css_variables(size, vars),0) is Some(px) && px > 0 {
-            style += ";font-size:\{px}px"
-          }
-          style += ";line-height:\{lh}px"
-        }
       }
+    }
+    if leading is Some(FontMetrics) && el.children.any(fn(c) { c is Text(_) }) {
+      hints.normal_text[dom_id()] = true
     }
     if !explicit && rules.get_value("display") is Some(raw) && raw.has_prefix("var(") {
       let display = @css_prepare.resolve_css_variables(raw, vars).trim().to_owned()
@@ -269,7 +355,7 @@ fn resolve_display_vars(root : @html.Element, prepared : @renderer.PreparedRende
     }
     if style == inline { element } else { { ..element, style: Some(style) } }
   }
-  ignore(visit(root, None, Map([]), None, false, None, false))
+  ignore(visit(root, None, Map([]), Some(DefaultNormal), false, None, false))
 }
 
 ///|

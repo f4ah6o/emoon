@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Reading preferences</title>
+  <style>
+    body { margin: 0; background: #f6f7fa; color: #213344; font: 14px sans-serif; line-height: 1.5 }
+    main, section { display: flex; flex-direction: column; gap: 12px; padding: 28px }
+    button { display: inline-flex; align-items: center; gap: 6px; border: none; padding: 0;
+             background: none; color: #285996; font: inherit; font-size: 12px }
+    i { display: block; width: 14px; height: 14px; border-radius: 50%; background: #adc9f2 }
+    h1 { margin: 0; font-size: 24px; line-height: 32px }
+    p { margin: 0; line-height: 22px; font-size: 14px; color: #3a556d }
+    p > div > span { font-weight: 500 }
+    .slot { display: contents }
+    section { gap: 8px; background: white; border-radius: 12px; padding: 20px }
+    label { font-size: 14px; line-height: 20px }
+    input { font: inherit; font-size: 13px; line-height: 1.5; color: #243453;
+            padding: 0 12px; height: 32px; border: 1px solid #9caec4; border-radius: 6px }
+    #preview { --ink: #285996; color: var(--ink); padding: 4px 8px; border-radius: 6px;
+               background: color-mix(in srgb, var(--ink) 10%, transparent);
+               white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+    #sample { color: #576677; font-size: 12px; line-height: 18px; width: 100% }
+    #reset { align-self: flex-start; padding: 5px 12px; border-radius: 6px;
+             background: #1b4770; color: white; line-height: 18px }
+  </style>
+</head>
+<body>
+  <main>
+    <button id="back"><i></i>Library</button>
+    <h1 id="title">Reading preferences</h1>
+    <p id="intro"></p>
+    <section id="settings">
+      <label for="length">Characters per line</label>
+      <input id="length" inputmode="numeric" value="64">
+      <p id="sample">Custom length</p>
+      <button id="reset">Restore default</button>
+    </section>
+    <p id="preview">Easy Reading 読書ガイド — A preview of the next chapter at the selected line length.</p>
+  </main>
+  <script src="renderer.js"></script>
+</body>
+</html>

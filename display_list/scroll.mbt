@@ -582,6 +582,23 @@ fn ScrollState::place(
         place_child(index, source)
       }
     }
+    // Crater's fixed half-em estimate can discard arbitrary characters
+    // before shaping. Preserve the full DOM text and scroll extent. Only
+    // the draw command for a single unscrolled label should elide ink.
+    if s.text_overflow == Ellipsis && s.white_space == Nowrap &&
+      s.overflow_x is (Hidden | Clip | Auto | Scroll) &&
+      s.writing_mode == HorizontalTb && s.direction == Ltr &&
+      src.children is [leaf] && leaf.id == "#text" && leaf.text is Some(full) &&
+      children is [run] && run.id == "#text" &&
+      run.paint.letter_spacing == 0 && run.paint.word_spacing == 0 &&
+      @linux_text.require_grayscale_raster() is Ok(_) {
+      let room = n.width - b.border.right - b.padding.right - run.x
+      children[0] = if dx > 0 {
+        { ..run, text: Some(full) }
+      } else {
+        { ..run, id: "#text-ellipsis", width: room.max(0.0), text: Some(full) }
+      }
+    }
     if nested.uid == uid && gutters.get(uid) is Some(g) {
       if g.vertical &&
         nested.wheel_y &&
@@ -594,7 +611,12 @@ fn ScrollState::place(
         append_bar(children, nested, g, x, y, false, true)
       }
     }
-    { ..n, x: x - ox, y: y - oy, children, clip: rect, }
+    let placed = { ..n, x: x - ox, y: y - oy, children, clip: rect, }
+    if n.tag == "input" && n.text is Some(value) && s.writing_mode == HorizontalTb {
+      place_input_text(placed, b, value)
+    } else {
+      placed
+    }
   }
   let result = visit(
     root,

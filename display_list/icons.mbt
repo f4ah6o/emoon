@@ -8,12 +8,43 @@ fn is_svg_path(src : String) -> Bool {
   src[:end].to_owned().to_lower().has_suffix(".svg")
 }
 
+///|
+/// HTML lowercases tag names, while SVG paint servers are case sensitive.
+/// Restore SVG spelling before Crater serializes the inline fragment. Also
+/// keep an explicit inherited fill of none on stroked descendants: the
+/// serializer otherwise substitutes the enclosing CSS text color.
+fn prepare_inline_svg(el : @html.Element, no_fill : Bool) -> Unit {
+  let inherit_none = if el.tag is ("svg" | "g") {
+    match el.attributes.get("fill") {
+      Some(fill) => fill.trim().to_owned().to_lower() == "none"
+      None => no_fill
+    }
+  } else { false }
+  for i, node in el.children {
+    guard node is Element(child) else { continue }
+    if inherit_none && !child.attributes.contains("fill") &&
+       child.tag is ("rect" | "path" | "line" | "polygon" | "polyline" | "circle" | "ellipse") {
+      child.attributes["fill"] = "none"
+    }
+    let tag = match child.tag {
+      "lineargradient" => "linearGradient"
+      "clippath" => "clipPath"
+      name => name
+    }
+    if child.tag != tag {
+      el.children[i] = Element({ ..child, tag })
+    }
+    prepare_inline_svg(child, inherit_none)
+  }
+}
+
 ///| Resolve only a single local use referencing a flat shape symbol. Never
 /// follow another use (including cycles), external documents or stylesheets.
 fn resolve_sprite_icons(root : @html.Element) -> Unit {
   let symbols : Map[String, @html.Element] = Map([])
   let icons : Array[@html.Element] = []
-  fn walk(el : @html.Element) -> Unit {
+  let inline : Array[@html.Element] = []
+  fn walk(el : @html.Element, in_svg : Bool) -> Unit {
     if el.tag == "symbol" {
       if el.id is Some(id) && el.children.length() <= 64 && el.children.all(fn(n) {
         match n {
@@ -23,10 +54,13 @@ fn resolve_sprite_icons(root : @html.Element) -> Unit {
       }) { symbols["#" + id] = el }
       return
     }
-    if el.tag == "svg" && el.children.length() == 1 { icons.push(el) }
-    for child in el.children { if child is Element(e) { walk(e) } }
+    if el.tag == "svg" {
+      if !in_svg { inline.push(el) }
+      if el.children.length() == 1 { icons.push(el) }
+    }
+    for child in el.children { if child is Element(e) { walk(e, in_svg || el.tag == "svg") } }
   }
-  walk(root)
+  walk(root, false)
   for el in icons {
     guard el.children[0] is Element(use_el) && use_el.tag == "use" else { continue }
     guard use_el.attributes.get("href") is Some(ref_id) && symbols.get(ref_id) is Some(sym) else { continue }
@@ -44,6 +78,7 @@ fn resolve_sprite_icons(root : @html.Element) -> Unit {
       }
     }
   }
+  for el in inline { prepare_inline_svg(el, false) }
 }
 
 ///| The path parser repeats the last command on implicit arguments. In

@@ -320,3 +320,49 @@ fn measure_system_text(node : @node.Node, single_height? : Double) -> @node.Node
   measured.set_dom_id(node.dom_id)
   measured
 }
+
+///|
+// The used value of normal comes from the fonts shaping this run, including
+// fallback glyphs that can exceed the primary Latin font's line box.
+fn normal_text_height(font : String, text : String, size : Double, weight : Double) -> Double? {
+  guard @linux_text.require_grayscale_raster() is Ok(_) && !text.trim().is_empty() else { return None }
+  let bytes = @utf8.encode(text)
+  let family = @utf8.encode(font)
+  let height = measure_run(bytes, bytes.length(), family, family.length(), size, weight, -2.0)
+  if height > 0 { Some(height.to_double()) } else { None }
+}
+
+///|
+// A lone inline does not supply the enclosing block's strut. Keep the line
+// box and the following flow at their authored height, but give the inline
+// the physical text bounds. Only refine a verified single-line run.
+fn shape_single_inline(node : @node.Node, box : @core_layout.Layout) -> Unit {
+  guard node.style.display == Block && node.children is [span] &&
+    box.children is [item] && span.id == item.id && span.id != "#text" &&
+    span.style.display == Inline && span.style.position == Static &&
+    span.style.writing_mode == HorizontalTb && span.style.direction == Ltr &&
+    span.style.width is Auto && span.style.height is Auto &&
+    item.padding.left + item.padding.right + item.padding.top + item.padding.bottom == 0 &&
+    item.border.left + item.border.right + item.border.top + item.border.bottom == 0 &&
+    item.margin.left == 0 && item.margin.right == 0 &&
+    span.children is [leaf] && leaf.id == "#text" && leaf.measure is Some(measure) &&
+    leaf.text is Some(text) && !text.contains("\n") && item.children is [run] &&
+    span.style.line_height == node.style.line_height && run.height == node.style.line_height &&
+    item.height == run.height else { return }
+  let s = leaf.style
+  let w = (measure.func)(0.0,0.0).max_width
+  let room = box.width - box.padding.left - box.padding.right - box.border.left - box.border.right
+  guard w > 0 && w <= room &&
+    normal_text_height(s.font_family,text,s.font_size,s.font_weight) is Some(h) &&
+    h <= item.height else { return }
+  let x = match node.style.text_align {
+    Center => item.x + (item.width - w) / 2
+    End | Right => item.x + item.width - w
+    _ => item.x
+  }
+  let y = item.y + (item.height - h) / 2
+  s.line_height = h
+  span.style.line_height = h
+  box.children[0] = { ..item, x, y, width:w, height:h,
+    children:[{ ..run, width:w, height:h }] }
+}

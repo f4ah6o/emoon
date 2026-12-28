@@ -271,7 +271,7 @@ fn LiveDomLayout::render_layout(
 ///|
 // Preserve the DOM through selector matching and inheritance. Flex layout and
 // painting must then see the same child order, including out-of-flow siblings.
-fn expand_flex_contents(node : @node.Node, intrinsic_parent? : Bool = false) -> Unit {
+fn expand_flex_contents(node : @node.Node, hints : TextLayoutHints, intrinsic_parent? : Bool = false) -> Unit {
   let s = node.style
   // A fixed flex container stretched between zero block insets has a
   // definite cross size before alignment, not just at paint time.
@@ -313,7 +313,15 @@ fn expand_flex_contents(node : @node.Node, intrinsic_parent? : Bool = false) -> 
          child.style.font_family == "serif" {
         child.style.font_family = "monospace"
       }
-      node.children[i] = measure_system_text(child)
+      if node.dom_id is Some(uid) && hints.normal_text.contains(uid) &&
+         child.text is Some(text) && child.style.writing_mode == HorizontalTb &&
+         normal_text_height(child.style.font_family, text, child.style.font_size, child.style.font_weight) is Some(height) {
+        s.line_height = height
+        child.style.line_height = height
+        node.children[i] = measure_system_text(child, single_height=height)
+      } else {
+        node.children[i] = measure_system_text(child)
+      }
     } else {
       let c = child.style
       // A growing row gets its width after intrinsic measurement. A lone
@@ -350,6 +358,14 @@ fn expand_flex_contents(node : @node.Node, intrinsic_parent? : Bool = false) -> 
         c.width = Length(0.0)
       }
       let column = (s.display == Flex || s.display == InlineFlex) && s.flex_direction == Column
+      // The renderer turns an auto-sized replaced control into a fixed
+      // intrinsic width. Restore auto where the flex cross axis stretches it.
+      if column && child.dom_id is Some(uid) && hints.auto_inputs.contains(uid) &&
+         (c.align_self == Stretch || (c.align_self == Auto && s.align_items == Stretch)) &&
+         c.position != Absolute && c.position != Fixed &&
+         !(c.margin.left is Auto) && !(c.margin.right is Auto) {
+        c.width = Auto
+      }
       // A full-width border box bleeding into both margins has exactly the
       // stretch size. Avoid losing the additive term of calc in the flex pass.
       if column && c.box_sizing == BorderBox && c.width is Calc(extra, 1.0) && extra > 0 &&
@@ -376,7 +392,7 @@ fn expand_flex_contents(node : @node.Node, intrinsic_parent? : Bool = false) -> 
         c.flex_basis = Auto
       }
       // flex-basis does not participate in block formatting contexts.
-      expand_flex_contents(child, intrinsic_parent=intrinsic && (s.display == Block || (column && c.flex_basis is Auto)))
+      expand_flex_contents(child, hints, intrinsic_parent=intrinsic && (s.display == Block || (column && c.flex_basis is Auto)))
     }
   }
   match node.style.display {
@@ -575,12 +591,13 @@ fn layout_document(
   expand_box_rules(prepared)
   let gutters = Map([])
   let effects = Map([])
-  resolve_display_vars(doc.root, prepared, ctx, masks, gutters, inert, effects)
+  let hints : TextLayoutHints = { normal_text: Map([]), auto_inputs: Map([]) }
+  resolve_display_vars(doc.root, prepared, ctx, masks, gutters, inert, effects, hints)
   resolve_pre_fonts(doc.root, prepared, ctx)
   resolve_sprite_icons(doc.root)
   let node = @renderer.build_render_root_node(doc, ctx, prepared)
   if !gutters.is_empty() { apply_scrollbar_gutters(node, gutters) }
-  expand_flex_contents(node)
+  expand_flex_contents(node, hints)
   let first = @renderer.compute_layout_from_render_root(node, prepared, ctx)
   let (node, auto) = apply_auto_gutters(node, first, gutters, insets)
   let (node,layout) = if fix_capped_widths(node, first) || auto {
@@ -588,6 +605,14 @@ fn layout_document(
     let (node,coupled) = apply_auto_gutters(node,second,gutters,insets)
     (node, if coupled { @renderer.compute_layout_from_render_root(node, prepared, ctx) } else { second })
   } else { (node,first) }
+  fn refine(n : @node.Node, box : @core_layout.Layout) -> Unit {
+    if n.children.length() != box.children.length() { return }
+    shape_single_inline(n, box)
+    for i, child in n.children {
+      if child.id == box.children[i].id { refine(child, box.children[i]) }
+    }
+  }
+  refine(node,layout)
   { root:node,layout,paint:@paint_render.from_node_and_layout(node,layout),
     effects,gutters,masks,insets,inert,probes,ids,prefix }
 }
@@ -683,26 +708,22 @@ fn pack_rgba_with_opacity(c : @values.Color, opacity : Double) -> UInt {
 
 ///|
 fn effective_radius(props : @model.PaintProperties, w : Double, h : Double) -> Double {
-  let mut r = props.border_top_left_radius
-  if props.border_top_right_radius > r {
-    r = props.border_top_right_radius
+  // Crater stores percentage radii as negative fractions until the box
+  // has a used size. GPUI's single circular radius uses the shorter edge.
+  let side = w.min(h)
+  fn resolve(value : Double) -> Double {
+    if value < 0 { -value * side } else { value }
   }
-  if props.border_bottom_right_radius > r {
-    r = props.border_bottom_right_radius
-  }
-  if props.border_bottom_left_radius > r {
-    r = props.border_bottom_left_radius
-  }
-  if r <= 0.0 {
-    return 0.0
-  }
-  let max_r = (if w < h { w } else { h }) / 2.0
-  if r > max_r { max_r } else { r }
+  resolve(props.border_top_left_radius)
+    .max(resolve(props.border_top_right_radius))
+    .max(resolve(props.border_bottom_right_radius))
+    .max(resolve(props.border_bottom_left_radius))
+    .min(side / 2.0)
 }
 
 ///|
 fn extract_dom_id(raw : String) -> String {
-  if raw == "#text" {
+  if raw is ("#text" | "#text-ellipsis") {
     return ""
   }
   match raw.find("#") {
@@ -880,10 +901,13 @@ fn collect_node(
       image_painted = cmds.length() > before
     }
     match node.text {
-      Some(t) =>
-        if !image_painted && t.length() > 0 {
+      Some(full) =>
+        if !image_painted && full.length() > 0 {
           let fg = pack_rgba_with_opacity(node.paint.color, opacity)
           if (fg & 0xFFU) > 0U {
+            let t = if node.id == "#text-ellipsis" {
+              elide_label(full, node.paint, w)
+            } else { full }
             let encoded = @utf8.encode(t)
             // TEXT reuses three otherwise unused command fields: radius is
             // line height, border_width is weight, image_id counts UTF-8

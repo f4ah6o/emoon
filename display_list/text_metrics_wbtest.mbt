@@ -103,3 +103,76 @@ test "multi-word inline advances by the full single line" {
   let expected = measure_run(bytes, bytes.length(), b"system-ui", 9, 14.0, 400.0, -1.0)
   if expected > 0 { assert_eq(run.width, expected.to_double()) }
 }
+
+///|
+test "a unitless line height scales across a form control font reset" {
+  let page = LiveDomLayout::new(320, 220)
+  let html =
+    #|<main><button id="a">First</button><button id="b">Second</button><button id="c">Third</button></main>
+  let sheet =
+    #|body{margin:0;font-size:16px;line-height:1.5}
+    #|main{display:flex;flex-direction:column}button{display:flex;font:inherit;font-size:12px;padding:0;border:0}
+    #|#b{line-height:1}#c{line-height:21px}
+  page.set_document(html, css=[sheet])
+  assert_eq(scrolled_box(page, "a").height, 18.0)
+  assert_eq(scrolled_box(page, "b").height, 12.0)
+  assert_eq(scrolled_box(page, "c").height, 21.0)
+  page.set_document(html, css=[sheet + "body{line-height:25px}"])
+  assert_eq(scrolled_box(page, "a").height, 25.0)
+}
+
+///|
+test "normal leading in inline flex follows the resolved glyphs through a span" {
+  let page = LiveDomLayout::new(320, 220)
+  let html =
+    #|<main style="--ui-font-size:16px"><button id="menu"><i></i><span id="name">メニュー</span></button></main>
+  let sheet =
+    #|body{margin:0;font-family:sans-serif}main{display:flex;flex-direction:column}
+    #|button{display:inline-flex;align-items:center;padding:0;border:0;font:inherit;font-size:12.5px}
+    #|i{width:10px;height:10px}
+  page.set_document(html, css=[sheet])
+  let bytes = @utf8.encode("メニュー")
+  let natural = measure_run(bytes, bytes.length(), b"", 0, 12.5, 400, -2.0)
+  if @linux_text.require_grayscale_raster() is Ok(_) && natural > 0 {
+    assert_eq(scrolled_box(page, "menu").height, natural.to_double().max(10.0))
+    assert_eq(scrolled_box(page, "name").height, natural.to_double())
+  }
+  page.set_document(html, css=[sheet + "button{line-height:12px}"])
+  assert_eq(scrolled_box(page, "menu").height, 12.0)
+}
+
+///|
+test "a solitary inline keeps its shaped advance without collapsing the block strut" {
+  let page = LiveDomLayout::new(500, 220)
+  let html =
+    #|<p id="line"><span id="phrase">Read the next chapter.</span></p><div id="next"></div>
+  let sheet =
+    #|body,p{margin:0;font-family:sans-serif;font-size:14px;line-height:30px}div{height:12px}
+  page.set_document(html, css=[sheet])
+  let phrase = scrolled_box(page, "phrase")
+  let text = b"Read the next chapter."
+  let family = @utf8.encode(web_family("sans-serif", "Read the next chapter."))
+  let advance = web_measure(text, text.length(), family, family.length(), 14.0, 400, -1.0)
+  if advance > 0 {
+    assert_eq(phrase.width, advance)
+    assert_true(phrase.height < 30)
+    assert_eq(2.0 * phrase.y + phrase.height, 30.0)
+  }
+  assert_eq(scrolled_box(page, "next").y, 30.0)
+  page.set_viewport(80, 220)
+  assert_true(scrolled_box(page, "next").y > 30.0)
+}
+
+///|
+test "spaces after fallback glyphs keep the primary font's advance" {
+  if @linux_text.require_grayscale_raster() is Err(_) { return }
+  let family = @utf8.encode(web_family("sans-serif", "次の章"))
+  fn width(text : String) -> Double {
+    let run = @utf8.encode(text)
+    web_measure(run, run.length(), family, family.length(), 13, 400, -1)
+  }
+  let gap = width("章 b") - width("章") - width("b")
+  // Three independently rounded widths may differ by two LayoutUnits.
+  assert_true((gap - width(" ")).abs() <= 2.0 / 64.0)
+  assert_true((width("章  b") - width("章 b") - width(" ")).abs() <= 2.0 / 64.0)
+}

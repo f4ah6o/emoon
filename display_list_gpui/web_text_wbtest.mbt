@@ -1,0 +1,170 @@
+///|
+test "web ink snaps each glyph at a quarter pixel, preserving color and integer translations" {
+  if @linux_text.require_grayscale_raster() is Err(_) {
+    return
+  }
+  fn label(x : Double) -> (@primitives.Rect, Bytes) raise {
+    let cmd = make_cmd(
+      5,
+      x,
+      10,
+      130,
+      24,
+      0x334455aaU,
+      font_size=14,
+      text_len=5U,
+    )
+    guard raster_text(cmd, "Frame", "DejaVu Sans", 400, 65536)
+      is Some((_, _, rect, pixels)) else {
+      fail("fractional run did not render")
+    }
+    (rect, pixels)
+  }
+  let (a, pixels) = label(10.0)
+  let (_, small) = label(10.01)
+  let (b, half) = label(10.5)
+  let (c, whole) = label(11.0)
+  assert_eq(a.left(), b.left())
+  assert_eq(a.left() + 1, c.left())
+  assert_true(pixels != half)
+  assert_true(pixels == whole)
+  // A 0.01 px shift is in the same phase for the first glyph. Later
+  // glyphs can cross a phase boundary at their own fractional advances.
+  let width = (a.right() - a.left()).to_int()
+  for y in 0..<(a.bottom() - a.top()).to_int() {
+    for x in 0..<11 {
+      let alpha = (y * width + x) * 4 + 3
+      assert_eq(pixels[alpha], small[alpha])
+    }
+  }
+  let mut ink = 0
+  for i = 0; i < pixels.length(); i = i + 4 {
+    if pixels[i + 3] != b'\x00' {
+      assert_eq(pixels[i], b'\x33')
+      assert_eq(pixels[i + 1], b'\x44')
+      assert_eq(pixels[i + 2], b'\x55')
+      assert_true(pixels[i + 3] <= b'\xaa')
+      ink += 1
+    }
+  }
+  assert_true(ink > 0)
+}
+
+///|
+test "web ink rejects invalid encodings or buffer lengths before drawing" {
+  let buf = Bytes::make(4096, b'\x00')
+  let family = b"DejaVu Sans"
+  fn draw(text : Bytes, width : Int32, size : Int32) -> Int32 {
+    web_raster(
+      text,
+      text.length(),
+      family,
+      family.length(),
+      12,
+      400,
+      2,
+      2,
+      width,
+      32,
+      0xffffffffU,
+      buf,
+      size,
+    )
+  }
+  assert_eq(draw(b"\xff", 32, buf.length()), 0)
+  assert_eq(draw(b"a", 32, buf.length() - 1), 0)
+  assert_eq(draw(b"a", 2147483647, buf.length()), 0)
+  assert_eq(draw(b"a\nb", 32, buf.length()), 0)
+  assert_true(buf == Bytes::make(buf.length(), b'\x00'))
+}
+
+///|
+test "unsupported runs and exhausted pixel budgets retain the text renderer" {
+  let cmd = make_cmd(5, 0, 0, 220, 24, 0xffffffffU, font_size=13, text_len=7U)
+  let font = "DejaVu Sans"
+  assert_true(raster_text(cmd, "One\nTwo", font, 400, 65536) is None)
+  assert_true(raster_text(cmd, "One\tTwo", font, 400, 65536) is None)
+  assert_true(raster_text(cmd, "Example", "monospace", 400, 65536) is None)
+  assert_true(raster_text(cmd, "Example", "system-ui", 400, 65536) is None)
+  assert_true(raster_text(cmd, "Example", font, 400, 16) is None)
+  assert_true(
+    raster_text({ ..cmd, w: 1.0e20, }, "Example", font, 400, 65536) is None,
+  )
+  assert_true(
+    raster_text({ ..cmd, h: 257, }, "Example", font, 400, 65536) is None,
+  )
+  assert_true(
+    raster_text({ ..cmd, y: 0.5, }, "Example", font, 400, 65536) is None,
+  )
+}
+
+///|
+test "web ink keeps nested clips, scale fallback and the original display list" {
+  if @linux_text.require_grayscale_raster() is Err(_) {
+    return
+  }
+  let html =
+    #|<main><div>Long label</div></main>
+  let css =
+    #|body{margin:0}main{overflow:hidden;width:42px;height:30px}div{width:24px;overflow:hidden;white-space:nowrap;font:14px/22px DejaVu Sans}
+  let dl = @display_list.render_html_to_display_list(html, [css], 200, 100)
+  let original = dl.cmds.copy()
+  guard display_list_to_scene(dl, 200, 100) is Ok(defaults) else {
+    fail("plain scene")
+  }
+  guard display_list_to_scene(dl, 200, 100, web_text=true) is Ok(frame) else {
+    fail("web scene")
+  }
+  guard display_list_to_scene(dl, 200, 100, web_text=true, scale=2) is Ok(hidpi) else {
+    fail("scaled scene")
+  }
+  assert_true(dl.cmds == original)
+  assert_true(defaults.images.is_empty() && hidpi.images.is_empty())
+  assert_true(
+    defaults.snapshot
+    .items()
+    .any(fn(i) { i is @scene.StyledTextRunItem(text="Long label", ..) }),
+  )
+  assert_true(
+    hidpi.snapshot
+    .items()
+    .any(fn(i) { i is @scene.StyledTextRunItem(text="Long label", ..) }),
+  )
+  assert_eq(frame.images.length(), 1)
+  assert_true(
+    frame.snapshot
+    .items()
+    .any(fn(i) { i is @scene.ImageItem(clip_chain_id=Some(_), ..) }),
+  )
+  assert_true(
+    frame.snapshot.clip_chains().any(fn(c) { c.rects().length() >= 2 }),
+  )
+}
+
+///|
+test "document images take precedence over optional glyph textures" {
+  if @linux_text.require_grayscale_raster() is Err(_) {
+    return
+  }
+  let dl = @display_list.render_html_to_display_list(
+    "<div style=\"font-family:DejaVu Sans\">Budget</div>",
+    [],
+    200,
+    100,
+  )
+  // Aliased one-pixel uploads exercise both conservative reservation
+  // and content reuse without allocating a large fixture.
+  for _ in 0..<256 {
+    dl.cmds.push(make_cmd(6, 0, 0, 1, 1, 0U, text_len=4U))
+  }
+  guard display_list_to_scene(dl, 200, 100, web_text=true) is Ok(scene) else {
+    fail("scene")
+  }
+  assert_eq(scene.images.length(), 1)
+  assert_eq(scene.images[0].width, 1)
+  assert_true(
+    scene.snapshot
+    .items()
+    .any(fn(i) { i is @scene.StyledTextRunItem(text="Budget", ..) }),
+  )
+}

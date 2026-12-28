@@ -167,3 +167,71 @@ test('resize handler sees new viewport once per change', () => {
   for (const w of [800, 800, 720, 720, 820]) win.__emoonLayoutSnapshot(w, 520)
   assert.deepEqual(frames, [[720, 520], [820, 520]])
 })
+
+test('live paragraphs keep their wrappers, measurements and event targets across layout', () => {
+  const win = renderer(), doc = win.document
+  const p = doc.createElement('p'), slot = doc.createElement('div')
+  slot.style.display = 'contents'
+  slot.textContent = 'Read more'
+  p.appendChild(slot)
+  doc.body.appendChild(p)
+  const observed = []
+  const observer = new win.ResizeObserver(([entry]) => observed.push(entry.target))
+  observer.observe(p)
+  const snap = win.__emoonLayoutSnapshot()
+  const [, uid] = snap.html.match(/<emoon-p [^>]*data-crater-domid="p:(\d+)"[^>]*><div [^>]*>Read more<\/div><\/emoon-p>/)
+  const [key] = snap.measures
+  assert.ok(key)
+  win.__emoonDeliverSizes([[key, 0, 30, 320, 22]])
+  assert.deepEqual(observed, [p])
+  assert.equal(p.getBoundingClientRect().height, 22)
+  let target
+  p.addEventListener('wheel', (event) => { target = event.target })
+  win.__emoonWheel(Number(uid), 4, 40, 0, 120)
+  assert.equal(target, p)
+  assert.equal(p.localName, 'p')
+  assert.equal(p.id, '')
+  assert.equal(doc.querySelector('p').firstElementChild, slot)
+  assert.equal(win.__emoonSerializeDocument(), p.outerHTML)
+  assert.match(p.outerHTML, /^<p><div [^>]*>Read more<\/div><\/p>$/)
+  assert.doesNotMatch(p.outerHTML, /emoon-p|crater-domid|emoonMeasure/)
+  p.textContent = 'Plain'
+  assert.match(win.__emoonLayoutSnapshot().html, /<p [^>]*>Plain<\/p>/)
+})
+
+test('author custom elements cannot forge a private paragraph id', () => {
+  const win = renderer(), doc = win.document
+  const custom = doc.createElement('emoon-p')
+  custom.setAttribute('data-crater-domid', 'p:4')
+  custom.appendChild(doc.createElement('div'))
+  doc.body.appendChild(custom)
+  const html = win.__emoonLayoutSnapshot().html
+  assert.match(html, /<emoon-p data-crater-domid="\d+"><div /)
+  assert.doesNotMatch(html, /data-crater-domid="p:/)
+  assert.equal(custom.getAttribute('data-crater-domid'), 'p:4')
+})
+
+test('a live input serializes one escaped current value and no sibling text', () => {
+  const win = renderer(), doc = win.document
+  const input = doc.createElement('input')
+  input.id = 'length'
+  input.setAttribute('value', 'old')
+  input.value = '3 < 4 & "5"'
+  const next = doc.createElement('p')
+  next.textContent = 'Next'
+  doc.body.appendChild(input)
+  doc.body.appendChild(next)
+  const snapshot = () => win.__emoonLayoutSnapshot().html
+  const html = snapshot()
+  assert.match(html, /<input [^>]* value="3 &lt; 4 &amp; &quot;5&quot;"><p /)
+  assert.equal(html.match(/\bvalue=/g).length, 1)
+  assert.doesNotMatch(html, /<\/input>|old/)
+  assert.equal(input.getAttribute('value'), 'old')
+  assert.equal(input.nextSibling, next)
+  input.value = ''
+  assert.match(snapshot(), /value=""><p /)
+  const textarea = doc.createElement('textarea')
+  textarea.value = 'two\nlines'
+  doc.body.appendChild(textarea)
+  assert.match(snapshot(), /<textarea [^>]*>two\nlines<\/textarea>/)
+})
