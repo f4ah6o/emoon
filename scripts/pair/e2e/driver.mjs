@@ -1,6 +1,8 @@
 import { EventEmitter } from 'node:events'
 import { randomUUID } from 'node:crypto'
 import { writeFile } from 'node:fs/promises'
+import { resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
 import { Transport, unsupported, event } from './transport.mjs'
 import { bootstrap, loadInjected, operation } from './injected.mjs'
@@ -212,9 +214,20 @@ class Application extends EventEmitter {
   close() { return this.transport.close() }
 }
 
+export function validateLaunchOptions(options) {
+  checked(options, ['args', 'cwd', 'env', 'executablePath', 'timeout', 'standaloneCore'])
+  const standaloneCore = options.standaloneCore
+  if (standaloneCore !== undefined && typeof standaloneCore !== 'boolean')
+    unsupported('Option standaloneCore must be boolean')
+  if (standaloneCore === true &&
+      resolve(options.cwd ?? process.cwd()) !== resolve(fileURLToPath(new URL('../', import.meta.url))))
+    unsupported('Standalone Playwright core is reserved for the repository synthetic fixture')
+  return standaloneCore === true
+}
+
 export async function launch(bin, options, onLog) {
-  checked(options, ['args', 'cwd', 'env', 'executablePath', 'timeout'])
-  const engine = loadInjected(options.cwd ?? process.cwd(), options.standaloneCore === true)
+  const standaloneCore = validateLaunchOptions(options)
+  const engine = loadInjected(options.cwd ?? process.cwd(), standaloneCore)
   const transport = new Transport(bin, options, onLog)
   const app = new Application(transport, engine)
   try {

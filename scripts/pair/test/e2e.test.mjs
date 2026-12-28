@@ -7,6 +7,9 @@ import { pixels } from '../e2e/capture.mjs'
 import { event } from '../e2e/transport.mjs'
 import { checked, poll } from '../e2e/locator.mjs'
 import { operation } from '../e2e/injected.mjs'
+import { launch, validateLaunchOptions } from '../e2e/driver.mjs'
+import { fileURLToPath } from 'node:url'
+import { tmpdir } from 'node:os'
 
 function spec(id = 'one', overrides = {}) {
   const result = { status: 'passed', duration: 123, workerIndex: 5, stdout: ['sensitive stdout'] }
@@ -159,4 +162,19 @@ test('pixel comparison has no masks, threshold or implicit scaling', () => {
   assert.equal(d.total, 2)
   assert.equal(d.exact, false)
   assert.equal(pixels(p, { ...p, width: 1 }).sameSize, false)
+})
+
+test('standalone core launch option is typed and restricted to the repository synthetic fixture', async () => {
+  const cwd = fileURLToPath(new URL('../', import.meta.url))
+  assert.equal(validateLaunchOptions({cwd}), false)
+  assert.equal(validateLaunchOptions({cwd, standaloneCore:false}), false)
+  assert.equal(validateLaunchOptions({cwd, standaloneCore:true}), true)
+  for (const v of [null, 0, 'true', {}])
+    assert.throws(() => validateLaunchOptions({cwd, standaloneCore:v}), /must be boolean/)
+  assert.throws(() => validateLaunchOptions({cwd, extra:true}), /Option extra/)
+  assert.throws(() => validateLaunchOptions({cwd:tmpdir(), standaloneCore:true}), /reserved/)
+  // Exercise the actual launch option and injected pinned-core resolution,
+  // stopping before any child process when no app directory is supplied.
+  await assert.rejects(launch(process.execPath, {cwd, standaloneCore:true, args:[]}),
+    /An unpackaged app directory is required/)
 })
