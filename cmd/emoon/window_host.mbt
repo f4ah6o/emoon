@@ -986,11 +986,11 @@ fn run_renderer(
     if snapshot is { "uid": Number(uid,..), .. } {
       guard live.committed_geometry(uid.to_int()) is Some(m) else {
         // A known live UID without a committed box is not a legacy host.
-        return "[0,0,0,0,0,0,0,0]"
+        return "[0,0,0,0,0,0,0,0,0,0]"
       }
       return geometry(m)
     }
-    guard snapshot is { "html": String(html), "styles": Array(styles), "key": String(key), .. } else { return "" }
+    guard snapshot is { "html": String(html), "styles": Array(styles), .. } else { return "" }
     let css = initial.copy()
     for sheet in styles {
       guard sheet is String(text) else { return "" }
@@ -1005,8 +1005,9 @@ fn run_renderer(
         return geometry(m)
       }
       // Do not fall back to another element with the same author ID.
-      return "[0,0,0,0,0,0,0,0]"
+      return "[0,0,0,0,0,0,0,0,0,0]"
     }
+    guard snapshot is { "key": String(key), .. } else { return "" }
     guard scratch.get_bounding_client_rect(key) is Some(b) else { return "" }
     Json::array([Json::number(b.x), Json::number(b.y), Json::number(b.width), Json::number(b.height)]).stringify()
   }) else { return -7 }

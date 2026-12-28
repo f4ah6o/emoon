@@ -303,9 +303,9 @@ fn image_turns(n : @model.PaintNode) -> Int {
   let w = n.width
   let h = n.height
   match n.visual_polygon {
-    [(x, 0.0), (u, v), ..] if x == w && u == w && v == h => 1
-    [(x, y), (0.0, v), ..] if x == w && y == h && v == h => 2
-    [(0.0, y), (0.0, 0.0), ..] if y == h => 3
+    [(x, 0.0), (u, v), (0.0, y), (0.0, 0.0)] if x == w && u == w && v == h && y == h => 1
+    [(x, y), (0.0, v), (0.0, 0.0), (u, 0.0)] if x == w && y == h && v == h && u == w => 2
+    [(0.0, y), (0.0, 0.0), (u, 0.0), (v, z)] if y == h && u == w && v == w && z == h => 3
     _ => 0
   }
 }

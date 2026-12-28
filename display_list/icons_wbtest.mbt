@@ -220,3 +220,11 @@ test "a root inline style rotates the outer box once and keeps inner SVG checks"
     assert_false(rejected.cmds.any(c => c.op == 6))
   }
 }
+
+///|
+test "image rotation requires the complete quarter-turn corner order" {
+  let node = @model.PaintNode::new("", "img", 0, 0, 8, 16, @model.PaintProperties::default(), [])
+  assert_eq(image_turns({ ..node, visual_polygon: [(8.0,0.0),(8.0,16.0),(0.0,16.0),(0.0,0.0)] }), 1)
+  assert_eq(image_turns({ ..node, visual_polygon: [(8.0,0.0),(8.0,16.0),(2.0,16.0),(0.0,0.0)] }), 0)
+  assert_eq(image_turns({ ..node, visual_polygon: [(8.0,0.0),(8.0,16.0)] }), 0)
+}

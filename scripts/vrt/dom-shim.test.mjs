@@ -891,3 +891,29 @@ test('empty editable hosts stay empty for selector matching in live snapshots', 
   host.textContent = ''
   assert.doesNotMatch(win.__emoonLayoutSnapshot().html, /\u200b|min-height:/)
 })
+
+test('a hidden transformed clone never falls back to its duplicate author ID', () => {
+  const requests = []
+  const win = renderer({
+    __emoonSyncRect() { return {x:99,y:99,width:99,height:99} },
+    __emoonMeasureSnapshot(value) {
+      const q = JSON.parse(value)
+      requests.push(q)
+      return JSON.stringify(q.queryUid != null
+        ? [0,0,0,0,0,0,0,0,0,0]
+        : [4,5,48,116,2,2,112,44,116,48])
+    },
+  })
+  const card = win.document.createElement('div')
+  card.id = 'card'
+  win.document.body.appendChild(card)
+  win.__emoonLayoutSnapshot(500,300)
+  const copy = card.cloneNode(true)
+  copy.style.display = 'none'
+  win.document.body.appendChild(copy)
+  assert.deepEqual([copy.getBoundingClientRect().width,copy.offsetWidth,copy.offsetHeight,copy.clientWidth,copy.clientHeight],[0,0,0,0,0])
+  assert.ok(requests.every(q=>q.queryUid===copy._uid))
+  copy.remove()
+  win.__emoonLayoutSnapshot()
+  assert.equal(card.offsetWidth,116)
+})

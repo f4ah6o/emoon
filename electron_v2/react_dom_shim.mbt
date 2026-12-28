@@ -2669,7 +2669,7 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    const html = serializeNode(document.documentElement, targets);
     #|    if (query) {
     #|      const key = query.id || measures.find(k => targets.get(k) === query);
-    #|      return {html, styles, key, queryUid: query._uid};
+    #|      return {html, styles, key, queryUid: targets.uids.get(query._uid) === query ? query._uid : undefined};
     #|    }
     #|    layoutTargets = targets;
     #|    const scrolls = [];
