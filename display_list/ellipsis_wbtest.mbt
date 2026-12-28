@@ -41,6 +41,7 @@ test "ellipsis uses shaped advance, leaving the full text in probes and scroll m
       14,
       400,
       -1,
+      0,
     )
     assert_true(width > 0 && width <= 104)
     guard page.scroll.ports.get(75) is Some(port) else { fail("label port") }

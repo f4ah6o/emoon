@@ -8,6 +8,7 @@ extern "C" fn web_measure(
   size : Double,
   weight : Int32,
   width : Double,
+  autospace : Int32,
 ) -> Double = "emoon_web_measure"
 
 ///|
@@ -70,6 +71,104 @@ fn web_family(raw : String, text : String) -> String {
 }
 
 ///|
+#borrow(text, family, out)
+extern "C" fn web_natural_metrics(
+  text : Bytes,
+  len : Int,
+  family : Bytes,
+  family_len : Int,
+  size : Double,
+  weight : Int,
+  out : FixedArray[Double],
+  capacity : Int,
+) -> Int = "emoon_web_natural_metrics"
+
+///| Match the native ink metrics without rebuilding a Pango font map on
+/// every run. Keep the platform path for wrapping and unsupported inputs.
+fn natural_metrics(
+  doc : @text.TextDocument,
+  family : String,
+  size : Double,
+  weight : Int,
+) -> @linux_text.RunMeasurement? {
+  guard doc.utf16_length() <= @linux_text.max_text_bytes &&
+    family.length() <= @linux_text.max_font_family_bytes &&
+    !family.trim().is_empty() &&
+    @text.TextDocument::new(family) is Ok(_) else { return None }
+  let text = @utf8.encode(doc.text())
+  let font = @utf8.encode(family)
+  let out = FixedArray::make(6, 0.0)
+  guard web_natural_metrics(
+    text, text.length(), font, font.length(), size, weight, out, out.length(),
+  ) == 1 else { return None }
+  Some({
+    logical_width: out[0],
+    logical_height: out[1],
+    baseline: out[2],
+    natural_line_height: out[3],
+    line_count: out[4].to_int(),
+    unknown_glyph_count: out[5].to_int(),
+  })
+}
+
+///|
+fn styled_metrics(
+  doc : @text.TextDocument,
+  family : String,
+  size : Double,
+  weight : Int,
+  width : Double,
+) -> Result[@linux_text.RunMeasurement, @linux_text.LinuxTextError] {
+  if width < 0 && natural_metrics(doc, family, size, weight) is Some(m) {
+    return Ok(m)
+  }
+  @linux_text.measure_styled_run(doc, family, size, weight, wrap_width_px=width)
+}
+
+///| The same runs are painted at new offsets on every scroll. Cache
+/// natural metrics only, never the rounded origin or the line box. The
+/// owning layout limits both lifetime and exposure to changes of style.
+priv struct InkCache {
+  runs : Map[(String, String, Double, Int), @linux_text.RunMeasurement]
+  mut units : Int
+}
+
+///|
+fn InkCache::new() -> InkCache {
+  { runs: {}, units: 0 }
+}
+
+///|
+fn ink_measure(
+  text : String,
+  family : String,
+  size : Double,
+  weight : Double,
+  cache? : InkCache,
+) -> @linux_text.RunMeasurement? {
+  guard size > 0 && size <= @linux_text.max_font_size_px else { return None }
+  let key = (text, family, size, weight.to_int())
+  if cache is Some(c) && c.runs.get(key) is Some(hit) {
+    return Some(hit)
+  }
+  guard @text.TextDocument::new(text) is Ok(doc) &&
+    styled_metrics(doc, family, size, weight.to_int(), -1) is Ok(m) else { return None }
+  let units = text.length() + family.length()
+  if cache is Some(c) && c.runs.length() < 512 && c.units + units <= 65536 {
+    c.runs[key] = m
+    c.units += units
+  }
+  Some(m)
+}
+
+///|
+fn font_edges(metrics : @linux_text.RunMeasurement) -> (Double, Double) {
+  let ascent = (metrics.baseline + 0.5).floor()
+  let descent = (metrics.natural_line_height - metrics.baseline + 0.5).floor()
+  (ascent, descent)
+}
+
+///|
 /// CSS line boxes have a strut from the first available font. The glyph
 /// fallback may have a very different ascent (e.g. Japanese punctuation).
 /// Align the actual run to the strut's baseline, snap that baseline to a
@@ -84,37 +183,18 @@ fn text_ink(
   text : String,
   size : Double,
   weight : Double,
+  cache? : InkCache,
 ) -> (Double, Double, Double, Double) {
-  guard line > 0 &&
-    size > 0 &&
-    size <= @linux_text.max_font_size_px &&
-    @text.TextDocument::new(text) is Ok(doc) &&
-    @linux_text.measure_styled_run(
-      doc,
-      family,
-      size,
-      weight.to_int(),
-      wrap_width_px=-1,
-    )
-    is Ok(m) else {
+  guard line > 0 && ink_measure(text, family, size, weight, cache?) is Some(m) else {
     return (x, y, w, h)
   }
   let primary = if family.contains("CJK") &&
-    @text.TextDocument::new("Hg") is Ok(strut) &&
-    @linux_text.measure_styled_run(
-      strut,
-      family,
-      size,
-      weight.to_int(),
-      wrap_width_px=-1,
-    )
-    is Ok(v) {
+    ink_measure("Hg", family, size, weight, cache?) is Some(v) {
     v
   } else {
     m
   }
-  let ascent = (primary.baseline + 0.5).floor()
-  let descent = (primary.natural_line_height - primary.baseline + 0.5).floor()
+  let (ascent, descent) = font_edges(primary)
   let leading = if (line - size * 1.2).abs() < 0.001 {
     0.0
   } else {
@@ -137,14 +217,15 @@ extern "C" fn web_ellipsis(
   size : Double,
   weight : Int32,
   room : Double,
+  autospace : Int32,
 ) -> Int32 = "emoon_web_ellipsis"
 
 ///|
-fn elide_label(text : String, p : @model.PaintProperties, room : Double) -> String {
+fn elide_label(text : String, p : @model.PaintProperties, room : Double, autospace : Bool) -> String {
   let family = @utf8.encode(web_family(p.font_family, text))
   let bytes = @utf8.encode(text)
   let weight = if p.is_bold && p.font_weight < 600 { 700 } else { p.font_weight.to_int() }
-  let cut = web_ellipsis(bytes, bytes.length(), family, family.length(), p.font_size, weight, room)
+  let cut = web_ellipsis(bytes, bytes.length(), family, family.length(), p.font_size, weight, room, if autospace { 1 } else { 0 })
   if cut < 0 || cut >= bytes.length() { return text }
   let prefix = @utf8.decode(bytes[:cut]) catch { _ => return text }
   prefix + "…"

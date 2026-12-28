@@ -477,6 +477,23 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|  }
     #|  // Keep DOM identity independent of ids, classes, probe aliases and sibling order.
     #|  const scrollRequests = new Set();
+    #|  // Read the padding box of ordinary elements, including those no
+    #|  // ResizeObserver watches. A committed query must not run layout.
+    #|  function clientMetric(el, index) {
+    #|    if (!el.isConnected) return 0;
+    #|    if (typeof syncRect === 'function' && layoutTargets.uids?.get(el._uid) === el) {
+    #|      const result = syncRect(JSON.stringify({uid: el._uid}));
+    #|      if (result) {
+    #|        const values = JSON.parse(result);
+    #|        if (values[index] != null) return Math.round(values[index]);
+    #|      }
+    #|    }
+    #|    if (index === 6 && el._port) return el._port.clientWidth;
+    #|    if (index === 7 && el._port) return el._port.clientHeight;
+    #|    if (index === 6) return Math.round(el._clientWidth ?? el.offsetWidth);
+    #|    if (index === 7) return Math.round(el._clientHeight ?? el.offsetHeight);
+    #|    return 0;
+    #|  }
     #|  function requestScroll(el, key, value) {
     #|    const n = Number(value);
     #|    const px = Number.isFinite(n) ? Math.max(0, n) : 0;
@@ -644,10 +661,10 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    get offsetParent() { return this.parentElement; }
     #|    get offsetTop() { return Math.round(this.getBoundingClientRect().top); }
     #|    get offsetLeft() { return Math.round(this.getBoundingClientRect().left); }
-    #|    get scrollWidth() { return this._port?.width ?? this.offsetWidth; }
-    #|    get scrollHeight() { return this._port?.height ?? this.offsetHeight; }
-    #|    get clientTop() { return 0; }
-    #|    get clientLeft() { return 0; }
+    #|    get scrollWidth() { return this._port?.width ?? this.clientWidth; }
+    #|    get scrollHeight() { return this._port?.height ?? this.clientHeight; }
+    #|    get clientTop() { return clientMetric(this, 5); }
+    #|    get clientLeft() { return clientMetric(this, 4); }
     #|    getElementsByTagName(tag) {
     #|      const target = String(tag);
     #|      const targetLower = target.toLowerCase();
@@ -803,17 +820,9 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    }
     #|    get offsetWidth() { return Math.round(this.getBoundingClientRect().width); }
     #|    get offsetHeight() { return Math.round(this.getBoundingClientRect().height); }
-    #|    get clientWidth() { return this._port?.clientWidth ?? (this.isConnected && this._clientWidth != null ? Math.round(this._clientWidth) : this.offsetWidth); }
-    #|    get clientHeight() { return this._port?.clientHeight ?? this.offsetHeight; }
+    #|    get clientWidth() { return clientMetric(this, 6); }
+    #|    get clientHeight() { return clientMetric(this, 7); }
     #|    getBoundingClientRect() {
-    #|      // Legacy hosts return a rectangle object for an element ID.
-    #|      if (this.isConnected && this.id && typeof rectById === 'function') {
-    #|        const rect = rectById(this.id);
-    #|        if (rect) {
-    #|          const {x,y,width,height} = rect;
-    #|          return {x,y,width,height,top:y,left:x,right:x+width,bottom:y+height};
-    #|        }
-    #|      }
     #|      // Only clones and their originals need the temporary tree. Avoid
     #|      // serializing a full document on each caret or pointer query.
     #|      // An observed ancestor can temporarily drop an attribute to measure expanded content.
@@ -821,10 +830,22 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|      if (this._layoutRect) for (let p = this; p; p = p.parentElement) {
     #|        if (p._needsMeasure) { refresh = true; break; }
     #|      }
-    #|      if (this.isConnected && (refresh || cloned.has(this) || cloneSources.has(this)) && typeof syncRect === 'function') {
-    #|        const result = syncRect(JSON.stringify(layoutSnapshot(this)));
+    #|      const temporary = refresh || cloned.has(this) || cloneSources.has(this);
+    #|      // Normal elements (including anonymous anchors) can read the last
+    #|      // placed border box by the same identity used for input and scroll.
+    #|      if (this.isConnected && typeof syncRect === 'function' &&
+    #|          (temporary || layoutTargets.uids?.get(this._uid) === this)) {
+    #|        const result = syncRect(JSON.stringify(temporary ? layoutSnapshot(this) : {uid: this._uid}));
     #|        if (result) {
     #|          const [x,y,width,height] = JSON.parse(result);
+    #|          return {x,y,width,height,top:y,left:x,right:x+width,bottom:y+height};
+    #|        }
+    #|      }
+    #|      // Legacy hosts return a rectangle object for an element ID.
+    #|      if (this.isConnected && this.id && typeof rectById === 'function') {
+    #|        const rect = rectById(this.id);
+    #|        if (rect) {
+    #|          const {x,y,width,height} = rect;
     #|          return {x,y,width,height,top:y,left:x,right:x+width,bottom:y+height};
     #|        }
     #|      }
@@ -1879,27 +1900,45 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|  const observers = new Set();
     #|  class ResizeObserver {
     #|    constructor(cb) { this._cb = cb; this._targets = new Map(); }
-    #|    observe(el) { observers.add(this); if (!this._targets.has(el)) this._targets.set(el, null); }
+    #|    observe(el, options) {
+    #|      const box = options?.box === 'border-box' ? 'border-box' : 'content-box';
+    #|      observers.add(this);
+    #|      if (this._targets.get(el)?.box !== box) this._targets.set(el, {box});
+    #|    }
     #|    unobserve(el) { this._targets.delete(el); if (!this._targets.size) observers.delete(this); }
     #|    disconnect() { this._targets.clear(); observers.delete(this); }
     #|  }
     #|  g.__emoonDeliverSizes = rows => {
-    #|    for (const [id,x,y,width,height,clientWidth = width] of rows) {
-    #|      const el = g.__emoonHitTarget(id);
-    #|      if (el) { el._clientWidth = clientWidth; el._needsMeasure = false; }
-    #|      if (el) el._layoutRect = {x,y,width,height,top:y,left:x,right:x+width,bottom:y+height};
+    #|    const measured = new Map();
+    #|    for (const [id,x,y,width,height,clientWidth = width,metrics] of rows) {
+    #|      // Cloned controls can share an author ID. An old measurement
+    #|      // must never fall through to a different node bearing that ID.
+    #|      const el = metrics?.uid == null ? g.__emoonHitTarget(id) : layoutTargets.uids?.get(metrics.uid);
+    #|      if (!el || el.getRootNode() !== document) continue;
+    #|      measured.set(el, metrics);
+    #|      el._clientWidth = clientWidth;
+    #|      el._clientHeight = metrics?.clientHeight ?? height;
+    #|      el._needsMeasure = false;
+    #|      el._layoutRect = {x,y,width,height,top:y,left:x,right:x+width,bottom:y+height};
     #|    }
     #|    let changed = false;
     #|    for (const observer of [...observers]) {
     #|      const entries = [];
     #|      for (const [target, prev] of observer._targets) {
-    #|        if (!target._layoutRect || target.getRootNode() !== document) continue;
+    #|        // A target observed during this pass can have a cached rectangle
+    #|        // from a previous mount. Wait for its new measurement.
+    #|        if (!measured.has(target) || target.getRootNode() !== document) continue;
     #|        const {width,height} = target._layoutRect;
-    #|        const clientWidth = target._clientWidth;
-    #|        if (prev && prev.width === width && prev.height === height && prev.clientWidth === clientWidth) continue;
-    #|        observer._targets.set(target,{width,height,clientWidth});
-    #|        const size = [{inlineSize:width,blockSize:height}];
-    #|        entries.push({target,borderBoxSize:size,contentBoxSize:size,contentRect:{x:0,y:0,width,height,top:0,left:0,right:width,bottom:height}});
+    #|        const metrics = measured.get(target);
+    #|        const [x,y,w,h] = metrics?.content ?? [0,0,target._clientWidth,height];
+    #|        const size = (a, b) => metrics?.vertical
+    #|          ? {inlineSize:b,blockSize:a} : {inlineSize:a,blockSize:b};
+    #|        const border = size(width, height), content = size(w, h);
+    #|        const current = prev.box === 'border-box' ? border : content;
+    #|        if (prev.inlineSize === current.inlineSize && prev.blockSize === current.blockSize) continue;
+    #|        observer._targets.set(target, {box:prev.box, ...current});
+    #|        entries.push({target,borderBoxSize:[border],contentBoxSize:[content],
+    #|          contentRect:{x,y,width:w,height:h,top:y,left:x,right:x+w,bottom:y+h}});
     #|      }
     #|      if (entries.length) { changed = true; observer._cb(entries, observer); }
     #|    }
@@ -1943,8 +1982,16 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    const now = Date.now();
     #|    let ran = pendingMove !== null && pendingMove !== domRevision;
     #|    pendingMove = null;
-    #|    for (const [id, timer] of [...__timerState.timers]) {
-    #|      if (timer.due > now) continue;
+    #|    // Several deadlines can expire while a frame is being laid out.
+    #|    // Take a stable snapshot in deadline order. An earlier callback may
+    #|    // still cancel another due timer or queue work for the next turn.
+    #|    const due = [];
+    #|    for (const entry of __timerState.timers) {
+    #|      if (entry[1].due <= now) due.push(entry);
+    #|    }
+    #|    due.sort((a, b) => a[1].due - b[1].due);
+    #|    for (const [id, timer] of due) {
+    #|      if (!__timerState.timers.has(id)) continue;
     #|      if (timer.interval === null) __timerState.timers.delete(id);
     #|      else timer.due = now + timer.interval;
     #|      ran = true;
@@ -1988,6 +2035,7 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|      attrs += ` id="${key}"`;
     #|    }
     #|    if (observed && n.id) targets.measures.push(n.id);
+    #|    if (observed) targets.measureUids.push(n === document.documentElement || n === document.body ? null : n._uid);
     #|    // appendChild can put a block under a paragraph. Reparsing its outerHTML
     #|    // would implicitly close the paragraph, detach the child and add a stray
     #|    // empty paragraph. Use a neutral tag only on the private layout wire.
@@ -1995,6 +2043,13 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    const paragraph = targets?.uids && n.localName === 'p' && n.childNodes.some(c => c.nodeType === 1);
     #|    if (targets?.uids && n !== document.documentElement && n !== document.body) {
     #|      targets.uids.set(n._uid, n);
+    #|      // A clone can be measured repeatedly before it enters the live
+    #|      // layout. Once committed, both it and its source have real boxes.
+    #|      // Keep detached copies pending and ignore private measurements.
+    #|      if (!targets.query) {
+    #|        cloned.delete(n);
+    #|        cloneSources.delete(n);
+    #|      }
     #|      attrs += ' data-crater-domid="' + (paragraph ? 'p:' : '') + n._uid + '"';
     #|    }
     #|    if (targets?.uids && hovered.has(n)) attrs += ' data-emoon-hover=""';
@@ -2581,6 +2636,7 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    targets.uids = new Map();
     #|    const styles = targets.styles = [];
     #|    const measures = targets.measures = [];
+    #|    const measureUids = targets.measureUids = [];
     #|    targets.watched = new Set();
     #|    targets.query = query;
     #|    if (query) {
@@ -2612,7 +2668,7 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    }
     #|    scrollRequests.clear();
     #|    pendingMove = null;
-    #|    return {html, styles, measures, scrolls, pointer};
+    #|    return {html, styles, measures, measureUids, scrolls, pointer};
     #|  };
     #|  // Keep layout identities and the hovered ancestor chain private. A resize
     #|  // or scroll can change the target even when the mouse has not moved.

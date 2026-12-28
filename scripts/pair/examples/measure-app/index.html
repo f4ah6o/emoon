@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <title>Box measurements</title>
+    <style>
+      body { margin: 0; background: #fff; color: #17294b; font: 15px/22px Arial, sans-serif }
+      main { position: absolute; left: 28px; top: 22px }
+      .tile { box-sizing: border-box; width: 224px; height: 88px; padding: 10px 14px;
+        border: 2px solid #185878; border-radius: 14px 0 0 14px; background: #d6ebef }
+      .copy { position: absolute; left: 224px; top: 0; width: 124px;
+        border-radius: 0 14px 14px 0; color: white; background: #185878 }
+      label { display: block; padding-top: 20px }
+      .bar { margin-top: 6px; height: 12px; background: #21795a; border-radius: 4px }
+      #copyBar { background: #185878 }
+      #stats { margin-top: 24px }
+      #boxes { margin-top: 8px }
+      #insets { box-sizing: border-box; width: 186px; height: 30px; margin-top: 8px;
+        border: 1px solid #185878; padding: 3px }
+    </style>
+  </head>
+  <body>
+    <main id="panel">
+      <div class="tile" id="tile">Original</div>
+      <label>Content width</label><div class="bar" id="bar"></div>
+      <label id="copyData">Copy content width</label><div class="bar" id="copyBar"></div>
+      <div id="stats"></div>
+      <div id="boxes"></div>
+      <div id="insets"></div>
+    </main>
+    <script src="renderer.js"></script>
+  </body>
+</html>

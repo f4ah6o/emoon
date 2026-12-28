@@ -58,7 +58,7 @@ node cli.mjs check --scenario examples/scroll.json
 node cli.mjs run --scenario examples/scroll.json --app examples/scroll-app \
   --electron "$ELECTRON_BIN" --control electron --repeat 3 --out control
 
-# 一覧だけが動く画面。既知の emoon では差分を検出して終了コード 1 になる。
+# 右の一覧だけが動き、ヘッダーと左ペインが固定されることを確認する。
 node cli.mjs run --scenario examples/scroll.json --app examples/scroll-app \
   --electron "$ELECTRON_BIN" --emoon "$EMOON_BIN" --repeat 3 --out result
 ```
@@ -76,13 +76,17 @@ node cli.mjs run --scenario examples/panes.json --app examples/panes-app \
 
 `examples/preferences.json` では、DOM から挿入した段落、単一行の入力欄とリセット操作、ウィンドウの幅に応じたラベルの省略を確認します。省略したラベルもテキストプローブでは全文を検証します。
 
-`examples/pointer.json` では、書棚の上でポインターを動かさずにリサイズやスクロールを行います。`:hover` の対象とプレビューの見出しが一緒に切り替わり、書棚から出ると元に戻ることを確認します。
+`examples/pointer.json` では、書棚の上でポインターを動かさずにリサイズやスクロールを行います。`:hover` の対象とプレビューの見出しが一緒に切り替わり、書棚から出ると元に戻ることを確認します。行の見出しには `getBoundingClientRect()` で取得した上端と高さも含めます。下の件数表示は、非表示の状態で `ResizeObserver` からサイズを受け取った後に中央に配置します。ポインターが行に入ってから追加するプレビューも、次の入力を待たずに寸法を取得して配置します。最後はフッターのサイズ通知で件数ボタンを移動し、静止したポインターの下に入ると見出しが変わり、離れると戻ることを確認します。移動中の速度は比較しません。
+
+`examples/measure.json` では、同じ ID の要素が一時的に存在する複製と元の要素を `ResizeObserver` で個別に計測します。枠線と余白を含む外寸を保って余白だけを変え、内容領域の寸法と位置、表示領域の寸法を確認します。監視していない要素の枠線を除いた寸法、親の右端から張り出した複製による内容幅、非表示にした複製の幅 0 と再表示後の幅も比較します。
 
 ```sh
 node cli.mjs run --scenario examples/preferences.json --app examples/preferences-app \
   --electron "$ELECTRON_BIN" --emoon "$EMOON_BIN" --repeat 3 --out preferences
 node cli.mjs run --scenario examples/pointer.json --app examples/pointer-app \
   --electron "$ELECTRON_BIN" --emoon "$EMOON_BIN" --repeat 3 --out pointer
+node cli.mjs run --scenario examples/measure.json --app examples/measure-app \
+  --electron "$ELECTRON_BIN" --emoon "$EMOON_BIN" --repeat 3 --out measure
 ```
 
 テキスト入力の例は emoon の既存フィクスチャ `tests/fixtures/app-dir-edit` を使います。入力欄に移動してクリックし、`abc`、BackSpace、`d` の順で実際に入力し、アプリが表示した編集履歴を照合します。
@@ -124,7 +128,7 @@ npm run test:linux
 `build-linux.mjs` は `integration.lock.json` が指定する `f4ah6o/nodecute` の GitHub Actions 成果物を `gh run download` で取得します。読み取り可能な GitHub 認証と成果物の保持期間に依存します。展開済みの同一成果物が手元にある場合は、`--artifact-dir /path/to/extracted-artifact` でダウンロードを省けます。`scripts/stage_producer_sdk.mjs` にリビジョン・プロファイル・エビデンスの SHA-256 を渡して照合し、`scripts/link_with_libnode.mbtx` でリンクします。SDK を上書きしないよう毎回 `third_party/libnode-pair-*` を新規作成します。MoonBit のワークスペース構成では、スクリプトが最後に出力する実行ファイルのパスを使用してください。
 
 
-Linux の emoon ビルドでは、固定した GPUI X11 バックエンドが未通知のウィンドウ離脱を、emoon の C コンパイラアダプタで同じイベント列に取り込みます。GPUI のソースや依存ピンは変更しません。アダプタ（`script/linux_text_cc.sh`、`script/x11_pointer_leave.h`）の更新後は MoonBit の増分ビルドが外部ヘッダの変更を検知しない場合があるため、既存の native オブジェクトを再利用せず `moon clean` の後にビルドしてください。実 X11 の回帰テストは Fiddle Linux CI が Xvfb 上で実行します。
+Linux の emoon ビルドでは、固定した GPUI X11 バックエンドが未通知のウィンドウ離脱を、emoon の C コンパイラアダプタで同じイベント列に取り込みます。GPUI のソースや依存ピンは変更しません。アダプタ（`script/linux_text_cc.sh`、`script/x11_pointer_leave.h`）の更新後は MoonBit の増分ビルドが外部ヘッダの変更を検知しない場合があるため、既存の native オブジェクトを再利用せず `moon clean` の後にビルドしてください。実 X11 の回帰テストは Fiddle Linux CI が Xvfb 上で実行します。計測フィクスチャもネイティブ emoon 上で初期表示・余白変更・複製の非表示と再表示の確定フレームを検証します。Electron との画像・位置比較は別途 `cli.mjs run` で行います。
 
 ## dsh の実アプリを比較する
 
@@ -153,7 +157,17 @@ node cli.mjs run --scenario examples/dsh.json \
 
 この例はクリーンなプロファイルで Welcome を開き、API キー入力をスキップしてプラグイン画面に進みます。右の一覧で下、下、上、上、続いて左ペインで下、上を 1 ノッチずつ送ります。アカウント、API キー、モデル応答は不要です。画面の初期化に必要な開発用プロジェクトは dsh 自身の `prepareDevelopmentProject` で作成します。別リビジョンではプロトコル番号、クラス名やラベルの更新が必要になる場合があります。
 
-追加調査用の `examples/dsh-detail.json` は同じアプリ・セットアップで詳細画面を開き、一覧に戻ってから縮小・再拡大します。既存の10操作とは別の試験として実行してください。詳細画面の説明文の欠落や、縮小時の画像差が残っています。
+追加調査用の `examples/dsh-detail.json` は同じアプリ・セットアップで詳細画面を開き、一覧に戻ってから縮小・再拡大します。既存の10操作とは別の試験として実行してください。
+
+```sh
+node cli.mjs run --scenario examples/dsh-detail.json \
+  --app "$DSH_ROOT/apps/desktop" --setup examples/dsh-setup.mjs \
+  --electron "$ELECTRON_BIN" --emoon "$EMOON_BIN" \
+  --repeat 3 --out dsh-detail-result
+node cli.mjs score --input dsh-detail-result --out dsh-detail-rescore
+```
+
+`inspect` では説明文の `summary` と前後の要素の矩形を確認します。`compact`、`away`、`limit` では縮小後の画像と、右の一覧の表示サイズ、内容サイズ、移動量を照合します。タイマーで遅れて出るプレビューは、最初に安定したフレームに含まれない場合があります。再採点は記録済みのフレームだけを使うため、実行時の変動は `run --repeat 3` の結果で確認してください。
 
 ## 他の Electron アプリに適用する
 

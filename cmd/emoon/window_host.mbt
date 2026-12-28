@@ -972,6 +972,19 @@ fn run_renderer(
   scratch.set_icon_reader(live.icon_reader)
   guard win.renderer_ctx.install_measure(fn(request) {
     let snapshot = try { @json.parse(request) } catch { _ => return "" }
+    if snapshot is { "uid": Number(uid,..), .. } {
+      guard live.committed_geometry(uid.to_int()) is Some(m) else {
+        // A known live UID without a committed box is not a legacy host.
+        return "[0,0,0,0,0,0,0,0]"
+      }
+      let b = m.border
+      // Keep the original border tuple first for getBoundingClientRect.
+      return Json::array([
+        Json::number(b.x), Json::number(b.y), Json::number(b.width), Json::number(b.height),
+        Json::number(m.client_left), Json::number(m.client_top),
+        Json::number(m.client_width), Json::number(m.client_height),
+      ]).stringify()
+    }
     guard snapshot is { "html": String(html), "styles": Array(styles), "key": String(key), .. } else { return "" }
     let css = initial.copy()
     for sheet in styles {
@@ -1105,9 +1118,42 @@ fn run_renderer(
 extern "C" fn write_layout_line(line : Bytes) -> Unit = "emoon_write_layout_line"
 
 ///|
+/// Keep observer delivery bound to the live identity, including when a
+/// cloned control shares an author ID. A connected target that lost its
+/// layout box (display:none) must clear the previous measurement.
+fn resize_row(layout : @display_list.LiveDomLayout, key : Json, uid : Double) -> Json {
+  guard layout.committed_geometry(uid.to_int()) is Some(m) else {
+    return Json::array([key, 0, 0, 0, 0, 0, Json::object({ "uid": Json::number(uid) })])
+  }
+  let b = m.border
+  Json::array([
+    key,
+    Json::number(b.x),
+    Json::number(b.y),
+    Json::number(b.width),
+    Json::number(b.height),
+    Json::number(m.client_width),
+    Json::object({
+      "uid": Json::number(uid),
+      "clientHeight": Json::number(m.client_height),
+      "vertical": Json::boolean(m.vertical),
+      "content": Json::array([
+        Json::number(m.content_x), Json::number(m.content_y),
+        Json::number(m.content_width), Json::number(m.content_height),
+      ]),
+    }),
+  ])
+}
+
+///|
 /// Serialize the live renderer DOM and submit it to Crater/GPUI as the new
 /// layout input. Returns true when the update was submitted.
-fn sync_renderer_dom(rt : @electron_v2.ElectronV2Runtime, id : UInt64, notify? : Bool = true) -> Bool {
+fn sync_renderer_dom(
+  rt : @electron_v2.ElectronV2Runtime,
+  id : UInt64,
+  pass? : Int = 0,
+  pointer_pending? : Bool = true,
+) -> Bool {
   guard rt.windows.get(id) is Some(win) else {
     println("emoon: sync_renderer_dom id=\{id} failed: unknown window")
     return false
@@ -1149,18 +1195,19 @@ fn sync_renderer_dom(rt : @electron_v2.ElectronV2Runtime, id : UInt64, notify? :
     write_layout_line(@utf8.encode("emoon: layout \{win.layout.prepare_diagnostic_layout(live=true, suffixes~, class_text=@env.get_env_var("EMOON_TEST_CLASS_TEXT") == Some("1"))}"))
   }
   // Scroll listeners and observers must see the same committed sizes and
-  // offsets. Coalesce both kinds of mutation into one extra layout.
+  // offsets. A pointer transition can insert a new observed element. Let
+  // it receive a size on the next pass and commit its placement before
+  // paint. Bound the work even for handlers that resize their own target.
   let mut changed = win.sync_scroll_metrics()
-  // Re-hit a stationary pointer after scrolling, resizing or replacing the
-  // DOM. Bound hover-induced changes to the same single extra layout pass.
-  if notify && snapshot is { "pointer": [Number(x,..), Number(y,..)], .. } &&
-    update_pointer(win, x, y, false) {
-    changed = true
-  }
-  if notify && snapshot is { "measures": Array(keys), .. } && !keys.is_empty() {
+  if pass < 2 && snapshot is { "measures": Array(keys), .. } && !keys.is_empty() {
     let rows : Array[Json] = []
-    for key in keys {
-      if key is String(name) && win.layout.get_bounding_client_rect(name) is Some(b) {
+    for i, key in keys {
+      guard key is String(name) else { continue }
+      if snapshot is { "measureUids": Array(uids), .. } &&
+        i < uids.length() && uids[i] is Number(uid,..) {
+        rows.push(resize_row(win.layout, key, uid))
+      } else if win.layout.get_bounding_client_rect(name) is Some(b) {
+        // Legacy snapshots and the document roots have no placement UID.
         rows.push([key, Json::number(b.x), Json::number(b.y), Json::number(b.width), Json::number(b.height), Json::number(win.layout.client_width(b))])
       }
     }
@@ -1169,9 +1216,25 @@ fn sync_renderer_dom(rt : @electron_v2.ElectronV2Runtime, id : UInt64, notify? :
       changed = true
     }
   }
+  // If the bounded pass skipped observers or a final scroll callback
+  // mutated the DOM, resume on the next owner pump instead of dropping it.
+  if pass >= 2 && (changed || (snapshot is { "measures": Array(keys), .. } && !keys.is_empty())) {
+    win.defer_layout_resync()
+  }
   if changed {
     ignore(win.isolate.perform_microtask_checkpoint())
-    if notify { return sync_renderer_dom(rt, id, notify=false) }
+    if pass < 2 {
+      return sync_renderer_dom(rt, id, pass=pass + 1, pointer_pending~)
+    }
+  }
+  // A size callback can move a control underneath a stationary pointer.
+  // Hit-test after committing that move. Hover may mount another observed
+  // box, so give it its own bounded size delivery without re-entering hover.
+  if pointer_pending &&
+    snapshot is { "pointer": [Number(x,..), Number(y,..)], .. } &&
+    update_pointer(win, x, y, false) {
+    ignore(win.isolate.perform_microtask_checkpoint())
+    return sync_renderer_dom(rt, id, pointer_pending=false)
   }
   match rt.window_render_to_gpui(id) {
     Ok(_) => true
@@ -1250,7 +1313,9 @@ fn pump_renderer_timers(rt : @electron_v2.ElectronV2Runtime) -> Unit {
       Some(win) =>
         if win.document_started {
           let probe = "typeof __emoonRunTimers === 'function' && __emoonRunTimers()"
-          if win.renderer_ctx.eval_json(probe, "<timers>") == Some("true") {
+          let timer_changed = win.renderer_ctx.eval_json(probe, "<timers>") == Some("true")
+          let layout_pending = win.take_layout_resync()
+          if timer_changed || layout_pending {
             // V8 kAuto microtask policy drains the entire microtask queue recursively in one checkpoint.
             ignore(win.isolate.perform_microtask_checkpoint())
             ignore(sync_renderer_dom(rt, id))

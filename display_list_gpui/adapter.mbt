@@ -210,7 +210,8 @@ fn clip_chain_id_for(
 /// native SDF `RoundedQuad`/`RoundedBorder`, GPU `ImageItem`, `ClipChain`, and
 /// `StyledTextRunItem` (introduced in `f4ah6o/gpui@0.10.8`). A Linux host that
 /// uploads and releases the returned images for each frame can opt in to
-/// fractional web text. Default conversions retain semantic text runs.
+/// web painting at scale one. The optional web_text override can enable
+/// fractional text alone or disable uploads while retaining snapped boxes.
 pub fn display_list_to_scene(
   dl : @display_list.DisplayList,
   viewport_width : Double,
@@ -218,6 +219,7 @@ pub fn display_list_to_scene(
   scale? : Double = 1.0,
   background? : UInt,
   web_paint? : Bool = false,
+  web_text? : Bool,
 ) -> Result[ConvertedScene, String] {
   let vw = if viewport_width > 0.0 { viewport_width } else { 1.0 }
   let vh = if viewport_height > 0.0 { viewport_height } else { 1.0 }
@@ -285,7 +287,7 @@ pub fn display_list_to_scene(
   // image storage to 256 uploads and 64 MiB.
   let mut slots = 0
   let mut budget = 0
-  if web_paint && effective_scale == 1.0 {
+  if web_text.unwrap_or(web_paint) && effective_scale == 1.0 {
     slots = 256
     budget = 64 * 1024 * 1024
     for c in dl.cmds {
@@ -466,7 +468,7 @@ pub fn display_list_to_scene(
           c.x + bw > 0 &&
           c.y + bh > 0 &&
           family_opt is Some(family) &&
-          raster_text(c, text, family, weight, budget)
+          raster_text(c, text, family, weight, budget, autospace=dl.text_autospace(c))
           is Some((iw, ih, rect, rgba)) {
           if emit_image(iw, ih, rect, rgba) is Err(e) {
             return Err(e)

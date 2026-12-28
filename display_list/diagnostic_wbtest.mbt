@@ -301,6 +301,27 @@ test "following sibling has ignores empty wrappers and text nodes" {
 }
 
 ///|
+test "sibling and descendant selectors share a snapshot only until the next document" {
+  let layout = LiveDomLayout::new(400.0, 300.0)
+  let css = [
+    "section{width:240px;height:36px}section:not(:has(.pill,[data-icon])){height:12px}",
+    "section:not(:has(~[data-alert])){width:120px}",
+  ]
+  layout.set_document(
+    "<section id='row'><span data-icon></span></section><aside data-alert></aside>",
+    css~,
+  )
+  guard layout.get_bounding_client_rect("row") is Some(a) else { fail("first") }
+  assert_eq((a.width, a.height), (240.0, 36.0))
+  layout.set_document(
+    "<section id='row'><span></span></section><aside></aside>",
+    css~,
+  )
+  guard layout.get_bounding_client_rect("row") is Some(b) else { fail("second") }
+  assert_eq((b.width, b.height), (120.0, 12.0))
+}
+
+///|
 test "where negating a single descendant observes nested content" {
   let layout = LiveDomLayout::new(400.0, 300.0)
   let html =
@@ -576,4 +597,72 @@ test "a password field paints only masked text and never contributes a probe val
   assert_false(rows.contains("Example"))
   assert_false(rows.contains("*******"))
   assert_eq(only_painted_run(page), "*******")
+}
+
+///|
+test "split buttons retain their inner square edge for both fills and borders" {
+  let dl = render_html_to_display_list(
+    "<div id='control'></div>",
+    [
+      "body{margin:0}div{box-sizing:border-box;width:121px;height:42px;background:#132435;border:2px solid #fedcba;border-radius:14px;border-top-right-radius:0;border-bottom-right-radius:0}",
+    ],
+    240,
+    120,
+  )
+  let paint = dl.cmds.filter(c => c.rgba == 0x132435ffU || c.rgba == 0xfedcbaffU)
+  assert_eq(paint.length(), 4)
+  for i in 0..<4 {
+    let c = paint[i]
+    assert_eq(c.op, if i < 2 { 1 } else { 2 })
+    assert_eq(c.border_width, if i < 2 { 0.0 } else { 2.0 })
+    assert_eq(c.radius, if i % 2 == 0 { 14.0 } else { 0.0 })
+    assert_eq(c.w, 121.0)
+    assert_eq(c.h, 42.0)
+  }
+  let splits = dl.cmds.filter(c => c.op == 3 && c.w < 121 && c.h == 42)
+  assert_eq(splits.length(), 4)
+  for i in [0, 2] {
+    assert_eq(splits[i].x, 0.0)
+    assert_eq(splits[i].x + splits[i].w, splits[i + 1].x)
+    assert_eq(splits[i + 1].x + splits[i + 1].w, 121.0)
+  }
+  assert_eq(dl.boxes.filter(b => b.id == "control").length(), 1)
+  assert_eq(dl.hit_test_id(120, 41), Some("control"))
+}
+
+///|
+test "asymmetric corners share clip edges and keep the enclosing scroll clip" {
+  let layout = LiveDomLayout::new(220, 160)
+  layout.set_document(
+    "<main><div id='row'></div><aside></aside></main>",
+    css=[
+      "body{margin:0}main{height:55px;width:140px;overflow:auto}div,aside{width:81px;height:61px}div{background:rgba(38,51,68,0.5);border-radius:5px 8px 11px 14px}aside{background:#102030;border-radius:5px}",
+    ],
+  )
+  let dl = layout.ensure_layout()
+  let radii = []
+  let mut depth = 0
+  let mut inner = 0
+  let mut outer = 0
+  for c in dl.cmds {
+    match c.op {
+      3 => depth += 1
+      4 => {
+        depth -= 1
+        assert_true(depth >= 0)
+      }
+      1 if c.rgba == 0x26334480U => {
+        radii.push(c.radius)
+        inner = depth
+      }
+      1 if c.rgba == 0x102030ffU => outer = depth
+      _ => ()
+    }
+  }
+  assert_true(radii == [5.0, 8.0, 11.0, 14.0])
+  assert_eq(inner, outer + 1)
+  assert_true(outer > 0)
+  assert_eq(depth, 0)
+  assert_eq(dl.hit_test_id(50, 52), Some("row"))
+  assert_eq(dl.hit_test_id(50, 56), None)
 }

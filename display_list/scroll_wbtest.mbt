@@ -7,6 +7,49 @@ fn scrolled_box(layout : LiveDomLayout, id : String) -> LayoutBox raise {
 }
 
 ///|
+test "committed bounds follow scroll without clipping or forcing layout" {
+  let page = LiveDomLayout::new(320, 200)
+  let html =
+    #|<main data-crater-domid="40"><div data-crater-domid="41"></div><div data-crater-domid="42"></div><div data-crater-domid="43"></div></main>
+  page.set_document(html, css=[
+    "body{margin:0}main{overflow-y:auto;width:120px;height:100px}div{height:80px}div:first-child{pointer-events:none}",
+  ])
+  assert_true(page.committed_bounds(41) is None)
+  ignore(page.ensure_layout())
+  guard page.committed_bounds(43) is Some(last) else { fail("last") }
+  assert_eq(last.y, 160.0)
+  assert_eq(page.wheel(60, 60, 0, 120), Some(40))
+  assert_eq(page.committed_bounds(43).map(b => b.y), Some(160.0))
+  ignore(page.ensure_layout())
+  let count = page.layout_pass_count()
+  guard page.committed_bounds(41) is Some(first) else { fail("first") }
+  guard page.committed_bounds(42) is Some(second) else { fail("second") }
+  assert_eq(first.y, -120.0)
+  assert_eq(second.y, -40.0)
+  assert_eq(second.height, 80.0)
+  assert_eq(page.layout_pass_count(), count)
+  page.set_document("<div></div>")
+  ignore(page.ensure_layout())
+  assert_true(page.committed_bounds(41) is None)
+}
+
+///|
+test "hidden and transparent elements retain layout before first paint" {
+  let page = LiveDomLayout::new(320, 200)
+  let html =
+    #|<div id="tip" data-crater-domid="61"></div><div id="veil" data-crater-domid="62"></div>
+  page.set_document(html, css=[
+    "body{margin:0}div{width:90px;height:32px}#tip{visibility:hidden}#veil{opacity:0}",
+  ])
+  let painted = page.ensure_layout()
+  guard page.committed_bounds(61) is Some(tip) else { fail("hidden") }
+  guard page.committed_bounds(62) is Some(veil) else { fail("transparent") }
+  assert_eq((tip.width, tip.height), (90.0, 32.0))
+  assert_eq(veil.y, 32.0)
+  assert_true(painted.hit_test_id(32, 16) != Some("tip"))
+}
+
+///|
 test "wheel changes one clipped pane and hit testing follows content" {
   let page = LiveDomLayout::new(360, 240)
   let html =
@@ -182,4 +225,105 @@ test "a sticky element with positive z index owns wheel hits over scrolled conte
   assert_eq(page.wheel(40, 20, 0, 120), Some(1))
   assert_eq(scrolled_box(page, "pin").y, 0.0)
   assert_eq(scrolled_box(page, "list").y, -136.0)
+}
+
+///|
+test "content, client and border rectangles use the same clipped placement" {
+  let page = LiveDomLayout::new(400, 240)
+  let html =
+    #|<main><div id="card" data-crater-domid="72"></div></main>
+  page.set_document(html, css=[
+    "body{margin:0}main{width:100px;height:40px;overflow:hidden}div{box-sizing:border-box;border:2px solid;padding:10px 14px;width:224px;height:88px;visibility:hidden}",
+  ])
+  ignore(page.ensure_layout())
+  guard page.committed_geometry(72) is Some(m) else { fail("card") }
+  assert_eq((m.border.width, m.border.height), (224.0, 88.0))
+  assert_eq((m.client_width, m.client_height), (220.0, 84.0))
+  assert_eq((m.content_x, m.content_y), (14.0, 10.0))
+  assert_eq((m.content_width, m.content_height), (192.0, 64.0))
+  assert_false(m.vertical)
+  page.set_document(html, css=["#card{display:none}"])
+  ignore(page.ensure_layout())
+  if page.committed_geometry(72) is Some(hidden) {
+    assert_eq((hidden.border.width, hidden.border.height), (0.0, 0.0))
+  }
+}
+
+///|
+test "observer content does not count a reserved gutter twice" {
+  let page = LiveDomLayout::new(360, 240)
+  let html =
+    #|<div id="pane" data-crater-domid="73"><aside></aside></div>
+  for (direction, both, available) in [
+    ("ltr", "stable", 215.0),
+    ("rtl", "stable", 215.0),
+    ("ltr", "stable both-edges", 210.0),
+  ] {
+    let css =
+      "body{margin:0}div{box-sizing:border-box;width:224px;height:88px;border:2px solid;padding:10px 14px;overflow:scroll;direction:" +
+      direction + ";scrollbar-gutter:" + both +
+      "}div::-webkit-scrollbar{width:5px;height:6px}aside{width:480px;height:320px}"
+    page.set_document(html, css=[css])
+    ignore(page.ensure_layout())
+    guard page.committed_geometry(73) is Some(m) else { fail("pane") }
+    let inset = if direction == "rtl" || available == 210.0 { 7.0 } else { 2.0 }
+    assert_eq((m.client_left, m.client_top), (inset, 2.0))
+    assert_eq((m.client_width, m.client_height), (available, 78.0))
+    assert_eq((m.content_x, m.content_y), (14.0, 10.0))
+    assert_eq((m.content_width, m.content_height), (available - 28, 58.0))
+  }
+}
+
+///|
+test "visible overflow contributes to metrics but never captures a wheel" {
+  let page = LiveDomLayout::new(560, 320)
+  let html =
+    #|<main data-crater-domid="71"><div id="panel" data-crater-domid="72"><div id="badge" data-crater-domid="73"></div></div><footer></footer></main>
+  let css = "body{margin:0}main{overflow:auto;width:410px;height:150px}#panel{position:relative;width:224px;height:80px;border:2px solid;overscroll-behavior:contain}#badge{position:absolute;left:224px;top:0;width:124px;height:90px}footer{height:270px}"
+  page.set_document(html, css=[css])
+  ignore(page.ensure_layout())
+  guard page.scroll.ports.get(72) is Some(box) else { fail("no overflow metrics") }
+  assert_eq((box.rect.width, box.rect.height), (224.0, 80.0))
+  assert_eq((box.max_x, box.max_y), (124.0, 10.0))
+  assert_false(box.wheel_x || box.wheel_y)
+  assert_eq(page.wheel(50, 50, 0, 60), Some(71))
+  page.request_scroll(72, 90, 10)
+  ignore(page.ensure_layout())
+  assert_eq(scrolled_box(page, "badge").x, 226.0)
+  assert_eq(scrolled_box(page, "badge").y, -58.0)
+  page.set_document(html, css=[css + "#badge{display:none}"])
+  ignore(page.ensure_layout())
+  assert_false(page.scroll.ports.contains(72))
+}
+
+///|
+test "passive overflow stops at clips and excludes fixed descendants" {
+  let page = LiveDomLayout::new(540, 300)
+  let html =
+    #|<main data-crater-domid="81"><div data-crater-domid="82"><section></section></div><aside></aside></main>
+  let css = "body{margin:0}main{width:170px;height:150px}div{width:148px;height:130px}section{width:250px;height:240px}aside{position:fixed;width:450px;height:450px}"
+  page.set_document(html, css=[css])
+  ignore(page.ensure_layout())
+  guard page.scroll.ports.get(81) is Some(p) else { fail("no ancestor metrics") }
+  assert_eq((p.max_x, p.max_y), (80.0, 90.0))
+  page.set_document(html, css=[css + "div{overflow:clip}"])
+  ignore(page.ensure_layout())
+  assert_false(page.scroll.ports.contains(81))
+  guard page.scroll.ports.get(82) is Some(clip) else { fail("no clip metrics") }
+  assert_eq((clip.max_x, clip.max_y), (102.0, 110.0))
+  assert_eq(page.wheel(50, 50, 0, 120), None)
+}
+
+///|
+test "navigation clears committed geometry before reusing a document UID" {
+  let page = LiveDomLayout::new(320, 200)
+  page.set_document("<div data-crater-domid='41' style='width:80px;height:32px'></div>")
+  ignore(page.ensure_layout())
+  assert_true(page.committed_geometry(41) is Some(_))
+  page.reset_scroll()
+  assert_true(page.committed_geometry(41) is None)
+  page.set_document("<div data-crater-domid='41' style='width:20px;height:12px'></div>")
+  assert_true(page.committed_geometry(41) is None)
+  ignore(page.ensure_layout())
+  assert_eq(page.committed_bounds(41).map(b => b.width), Some(20.0))
 }
