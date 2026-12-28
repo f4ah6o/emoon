@@ -8,7 +8,8 @@ pub fn electron_virtual_module_js() -> String {
     #|import { execFile } from 'node:child_process';
     #|import { EventEmitter } from 'node:events';
     #|import { homedir, tmpdir } from 'node:os';
-    #|import { dirname, join, resolve } from 'node:path';
+    #|import { dirname, isAbsolute, join, resolve } from 'node:path';
+    #|import { fileURLToPath, pathToFileURL } from 'node:url';
     #|
     #|function makeUnimplementedProxy(modName, base = {}) {
     #|  return new Proxy(base, {
@@ -29,7 +30,10 @@ pub fn electron_virtual_module_js() -> String {
     #|  const tag = (env.LC_ALL || env.LC_MESSAGES || env.LANG || "").split(/[.@]/)[0].replaceAll("_", "-");
     #|  const locale = String(hostBridge.locale || (/^[a-z]{2,3}(-[a-z0-9]{2,8})*$/i.test(tag) ? tag : "en-US"));
     #|  const userDataDir = hostBridge.userDataDir || join(tmpdir(), 'emoon-userdata');
-    #|  const logsDir = hostBridge.logsDir || join(userDataDir, 'logs');
+    #|  const paths = new Map();
+    #|  const pathNames = new Set(['home', 'appData', 'userData', 'sessionData', 'temp', 'exe',
+    #|    'module', 'desktop', 'documents', 'downloads', 'music', 'pictures', 'videos',
+    #|    'recent', 'logs', 'crashDumps', 'assets']);
     #|  const ipcDiagnostics = typeof process !== 'undefined' && process.env &&
     #|    process.env.EMOON_IPC_DIAGNOSTICS === '1';
     #|  function navigationLogParts(value) {
@@ -51,7 +55,8 @@ pub fn electron_virtual_module_js() -> String {
     #|      appEmitter.emit('ready');
     #|    }
     #|  };
-    #|  queueMicrotask(markReady);
+    #|  // Main must be able to install its ready listener while the entry graph loads.
+    #|  setImmediate(markReady);
     #|
     #|  let appName = String(hostBridge.appName || 'emoon');
     #|  const appPath = String(hostBridge.appPath || userDataDir);
@@ -96,21 +101,32 @@ pub fn electron_virtual_module_js() -> String {
     #|    setUserTasks(tasks) { userTasks = Array.isArray(tasks) ? [...tasks] : []; },
     #|    getFileIcon: async () => makeNativeImage(0, 0),
     #|    createThumbnailFromPath: async () => makeNativeImage(0, 0),
+    #|    setPath(name, value) {
+    #|      if (typeof value !== 'string' || !isAbsolute(value) || value.includes('\0'))
+    #|        throw Error('Path must be absolute');
+    #|      if (!pathNames.has(name)) throw Error('Failed to set path');
+    #|      paths.set(name, value);
+    #|    },
     #|    getPath(name) {
+    #|      if (paths.has(name)) return paths.get(name);
+    #|      const profile = paths.get('userData') ?? userDataDir;
     #|      switch (name) {
     #|        case 'userData': return userDataDir;
-    #|        case 'sessionData': return userDataDir;
-    #|        case 'logs': return logsDir;
+    #|        case 'sessionData': return profile;
+    #|        case 'logs': return hostBridge.logsDir || join(profile, 'logs');
     #|        case 'temp': return tmpdir();
     #|        case 'home': return homedir();
     #|        case 'appData': return userDataDir;
     #|        case 'exe':
     #|        case 'module': return process.execPath;
-    #|        case 'crashDumps': return join(userDataDir, 'Crashpad');
+    #|        case 'crashDumps': return join(profile, 'Crashpad');
     #|        default: return join(userDataDir, String(name));
     #|      }
     #|    },
-    #|    setAppLogsPath() {},
+    #|    setAppLogsPath(value) {
+    #|      if (value === undefined) paths.delete('logs');
+    #|      else app.setPath('logs', value);
+    #|    },
     #|    isDefaultProtocolClient: () => false,
     #|    setAsDefaultProtocolClient: () => true,
     #|    removeAsDefaultProtocolClient: () => true,
@@ -171,6 +187,12 @@ pub fn electron_virtual_module_js() -> String {
     #|      ipcHandlers.set(channel, (...args) => { ipcHandlers.delete(channel); return listener(...args); });
     #|    },
     #|    removeHandler(channel) { ipcHandlers.delete(channel); },
+    #|    emit(channel, ...args) {
+    #|      assertPublicIpcChannel(channel);
+    #|      return ipcEmitter.emit(channel, ...args);
+    #|    },
+    #|    listeners(channel) { return ipcEmitter.listeners(channel); },
+    #|    listenerCount(channel) { return ipcEmitter.listenerCount(channel); },
     #|    on(channel, fn) {
     #|      assertPublicIpcChannel(channel);
     #|      ipcEmitter.on(channel, fn);
@@ -1036,8 +1058,26 @@ pub fn electron_virtual_module_js() -> String {
     #|  }
     #|
     #|  const sessionEmitter = new EventEmitter();
+    #|  const frameScripts = new Map();
+    #|  let nextScript = 0;
+    #|  const framePaths = () => Array.from(frameScripts.values(), script => script.filePath);
     #|  const defaultSession = makeUnimplementedProxy('session.defaultSession', {
     #|    protocol,
+    #|    registerPreloadScript({ type, filePath, id }) {
+    #|      if (type !== 'frame') throw Error('Unsupported session preload type');
+    #|      if (typeof filePath !== 'string' || !isAbsolute(filePath) || filePath.includes('\0'))
+    #|        throw Error('Preload path must be absolute');
+    #|      if (id === undefined) {
+    #|        do { id = String(++nextScript); } while (frameScripts.has(id));
+    #|      }
+    #|      if (typeof id !== 'string' || !id || frameScripts.has(id)) throw Error('Invalid or duplicate preload ID');
+    #|      frameScripts.set(id, { type, filePath, id });
+    #|      return id;
+    #|    },
+    #|    unregisterPreloadScript(id) {
+    #|      if (!frameScripts.delete(id)) throw Error('Unknown preload ID');
+    #|    },
+    #|    getPreloadScripts() { return Array.from(frameScripts.values(), script => ({ ...script })); },
     #|    on: (...a) => sessionEmitter.on(...a),
     #|    once: (...a) => sessionEmitter.once(...a),
     #|    off: (...a) => sessionEmitter.off(...a),
@@ -1252,6 +1292,11 @@ pub fn electron_virtual_module_js() -> String {
     #|      return { enqueue, commit, cancel };
     #|    }
     #|    let zoomFactor = 1.0;
+    #|    let rendererGone = false;
+    #|    wcEmitter.on('render-process-gone', (_, details) => {
+    #|      rendererGone = details?.reason !== 'clean-exit';
+    #|    });
+    #|    wcEmitter.on('did-finish-load', () => { rendererGone = false; });
     #|    let windowOpenHandler = null;
     #|    const wc = makeUnimplementedProxy('webContents', {
     #|      id: wcId,
@@ -1271,6 +1316,7 @@ pub fn electron_virtual_module_js() -> String {
     #|        wcEmitter.emit('ipc-send', channel, [message]);
     #|      },
     #|      isDestroyed: () => owner._destroyed,
+    #|      isCrashed: () => rendererGone,
     #|      isLoading: () => loading,
     #|      getURL: () => currentUrl,
     #|      getTitle: () => owner._title || '',
@@ -1302,13 +1348,8 @@ pub fn electron_virtual_module_js() -> String {
     #|      loadURL: async (url) => {
     #|        const target = String(url);
     #|        if (target.startsWith('file://')) {
-    #|          let localPath;
-    #|          try {
-    #|            localPath = decodeURIComponent(new URL(target).pathname);
-    #|          } catch {
-    #|            localPath = target.slice('file://'.length);
-    #|          }
-    #|          return wc.loadFile(localPath);
+    #|          const url = new URL(target);
+    #|          return wc.loadFile(fileURLToPath(url), { search: url.search, hash: url.hash });
     #|        }
     #|        invalidate();
     #|        if (owner._destroyed) throw Error('Window destroyed');
@@ -1327,7 +1368,7 @@ pub fn electron_virtual_module_js() -> String {
     #|            revoke = cancel;
     #|            const result = await hostBridge.onLoadURL(
     #|              id, document, bundle, owner._preload, enqueue, current,
-    #|              owner._additionalArguments,
+    #|              owner._additionalArguments, framePaths(),
     #|            );
     #|            if (!current()) throw navigationError('ERR_ABORTED', 'Navigation aborted');
     #|            currentUrl = bundle.url;
@@ -1363,20 +1404,29 @@ pub fn electron_virtual_module_js() -> String {
     #|        wcEmitter.emit('did-finish-load');
     #|        if (typeof owner.emit === 'function') owner.emit('ready-to-show');
     #|      },
-    #|      loadFile: async (file) => {
+    #|      loadFile: async (file, options = {}) => {
     #|        invalidate();
     #|        if (owner._destroyed) throw Error('Window destroyed');
+    #|        const document = generation;
+    #|        // String conversion and option getters can reenter navigation.
+    #|        // Never attach the old request to the replacement document.
+    #|        const path = String(file);
+    #|        const url = pathToFileURL(resolve(appPath, path));
+    #|        if (options.search !== undefined) url.search = options.search;
+    #|        else if (options.query !== undefined) url.search = new URLSearchParams(options.query).toString();
+    #|        if (options.hash !== undefined) url.hash = options.hash;
+    #|        const location = [url.href, url.pathname, url.search, url.hash];
+    #|        if (owner._destroyed || document !== generation) throw Error('Document revoked');
     #|        if (hostBridge.onLoadFile) {
     #|          loading = true;
-    #|          const document = generation;
     #|          const id = owner.id;
     #|          const { enqueue, commit, cancel } = receiver(document, id);
     #|          revoke = cancel;
     #|          try {
     #|            const current = () => !owner._destroyed && document === generation;
-    #|            const result = await hostBridge.onLoadFile(id, file, owner._preload, enqueue, current, owner._additionalArguments);
+    #|            const result = await hostBridge.onLoadFile(id, path, owner._preload, enqueue, current, owner._additionalArguments, location, framePaths());
     #|            if (current()) {
-    #|              currentUrl = String(file).startsWith('file://') ? String(file) : 'file://' + String(file);
+    #|              currentUrl = url.href;
     #|              wc.mainFrame.url = currentUrl;
     #|              hostBridge.onFileLoaded?.(id, document, enqueue);
     #|              commit();
@@ -1395,7 +1445,7 @@ pub fn electron_virtual_module_js() -> String {
     #|          }
     #|        }
     #|        loading = true;
-    #|        currentUrl = String(file).startsWith('file://') ? String(file) : 'file://' + String(file);
+    #|        currentUrl = url.href;
     #|        wc.mainFrame.url = currentUrl;
     #|        loading = false;
     #|        owner._loaded = true;
@@ -1494,10 +1544,11 @@ pub fn electron_virtual_module_js() -> String {
     #|      appEmitter.emit('browser-window-created', {}, this);
     #|    }
     #|    static getAllWindows() { return [...windows]; }
+    #|    static fromId(id) { return [...windows].find(w => w.id === id) || null; }
     #|    static getFocusedWindow() { return focusedWindow && !focusedWindow._destroyed ? focusedWindow : null; }
     #|    static fromWebContents(wc) { return wcToWindow.get(wc) || null; }
     #|    loadURL(url) { return this.webContents.loadURL(url); }
-    #|    loadFile(file) { return this.webContents.loadFile(file); }
+    #|    loadFile(file, options) { return this.webContents.loadFile(file, options); }
     #|    show() {
     #|      this._visible = true;
     #|      focusedWindow = this;
@@ -1510,6 +1561,11 @@ pub fn electron_virtual_module_js() -> String {
     #|      this.emit('hide');
     #|    }
     #|    focus() { focusedWindow = this; this.emit('focus'); }
+    #|    moveTop() {
+    #|      if (this._destroyed) throw Error('Window destroyed');
+    #|      if (!hostBridge.onWindowRaise) throw Error('Native stacking unavailable');
+    #|      hostBridge.onWindowRaise(this.id);
+    #|    }
     #|    minimize() { this._minimized = true; this.emit('minimize'); }
     #|    maximize() { this._maximized = true; this.emit('maximize'); }
     #|    unmaximize() { this._maximized = false; this.emit('unmaximize'); }
@@ -1709,7 +1765,12 @@ pub fn electron_virtual_module_js() -> String {
     #|
     #|  let appMenu = null;
     #|  class MenuItem {
-    #|    constructor(opts = {}) { Object.assign(this, opts); }
+    #|    constructor(opts = {}) {
+    #|      this.enabled = this.visible = true;
+    #|      this.type = opts.submenu ? 'submenu' : 'normal';
+    #|      Object.assign(this, opts);
+    #|      if (Array.isArray(this.submenu)) this.submenu = Menu.buildFromTemplate(this.submenu);
+    #|    }
     #|  }
     #|  class Menu {
     #|    constructor(items = []) {
@@ -1733,7 +1794,8 @@ pub fn electron_virtual_module_js() -> String {
     #|      return walk(this.items);
     #|    }
     #|    static buildFromTemplate(template = []) {
-    #|      return new Menu(Array.isArray(template) ? [...template] : []);
+    #|      return new Menu(Array.isArray(template) ? template.map(item =>
+    #|        item instanceof MenuItem ? item : new MenuItem(item)) : []);
     #|    }
     #|    static setApplicationMenu(menu) { appMenu = menu; }
     #|    static getApplicationMenu() { return appMenu; }

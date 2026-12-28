@@ -673,6 +673,21 @@ pub fn web_primitives_js() -> String {
     #|  g.AbortSignal = AbortSignal;
     #|  g.TextEncoder = TextEncoder;
     #|  g.TextDecoder = TextDecoder;
+    #|  if (typeof g.crypto?.__emoonDigest === 'function') {
+    #|    const computeDigest = g.crypto.__emoonDigest;
+    #|    delete g.crypto.__emoonDigest;
+    #|    const subtle = {
+    #|      async digest(algorithm, data) {
+    #|        const raw = typeof algorithm === 'string' ? algorithm : algorithm?.name;
+    #|        if (raw == null) throw new TypeError('Missing algorithm name');
+    #|        const name = String(raw).toUpperCase();
+    #|        if (!['SHA-1','SHA-256','SHA-384','SHA-512'].includes(name))
+    #|          throw new DOMExceptionCtor('Unknown digest algorithm', 'NotSupportedError');
+    #|        return computeDigest(name, data);
+    #|      },
+    #|    };
+    #|    Object.defineProperty(g.crypto, 'subtle', {value: subtle, enumerable: true});
+    #|  }
     #|})();
     #|
   s

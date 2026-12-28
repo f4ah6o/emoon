@@ -1,0 +1,43 @@
+{
+  "repository": "https://github.com/marktext/marktext",
+  "commit": "b35418715b83cc1f83b66014a1d12c52886966fb",
+  "tree": "d15e75fe452ef57ecae5b60b76724f45bb736c6e",
+  "app": "packages/desktop",
+  "license": "MIT",
+  "lock": "pnpm-lock.yaml",
+  "lockSha256": "b50fa48f5a06512b4700699c83f6b8ed4bff145df7419969b591efc33c2f189a",
+  "playwright": "1.64.1",
+  "electron": "45.0.0",
+  "tests": 746,
+  "catalogSha256": "afe116dc408d44f449a92f1f07eaf12ae4f5dcbc848966a85945145faeb38c92",
+  "cases": [
+    "launch.spec.ts",
+    "menu-sanity.spec.ts",
+    "ripgrep-search.spec.ts",
+    "find-replace.spec.ts:30",
+    "find-replace.spec.ts:36",
+    "find-replace.spec.ts:42",
+    "find-replace.spec.ts:157",
+    "find-replace.spec.ts:184",
+    "find-replace.spec.ts:202",
+    "editor-input.spec.ts:28",
+    "editor-input.spec.ts:34",
+    "editor-input.spec.ts:48",
+    "issue-1861-filechange.spec.ts",
+    "issue-3652-auto-reload.spec.ts",
+    "issue-5902-repeated-save.spec.ts",
+    "titlebar-selection-word-count.spec.ts:67",
+    "titlebar-selection-word-count.spec.ts:86",
+    "titlebar-selection-word-count.spec.ts:99"
+  ],
+  "capture": {
+    "shutdown": "exit",
+    "args": ["--user-data-dir", "$USERDATA"],
+    "views": [
+      {
+        "ready": ".editor-component",
+        "selectors": [".editor-component", ".title-bar", ".document-statistics-trigger"]
+      }
+    ]
+  }
+}

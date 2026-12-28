@@ -12,7 +12,8 @@ import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { readFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { dirname, isAbsolute, join, resolve } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import vm from 'node:vm'
 
 const modulePath = resolve(import.meta.dirname, '../../electron_v2/electron_module_js.mbt')
@@ -31,7 +32,8 @@ for (const importLine of [
   "import { execFile } from 'node:child_process';",
   "import { EventEmitter } from 'node:events';",
   "import { homedir, tmpdir } from 'node:os';",
-  "import { dirname, join, resolve } from 'node:path';",
+  "import { dirname, isAbsolute, join, resolve } from 'node:path';",
+  "import { fileURLToPath, pathToFileURL } from 'node:url';",
 ]) {
   assert.ok(scriptJs.includes(importLine), `missing expected import: ${importLine}`)
   scriptJs = scriptJs.replace(`${importLine}\n`, '')
@@ -64,6 +66,9 @@ function sandboxClearTimeout(id) {
 const sandbox = vm.createContext({
   EventEmitter,
   URL,
+  isAbsolute,
+  fileURLToPath,
+  pathToFileURL,
   dirname,
   homedir,
   join,
@@ -71,6 +76,7 @@ const sandbox = vm.createContext({
   resolve,
   tmpdir,
   queueMicrotask,
+  setImmediate,
   setTimeout: sandboxSetTimeout,
   clearTimeout: sandboxClearTimeout,
 })

@@ -22,6 +22,8 @@ fn native_key_name(sym : Int) -> String? {
     0xff52 => Some("ArrowUp")
     0xff53 => Some("ArrowRight")
     0xff54 => Some("ArrowDown")
+    0xff55 => Some("PageUp")
+    0xff56 => Some("PageDown")
     0xff57 => Some("End")
     0xffff => Some("Delete")
     _ if sym >= 32 && sym <= 126 =>
@@ -70,6 +72,7 @@ fn dispatch_native_key(
   rt : @electron_v2.ElectronV2Runtime,
   id : UInt64,
   sym : Int,
+  flags? : Int = 0,
 ) -> Bool {
   guard rt.windows.get(id) is Some(win) else { return false }
   guard win.document_started else { return false }
@@ -111,7 +114,7 @@ fn dispatch_native_key(
     DispatchKey(key) => {
       let script = "typeof __emoonDispatchKey === 'function' && (__emoonDispatchKey(" +
         Json::string(key).stringify() +
-        "), true)"
+        "," + flags.to_string() + "), true)"
       guard win.renderer_ctx.eval_json(script, "<key>") == Some("true") else {
         return false
       }

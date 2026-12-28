@@ -1,0 +1,33 @@
+{
+  "repository": "https://github.com/Tatiwel/electron-multi-window",
+  "commit": "3dfe5a5a9b72fc985a2e0e2b0df5eb1b91b60467",
+  "tree": "f43f211be177b6264cd56b64d6cb4ad4f122ee4d",
+  "app": "apps/demo",
+  "license": "ISC",
+  "lock": "bun.lock",
+  "lockSha256": "0672233ce28b0fdd3e34ca1bd9966168cfa1e614abb17f06543d78edbb4857a1",
+  "playwright": "1.64.0",
+  "electron": "44.7.0",
+  "tests": 17,
+  "catalogSha256": "ef2d358a37a3924b15a8c9404ebc6959660f1553aa358807b1c7595b9488e147",
+  "cases": [
+    "sync.spec.ts"
+  ],
+  "capture": {
+    "args": [],
+    "views": [
+      {
+        "ready": "h1",
+        "selectors": ["h1", ".input-field", ".btn-submit", ".message-display"]
+      },
+      {
+        "actions": [
+          { "op": "fill", "selector": ".input-field", "text": "Parity sample" },
+          { "op": "click", "selector": ".btn-submit" }
+        ],
+        "ready": ".message-row",
+        "selectors": ["h1", ".message-row", ".message-display"]
+      }
+    ]
+  }
+}

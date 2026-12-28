@@ -48,9 +48,15 @@ fn run_preload(
   additional_arguments : Array[String],
   platform : String,
   location_json? : String,
+  frames? : Array[String] = [],
 ) -> Int32 {
   guard rt.windows.get(id) is Some(win) else { return -1 }
-  guard rt.read_resource_utf8(path) is Some(source) else { return -5 }
+  let scripts = frames.copy()
+  if path != "" {
+    guard rt.read_resource_utf8(path) is Some(source) else { return -5 }
+    scripts.push(source)
+  }
+  if scripts.is_empty() { return -5 }
   guard normalize_preload_location_json(location_json) is Some(location_data_json) else {
     return -5
   }
@@ -90,6 +96,9 @@ fn run_preload(
     #|    versions: Object.freeze({}),
     #|    cwd: () => '/',
     #|    isMainFrame: true,
+    #|    contextIsolated: true,
+    #|    sandboxed: true,
+    #|    type: 'renderer',
     #|  });
     #|  const apis = Object.create(null);
     #|  const keys = Object.keys;
@@ -308,10 +317,20 @@ fn run_preload(
   ) is Ok(_) else { return -5 }
   ignore(win.preload_ctx.install_send_sync(id.to_int()))
   guard win.preload_ctx.eval_script(setup, path) is Ok(_) else { return -5 }
-  let run_code = "Function('require', " +
-    Json::Json(source).stringify() +
-    ")(__emoonPreload.require)"
-  guard win.preload_ctx.eval_script(run_code, path) is Ok(_) else { return -5 }
+  for source in scripts {
+    let run_code = "Function('require', " +
+      Json::Json(source).stringify() +
+      ")(__emoonPreload.require)"
+    match win.preload_ctx.eval_script(run_code, path) {
+      Ok(_) => ()
+      Err(e) => {
+        if @env.get_env_var("EMOON_RENDERER_DIAGNOSTICS") == Some("1") {
+          println("emoon: preload script error: " + e)
+        }
+        return -5
+      }
+    }
+  }
   ignore(win.isolate.perform_microtask_checkpoint())
   guard win.preload_ctx.eval_json("__emoonPreload.names()", path) is Some(json) else { return -5 }
   let keys = @json.parse(json) catch { _ => return -5 }

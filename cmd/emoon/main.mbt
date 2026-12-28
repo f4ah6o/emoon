@@ -158,12 +158,26 @@ fn main {
   let mut html_file_path = ""
   let mut verify_manifest_path = ""
   let mut app_dir = ""
+  let mut test_driver = ""
+  let app_args : Array[String] = []
   let mut dump_width = 200
   let mut dump_height = 100
   let css_file_paths : Array[String] = []
   let mut i = 1
   while i < args.length() {
-    if args[i] == "--self-test" {
+    if args[i] == "--" {
+      for j in (i + 1)..<args.length() {
+        app_args.push(args[j])
+      }
+      break
+    } else if args[i] == "--test-driver" {
+      if i + 1 >= args.length() || !args[i + 1].has_prefix("/") {
+        println("emoon: --test-driver requires an absolute module path")
+        c_exit(1)
+      }
+      test_driver = args[i + 1]
+      i += 1
+    } else if args[i] == "--self-test" {
       self_test = true
     } else if args[i] == "--dump-rgba" && i + 1 < args.length() {
       dump_rgba_path = args[i + 1]
@@ -202,6 +216,10 @@ fn main {
     c_exit(1)
   }
   let mut packaged = app_dir != "" && @env.get_env_var("EMOON_PACKAGED_APP_DIR") == Some(app_dir)
+  if test_driver != "" && (app_dir == "" || packaged || self_test || dump_rgba_path != "") {
+    println("emoon: --test-driver requires an unpackaged --app-dir")
+    c_exit(1)
+  }
   if args.length() == 1 {
     perf_trace("main.unpack.start", "")
     let root = distribution_root()
@@ -495,6 +513,8 @@ fn main {
       user_data_dir,
       parent_directory(app_dir),
       packaged,
+      app_args,
+      test_driver,
     )
   } else {
     main_bootstrap(vfs, app_manifest, user_data_dir)
@@ -516,7 +536,7 @@ fn main {
     node_env.wait()
   } else {
     node_env.wait_dispatch_notify(
-      request => dispatch_window(rt, request),
+      request => dispatch_window(rt, request, testing=test_driver != ""),
       reply => {
         ipc_handle_reply(rt, reply)
       },

@@ -14,6 +14,13 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|  const g = globalThis;
     #|  let hovered = new Set();
     #|  let domRevision = 0;
+    #|  let revision = 0, published = -1;
+    #|  const markHostDirty = g.__emoonMarkDirty;
+    #|  g.__emoonMarkDirty = () => {
+    #|    revision++;
+    #|    if (typeof markHostDirty === 'function') markHostDirty();
+    #|  };
+    #|  g.__emoonNeedsLayout = () => revision !== published;
     #|  class Event {
     #|    constructor(type, init = {}) {
     #|      this.type = String(type);
@@ -73,6 +80,8 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|      super(type, init);
     #|      this.key = init.key ?? '';
     #|      this.code = init.code ?? '';
+    #|      this.keyCode = Number(init.keyCode ?? 0);
+    #|      this.which = Number(init.which ?? this.keyCode);
     #|      this.repeat = Boolean(init.repeat);
     #|      this.isComposing = Boolean(init.isComposing);
     #|    }
@@ -108,6 +117,12 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    constructor(type, init = {}) { super(type, init); this.data = init.data ?? ''; }
     #|  }
     #|  class FocusEvent extends UIEvent {}
+    #|  class SubmitEvent extends Event {
+    #|    constructor(type, init = {}) {
+    #|      super(type, init);
+    #|      this.submitter = init.submitter ?? null;
+    #|    }
+    #|  }
     #|  class PointerEvent extends MouseEvent {
     #|    constructor(type, init = {}) {
     #|      super(type, init);
@@ -261,7 +276,18 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|      }
     #|      ev.currentTarget = null;
     #|      ev.eventPhase = 0;
-    #|      if (ev.type === 'click' && !ev.defaultPrevented && this instanceof Element) focusFromClick(this);
+    #|      if (ev.type === 'click' && !ev.defaultPrevented && this instanceof Element) {
+    #|        focusFromClick(this);
+    #|        if (ev instanceof MouseEvent && ev.button === 0) {
+    #|          for (let p = this; p; p = p.parentElement) {
+    #|            if (p instanceof HTMLButtonElement || p instanceof HTMLInputElement) {
+    #|              if (p.type === 'submit' && !p.disabled && !p.hasAttribute('disabled'))
+    #|                p.form?.requestSubmit(p);
+    #|              break;
+    #|            }
+    #|          }
+    #|        }
+    #|      }
     #|      return !ev.defaultPrevented;
     #|    }
     #|  }
@@ -520,6 +546,151 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    scrollRequests.add(el);
     #|    markDirty();
     #|  }
+    #|  // Compile the selector once per query. Match from the subject up the
+    #|  // tree: ".a .b" may match any descendant, while ".a > .b" may not.
+    #|  function selectorTest(selector) {
+    #|    const text = String(selector).trim();
+    #|    if (text === '*') return () => true;
+    #|    let i = 0;
+    #|    function invalid() { throw new DOMException('Invalid or unsupported selector', 'SyntaxError'); }
+    #|    function read(re) {
+    #|      re.lastIndex = i;
+    #|      const m = re.exec(text);
+    #|      if (m) i = re.lastIndex;
+    #|      return m;
+    #|    }
+    #|    const whitespace = () => !!read(/\s+/y);
+    #|    function unescape(s) {
+    #|      return s.replace(/\\([a-f0-9]{1,6}\s?|.)/gi, (_, part) => {
+    #|        if (!/^[a-f0-9]/i.test(part)) return part;
+    #|        const n = parseInt(part, 16);
+    #|        return String.fromCodePoint(n && n <= 0x10ffff && !(n >= 0xd800 && n <= 0xdfff) ? n : 0xfffd);
+    #|      });
+    #|    }
+    #|    function ident() {
+    #|      const m = read(/(?:[\w\u0080-\uffff-]|\\(?:[a-f0-9]{1,6}\s?|.))+/iy);
+    #|      return m ? unescape(m[0]) : invalid();
+    #|    }
+    #|    function attribute() {
+    #|      const m = read(/\[\s*([\w:-]+)\s*(?:([~*|^$]?=)\s*(?:"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)'|([\w-]+))\s*([is])?\s*)?\]/iy);
+    #|      if (!m) invalid();
+    #|      const [, name, op] = m;
+    #|      const fold = v => m[6]?.toLowerCase() === 'i' ? v.toLowerCase() : v;
+    #|      const value = fold(unescape(m[3] ?? m[4] ?? m[5] ?? ''));
+    #|      return el => {
+    #|        const a = el.getAttribute(name);
+    #|        if (a == null) return false;
+    #|        const v = fold(a);
+    #|        if (!op) return true;
+    #|        if (op === '=') return v === value;
+    #|        if (op === '|=') return v === value || v.startsWith(value + '-');
+    #|        if (!value) return false;
+    #|        if (op === '~=') return v.split(/\s+/).includes(value);
+    #|        if (op === '^=') return v.startsWith(value);
+    #|        if (op === '$=') return v.endsWith(value);
+    #|        return v.includes(value);
+    #|      };
+    #|    }
+    #|    function pseudo(depth) {
+    #|      const name = ident().toLowerCase();
+    #|      if (['not','is','where'].includes(name)) {
+    #|        if (text[i++] !== '(' || depth >= 32) invalid();
+    #|        whitespace();
+    #|        const matches = list(depth + 1);
+    #|        if (text[i++] !== ')') invalid();
+    #|        return (el, scope) => matches(el, scope) !== (name === 'not');
+    #|      }
+    #|      if (name === 'scope') return (el, scope) => el === scope;
+    #|      if (name === 'root') return el => el === el.ownerDocument?.documentElement;
+    #|      if (name === 'first-child') return el => !el.previousElementSibling;
+    #|      if (name === 'last-child') return el => !el.nextElementSibling;
+    #|      if (name === 'only-child') return el => !el.previousElementSibling && !el.nextElementSibling;
+    #|      if (name === 'empty') return el => !el.childNodes.some(n => n.nodeType === 1 || (n.nodeType === 3 && n.data));
+    #|      if (name === 'hover') return el => hovered.has(el);
+    #|      if (name === 'focus') return el => el === el.ownerDocument?.activeElement;
+    #|      if (name === 'focus-within') return el => el.contains(el.ownerDocument?.activeElement);
+    #|      if (name === 'checked') return el => !!el.checked || !!el.selected;
+    #|      if (name === 'enabled' || name === 'disabled') return el =>
+    #|        /^(?:button|fieldset|input|option|optgroup|select|textarea)$/.test(el.localName) &&
+    #|        !!(el.disabled || el.hasAttribute('disabled')) === (name === 'disabled');
+    #|      if (name === 'nth-child' || name === 'nth-last-child') {
+    #|        const m = read(/\(\s*(odd|even|[+-]?\d+|[+-]?\d*n(?:\s*[+-]\s*\d+)?)\s*\)/iy);
+    #|        if (!m) invalid();
+    #|        const expr = m[1].replace(/\s/g, '').toLowerCase().replace('even','2n').replace('odd','2n+1');
+    #|        const [a, b] = expr.includes('n') ? expr.split('n') : ['0', expr];
+    #|        const step = a === '-' ? -1 : a === '+' || !a ? 1 : Number(a);
+    #|        return el => {
+    #|          const siblings = el.parentNode?.children ?? [el];
+    #|          const index = siblings.indexOf(el);
+    #|          const n = (name === 'nth-child' ? index + 1 : siblings.length - index) - Number(b);
+    #|          return step ? n / step >= 0 && n % step === 0 : n === 0;
+    #|        };
+    #|      }
+    #|      invalid();
+    #|    }
+    #|    function compound(depth) {
+    #|      const start = i, checks = [];
+    #|      if (text[i] === '*') i++;
+    #|      else if (i < text.length && /[\w\\\u0080-\uffff-]/.test(text[i])) {
+    #|        const tag = ident();
+    #|        checks.push(el => el.localName === (el.namespaceURI === 'http://www.w3.org/1999/xhtml' ? tag.toLowerCase() : tag));
+    #|      }
+    #|      while (i < text.length) {
+    #|        if (text[i] === '[') checks.push(attribute());
+    #|        else if (text[i] === ':') { i++; checks.push(pseudo(depth)); }
+    #|        else if (text[i] === '.' || text[i] === '#') {
+    #|          const id = text[i++] === '#', name = ident();
+    #|          checks.push(id ? el => el.id === name : el => el.classList.contains(name));
+    #|        } else break;
+    #|      }
+    #|      if (i === start) invalid();
+    #|      return (el, scope) => checks.every(check => check(el, scope));
+    #|    }
+    #|    function chain(depth) {
+    #|      let test = compound(depth);
+    #|      while (i < text.length) {
+    #|        const space = whitespace();
+    #|        if (i === text.length || text[i] === ')' || text[i] === ',') break;
+    #|        const op = /[>+~]/.test(text[i]) ? text[i++] : space ? ' ' : invalid();
+    #|        whitespace();
+    #|        const left = test, right = compound(depth);
+    #|        test = (el, scope) => {
+    #|          if (!right(el, scope)) return false;
+    #|          if (op === '>') return !!el.parentElement && left(el.parentElement, scope);
+    #|          if (op === '+') return !!el.previousElementSibling && left(el.previousElementSibling, scope);
+    #|          const up = op === '~' ? 'previousElementSibling' : 'parentElement';
+    #|          for (let p = el[up]; p; p = p[up]) if (left(p, scope)) return true;
+    #|          return false;
+    #|        };
+    #|      }
+    #|      return test;
+    #|    }
+    #|    function list(depth) {
+    #|      const choices = [chain(depth)];
+    #|      while (text[i] === ',') { i++; whitespace(); choices.push(chain(depth)); }
+    #|      return (el, scope) => choices.some(test => test(el, scope));
+    #|    }
+    #|    const matches = list(0);
+    #|    if (i !== text.length) invalid();
+    #|    return matches;
+    #|  }
+    #|  function selectNodes(node, sel, first) {
+    #|    const test = selectorTest(sel), scope = node.documentElement || node, out = [];
+    #|    const walk = n => {
+    #|      for (const child of n.childNodes) {
+    #|        if (child.nodeType !== 1) continue;
+    #|        if (test(child, scope)) {
+    #|          if (first) return child;
+    #|          out.push(child);
+    #|        }
+    #|        const found = walk(child);
+    #|        if (found) return found;
+    #|      }
+    #|      return null;
+    #|    };
+    #|    const found = walk(node);
+    #|    return first ? found : out;
+    #|  }
     #|  class Element extends Node {
     #|    constructor(tag, namespaceURI = 'http://www.w3.org/1999/xhtml') {
     #|      super(1, String(tag).toUpperCase());
@@ -601,6 +772,51 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|      let cur = this.previousSibling;
     #|      while (cur) { if (cur.nodeType === 1) return cur; cur = cur.previousSibling; }
     #|      return null;
+    #|    }
+    #|    get innerText() {
+    #|      if (!this.isConnected || !this.checkVisibility()) return this.textContent;
+    #|      let out = '', breaks = 0, space = false;
+    #|      function flush() {
+    #|        if (out && breaks) out += '\n'.repeat(breaks);
+    #|        else if (space && out && !out.endsWith('\n')) out += ' ';
+    #|        breaks = 0;
+    #|        space = false;
+    #|      }
+    #|      function walk(n, preserve) {
+    #|        if (n.nodeType === 3) {
+    #|          const value = n.data;
+    #|          if (preserve) { flush(); out += value; return; }
+    #|          for (const chunk of value.split(/([ \t\r\n\f]+)/)) {
+    #|            if (!chunk) continue;
+    #|            if (/^[ \t\r\n\f]/.test(chunk)) space = true;
+    #|            else { flush(); out += chunk; }
+    #|          }
+    #|          return;
+    #|        }
+    #|        if (n.nodeType !== 1 || /^(script|style|template)$/.test(n.localName) ||
+    #|            n.style.display === 'none' || (!n.style.display && n.hasAttribute('hidden')) ||
+    #|            n.style.visibility === 'hidden') return;
+    #|        if (n.localName === 'br') { space = false; flush(); out += '\n'; return; }
+    #|        const block = n.style.display ? /^(block|flex|grid|list-item)$/.test(n.style.display)
+    #|          : /^(div|article|section|main|header|footer|p|pre|li|ul|ol|h[1-6]|tr)$/.test(n.localName);
+    #|        const lines = block ? (n.localName === 'p' ? 2 : 1) : 0;
+    #|        breaks = Math.max(breaks, lines);
+    #|        const pre = n.style.whiteSpace ? /^(pre|pre-wrap|break-spaces)$/.test(n.style.whiteSpace)
+    #|          : preserve || n.localName === 'pre';
+    #|        for (const c of n.childNodes) walk(c, pre);
+    #|        breaks = Math.max(breaks, lines);
+    #|      }
+    #|      walk(this, false);
+    #|      return out;
+    #|    }
+    #|    set innerText(value) {
+    #|      const doc = this.ownerDocument;
+    #|      const parts = String(value ?? '').split(/\r\n?|\n/);
+    #|      this.replaceChildren();
+    #|      parts.forEach((line, i) => {
+    #|        if (i) this.appendChild(doc.createElement('br'));
+    #|        if (line) this.appendChild(doc.createTextNode(line));
+    #|      });
     #|    }
     #|    get innerHTML() { return this.childNodes.map(c => serializeNode(c, null)).join(''); }
     #|    set innerHTML(v) {
@@ -731,6 +947,8 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    get onclick() { return this._onclick; }
     #|    set onclick(fn) { this._onclick = typeof fn === 'function' ? fn : null; }
     #|    click() {
+    #|      if ((this instanceof HTMLButtonElement || this instanceof HTMLInputElement) &&
+    #|          (this.disabled || this.hasAttribute('disabled'))) return;
     #|      return this.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
     #|    }
     #|    get options() { return this.querySelectorAll('option'); }
@@ -746,6 +964,7 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|        ? document.createElement(this.localName)
     #|        : document.createElementNS(this.namespaceURI, this.localName);
     #|      for (const [k, v] of this.attributes.entries()) el.setAttribute(k, v);
+    #|      if (this._attributeNamespaces) el._attributeNamespaces = new Map(this._attributeNamespaces);
     #|      cloneSources.add(this);
     #|      cloned.add(el);
     #|      el.style.cssText = this.style.cssText;
@@ -765,6 +984,35 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|        ? name.replace(/[A-Z]/g, c => c.toLowerCase()) : name;
     #|    }
     #|    hasAttribute(k) { return this.attributes.has(this._attributeKey(k)); }
+    #|    _nameInNamespace(namespace, local) {
+    #|      const ns = namespace == null ? '' : String(namespace);
+    #|      for (const name of this.attributes.keys()) {
+    #|        const uri = this._attributeNamespaces?.get(name) ?? '';
+    #|        if (uri !== ns) continue;
+    #|        if ((uri ? name.slice(name.indexOf(':') + 1) : name) === String(local)) return name;
+    #|      }
+    #|      return null;
+    #|    }
+    #|    setAttributeNS(namespace, name, value) {
+    #|      name = String(name);
+    #|      const ns = namespace == null ? '' : String(namespace);
+    #|      const colon = name.indexOf(':');
+    #|      if (colon >= 0 && (!ns || !colon || colon === name.length - 1 || name.includes(':', colon + 1)))
+    #|        throw new DOMException('Invalid qualified name', 'NamespaceError');
+    #|      const old = this._nameInNamespace(ns, name.slice(colon + 1));
+    #|      if (old !== null && old !== name) this.removeAttribute(old);
+    #|      this.setAttribute(name, value);
+    #|      (this._attributeNamespaces ??= new Map()).set(this._attributeKey(name), ns);
+    #|    }
+    #|    getAttributeNS(ns, local) {
+    #|      const name = this._nameInNamespace(ns, local);
+    #|      return name === null ? null : this.getAttribute(name);
+    #|    }
+    #|    hasAttributeNS(ns, local) { return this._nameInNamespace(ns, local) !== null; }
+    #|    removeAttributeNS(ns, local) {
+    #|      const name = this._nameInNamespace(ns, local);
+    #|      if (name !== null) this.removeAttribute(name);
+    #|    }
     #|    setAttribute(k, v) {
     #|      const key = this._attributeKey(k);
     #|      const val = String(v);
@@ -778,6 +1026,7 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|      const key = this._attributeKey(k);
     #|      if (this._layoutRect && this.attributes.has(key)) this._needsMeasure = true;
     #|      this.attributes.delete(key);
+    #|      this._attributeNamespaces?.delete(key);
     #|      if (key === 'style') this.style.cssText = '';
     #|      if (this.localName === 'input' && key === 'value' && !this._valueDirty) this._value = '';
     #|      markDirty();
@@ -791,47 +1040,16 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|      markDirty();
     #|      return next;
     #|    }
-    #|    matches(sel) {
-    #|      return this._matchesAny(String(sel).split(",").map(s => s.trim()).filter(Boolean));
-    #|    }
+    #|    matches(sel) { return selectorTest(sel)(this, this); }
     #|    closest(sel) {
-    #|      const selectors = String(sel).split(',').map(s => s.trim()).filter(Boolean);
+    #|      const test = selectorTest(sel);
     #|      for (let el = this; el; el = el.parentElement) {
-    #|        if (el._matchesAny(selectors)) return el;
+    #|        if (test(el, this)) return el;
     #|      }
     #|      return null;
     #|    }
-    #|    _matchesAny(selectors) {
-    #|      const matchAttribute = s => {
-    #|        const m = /^([\w-]*)\[([\w:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([\w-]+))\]$/.exec(s);
-    #|        return !!m && (!m[1] || this._matchesAny([m[1]])) && this.getAttribute(m[2]) === (m[3] ?? m[4] ?? m[5]);
-    #|      };
-    #|      return selectors.some(s =>
-    #|        s === '*' ||
-    #|        (s.endsWith(':hover') && hovered.has(this) && (s.length === 6 || this._matchesAny([s.slice(0, -6)]))) ||
-    #|        (/^(?:button|input|select|textarea):not\(:disabled\)$/.test(s) && this.localName === s.split(':')[0] && !this.disabled && !this.hasAttribute('disabled')) ||
-    #|        (s.includes('=') && matchAttribute(s)) ||
-    #|        (/^\[[\w:-]+\]$/.test(s) && this.hasAttribute(s.slice(1, -1))) ||
-    #|        (s.startsWith('#') && this.id === s.slice(1)) ||
-    #|        (s.startsWith('.') && this.classList.contains(s.slice(1))) ||
-    #|        this.localName === (this.namespaceURI === 'http://www.w3.org/1999/xhtml' ? s.toLowerCase() : s)
-    #|      );
-    #|    }
-    #|    querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
-    #|    querySelectorAll(sel) {
-    #|      const selectors = String(sel).split(',').map(s => s.trim()).filter(Boolean);
-    #|      const out = [];
-    #|      const walk = (n) => {
-    #|        for (const c of n.childNodes) {
-    #|          if (c.nodeType === 1) {
-    #|            if (c._matchesAny(selectors)) out.push(c);
-    #|            walk(c);
-    #|          }
-    #|        }
-    #|      };
-    #|      walk(this);
-    #|      return out;
-    #|    }
+    #|    querySelector(sel) { return selectNodes(this, sel, true); }
+    #|    querySelectorAll(sel) { return selectNodes(this, sel, false); }
     #|    get offsetWidth() { return Math.round(this.#readBox(true).width); }
     #|    get offsetHeight() { return Math.round(this.#readBox(true).height); }
     #|    get clientWidth() { return clientMetric(this, 6); }
@@ -859,6 +1077,18 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|      }
     #|      return { x: 0, y: 0, width: 0, height: 0, top: 0, left: 0, right: 0, bottom: 0 };
     #|    }
+    #|    checkVisibility(options = {}) {
+    #|      if (!this.isConnected || this.style.display === 'contents') return false;
+    #|      if ((options.visibilityProperty || options.checkVisibilityCSS) &&
+    #|          g.getComputedStyle(this).visibility !== 'visible') return false;
+    #|      for (let p = this; p; p = p.parentElement) {
+    #|        if (p.style.display === 'none' || (!p.style.display && p.hasAttribute('hidden'))) return false;
+    #|        if (p !== this && p.style.contentVisibility === 'hidden') return false;
+    #|        if ((options.opacityProperty || options.checkOpacity) &&
+    #|            p.style.opacity && Number(p.style.opacity) === 0) return false;
+    #|      }
+    #|      return true;
+    #|    }
     #|    focus() {
     #|      if (this !== document.body && !isFocusableElement(this)) return;
     #|      if (this.getRootNode() !== document) return;
@@ -884,9 +1114,36 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|  class HTMLElement extends Element {}
     #|  class HTMLIFrameElement extends HTMLElement {}
     #|  class HTMLSelectElement extends HTMLElement {}
-    #|  class HTMLButtonElement extends HTMLElement {}
+    #|  function formOwner(control) {
+    #|    const id = control.getAttribute('form');
+    #|    const form = id === null ? control.closest('form') : document.getElementById(id);
+    #|    return form instanceof HTMLFormElement ? form : null;
+    #|  }
+    #|  class HTMLButtonElement extends HTMLElement {
+    #|    get form() { return formOwner(this); }
+    #|    get type() {
+    #|      const type = this.getAttribute('type')?.toLowerCase();
+    #|      return type === 'button' || type === 'reset' ? type : 'submit';
+    #|    }
+    #|    set type(value) { this.setAttribute('type', value); }
+    #|    get disabled() { return this.hasAttribute('disabled'); }
+    #|    set disabled(value) { this.toggleAttribute('disabled', Boolean(value)); }
+    #|  }
     #|  class HTMLAnchorElement extends HTMLElement {}
-    #|  class HTMLFormElement extends HTMLElement {}
+    #|  class HTMLFormElement extends HTMLElement {
+    #|    requestSubmit(submitter = null) {
+    #|      if (submitter !== null) {
+    #|        if (!(submitter instanceof HTMLButtonElement || submitter instanceof HTMLInputElement) ||
+    #|            submitter.type !== 'submit') throw TypeError('Expected a submit button');
+    #|        if (submitter.form !== this) throw new DOMException('Not a member of this form', 'NotFoundError');
+    #|      }
+    #|      if (!this.isConnected || this._submitting) return;
+    #|      this._submitting = true;
+    #|      try {
+    #|        this.dispatchEvent(new SubmitEvent('submit', { submitter, bubbles: true, cancelable: true }));
+    #|      } finally { this._submitting = false; }
+    #|    }
+    #|  }
     #|  class HTMLImageElement extends HTMLElement {}
     #|  class HTMLOptionElement extends HTMLElement {}
     #|  class HTMLScriptElement extends HTMLElement {
@@ -1010,6 +1267,7 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    }
     #|  }
     #|  class HTMLInputElement extends HTMLElement {
+    #|    get form() { return formOwner(this); }
     #|    constructor() {
     #|      super('input');
     #|      this._value = '';
@@ -1044,6 +1302,11 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    set(v) { this._checked = Boolean(v); markDirty(); }
     #|  });
     #|  class HTMLTextAreaElement extends HTMLElement {
+    #|    get defaultValue() { return this.textContent; }
+    #|    set defaultValue(value) {
+    #|      this.textContent = String(value);
+    #|      if (!this._valueDirty) this._value = this.textContent;
+    #|    }
     #|    constructor() {
     #|      super('textarea');
     #|      this._value = '';
@@ -1197,6 +1460,17 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|      this.endOffset = 0;
     #|    }
     #|    get collapsed() { return this.startContainer === this.endContainer && this.startOffset === this.endOffset; }
+    #|    get commonAncestorContainer() { return commonAncestorOf(this.startContainer, this.endContainer); }
+    #|    cloneRange() {
+    #|      const copy = new Range();
+    #|      copy.setStart(this.startContainer, this.startOffset);
+    #|      copy.setEnd(this.endContainer, this.endOffset);
+    #|      return copy;
+    #|    }
+    #|    getClientRects() {
+    #|      const rect = this.getBoundingClientRect();
+    #|      return rect.width || rect.height ? [rect] : [];
+    #|    }
     #|    getBoundingClientRect() {
     #|      // Crater exposes element boxes, not individual glyph runs. Approximate
     #|      // a range by its enclosing element, with a zero-width collapsed caret.
@@ -1210,6 +1484,11 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    }
     #|    setStart(node, offset) { this.startContainer = node; this.startOffset = Math.max(0, Number(offset) || 0); }
     #|    setEnd(node, offset) { this.endContainer = node; this.endOffset = Math.max(0, Number(offset) || 0); }
+    #|    setStartBefore(node) { this.setStart(node.parentNode, node.parentNode.childNodes.indexOf(node)); }
+    #|    setStartAfter(node) { this.setStart(node.parentNode, node.parentNode.childNodes.indexOf(node) + 1); }
+    #|    setEndBefore(node) { this.setEnd(node.parentNode, node.parentNode.childNodes.indexOf(node)); }
+    #|    setEndAfter(node) { this.setEnd(node.parentNode, node.parentNode.childNodes.indexOf(node) + 1); }
+    #|    selectNode(node) { this.setStartBefore(node); this.setEndAfter(node); }
     #|    collapse(toStart) {
     #|      if (toStart) { this.endContainer = this.startContainer; this.endOffset = this.startOffset; }
     #|      else { this.startContainer = this.endContainer; this.startOffset = this.endOffset; }
@@ -1218,7 +1497,7 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|      this.startContainer = node;
     #|      this.startOffset = 0;
     #|      this.endContainer = node;
-    #|      this.endOffset = node && node.childNodes ? node.childNodes.length : 0;
+    #|      this.endOffset = node?.nodeType === 3 ? node.data.length : node?.childNodes.length ?? 0;
     #|    }
     #|    toString() {
     #|      if (!this.startContainer || !this.endContainer) return '';
@@ -1661,7 +1940,7 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|      return true;
     #|    }
     #|    const beforeInput = new InputEvent('beforeinput', {
-    #|      bubbles: true, cancelable: true, data: value, inputType: 'insertText', isComposing: true,
+    #|      bubbles: true, cancelable: true, data: value, inputType: 'insertText', isComposing: wasComposing,
     #|    });
     #|    const root = editableRootFor(target);
     #|    if (root) {
@@ -1706,14 +1985,64 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    markDirty();
     #|    return true;
     #|  }
-    #|  function dispatchKeyboardKey(key) {
+    #|  function modifiedKey(target, key, init) {
+    #|    // A printable shortcut goes through keydown/keyup but must not insert
+    #|    // its key into the active form or contenteditable control.
+    #|    const control = target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement;
+    #|    const root = editableRootFor(target);
+    #|    if (init.ctrlKey || init.metaKey || init.altKey) {
+    #|      if (!init.altKey && !init.shiftKey && (init.ctrlKey || init.metaKey) && key.toLowerCase() === 'a') {
+    #|        if (control) target.select();
+    #|        else if (root) selectionSingleton.selectAllChildren(root);
+    #|        else return false;
+    #|        markDirty();
+    #|      }
+    #|      return true;
+    #|    }
+    #|    if (!init.shiftKey || !isCaretNavigationKey(key)) return false;
+    #|    if (control) {
+    #|      const { start, end } = controlSelection(target);
+    #|      const backward = target.selectionDirection === 'backward';
+    #|      const anchor = backward ? end : start;
+    #|      const focus = backward ? start : end;
+    #|      const next = caretOffsetForKey(target.value, focus, focus, key);
+    #|      if (next == null) return false;
+    #|      setControlSelection(target, Math.min(anchor, next), Math.max(anchor, next));
+    #|      if (next < anchor) target.selectionDirection = 'backward';
+    #|      return true;
+    #|    }
+    #|    if (!root) return false;
+    #|    const sel = selectionSingleton;
+    #|    const anchor = textOffsetFromPosition(root, sel.anchorNode, sel.anchorOffset);
+    #|    const focus = textOffsetFromPosition(root, sel.focusNode, sel.focusOffset);
+    #|    if (anchor == null || focus == null) return false;
+    #|    const next = caretOffsetForKey(root.textContent, focus, focus, key);
+    #|    if (next == null) return false;
+    #|    setSelectionTextOffsets(sel, root, anchor, next);
+    #|    return true;
+    #|  }
+    #|  function legacyKeyCode(key) {
+    #|    if (/^[a-z0-9 ]$/i.test(key)) return key.toUpperCase().charCodeAt(0);
+    #|    return ({ Backspace: 8, Tab: 9, Enter: 13, Escape: 27, PageUp: 33,
+    #|      PageDown: 34, End: 35, Home: 36, ArrowLeft: 37, ArrowUp: 38,
+    #|      ArrowRight: 39, ArrowDown: 40, Delete: 46 })[key] ?? 0;
+    #|  }
+    #|  function dispatchKeyboardKey(key, flags = 0) {
     #|    const keyString = String(key);
     #|    let target = document.activeElement;
     #|    if (!target || target.nodeType !== 1 || target.getRootNode() !== document) target = document.body;
-    #|    const init = { key: keyString, code: keyboardCodeForKey(keyString), bubbles: true, cancelable: true, isComposing: imeComposing };
+    #|    const init = {
+    #|      key: keyString, code: keyboardCodeForKey(keyString), keyCode: legacyKeyCode(keyString),
+    #|      shiftKey: !!(flags & 1), ctrlKey: !!(flags & 2), altKey: !!(flags & 4),
+    #|      metaKey: !!(flags & 8), repeat: !!(flags & 16),
+    #|      bubbles: true, cancelable: true, isComposing: imeComposing,
+    #|    };
     #|    const keydownAllowed = target.dispatchEvent(new KeyboardEvent('keydown', init));
     #|    let action = { handled: false, canceled: false, input: false };
-    #|    if (keydownAllowed) action = performKeyDefaultAction(target, keyString);
+    #|    if (keydownAllowed) {
+    #|      if (modifiedKey(target, keyString, init)) action.handled = true;
+    #|      else if (!(init.ctrlKey || init.metaKey || init.altKey)) action = performKeyDefaultAction(target, keyString);
+    #|    }
     #|    let keyupTarget = document.activeElement;
     #|    if (!keyupTarget || keyupTarget.nodeType !== 1 || keyupTarget.getRootNode() !== document) keyupTarget = document.body;
     #|    const keyupAllowed = keyupTarget.dispatchEvent(new KeyboardEvent('keyup', init));
@@ -1731,6 +2060,138 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|      };
     #|    }
     #|    return keydownAllowed && !action.canceled && keyupAllowed;
+    #|  }
+    #|  const NodeFilter = Object.freeze({
+    #|    FILTER_ACCEPT: 1, FILTER_REJECT: 2, FILTER_SKIP: 3, SHOW_ALL: 0xffffffff,
+    #|    SHOW_ELEMENT: 1, SHOW_ATTRIBUTE: 2, SHOW_TEXT: 4, SHOW_CDATA_SECTION: 8,
+    #|    SHOW_ENTITY_REFERENCE: 16, SHOW_ENTITY: 32, SHOW_PROCESSING_INSTRUCTION: 64,
+    #|    SHOW_COMMENT: 128, SHOW_DOCUMENT: 256, SHOW_DOCUMENT_TYPE: 512,
+    #|    SHOW_DOCUMENT_FRAGMENT: 1024, SHOW_NOTATION: 2048,
+    #|  });
+    #|  function filterNode(it, node) {
+    #|    if (!(it.whatToShow & (1 << (node.nodeType-1)))) return NodeFilter.FILTER_SKIP;
+    #|    if (!it.filter) return NodeFilter.FILTER_ACCEPT;
+    #|    if (it._active) throw new DOMException('Recursive node filter', 'InvalidStateError');
+    #|    it._active = true;
+    #|    try { return typeof it.filter === 'function' ? it.filter(node) : it.filter.acceptNode(node); }
+    #|    finally { it._active = false; }
+    #|  }
+    #|  function following(root, node, descend) {
+    #|    if (descend && node.firstChild) return node.firstChild;
+    #|    while (node && node !== root && !node.nextSibling) node = node.parentNode;
+    #|    return node && node !== root ? node.nextSibling : null;
+    #|  }
+    #|  function preceding(root, node) {
+    #|    if (node === root) return null;
+    #|    if (!node.previousSibling) return node.parentNode;
+    #|    node = node.previousSibling;
+    #|    while (node.lastChild) node = node.lastChild;
+    #|    return node;
+    #|  }
+    #|  class NodeIterator {
+    #|    constructor(root, mask = NodeFilter.SHOW_ALL, filter = null) {
+    #|      if (!(root instanceof Node)) throw TypeError('Expected a root node');
+    #|      this.root = this.referenceNode = root;
+    #|      this.whatToShow = mask >>> 0;
+    #|      this.filter = filter;
+    #|      this.pointerBeforeReferenceNode = true;
+    #|    }
+    #|    _move(forward) {
+    #|      let node = this.referenceNode;
+    #|      let before = this.pointerBeforeReferenceNode;
+    #|      while (node) {
+    #|        if (forward !== before) node = forward ? following(this.root, node, true) : preceding(this.root, node);
+    #|        if (!node) break;
+    #|        before = !forward;
+    #|        // Unlike TreeWalker, rejecting a node never skips its descendants.
+    #|        if (filterNode(this, node) === NodeFilter.FILTER_ACCEPT) {
+    #|          this.pointerBeforeReferenceNode = before;
+    #|          return this.referenceNode = node;
+    #|        }
+    #|      }
+    #|      return null;
+    #|    }
+    #|    nextNode() { return this._move(true); }
+    #|    previousNode() { return this._move(false); }
+    #|    detach() {}
+    #|  }
+    #|  class TreeWalker {
+    #|    constructor(root, mask = NodeFilter.SHOW_ALL, filter = null) {
+    #|      if (!(root instanceof Node)) throw TypeError('Expected a root node');
+    #|      this.root = this.currentNode = root;
+    #|      this.whatToShow = mask >>> 0;
+    #|      this.filter = filter;
+    #|    }
+    #|    nextNode() {
+    #|      let node = this.currentNode;
+    #|      let descend = true;
+    #|      while ((node = following(this.root, node, descend))) {
+    #|        const result = filterNode(this, node);
+    #|        if (result === NodeFilter.FILTER_ACCEPT) return this.currentNode = node;
+    #|        descend = result !== NodeFilter.FILTER_REJECT;
+    #|      }
+    #|      return null;
+    #|    }
+    #|    previousNode() {
+    #|      let node = this.currentNode;
+    #|      while (node && node !== this.root) {
+    #|        if (node.previousSibling) {
+    #|          node = node.previousSibling;
+    #|          let result = filterNode(this, node);
+    #|          while (result !== NodeFilter.FILTER_REJECT && node.lastChild) {
+    #|            node = node.lastChild;
+    #|            result = filterNode(this, node);
+    #|          }
+    #|          if (result === NodeFilter.FILTER_ACCEPT) return this.currentNode = node;
+    #|        } else {
+    #|          node = node.parentNode;
+    #|          if (node && filterNode(this, node) === NodeFilter.FILTER_ACCEPT) return this.currentNode = node;
+    #|        }
+    #|      }
+    #|      return null;
+    #|    }
+    #|    parentNode() {
+    #|      let n = this.currentNode;
+    #|      while (n && n !== this.root) {
+    #|        n = n.parentNode;
+    #|        if (n && filterNode(this, n) === NodeFilter.FILTER_ACCEPT) return this.currentNode = n;
+    #|      }
+    #|      return null;
+    #|    }
+    #|    _child(n, forward) {
+    #|      for (let c = forward ? n.firstChild : n.lastChild; c; c = forward ? c.nextSibling : c.previousSibling) {
+    #|        const result = filterNode(this, c);
+    #|        if (result === NodeFilter.FILTER_ACCEPT) return c;
+    #|        if (result === NodeFilter.FILTER_SKIP) {
+    #|          const child = this._child(c, forward);
+    #|          if (child) return child;
+    #|        }
+    #|      }
+    #|      return null;
+    #|    }
+    #|    firstChild() { const c = this._child(this.currentNode, true); return c ? this.currentNode = c : null; }
+    #|    lastChild() { const c = this._child(this.currentNode, false); return c ? this.currentNode = c : null; }
+    #|    _sibling(forward) {
+    #|      let node = this.currentNode;
+    #|      while (node && node !== this.root) {
+    #|        const s = forward ? node.nextSibling : node.previousSibling;
+    #|        if (!s) {
+    #|          node = node.parentNode;
+    #|          if (node && filterNode(this, node) === NodeFilter.FILTER_ACCEPT) return null;
+    #|          continue;
+    #|        }
+    #|        const result = filterNode(this, s);
+    #|        if (result === NodeFilter.FILTER_ACCEPT) return this.currentNode = s;
+    #|        if (result === NodeFilter.FILTER_SKIP) {
+    #|          const child = this._child(s, forward);
+    #|          if (child) return this.currentNode = child;
+    #|        }
+    #|        node = s;
+    #|      }
+    #|      return null;
+    #|    }
+    #|    nextSibling() { return this._sibling(true); }
+    #|    previousSibling() { return this._sibling(false); }
     #|  }
     #|  class Document extends Node {
     #|    constructor() {
@@ -1811,8 +2272,8 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|      };
     #|      return walk(this.documentElement);
     #|    }
-    #|    querySelector(sel) { return this.documentElement.querySelector(sel); }
-    #|    querySelectorAll(sel) { return this.documentElement.querySelectorAll(sel); }
+    #|    querySelector(sel) { return selectNodes(this, sel, true); }
+    #|    querySelectorAll(sel) { return selectNodes(this, sel, false); }
     #|    getElementsByTagName(tag) {
     #|      const target = String(tag);
     #|      const targetLower = target.toLowerCase();
@@ -1863,22 +2324,8 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|        },
     #|      };
     #|    }
-    #|    createTreeWalker(root) {
-    #|      const nodes = [];
-    #|      const walk = (n) => {
-    #|        nodes.push(n);
-    #|        for (const c of n.childNodes || []) walk(c);
-    #|      };
-    #|      if (root) walk(root);
-    #|      let idx = 0;
-    #|      return {
-    #|        root,
-    #|        get currentNode() { return nodes[idx] || root; },
-    #|        set currentNode(n) { const i = nodes.indexOf(n); if (i >= 0) idx = i; },
-    #|        nextNode() { if (idx + 1 < nodes.length) { idx++; return nodes[idx]; } return null; },
-    #|        previousNode() { if (idx > 0) { idx--; return nodes[idx]; } return null; },
-    #|      };
-    #|    }
+    #|    createTreeWalker(root, mask, filter) { return new TreeWalker(root, mask, filter); }
+    #|    createNodeIterator(root, mask, filter) { return new NodeIterator(root, mask, filter); }
     #|    elementFromPoint() { return this.body; }
     #|    elementsFromPoint() { return this.body ? [this.body] : []; }
     #|    get styleSheets() { return this.querySelectorAll('style').map(el => el.sheet); }
@@ -2195,17 +2642,23 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    const src = String(html || '');
     #|    const headMatch = /<head\b[^>]*>([\s\S]*?)<\/head>/i.exec(src);
     #|    if (headMatch) {
-    #|      const styleRe = /<style\b([^>]*)>([\s\S]*?)<\/style\s*>/gi;
+    #|      // Module scripts are evaluated by the host with currentScript=null.
+    #|      // Their inert DOM nodes still belong to document.scripts.
+    #|      const headTags = /<!--[\s\S]*?-->|<(style|script)\b([^>]*)>([\s\S]*?)<\/\1\s*>/gi;
     #|      let sm;
-    #|      while ((sm = styleRe.exec(headMatch[1])) !== null) {
-    #|        const el = document.createElement('style');
+    #|      while ((sm = headTags.exec(headMatch[1])) !== null) {
+    #|        if (!sm[1]) continue;
+    #|        const el = document.createElement(sm[1]);
     #|        const attrRe = /([^\s=\/]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g;
     #|        let am;
-    #|        while ((am = attrRe.exec(sm[1])) !== null) {
-    #|          el.setAttribute(am[1], decodeEntities(am[2] ?? am[3] ?? am[4] ?? ''));
+    #|        while ((am = attrRe.exec(sm[2])) !== null) {
+    #|          el.setAttribute(am[1].toLowerCase(), decodeEntities(am[2] ?? am[3] ?? am[4] ?? ''));
     #|        }
-    #|        if (sm[2]) el.appendChild(new Text(sm[2]));
-    #|        el._initialHostSheet = true;
+    #|        if (el.localName === 'script') {
+    #|          if (el.getAttribute('type')?.trim().toLowerCase() !== 'module') continue;
+    #|          el._emoonEvaluated = true;
+    #|        } else el._initialHostSheet = true;
+    #|        if (sm[3]) el.appendChild(new Text(sm[3]));
     #|        document.head.appendChild(el);
     #|      }
     #|    }
@@ -2230,6 +2683,7 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|  g.self = g;
     #|  g.document = document;
     #|  g.Event = Event;
+    #|  g.SubmitEvent = SubmitEvent;
     #|  g.CustomEvent = CustomEvent;
     #|  g.UIEvent = UIEvent;
     #|  g.MouseEvent = MouseEvent;
@@ -2522,6 +2976,9 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|  g.XMLHttpRequest = XMLHttpRequest;
     #|  g.EventTarget = EventTarget;
     #|  g.Node = Node;
+    #|  g.NodeFilter = NodeFilter;
+    #|  g.TreeWalker = TreeWalker;
+    #|  g.NodeIterator = NodeIterator;
     #|  g.Document = Document;
     #|  g.HTMLDocument = Document;
     #|  g.Element = Element;
@@ -2549,6 +3006,17 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|  g.DocumentFragment = DocumentFragment;
     #|  g.Range = Range;
     #|  g.StaticRange = StaticRange;
+    #|  // Unlike ordinary JS records, DOM nodes and NamedNodeMap are branded
+    #|  // platform objects. Reactive libraries use this to preserve identity.
+    #|  for (const ctor of [Node, Document, Element, HTMLElement, HTMLIFrameElement, HTMLSelectElement,
+    #|      HTMLButtonElement, HTMLAnchorElement, HTMLFormElement, HTMLImageElement, HTMLOptionElement,
+    #|      HTMLScriptElement, HTMLStyleElement, HTMLLinkElement, HTMLDivElement, HTMLSpanElement,
+    #|      HTMLHeadingElement, HTMLParagraphElement, HTMLCanvasElement, SVGElement, HTMLInputElement,
+    #|      HTMLTextAreaElement, Text, Comment, DocumentFragment, Range, StaticRange, Selection]) {
+    #|    Object.defineProperty(ctor.prototype, Symbol.toStringTag, {value: ctor.name, configurable: true});
+    #|  }
+    #|  g.NamedNodeMap = AttributeMap;
+    #|  Object.defineProperty(AttributeMap.prototype, Symbol.toStringTag, {value: 'NamedNodeMap', configurable: true});
     #|  g.getSelection = () => selectionSingleton;
     #|  g.MessageChannel = MessageChannel;
     #|  g.MessagePort = MessagePort;
@@ -2599,6 +3067,9 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|  g.getComputedStyle = (el) => {
     #|    const style = (el && el.style) ? el.style : createStyleObject(null);
     #|    const result = Object.create(style);
+    #|    let visibility = '';
+    #|    for (let p = el; p && !visibility; p = p.parentElement) visibility = p.style?.visibility;
+    #|    Object.defineProperty(result, 'visibility', {value: visibility || 'visible', enumerable:true});
     #|    for (const key of ["paddingLeft", "paddingRight", "paddingTop", "paddingBottom", "columnGap", "rowGap"]) {
     #|      Object.defineProperty(result, key, {value: style[key] || "0px", enumerable:true});
     #|    }
@@ -2619,7 +3090,7 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|  };
     #|  g.requestAnimationFrame = (cb) => { Promise.resolve().then(() => cb(Date.now())); return 1; };
     #|  g.cancelAnimationFrame = () => {};
-    #|  g.__emoonDispatchKey = (key) => dispatchKeyboardKey(key);
+    #|  g.__emoonDispatchKey = (key, flags) => dispatchKeyboardKey(key, flags);
     #|  g.__emoonImeUpdate = (text) => dispatchImeUpdate(text);
     #|  g.__emoonImeCommit = (text) => dispatchImeCommit(text);
     #|  g.__emoonImeCancel = () => dispatchImeCancel();
@@ -2636,7 +3107,7 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|      const changed = measuredViewport && (width !== g.innerWidth || height !== g.innerHeight);
     #|      g.innerWidth = width; g.innerHeight = height;
     #|      measuredViewport = true;
-    #|      if (changed) g.dispatchEvent(new Event('resize'));
+    #|      if (changed) { markDirty(); g.dispatchEvent(new Event('resize')); }
     #|    }
     #|    return layoutSnapshot(null);
     #|  };
@@ -2672,6 +3143,7 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|      return {html, styles, key, queryUid: targets.uids.get(query._uid) === query ? query._uid : undefined};
     #|    }
     #|    layoutTargets = targets;
+    #|    published = revision;
     #|    const scrolls = [];
     #|    for (const el of scrollRequests) {
     #|      if (el.isConnected) scrolls.push([el === document.documentElement ? -1 : el._uid, el.scrollLeft, el.scrollTop]);
@@ -2699,6 +3171,8 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    const point = { clientX, clientY, view: g, buttons: 0 };
     #|    if (changed) {
     #|      hovered = new Set(next);
+    #|      revision++;
+    #|      measured = null;
     #|      // Boundary events bubble only for over/out. A transition between
     #|      // siblings must not send leave or enter to their shared ancestors.
     #|      for (const kind of ['pointer', 'mouse']) {
