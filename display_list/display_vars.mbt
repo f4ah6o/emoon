@@ -13,6 +13,12 @@ priv enum WebLeading {
 priv struct TextLayoutHints {
   normal_text : Map[Int, Bool]
   auto_inputs : Map[Int, Bool]
+  autospace : Map[Int, Bool]
+}
+
+///|
+fn TextLayoutHints::spaces_text(self : TextLayoutHints, uid : Int?) -> Bool {
+  uid is Some(id) && self.autospace.contains(id)
 }
 
 ///|
@@ -66,7 +72,7 @@ fn resolve_display_vars(
         if gutter_prop(decl.property) { scrollbar = true }
         if effect_prop(decl.property) { effects_found = true }
         if ((bar && decl.property is ("width" | "height")) || gutter_prop(decl.property) || effect_prop(decl.property) ||
-            decl.property is ("display" | "font" | "font-size" | "line-height")) && decl.value is Value(v) {
+            decl.property is ("display" | "font" | "font-size" | "line-height" | "text-autospace")) && decl.value is Value(v) {
           collect(v)
         }
       }
@@ -98,7 +104,7 @@ fn resolve_display_vars(
           { ..d, property: match d.property { "width" => "-emoon-scrollbar-size"; "height" => "-emoon-scrollbar-height"; _ => "-emoon-scrollbar-display" } }
         })
       } else { rule.declarations.filter(fn(d) {
-        if d.property is ("text-align" | "font-weight" | "line-height" | "font") { typography = true; return true }
+        if d.property is ("text-align" | "font-weight" | "line-height" | "font" | "text-autospace") { typography = true; return true }
         if d.property == "pointer-events" { pointer = true; return true }
         if mixes && d.property is ("background" | "background-color") { return true }
         if gutter_prop(d.property) || effect_prop(d.property) { return true }
@@ -123,7 +129,7 @@ fn resolve_display_vars(
     if el.attributes.contains("data-emoon-focus") { effects_found = true }
     if el.style is Some(style) {
       if style.contains("-webkit-line-clamp") { clamps = true }
-      if style.contains("font") || style.contains("line-height") { typography = true }
+      if style.contains("font") || style.contains("line-height") || style.contains("text-autospace") { typography = true }
       if style.contains("overflow") || style.contains("scrollbar-") { scrollbar = true }
       if style.contains("position") || style.contains("translate") || style.contains("overscroll") || style.contains("clip-path") || style.contains("list-style") { effects_found = true }
     }
@@ -137,7 +143,7 @@ fn resolve_display_vars(
   let mut serial = 0
   let sheets = [@css.IndexedStylesheet::new(index)]
   let media = Some(@css.MediaEnvironment::with_color_scheme(ctx.viewport_width, ctx.viewport_height, ctx.color_scheme))
-  fn visit(el : @html.Element, parent : @css.Element?, inherited : Map[String,String], parent_leading : WebLeading?, centered : Bool, weight : String?, blocked : Bool) -> @html.Element {
+  fn visit(el : @html.Element, parent : @css.Element?, inherited : Map[String,String], parent_leading : WebLeading?, centered : Bool, weight : String?, blocked : Bool, inherited_spacing : Bool) -> @html.Element {
     let mut sel = @css.Element::with_classes(el.tag, el.classes)
     if el.id is Some(id) { sel = sel.set_id(id) }
     if parent is Some(p) { sel = sel.set_parent(p) }
@@ -148,11 +154,11 @@ fn resolve_display_vars(
     let text_input = el.tag == "input" && input_type is
       ("" | "text" | "number" | "tel" | "email" | "url" | "password" | "search")
     let inline_mask = inline.contains("mask") && el.children.is_empty()
-    let inline_font = inline.contains("font") || inline.contains("line-height")
+    let inline_font = inline.contains("font") || inline.contains("line-height") || inline.contains("text-autospace")
     let inline_clamp = clamps && (inline.contains("display") || inline.contains("-webkit-"))
     let declarations = if !inline.is_empty() && (inline.contains("pointer-events") || inline_mask || text_input || inline_font || inline_clamp || scrollbar || effects_found) && @css.parse_stylesheet("*{" + inline + "}").rules is [rule] {
       rule.declarations.filter(fn(d) { mask_prop(d.property) || gutter_prop(d.property) || effect_prop(d.property) || d.property == "pointer-events" ||
-        (inline_font && d.property is ("font" | "font-size" | "line-height")) ||
+        (inline_font && d.property is ("font" | "font-size" | "line-height" | "text-autospace")) ||
         (inline_clamp && d.property is ("display" | "-webkit-line-clamp" | "-webkit-box-orient")) ||
         (text_input && d.property is ("box-sizing" | "width")) })
     } else { [] }
@@ -341,6 +347,16 @@ fn resolve_display_vars(
         }
       }
     }
+    // Only an explicit normal opts in. Keep inherited spacing through
+    // wrappers and honor local resets, including in code and preformatted text.
+    let spacing = match resolved("text-autospace", "inherit").to_lower() {
+      "normal" => true
+      "no-autospace" | "initial" | "revert" => false
+      _ => inherited_spacing
+    }
+    if spacing && el.children.any(fn(c) { c is Text(_) }) {
+      hints.autospace[dom_id()] = true
+    }
     if leading is Some(FontMetrics) && el.children.any(fn(c) { c is Text(_) }) {
       hints.normal_text[dom_id()] = true
     }
@@ -351,11 +367,36 @@ fn resolve_display_vars(
       }
     }
     for i, child in el.children {
-      if child is Element(e) { el.children[i] = Element(visit(e, Some(sel), vars, leading, center, inherited_weight, disabled)) }
+      if child is Element(e) { el.children[i] = Element(visit(e, Some(sel), vars, leading, center, inherited_weight, disabled, spacing)) }
     }
     if style == inline { element } else { { ..element, style: Some(style) } }
   }
-  ignore(visit(root, None, Map([]), Some(DefaultNormal), false, None, false))
+  ignore(visit(root, None, Map([]), Some(DefaultNormal), false, None, false, false))
+}
+
+///|
+// :has() probes only support local compounds. Build a selector once per
+// element, before adding any private match attributes, and share it across
+// the probes in this cascade. Nothing is retained across DOM updates.
+priv struct LocalSelectorNode {
+  element : @html.Element
+  selector : @css.Element
+  children : Array[LocalSelectorNode]
+}
+
+///|
+fn LocalSelectorNode::new(el : @html.Element) -> LocalSelectorNode {
+  let selector = @css.Element::with_classes(el.tag, el.classes)
+  el.attributes.each(fn(name, value) {
+    selector.attributes.push({ name, value })
+  })
+  let children = []
+  for child in el.children {
+    if child is Element(e) {
+      children.push(LocalSelectorNode::new(e))
+    }
+  }
+  { element: el, selector, children }
 }
 
 ///|
@@ -363,6 +404,13 @@ fn resolve_display_vars(
 // Evaluate lists of local compound selectors bottom-up on the parsed DOM.
 fn mark_descendant_lists(root : @html.Element, css : Array[String]) -> Array[String] {
   let markers : Map[String,String] = Map([])
+  let mut cached = None
+  fn tree() -> LocalSelectorNode {
+    if cached is Some(t) { return t }
+    let t = LocalSelectorNode::new(root)
+    cached = Some(t)
+    t
+  }
   fn resolve(args : String) -> String? {
     if markers.get(args) is Some(marker) { return Some(marker) }
     if markers.length() >= 64 { return None }
@@ -384,25 +432,25 @@ fn mark_descendant_lists(root : @html.Element, css : Array[String]) -> Array[Str
         tests.push((list, sides.length() == 2))
       }
       let attr = "data-emoon-has-\{markers.length()}"
-      fn siblings(parent : @html.Element) -> Unit {
+      fn siblings(parent : LocalSelectorNode) -> Unit {
         let mut later = false
         for i = parent.children.length() - 1; i >= 0; i = i - 1 {
-          guard parent.children[i] is Element(el) else { continue }
-          siblings(el)
+          let item = parent.children[i]
+          let el = item.element
+          siblings(item)
           if later { el.attributes[attr] = ""; continue }
           el.attributes.remove(attr)
-          let mut sel = @css.Element::with_classes(el.tag, el.classes)
-          el.attributes.each(fn(k,v) { sel = sel.set_attribute(k,v) })
           for condition in tests {
             let (list, needs_child) = condition
-            if (!needs_child || el.children.any(fn(c) { c is Element(_) })) && @css.matches_selector_list(sel, list) {
+            if (!needs_child || !item.children.is_empty()) &&
+              @css.matches_selector_list(item.selector, list) {
               later = true
               break
             }
           }
         }
       }
-      siblings(root)
+      siblings(tree())
       let replacement = "[\{attr}]"
       markers[args] = replacement
       return Some(replacement)
@@ -416,18 +464,16 @@ fn mark_descendant_lists(root : @html.Element, css : Array[String]) -> Array[Str
     }
     guard @css.parse_selector_list(args) is Some(list) else { return None }
     let attr = "data-emoon-has-\{markers.length()}"
-    fn mark(el : @html.Element) -> Bool {
+    fn mark(item : LocalSelectorNode) -> Bool {
       let mut found = false
-      for child in el.children {
-        if child is Element(item) && mark(item) { found = true }
+      for child in item.children {
+        if mark(child) { found = true }
       }
-      if found { el.attributes[attr] = ""; return true }
-      el.attributes.remove(attr)
-      let mut sel = @css.Element::with_classes(el.tag, el.classes)
-      el.attributes.each(fn(k,v) { sel = sel.set_attribute(k,v) })
-      @css.matches_selector_list(sel, list)
+      if found { item.element.attributes[attr] = ""; return true }
+      item.element.attributes.remove(attr)
+      @css.matches_selector_list(item.selector, list)
     }
-    ignore(mark(root))
+    ignore(mark(tree()))
     let replacement = "[\{attr}]"
     markers[args] = replacement
     Some(replacement)

@@ -34,7 +34,14 @@ pub struct DisplayList {
   boxes : Array[LayoutBox]
   priv hit_boxes : Array[LayoutBox]
   priv client_insets : Map[String,Double]
+  priv autospace_offsets : Map[UInt, Bool]
   text_pool : Bytes
+}
+
+///|
+/// Extra text shaping metadata lives outside the fixed native draw command.
+pub fn DisplayList::text_autospace(self : DisplayList, cmd : DrawCmd) -> Bool {
+  cmd.op == 5 && self.autospace_offsets.contains(cmd.text_offset)
 }
 
 ///|
@@ -211,9 +218,12 @@ pub fn render_html_to_display_list_scrolled(
 /// display list and hit map but do not require another CSS cascade.
 priv struct LayoutSource {
   root : @node.Node
+  icons : IconRasterCache
+  ink : InkCache
   layout : @core_layout.Layout
   paint : @model.PaintNode
   effects : Map[Int, ScrollStyle]
+  hints : TextLayoutHints
   gutters : Map[Int, ScrollbarGutter]
   masks : Map[String,(String,Bool)]
   insets : Map[String,Double]
@@ -254,10 +264,10 @@ fn LiveDomLayout::render_layout(
     }
   }
   let root = self.scroll.place(source.root, source.layout, source.paint,
-    self.viewport_w,self.viewport_h,self.scroll_x,self.scroll_y,source.effects,source.gutters)
+    self.viewport_w,self.viewport_h,self.scroll_x,self.scroll_y,source.effects,source.gutters,source.hints)
   self.sync_page_offset()
   let list = display_list_from_paint(root,self.viewport_w,self.viewport_h,self.scroll_x,
-    self.scroll_y,self.icon_reader,source.masks,source.insets,source.inert)
+    self.scroll_y,self.icon_reader,source)
   // A synthetic probe must never intercept a native click on an ancestor.
   let dl = if probes is Some((true,_,_)) {
     { ..list, hit_boxes: list.hit_boxes.filter(fn(b) { !b.id.has_prefix(source.prefix) }) }
@@ -313,14 +323,15 @@ fn expand_flex_contents(node : @node.Node, hints : TextLayoutHints, intrinsic_pa
          child.style.font_family == "serif" {
         child.style.font_family = "monospace"
       }
+      let autospace = hints.spaces_text(node.dom_id)
       if node.dom_id is Some(uid) && hints.normal_text.contains(uid) &&
          child.text is Some(text) && child.style.writing_mode == HorizontalTb &&
          normal_text_height(child.style.font_family, text, child.style.font_size, child.style.font_weight) is Some(height) {
         s.line_height = height
         child.style.line_height = height
-        node.children[i] = measure_system_text(child, single_height=height)
+        node.children[i] = measure_system_text(child, single_height=height, autospace~)
       } else {
-        node.children[i] = measure_system_text(child)
+        node.children[i] = measure_system_text(child, autospace~)
       }
     } else {
       let c = child.style
@@ -534,7 +545,7 @@ fn mark_css_states(el : @html.Element) -> Unit {
 // For a capped calc(100% - gap) block, Crater applies the subtraction
 // again to the already capped width when laying out descendants. Only
 // freeze the width if the cap actually won at this viewport size.
-fn fix_capped_widths(node : @node.Node, box : @core_layout.Layout) -> Bool {
+fn fix_capped_widths(node : @node.Node, box : @core_layout.Layout, hints : TextLayoutHints) -> Bool {
   let s = node.style
   let mut changed = false
   if s.display == Block && s.box_sizing == BorderBox &&
@@ -563,13 +574,13 @@ fn fix_capped_widths(node : @node.Node, box : @core_layout.Layout) -> Bool {
           _ => ()
         }
       }
-      if fit_text_inline(node, node.children[i], box.children[i]) { changed = true }
-      if fix_capped_widths(node.children[i], box.children[i]) {
+      if fit_text_inline(node, node.children[i], box.children[i], hints) { changed = true }
+      if fix_capped_widths(node.children[i], box.children[i], hints) {
         changed = true
       }
     }
   }
-  wrap_ideographic_tail(node, box) || changed
+  wrap_ideographic_tail(node, box, hints) || changed
 }
 
 ///|
@@ -591,7 +602,7 @@ fn layout_document(
   expand_box_rules(prepared)
   let gutters = Map([])
   let effects = Map([])
-  let hints : TextLayoutHints = { normal_text: Map([]), auto_inputs: Map([]) }
+  let hints : TextLayoutHints = { normal_text: Map([]), auto_inputs: Map([]), autospace: Map([]) }
   resolve_display_vars(doc.root, prepared, ctx, masks, gutters, inert, effects, hints)
   resolve_pre_fonts(doc.root, prepared, ctx)
   resolve_sprite_icons(doc.root)
@@ -600,7 +611,7 @@ fn layout_document(
   expand_flex_contents(node, hints)
   let first = @renderer.compute_layout_from_render_root(node, prepared, ctx)
   let (node, auto) = apply_auto_gutters(node, first, gutters, insets)
-  let (node,layout) = if fix_capped_widths(node, first) || auto {
+  let (node,layout) = if fix_capped_widths(node, first, hints) || auto {
     let second = @renderer.compute_layout_from_render_root(node, prepared, ctx)
     let (node,coupled) = apply_auto_gutters(node,second,gutters,insets)
     (node, if coupled { @renderer.compute_layout_from_render_root(node, prepared, ctx) } else { second })
@@ -614,7 +625,8 @@ fn layout_document(
   }
   refine(node,layout)
   { root:node,layout,paint:@paint_render.from_node_and_layout(node,layout),
-    effects,gutters,masks,insets,inert,probes,ids,prefix }
+    effects,hints,gutters,masks,insets,inert,probes,ids,prefix,
+    icons:IconRasterCache::new(), ink:InkCache::new() }
 }
 
 ///|
@@ -625,9 +637,7 @@ fn display_list_from_paint(
   scroll_x : Double,
   scroll_y : Double,
   icon_reader : (String) -> String?,
-  masks : Map[String,(String,Bool)],
-  client_insets : Map[String,Double],
-  inert : Map[String,Bool],
+  source : LayoutSource,
 ) -> DisplayList {
   let cmds : Array[DrawCmd] = []
   let boxes : Array[LayoutBox] = []
@@ -648,6 +658,7 @@ fn display_list_from_paint(
     image_id: 0U,
   })
   let hit_boxes = []
+  let autospace_offsets = Map([])
   let viewport : LayoutBox = { id: "", tag: "", x: 0, y: 0, width: viewport_width, height: viewport_height }
   let cache : Map[String, String] = Map([])
   fn local_icon(src : String) -> String {
@@ -668,7 +679,7 @@ fn display_list_from_paint(
     cmds.push({ ..fill, rgba:pack_rgba_with_opacity(root.paint.background_color,root.paint.opacity) })
     { ..root, paint:{ ..root.paint,background_color:@values.Color::transparent() } }
   } else { root }
-  collect_node(root, -scroll_x, -scroll_y, 1.0, cmds, boxes, text_bytes, hit_boxes, viewport, local_icon, masks)
+  collect_node(root, -scroll_x, -scroll_y, 1.0, cmds, boxes, text_bytes, hit_boxes, viewport, local_icon, source, autospace_offsets)
   cmds.push({
     op: 4, // EMOON_DRAW_POP_CLIP
     x: 0.0,
@@ -683,7 +694,7 @@ fn display_list_from_paint(
     font_size: 0.0,
     image_id: 0U,
   })
-  { cmds, boxes, hit_boxes: hit_boxes.filter(fn(b) { !inert.contains(b.id) }), client_insets, text_pool: Bytes::from_array(text_bytes) }
+  { cmds, boxes, hit_boxes: hit_boxes.filter(fn(b) { !source.inert.contains(b.id) }), client_insets:source.insets, autospace_offsets, text_pool: Bytes::from_array(text_bytes) }
 }
 
 ///|
@@ -707,23 +718,93 @@ fn pack_rgba_with_opacity(c : @values.Color, opacity : Double) -> UInt {
 }
 
 ///|
-fn effective_radius(props : @model.PaintProperties, w : Double, h : Double) -> Double {
-  // Crater stores percentage radii as negative fractions until the box
-  // has a used size. GPUI's single circular radius uses the shorter edge.
+/// Percentages are stored as negative fractions. The draw command has
+/// one circular radius, so constrain each corner to the shorter half-edge.
+fn corner_radii(
+  props : @model.PaintProperties,
+  w : Double,
+  h : Double,
+) -> (Double, Double, Double, Double) {
   let side = w.min(h)
   fn resolve(value : Double) -> Double {
-    if value < 0 { -value * side } else { value }
+    (if value < 0 { -value * side } else { value }).min(side / 2.0)
   }
-  resolve(props.border_top_left_radius)
-    .max(resolve(props.border_top_right_radius))
-    .max(resolve(props.border_bottom_right_radius))
-    .max(resolve(props.border_bottom_left_radius))
-    .min(side / 2.0)
+  (
+    resolve(props.border_top_left_radius),
+    resolve(props.border_top_right_radius),
+    resolve(props.border_bottom_right_radius),
+    resolve(props.border_bottom_left_radius),
+  )
+}
+
+///|
+fn effective_radius(props : @model.PaintProperties, w : Double, h : Double) -> Double {
+  let (tl, tr, br, bl) = corner_radii(props, w, h)
+  tl.max(tr).max(br).max(bl)
+}
+
+///|
+/// A rounded quad has a single radius. Clip full-size draws to disjoint
+/// parts of the box to preserve asymmetric corners without stretching a
+/// border, blending translucent fills twice, or changing the native ABI.
+fn paint_box(
+  cmds : Array[DrawCmd],
+  box : LayoutBox,
+  props : @model.PaintProperties,
+  rgba : UInt,
+  stroke : Double,
+) -> Unit {
+  let (tl, tr, br, bl) = corner_radii(props, box.width, box.height)
+  let cmd : DrawCmd = {
+    op: if stroke > 0 { 2 } else { 1 },
+    x: box.x,
+    y: box.y,
+    w: box.width,
+    h: box.height,
+    rgba,
+    radius: tl,
+    border_width: stroke,
+    text_offset: 0U,
+    text_len: 0U,
+    font_size: 0,
+    image_id: 0U,
+  }
+  if tl == tr && tl == br && tl == bl {
+    cmds.push(cmd)
+    return
+  }
+  // Cover both the original and pixel-snapped outer edges. Integer
+  // partitions keep both sides of a shared clip edge on the same pixel.
+  let l = cmd.x.floor()
+  let t = cmd.y.floor()
+  let r = (cmd.x + cmd.w).ceil()
+  let b = (cmd.y + cmd.h).ceil()
+  let mx = (cmd.x + cmd.w / 2.0 + 0.5).floor()
+  let my = (cmd.y + cmd.h / 2.0 + 0.5).floor()
+  fn part(x : Double, y : Double, right : Double, bottom : Double, radius : Double) -> Unit {
+    if right <= x || bottom <= y { return }
+    let area = { ..box, x, y, width: right - x, height: bottom - y }
+    cmds.push(clip_cmd(area, 3))
+    cmds.push({ ..cmd, radius })
+    cmds.push(clip_cmd(area, 4))
+  }
+  if tl == bl && tr == br {
+    part(l, t, mx, b, tl)
+    part(mx, t, r, b, tr)
+  } else if tl == tr && bl == br {
+    part(l, t, r, my, tl)
+    part(l, my, r, b, bl)
+  } else {
+    part(l, t, mx, my, tl)
+    part(mx, t, r, my, tr)
+    part(mx, my, r, b, br)
+    part(l, my, mx, b, bl)
+  }
 }
 
 ///|
 fn extract_dom_id(raw : String) -> String {
-  if raw is ("#text" | "#text-ellipsis") {
+  if raw is ("#text" | "#text-ellipsis" | "#text-spaced" | "#text-spaced-ellipsis") {
     return ""
   }
   match raw.find("#") {
@@ -771,7 +852,8 @@ fn collect_node(
   hit_boxes : Array[LayoutBox],
   clip : LayoutBox,
   local_icon : (String) -> String,
-  masks : Map[String,(String,Bool)],
+  source : LayoutSource,
+  autospace_offsets : Map[UInt, Bool],
 ) -> Unit {
   if !node.paint.should_render() {
     return
@@ -784,11 +866,6 @@ fn collect_node(
   let y = oy + node.y
   let w = node.width
   let h = node.height
-  let radius = if w > 0.0 && h > 0.0 {
-    effective_radius(node.paint, w, h)
-  } else {
-    0.0
-  }
   let clip = clipped_to(clip,node.clip,x,y)
   let has_inset = node.clip is Rect(..)
   if has_inset { cmds.push(clip_cmd(clip,3)) }
@@ -796,7 +873,7 @@ fn collect_node(
   let mut child_clip = clip
   let mut image_painted = false
   if w > 0.0 && h > 0.0 {
-    let mask = masks.get(node.id)
+    let mask = source.masks.get(node.id)
     let box : LayoutBox = {
       id: if mask is Some((_,true)) { "" } else { extract_dom_id(node.id) },
       tag: node.tag,
@@ -814,22 +891,9 @@ fn collect_node(
     if !node.paint.background_color.is_transparent() {
       let bg = pack_rgba_with_opacity(node.paint.background_color, opacity)
       if mask is Some((src,_)) {
-        emit_svg(if is_svg_path(src) { local_icon(src) } else { src }, x, y, w, h, (bg & 255U).to_double() / 255.0, cmds, text_bytes, tint=Some(bg))
+        source.icons.emit_svg(if is_svg_path(src) { local_icon(src) } else { src }, x, y, w, h, (bg & 255U).to_double() / 255.0, cmds, text_bytes, tint=Some(bg))
       } else if (bg & 0xFFU) > 0U {
-        cmds.push({
-          op: 1, // EMOON_DRAW_FILL_RECT
-          x,
-          y,
-          w,
-          h,
-          rgba: bg,
-          radius,
-          border_width: 0.0,
-          text_offset: 0U,
-          text_len: 0U,
-          font_size: 0.0,
-          image_id: 0U,
-        })
+        paint_box(cmds, box, node.paint, bg, 0.0)
       }
     }
     let bt = node.paint.border_top_width
@@ -842,20 +906,7 @@ fn collect_node(
        node.paint.border_top_color == node.paint.border_right_color {
       let bc = pack_rgba_with_opacity(node.paint.border_top_color, opacity)
       if (bc & 0xFFU) > 0U {
-        cmds.push({
-          op: 2, // EMOON_DRAW_BORDER_RECT
-          x,
-          y,
-          w,
-          h,
-          rgba: bc,
-          radius,
-          border_width: bt,
-          text_offset: 0U,
-          text_len: 0U,
-          font_size: 0.0,
-          image_id: 0U,
-        })
+        paint_box(cmds, box, node.paint, bc, bt)
       }
     } else {
       if bt > 0.0 && !node.paint.border_top_color.is_transparent() {
@@ -897,7 +948,7 @@ fn collect_node(
     }
     if node.src is Some(src) {
       let before = cmds.length()
-      emit_svg(if is_svg_path(src) { local_icon(src) } else { src }, x, y, w, h, opacity, cmds, text_bytes)
+      source.icons.emit_svg(if is_svg_path(src) { local_icon(src) } else { src }, x, y, w, h, opacity, cmds, text_bytes)
       image_painted = cmds.length() > before
     }
     match node.text {
@@ -905,8 +956,9 @@ fn collect_node(
         if !image_painted && full.length() > 0 {
           let fg = pack_rgba_with_opacity(node.paint.color, opacity)
           if (fg & 0xFFU) > 0U {
-            let t = if node.id == "#text-ellipsis" {
-              elide_label(full, node.paint, w)
+            let autospace = node.id is ("#text-spaced" | "#text-spaced-ellipsis")
+            let t = if node.id is ("#text-ellipsis" | "#text-spaced-ellipsis") {
+              elide_label(full, node.paint, w, autospace)
             } else { full }
             let encoded = @utf8.encode(t)
             // TEXT reuses three otherwise unused command fields: radius is
@@ -917,6 +969,7 @@ fn collect_node(
             let family_len = if family.length() <= 1024 { family.length() } else { 0 }
             for i in 0..<family_len { text_bytes.push(family[i]) }
             let offset = text_bytes.length().reinterpret_as_uint()
+            if autospace { autospace_offsets[offset] = true }
             let len = encoded.length().reinterpret_as_uint()
             for i = 0; i < encoded.length(); i = i + 1 {
               text_bytes.push(encoded[i])
@@ -927,7 +980,7 @@ fn collect_node(
               16.0
             }
             let weight = if node.paint.is_bold && node.paint.font_weight < 600 { 700.0 } else { node.paint.font_weight }
-            let (tx,ty,tw,th) = text_ink(x,y,w,h,node.paint.line_height,resolved_family,t,font_size,weight)
+            let (tx,ty,tw,th) = text_ink(x,y,w,h,node.paint.line_height,resolved_family,t,font_size,weight,cache=source.ink)
             cmds.push({
               op: 5, // EMOON_DRAW_TEXT
               x: tx,
@@ -981,7 +1034,7 @@ fn collect_node(
   } else { node.children }
   for child in ordered {
     if image_painted && node.tag == "img" && child.tag == "#text" { continue }
-    collect_node(child, x, y, opacity, cmds, boxes, text_bytes, hit_boxes, child_clip, local_icon, masks)
+    collect_node(child, x, y, opacity, cmds, boxes, text_bytes, hit_boxes, child_clip, local_icon, source, autospace_offsets)
   }
   if clips {
     cmds.push({

@@ -28,11 +28,28 @@ priv struct ScrollPort {
 }
 
 ///|
+/// CSS pixel geometry from one placement. The border box uses viewport
+/// coordinates. The content rectangle is local to the padding box.
+pub struct BoxGeometry {
+  border : LayoutBox
+  client_left : Double
+  client_top : Double
+  client_width : Double
+  client_height : Double
+  content_x : Double
+  content_y : Double
+  content_width : Double
+  content_height : Double
+  vertical : Bool
+}
+
+///|
 priv struct ScrollState {
   mut ports : Map[Int32, ScrollPort]
   by_id : Map[String, ScrollPort]
   mut native_page : Bool
   hits : Array[(LayoutBox, Int32, ScrollPort)]
+  bounds : Map[Int32, BoxGeometry]
   requested : Map[Int32, (Double, Double)]
 }
 
@@ -42,6 +59,7 @@ fn ScrollState::new() -> ScrollState {
     ports: Map([]),
     by_id: Map([]),
     hits: [],
+    bounds: Map([]),
     requested: Map([]),
     native_page: false,
   }
@@ -60,6 +78,25 @@ fn ScrollState::hit(
     }
   }
   (-1, self.ports.get(-1))
+}
+
+///|
+/// Viewport border box for a live element, without the clip applied to
+/// pointer targets. Reading the last placed tree must not run layout from
+/// inside a renderer callback.
+pub fn LiveDomLayout::committed_bounds(
+  self : LiveDomLayout,
+  uid : Int32,
+) -> LayoutBox? {
+  self.scroll.bounds.get(uid).map(m => m.border)
+}
+
+///|
+pub fn LiveDomLayout::committed_geometry(
+  self : LiveDomLayout,
+  uid : Int32,
+) -> BoxGeometry? {
+  self.scroll.bounds.get(uid)
 }
 
 ///|
@@ -132,8 +169,8 @@ pub fn LiveDomLayout::reset_scroll(self : LiveDomLayout) -> Unit {
 
 ///|
 /// Numeric tuples for the renderer. A negative id denotes the viewport.
-/// Include hidden ports for JS scrolling. No element names or text cross
-/// the boundary.
+/// Include hidden ports for JS scrolling and passive overflow for CSSOM
+/// measurements. No element names or text cross the boundary.
 pub fn LiveDomLayout::scroll_metrics(self : LiveDomLayout) -> Json {
   let rows = []
   self.scroll.ports.each(fn(_, p) {
@@ -198,7 +235,13 @@ fn overflow_end(
   node : @node.Node,
   b : @core_layout.Layout,
   x_axis : Bool,
+  cache? : Map[Int32, Double],
 ) -> Double {
+  // Ancestors and descendants can both ask for their scroll dimensions.
+  // Share each axis within a placement, never across reflows.
+  if cache is Some(values) && values.get(node.uid) is Some(value) {
+    return value
+  }
   let mut end = 0.0
   let mut j = 0
   for child in b.children {
@@ -222,8 +265,11 @@ fn overflow_end(
     end = end.max(a + v)
     if (if x_axis { child.overflow_x } else { child.overflow_y }) == Visible &&
       !child.children.is_empty() {
-      end = end.max(a + overflow_end(src, child, x_axis))
+      end = end.max(a + overflow_end(src, child, x_axis, cache?))
     }
+  }
+  if cache is Some(values) {
+    values[node.uid] = end
   }
   end
 }
@@ -238,6 +284,7 @@ fn scroll_limit(
   horizontal : Bool,
   client : Double,
   origin : Double,
+  cache? : Map[Int32, Double],
 ) -> Double {
   let mut flow = 0.0
   let mut j = 0
@@ -261,7 +308,7 @@ fn scroll_limit(
   } else {
     flow + b.padding.bottom + b.border.bottom - b.height
   }
-  let visible = overflow_end(src, b, horizontal) - origin - client
+  let visible = overflow_end(src, b, horizontal, cache?) - origin - client
   padded.max(visible).max(0.0)
 }
 
@@ -300,11 +347,13 @@ fn ScrollState::place(
   scroll_y : Double,
   effects : Map[Int32, ScrollStyle],
   gutters : Map[Int32, ScrollbarGutter],
+  hints : TextLayoutHints,
 ) -> @model.PaintNode {
   let old = self.ports
   self.ports = Map([])
   self.by_id.clear()
   self.hits.clear()
+  self.bounds.clear()
   let viewport : LayoutBox = {
     id: "",
     tag: "",
@@ -325,8 +374,10 @@ fn ScrollState::place(
       }
     }
   }
+  let ends_x : Map[Int32, Double] = Map([])
+  let ends_y : Map[Int32, Double] = Map([])
   let max_x = (layout.x +
-  layout.width.max(overflow_end(root, layout, true)) -
+  layout.width.max(overflow_end(root, layout, true, cache=ends_x)) -
   viewport_w).max(0.0)
   // Crater expands a viewport-height body to cover *all* descendants,
   // even the ones in clipped flex panes. Start at the declared minimum
@@ -335,7 +386,7 @@ fn ScrollState::place(
   let declared = scroll_length(root.style.height, viewport_h)
     .unwrap_or(0.0)
     .max(body_min)
-  let end_y = overflow_end(root, layout, false) +
+  let end_y = overflow_end(root, layout, false, cache=ends_y) +
     layout.padding.bottom +
     layout.border.bottom
   let max_y = (layout.y +
@@ -438,6 +489,31 @@ fn ScrollState::place(
       width: n.width,
       height: n.height,
     }
+    let bar = gutters.get(uid)
+    let gutter = if bar is Some(g) && g.vertical { g.width } else { 0.0 }
+    let lower = if bar is Some(g) && g.horizontal { g.height } else { 0.0 }
+    let both = bar is Some({ both: true, .. })
+    let left_gutter = if both || s.direction == Rtl { gutter } else { 0.0 }
+    let inner_w = n.width - b.border.left - b.border.right
+    let inner_h = n.height - b.border.top - b.border.bottom
+    let client_width = (inner_w - (if both { 2.0 } else { 1.0 }) * gutter).max(0.0)
+    let client_height = (inner_h - lower).max(0.0)
+    if src.dom_id is Some(id) && n.tag != "#text" {
+      // The layout engine reserves scrollbars as extra padding. Subtract
+      // that padding once for content and exclude it from the CSS offset.
+      self.bounds[id] = {
+        border: outer,
+        client_left: b.border.left + left_gutter,
+        client_top: b.border.top,
+        client_width,
+        client_height,
+        content_x: (b.padding.left - left_gutter).max(0.0),
+        content_y: b.padding.top,
+        content_width: (inner_w - b.padding.left - b.padding.right).max(0.0),
+        content_height: (inner_h - b.padding.top - b.padding.bottom).max(0.0),
+        vertical: s.writing_mode != HorizontalTb,
+      }
+    }
     let rect = match info {
       Some(e) => inset_rect(e.clip, n.width, n.height).unwrap_or(n.clip)
       None => n.clip
@@ -452,21 +528,12 @@ fn ScrollState::place(
     let mut limit_x = x + n.width
     let mut limit_y = y + n.height
     if n.clips_content() {
-      let bar = gutters.get(uid)
-      let gutter = if bar is Some(g) && g.vertical { g.width } else { 0.0 }
-      let lower = if bar is Some(g) && g.horizontal { g.height } else { 0.0 }
-      let both = bar is Some({ both: true, .. })
       let client : LayoutBox = {
         ..outer,
-        x: x +
-        b.border.left +
-        (if both || s.direction == Rtl { gutter } else { 0.0 }),
+        x: x + b.border.left + left_gutter,
         y: y + b.border.top,
-        width: (n.width -
-        b.border.left -
-        b.border.right -
-        (if both { 2.0 } else { 1.0 }) * gutter).max(0.0),
-        height: (n.height - b.border.top - b.border.bottom - lower).max(0.0),
+        width: client_width,
+        height: client_height,
       }
       child_clip = intersect_clip(client, input_clip)
       if n.tag != "html" &&
@@ -478,12 +545,12 @@ fn ScrollState::place(
         let mx = if s.overflow_x == Clip {
           0.0
         } else {
-          scroll_limit(src, b, true, client.width, client.x - x)
+          scroll_limit(src, b, true, client.width, client.x - x, cache=ends_x)
         }
         let my = if s.overflow_y == Clip {
           0.0
         } else {
-          scroll_limit(src, b, false, client.height, client.y - y)
+          scroll_limit(src, b, false, client.height, client.y - y, cache=ends_y)
         }
         let (prev_x, prev_y) = match self.requested.get(uid) {
           Some(req) => req
@@ -514,6 +581,41 @@ fn ScrollState::place(
         }
         limit_x = client.x + client.width + mx - dx
         limit_y = client.y + client.height + my - dy
+      }
+    }
+    // Visible and clipped boxes can have scrollWidth > clientWidth even
+    // though scrollTop/Left must remain zero. Publish their extent without
+    // linking them into the wheel chain or translating any descendants.
+    if n.tag != "html" && n.tag != "body" && n.tag != "#text" &&
+      s.overflow_x is (Visible | Clip) && s.overflow_y is (Visible | Clip) &&
+      !b.children.is_empty() {
+      let w = overflow_end(src, b, true, cache=ends_x) - b.border.left
+      let h = overflow_end(src, b, false, cache=ends_y) - b.border.top
+      if (w + 0.5).floor() > (client_width + 0.5).floor() ||
+        (h + 0.5).floor() > (client_height + 0.5).floor() {
+        let passive : ScrollPort = {
+          uid,
+          parent: None,
+          rect: {
+            ..outer,
+            x: x + b.border.left,
+            y: y + b.border.top,
+            width: client_width,
+            height: client_height,
+          },
+          x: 0,
+          y: 0,
+          max_x: (w - client_width).max(0.0),
+          max_y: (h - client_height).max(0.0),
+          wheel_x: false,
+          wheel_y: false,
+          stop_x: false,
+          stop_y: false,
+        }
+        self.ports[uid] = passive
+        if n.id.contains("#") {
+          self.by_id[n.id] = passive
+        }
       }
     }
     if drawn &&
@@ -597,6 +699,16 @@ fn ScrollState::place(
         { ..run, text: Some(full) }
       } else {
         { ..run, id: "#text-ellipsis", width: room.max(0.0), text: Some(full) }
+      }
+    }
+    // The paint tree has no DOM ids or text-autospace field. As for
+    // ellipsis, annotate only the private text leaf after layout.
+    if s.writing_mode == HorizontalTb && hints.spaces_text(src.dom_id) {
+      for i, run in children {
+        if run.id is ("#text" | "#text-ellipsis") && run.text is Some(_) {
+          let kind = if run.id == "#text" { "#text-spaced" } else { "#text-spaced-ellipsis" }
+          children[i] = { ..run, id: kind }
+        }
       }
     }
     if nested.uid == uid && gutters.get(uid) is Some(g) {

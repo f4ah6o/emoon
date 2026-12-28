@@ -3,12 +3,66 @@ import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {runInNewContext} from 'node:vm'
 
-function renderer() {
+function renderer(bindings = {}) {
   const source = readFileSync(new URL('../../electron_v2/react_dom_shim.mbt',import.meta.url),'utf8')
-  const context = {}
+  const context = {...bindings}
   runInNewContext(source.split('\n').filter(line=>line.startsWith('    #|')).map(line=>line.slice(6)).join('\n'), context)
   return context
 }
+
+test('unobserved anchors read committed rectangles without creating a temporary layout', () => {
+  const requests = []
+  let top = -12
+  const win = renderer({__emoonMeasureSnapshot(value) {
+    const query = JSON.parse(value)
+    requests.push(query)
+    return JSON.stringify([21, top, 67.5, 38])
+  }})
+  const el = win.document.createElement('button')
+  win.document.body.appendChild(el)
+  assert.equal(el.getBoundingClientRect().width, 0)
+  win.__emoonLayoutSnapshot(300, 200)
+  assert.deepEqual({...el.getBoundingClientRect()},
+    {x: 21, y: -12, left: 21, top: -12, right: 88.5, bottom: 26, width: 67.5, height: 38})
+  top = -42
+  assert.equal(el.getBoundingClientRect().bottom, -4)
+  assert.equal(el.offsetWidth, 68)
+  el.remove()
+  assert.equal(el.getBoundingClientRect().height, 0)
+  assert.deepEqual(requests, Array(3).fill({uid: el._uid}))
+  assert.equal(win.__emoonMeasureSnapshot, undefined)
+})
+
+test('clones and sources return to committed bounds after joining a live frame', () => {
+  const requests = []
+  const win = renderer({__emoonMeasureSnapshot(value) {
+    const query = JSON.parse(value)
+    requests.push(query)
+    return JSON.stringify([7, 12, query.html ? 130 : 90, 24])
+  }})
+  const doc = win.document
+  const bar = doc.createElement('header')
+  const button = doc.createElement('button')
+  bar.appendChild(button)
+  doc.body.appendChild(bar)
+  win.__emoonLayoutSnapshot(600, 200)
+  const copy = bar.cloneNode(true)
+  const copyButton = copy.querySelector('button')
+  doc.body.appendChild(copy)
+  // Temporary reads must not consume the rest of a measurement pass.
+  assert.equal(copyButton.getBoundingClientRect().width, 130)
+  assert.equal(button.getBoundingClientRect().width, 130)
+  assert.ok(requests.every(q => q.html && q.key))
+  const detached = copy.cloneNode(true)
+  win.__emoonLayoutSnapshot(500, 200)
+  assert.equal(button.getBoundingClientRect().width, 90)
+  assert.equal(copyButton.getBoundingClientRect().width, 90)
+  assert.deepEqual(requests.slice(-2), [{uid: button._uid}, {uid: copyButton._uid}])
+  // A detached copy hasn't appeared in a live layout yet.
+  doc.body.appendChild(detached)
+  assert.equal(detached.getBoundingClientRect().width, 130)
+  assert.ok(requests.at(-1).html)
+})
 
 test('layout snapshots preserve root attributes and live sheet order without duplicating styles',()=>{
   const win = renderer(), doc = win.document
@@ -65,6 +119,55 @@ test('border-box observations do not mutate author ids or loop on unchanged size
   assert.deepEqual(widths,[310,352.6])
   observer.disconnect()
   assert.equal(win.__emoonLayoutSnapshot().measures.length,0)
+})
+
+test('hidden resize targets retain layout identity across order and id changes', () => {
+  const win = renderer(), doc = win.document
+  const first = doc.createElement('span'), second = doc.createElement('span')
+  first.style.visibility = 'hidden'
+  second.id = 'second'
+  doc.body.appendChild(first)
+  doc.body.appendChild(second)
+  const observer = new win.ResizeObserver(() => {})
+  observer.observe(second)
+  observer.observe(first)
+  let snap = win.__emoonLayoutSnapshot()
+  assert.deepEqual([...snap.measureUids], [first._uid, second._uid])
+  assert.equal(snap.measures[1], 'second')
+  assert.match(snap.html, /visibility:\s*hidden/)
+  first.id = 'first'
+  second.removeAttribute('id')
+  doc.body.appendChild(first)
+  snap = win.__emoonLayoutSnapshot()
+  assert.deepEqual([...snap.measureUids], [second._uid, first._uid])
+  assert.equal(snap.measures[1], 'first')
+  assert.equal(snap.measures.length, snap.measureUids.length)
+})
+
+test('a popover remounted by a pointer event waits for its own measurement', () => {
+  const win = renderer(), doc = win.document
+  const anchor = doc.createElement('button'), tip = doc.createElement('span')
+  doc.body.appendChild(anchor)
+  doc.body.appendChild(tip)
+  const widths = []
+  const observer = new win.ResizeObserver(([entry]) => widths.push(entry.borderBoxSize[0].inlineSize))
+  observer.observe(tip)
+  const [first] = win.__emoonLayoutSnapshot().measures
+  win.__emoonDeliverSizes([[first, 5, 10, 62, 20]])
+  observer.disconnect()
+  tip.remove()
+  observer.observe(anchor)
+  anchor.addEventListener('pointerenter', () => {
+    doc.body.appendChild(tip)
+    observer.observe(tip)
+  })
+  const [key] = win.__emoonLayoutSnapshot().measures
+  win.__emoonPointerAt(anchor._uid, 4, 4, false)
+  win.__emoonDeliverSizes([[key, 0, 0, 84, 32]])
+  assert.deepEqual(widths, [62, 84])
+  const [, second] = win.__emoonLayoutSnapshot().measures
+  win.__emoonDeliverSizes([[key, 0, 0, 84, 32], [second, 0, 36, 97, 20]])
+  assert.deepEqual(widths, [62, 84, 97])
 })
 
 test('attribute value selectors distinguish portal menu items and cloned header parts',()=>{
@@ -397,6 +500,56 @@ test('clicking an anonymous layout target bubbles to its delegated handler', () 
   assert.deepEqual(targets, [tile, doc.body])
 })
 
+test('leaving a target cancels a pending preview even after a busy frame', () => {
+  let now = 0
+  const win = renderer({ Date: { now: () => now } })
+  const button = win.document.createElement('button')
+  win.document.body.appendChild(button)
+  win.__emoonLayoutSnapshot(256, 100)
+  const actions = []
+  let preview
+  button.addEventListener('pointerenter', () => {
+    preview = win.setTimeout(() => actions.push('open'), 500)
+  })
+  button.addEventListener('pointerleave', () => {
+    actions.push('leave')
+    win.clearTimeout(preview)
+  })
+  win.__emoonPointerAt(button._uid, 12, 12, true)
+  win.setTimeout(() => win.__emoonPointerAt(null, 300, 15, true), 50)
+  // Both deadlines passed during layout. The earlier leave still wins.
+  now = 600
+  assert.equal(win.__emoonRunTimers(), true)
+  assert.deepEqual(actions, ['leave'])
+  assert.equal(win.__emoonRunTimers(), false)
+  win.__emoonPointerAt(button._uid, 12, 12, true)
+  now = 1099
+  assert.equal(win.__emoonRunTimers(), false)
+  now = 1100
+  assert.equal(win.__emoonRunTimers(), true)
+  assert.deepEqual(actions, ['leave', 'open'])
+})
+
+test('due timers respect cancellation, tie order and tasks queued by callbacks', () => {
+  let now = 0
+  const win = renderer({ Date: { now: () => now } })
+  const seen = []
+  win.setTimeout(() => {
+    seen.push(1)
+    win.clearInterval(interval)
+    win.setTimeout(() => seen.push(4), 0)
+  }, 20)
+  const interval = win.setInterval(() => seen.push(2), 20)
+  win.setTimeout(() => seen.push(3), 20)
+  now = 40
+  assert.equal(win.__emoonRunTimers(), true)
+  assert.deepEqual(seen, [1, 3])
+  assert.equal(win.__emoonRunTimers(), true)
+  assert.deepEqual(seen, [1, 3, 4])
+  now = 90
+  assert.equal(win.__emoonRunTimers(), false)
+})
+
 test('desktop pointer media is case-insensitive and simple negation fails closed for unknown syntax', () => {
   const win = renderer()
   win.__emoonLayoutSnapshot(660, 400)
@@ -460,4 +613,147 @@ test('native pointer fixture does not advertise readiness before its actual rend
   assert.equal(status.textContent, 'inside:1:0:2:31:31')
   assert.equal(win.__emoonPointerLeave(700,500),true)
   assert.equal(status.textContent, 'outside:1:1:2:700:500')
+})
+
+test('resize delivery distinguishes a measuring copy from the author ID it shares', () => {
+  const win = renderer(), doc = win.document
+  const source = doc.createElement('section')
+  source.id = 'group'
+  const copy = source.cloneNode(true)
+  doc.body.appendChild(source)
+  doc.body.appendChild(copy)
+  const seen = []
+  const observer = new win.ResizeObserver(entries => {
+    for (const entry of entries) {
+      seen.push([entry.target === source ? 'source' : 'copy', entry.contentRect.width])
+    }
+  })
+  observer.observe(source)
+  observer.observe(copy)
+  win.__emoonLayoutSnapshot(500, 400)
+  const rows = [
+    ['group', 10, 8, 124, 54, 120, {uid: copy._uid, content: [4, 4, 112, 42], clientHeight: 50}],
+    ['group', 30, 7, 200, 98, 194, {uid: source._uid, content: [10, 8, 174, 76], clientHeight: 92}],
+  ]
+  assert.equal(win.__emoonDeliverSizes(rows), true)
+  assert.deepEqual(seen, [['source', 174], ['copy', 112]])
+  assert.equal(copy.clientHeight, 50)
+  assert.equal(copy.clientWidth, 120)
+  assert.equal(source.getBoundingClientRect().x, 30)
+  assert.equal(copy.getBoundingClientRect().x, 10)
+  assert.equal(win.__emoonDeliverSizes(rows), false)
+  copy.remove()
+  win.__emoonLayoutSnapshot(500, 400)
+  assert.equal(win.__emoonDeliverSizes([rows[0]]), false)
+  assert.equal(source.offsetWidth, 200)
+})
+
+test('resize notifications track the requested box and update the other fields silently', () => {
+  const win = renderer(), doc = win.document
+  const card = doc.createElement('div')
+  doc.body.appendChild(card)
+  const inner = [], outer = []
+  const content = new win.ResizeObserver(([entry]) => inner.push(entry))
+  const border = new win.ResizeObserver(([entry]) => outer.push(entry))
+  content.observe(card)
+  border.observe(card, { box: 'border-box' })
+  const [key] = win.__emoonLayoutSnapshot().measures
+  const place = (x, width, size) => win.__emoonDeliverSizes([
+    [key, x, 11, width, 60, width - 4, {uid: card._uid, clientHeight: 56, content: [10, 6, size, 44]}],
+  ])
+  assert.equal(place(21, 180, 156), true)
+  assert.equal(place(-16, 180, 156), false)
+  assert.equal(card.getBoundingClientRect().left, -16)
+  assert.equal(place(-16, 180, 145), true)
+  assert.equal(place(-16, 186, 145), true)
+  assert.deepEqual(inner.map(e => e.contentBoxSize[0].inlineSize), [156, 145])
+  assert.deepEqual(outer.map(e => e.borderBoxSize[0].inlineSize), [180, 186])
+  assert.deepEqual({...inner[0].contentRect}, {
+    x: 10, y: 6, width: 156, height: 44, left: 10, top: 6, right: 166, bottom: 50,
+  })
+  assert.equal(card.clientWidth, 182)
+  assert.equal(card.clientHeight, 56)
+  content.observe(card, { box: 'border-box' })
+  assert.equal(place(-16, 186, 145), true)
+  assert.equal(inner.length, 3)
+  assert.equal(outer.length, 2)
+})
+
+test('a box removed from layout reports zero and resumes on reappearance', () => {
+  const win = renderer(), doc = win.document
+  const target = doc.createElement('span')
+  doc.body.appendChild(target)
+  const sizes = []
+  new win.ResizeObserver(([e]) => sizes.push(e.contentRect.width)).observe(target)
+  const [key] = win.__emoonLayoutSnapshot().measures
+  const full = [[key, 4, 9, 35, 17, 35, {uid: target._uid}]]
+  const empty = [[key, 0, 0, 0, 0, 0, {uid: target._uid}]]
+  assert.equal(win.__emoonDeliverSizes(full), true)
+  assert.equal(win.__emoonDeliverSizes(empty), true)
+  assert.equal(target.offsetHeight, 0)
+  assert.equal(target.clientHeight, 0)
+  assert.equal(win.__emoonDeliverSizes(empty), false)
+  assert.equal(win.__emoonDeliverSizes(full), true)
+  assert.deepEqual(sizes, [35, 0, 35])
+})
+
+test('logical observer sizes in vertical writing keep physical content rectangles', () => {
+  const win = renderer(), doc = win.document
+  const el = doc.createElement('aside')
+  doc.body.appendChild(el)
+  const results = []
+  new win.ResizeObserver(([entry]) => results.push(entry)).observe(el)
+  const [key] = win.__emoonLayoutSnapshot().measures
+  win.__emoonDeliverSizes([
+    [key, 19, 12, 110, 56, 106, {uid: el._uid, clientHeight: 52, content: [8, 6, 90, 40], vertical: true}],
+  ])
+  const [entry] = results
+  assert.deepEqual({...entry.contentBoxSize[0]}, {inlineSize: 40, blockSize: 90})
+  assert.deepEqual({...entry.borderBoxSize[0]}, {inlineSize: 56, blockSize: 110})
+  assert.equal(entry.contentRect.width, 90)
+  assert.equal(entry.contentRect.height, 40)
+})
+
+test('passive overflow updates scroll dimensions without firing scroll events', () => {
+  const win = renderer(), doc = win.document
+  const box = doc.createElement('section')
+  doc.body.appendChild(box)
+  new win.ResizeObserver(() => {}).observe(box)
+  const [key] = win.__emoonLayoutSnapshot().measures
+  win.__emoonDeliverSizes([[key, 2, 4, 228, 84, 224, {uid: box._uid, clientHeight: 80}]])
+  let calls = 0
+  box.addEventListener('scroll', () => ++calls)
+  const sizes = () => [box.scrollWidth, box.scrollHeight, box.scrollLeft, box.scrollTop]
+  assert.deepEqual(sizes(), [224, 80, 0, 0])
+  const rows = [[box._uid, 0, 0, 224, 80, 348, 90]]
+  assert.equal(win.__emoonScrollMetrics(rows), false)
+  assert.deepEqual(sizes(), [348, 90, 0, 0])
+  box.scrollTo(30, 6)
+  win.__emoonLayoutSnapshot()
+  assert.equal(win.__emoonScrollMetrics(rows), false)
+  assert.deepEqual(sizes(), [348, 90, 0, 0])
+  win.__emoonScrollMetrics([])
+  assert.deepEqual(sizes(), [224, 80, 0, 0])
+  assert.equal(calls, 0)
+})
+
+test('unobserved client sizes exclude the border and include a leading scrollbar in clientLeft', () => {
+  const queries = []
+  let width = 196
+  const win = renderer({__emoonMeasureSnapshot(value) {
+    queries.push(JSON.parse(value))
+    return JSON.stringify([12, 40, width + 9, 72, 7, 2, width, 68])
+  }})
+  const el = win.document.createElement('section')
+  win.document.body.appendChild(el)
+  win.__emoonLayoutSnapshot(400, 300)
+  assert.deepEqual([el.clientLeft, el.clientTop, el.clientWidth, el.clientHeight], [7, 2, 196, 68])
+  width = 234
+  assert.equal(el.scrollWidth, 234)
+  assert.equal(el.scrollHeight, 68)
+  assert.equal(el.offsetWidth, 243)
+  assert.deepEqual(queries, Array(7).fill({uid: el._uid}))
+  el.remove()
+  assert.deepEqual([el.clientLeft, el.clientTop, el.clientWidth, el.clientHeight], [0, 0, 0, 0])
+  assert.equal(queries.length, 7)
 })

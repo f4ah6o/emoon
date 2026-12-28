@@ -62,6 +62,7 @@ test "web ink rejects invalid encodings or buffer lengths before drawing" {
       family.length(),
       12,
       400,
+      0,
       2,
       2,
       width,
@@ -118,6 +119,14 @@ test "web ink keeps nested clips, scale fallback and the original display list" 
   guard display_list_to_scene(dl, 200, 100, web_paint=true, scale=2) is Ok(hidpi) else {
     fail("scaled scene")
   }
+  guard display_list_to_scene(dl, 200, 100, web_text=true) is Ok(text_only) else {
+    fail("fractional text only")
+  }
+  guard display_list_to_scene(
+    dl, 200, 100, web_paint=true, web_text=false,
+  ) is Ok(boxes_only) else { fail("snapped boxes only") }
+  assert_eq(text_only.images.length(), 1)
+  assert_true(boxes_only.images.is_empty())
   assert_true(dl.cmds == original)
   assert_true(defaults.images.is_empty() && hidpi.images.is_empty())
   assert_true(
@@ -189,4 +198,81 @@ test "adjacent web fills and borders share a snapped edge without altering hit c
     assert_eq(snap_web_box(other).x, 0.25)
     assert_eq(snap_web_box(other).y, 30.5)
   }
+}
+
+///|
+test "autospacing shifts following glyphs and keeps the leading glyph in place" {
+  if @linux_text.require_grayscale_raster() is Err(_) { return }
+  let cmd = make_cmd(5, 10, 10, 100, 26, 0xffffffffU, font_size=16, text_len=4U)
+  let family = "Liberation Sans,Noto Sans CJK JP"
+  let a = raster_text(cmd, "1日", family, 400, 65536)
+  let b = raster_text(cmd, "1日", family, 400, 65536, autospace=true)
+  // Hosts missing scalable CJK glyphs use the standard text fallback.
+  guard a is Some((w,h,_,plain)) else {
+    assert_true(b is None)
+    return
+  }
+  guard b is Some((_,_,_,spaced)) else { fail("spaced run") }
+  assert_true(plain != spaced)
+  for y in 0..<h {
+    for x in 0..<12 {
+      let i = 4 * (y * w + x) + 3
+      assert_eq(plain[i], spaced[i])
+    }
+    for x in 16..<35 {
+      let i = 4 * (y * w + x) + 3
+      assert_eq(plain[i], spaced[i+8])
+    }
+  }
+}
+
+///|
+test "empty glyphs between scripts advance the pen without requiring color ink" {
+  if @linux_text.require_grayscale_raster() is Err(_) { return }
+  fn last_ink(w : Int, h : Int, pixels : Bytes) -> Int {
+    for x = w - 1; x >= 0; x = x - 1 {
+      for y in 0..<h {
+        if pixels[4 * (y * w + x) + 3] != b'\x00' { return x }
+      }
+    }
+    -1
+  }
+  let cmd = make_cmd(5, 10, 10, 120, 26, 0xffffffffU, font_size=16, text_len=9U)
+  let family = "Liberation Sans,Noto Sans CJK JP"
+  let text = "1日a漢b"
+  guard raster_text(cmd, text, family, 400, 65536) is Some((w,h,_,plain)) else {
+    return // No scalable CJK font on this host.
+  }
+  let right = last_ink(w, h, plain)
+  assert_true(right > 0)
+  for _ in 0..<4 {
+    guard raster_text(cmd, text, family, 400, 65536, autospace=true)
+      is Some((_,_,_,spaced)) else { fail("missing spaced run") }
+    // Four boundaries at one eighth of 16 px each.
+    assert_eq(last_ink(w, h, spaced), right + 8)
+  }
+}
+
+///|
+test "box snapping is independent of text rasterization and keeps scaled geometry" {
+  let dl = @display_list.render_html_to_display_list("<main></main>", [], 200, 100)
+  dl.cmds.clear()
+  dl.cmds.push(make_cmd(1, 0.25, 30.5, 20.5, 36, 0xff0000ffU))
+  for (text, snap, scale, x, y) in [
+    (false, false, 1.0, 0.25, 30.5),
+    (true, false, 1.0, 0.25, 30.5),
+    (false, true, 1.0, 0.0, 31.0),
+    (true, true, 1.0, 0.0, 31.0),
+    (true, true, 2.0, 0.25, 30.5),
+  ] {
+    guard display_list_to_scene(
+      dl, 200, 100, web_text=text, web_paint=snap, scale~,
+    ) is Ok(frame) else { fail("scene") }
+    guard frame.snapshot.items() is [@scene.QuadItem(bounds~, ..)] else {
+      fail("quad")
+    }
+    assert_eq(bounds.origin.x, x)
+    assert_eq(bounds.origin.y, y)
+  }
+  assert_eq(dl.cmds[0].y, 30.5)
 }

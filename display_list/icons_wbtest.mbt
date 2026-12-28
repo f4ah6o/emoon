@@ -76,3 +76,76 @@ test "an inline stroke inherits no fill but siblings keep explicit fills" {
   assert_eq(dl.text_pool[start + 4*(1*20+1)], b'\xff')
   assert_true(dl.text_pool[start + 4*(10*20+15)+3] > b'\x00')
 }
+
+///|
+test "an SVG scroll moves the command and reuses pixels until the document changes" {
+  let page = LiveDomLayout::new(320, 180)
+  let html =
+    #|<main data-crater-domid="47">
+    #| <svg width="16" height="16" viewBox="0 0 16 16"><rect width="16" height="16" fill="#00ff00"></rect></svg>
+    #| <div style="height:260px"></div>
+    #|</main>
+  page.set_document(html, css=["body{margin:0}main{overflow:auto;height:120px}"])
+  let first = page.ensure_layout()
+  guard first.cmds.filter(c => c.op == 6) is [a] else { fail("first frame") }
+  let cache = page.source.unwrap().icons
+  assert_eq(cache.images.length(), 1)
+  assert_eq(page.wheel(24, 36, 0, 8), Some(47))
+  let second = page.ensure_layout()
+  guard second.cmds.filter(c => c.op == 6) is [b] else { fail("second frame") }
+  assert_eq(page.reflow_count(), 1)
+  assert_eq(b.y, a.y - 8)
+  assert_eq(b.x, a.x)
+  assert_true(first.text_pool == second.text_pool)
+  assert_eq(cache.images.length(), 1)
+  page.set_document("<div></div>")
+  ignore(page.ensure_layout())
+  assert_eq(page.source.unwrap().icons.images.length(), 0)
+}
+
+///|
+test "SVG raster keys include size, opacity and tint but exclude position and byte offset" {
+  let data =
+    #|data:image/svg+xml,<svg viewBox="0 0 2 2"><rect width="2" height="2" fill="#ff0000"/></svg>
+  let cache = IconRasterCache::new()
+  let cmds = []
+  let pool = []
+  cache.emit_svg(data, 0, 0, 2, 2, 1, cmds, pool)
+  cache.emit_svg(data, 5, 8, 2, 2, 1, cmds, pool)
+  assert_eq(cache.images.length(), 1)
+  assert_eq(cmds[1].x, 5)
+  assert_eq(cmds[1].y, 8)
+  assert_eq(cmds[1].text_offset, 16U)
+  assert_true(Bytes::from_array(pool[:16]) == Bytes::from_array(pool[16:]))
+  cache.emit_svg(data, 1, 2, 2, 2, 0.5, cmds, pool)
+  assert_eq(pool[35], b'\x80')
+  cache.emit_svg(data, 1, 2, 2, 2, 1, cmds, pool, tint=Some(0x00ff00ffU))
+  assert_eq(pool[49], b'\xff')
+  cache.emit_svg(data, 1, 2, 3, 2, 1, cmds, pool)
+  assert_eq(cmds[4].text_len, 24U)
+  assert_eq(cache.images.length(), 4)
+  // At capacity new variants must still paint.
+  cache.bytes = 1048576
+  cache.emit_svg(data, 1, 2, 2, 3, 1, cmds, pool)
+  assert_eq(cmds[5].text_len, 24U)
+  assert_eq(cache.images.length(), 4)
+}
+
+///|
+test "SVG scroll checks current local content even when the URL stays the same" {
+  let page = LiveDomLayout::new(180, 140)
+  page.set_document("<img src='icon.svg' style='width:12px;height:12px'/>")
+  let red =
+    #|<svg viewBox="0 0 12 12"><rect width="12" height="12" fill="#ff0000"/></svg>
+  page.set_icon_reader(_ => Some(red))
+  let a = page.ensure_layout()
+  guard a.cmds.filter(c => c.op == 6) is [first] else { fail("first asset") }
+  assert_eq(a.text_pool[first.text_offset.reinterpret_as_int()], b'\xff')
+  page.set_icon_reader(_ => Some(red.replace(old="#ff0000", new="#0000ff")))
+  let b = page.ensure_layout()
+  guard b.cmds.filter(c => c.op == 6) is [next] else { fail("updated asset") }
+  assert_eq(b.text_pool[next.text_offset.reinterpret_as_int() + 2], b'\xff')
+  page.set_icon_reader(_ => Some("<svg><foreignObject/></svg>"))
+  assert_eq(page.ensure_layout().cmds.filter(c => c.op == 6).length(), 0)
+  assert_eq(page.reflow_count(), 1)
+}

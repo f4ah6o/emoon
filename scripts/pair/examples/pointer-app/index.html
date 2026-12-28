@@ -18,6 +18,14 @@
     i { width: 28px; height: 44px; background: #daecd8; border-radius: 4px; pointer-events: none }
     section:hover i { background: #f4b451 }
     #status { margin: 0 24px; height: 24px }
+    footer { position: relative; height: 64px; margin-top: 28px }
+    .badge { position: absolute; left: 0; top: 0; border: 0; padding: 0; cursor: pointer;
+             font: inherit; transition: left 120ms ease-out; width: 90px; height: 32px; visibility: hidden;
+             line-height: 32px; text-align: center; color: white; background: #284172 }
+    .badge:hover { background: #248261 }
+    .preview { position: fixed; left: 0; top: 0; width: 76px; height: 28px; visibility: hidden;
+               line-height: 28px; text-align: center; background: #213344; color: #fff;
+               border-radius: 6px; pointer-events: none }
   </style>
 </head>
 <body>
@@ -30,6 +38,7 @@
     </div>
   </main>
   <p id="status">Ready</p>
+  <footer><button class="badge" type="button">4 items</button></footer>
   <script src="renderer.js"></script>
 </body>
 </html>

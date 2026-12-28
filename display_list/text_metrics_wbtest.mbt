@@ -152,7 +152,7 @@ test "a solitary inline keeps its shaped advance without collapsing the block st
   let phrase = scrolled_box(page, "phrase")
   let text = b"Read the next chapter."
   let family = @utf8.encode(web_family("sans-serif", "Read the next chapter."))
-  let advance = web_measure(text, text.length(), family, family.length(), 14.0, 400, -1.0)
+  let advance = web_measure(text, text.length(), family, family.length(), 14.0, 400, -1.0, 0)
   if advance > 0 {
     assert_eq(phrase.width, advance)
     assert_true(phrase.height < 30)
@@ -169,7 +169,7 @@ test "spaces after fallback glyphs keep the primary font's advance" {
   let family = @utf8.encode(web_family("sans-serif", "次の章"))
   fn width(text : String) -> Double {
     let run = @utf8.encode(text)
-    web_measure(run, run.length(), family, family.length(), 13, 400, -1)
+    web_measure(run, run.length(), family, family.length(), 13, 400, -1, 0)
   }
   let gap = width("章 b") - width("章") - width("b")
   // Three independently rounded widths may differ by two LayoutUnits.
@@ -195,4 +195,190 @@ test "the CSS line origin is rounded independently of fractional half-leading" {
       assert_eq(origin(25.0), y + 1)
     }
   }
+}
+
+///|
+test "text-autospace normal adds one eighth em at CJK and letter or number boundaries" {
+  if @linux_text.require_grayscale_raster() is Err(_) { return }
+  for size in [12.0, 12.5, 16.0] {
+    for (text, count) in [
+      ("1日", 1), ("日A", 1), ("Aあ", 1), ("第2章", 2),
+      ("月e\u{0301}日", 2), ("日 A", 0), ("日。A", 0),
+      ("日Ｆ", 0), ("章１", 0), ("123", 0), ("a b", 0), ("漢字", 0),
+    ] {
+      let family = @utf8.encode(web_family("sans-serif", text))
+      let b = @utf8.encode(text)
+      fn width(mode : Int) -> Double {
+        web_measure(b, b.length(), family, family.length(), size, 400, -1, mode)
+      }
+      assert_eq(width(1) - width(0), count.to_double() * size / 8)
+    }
+  }
+}
+
+///|
+test "text-autospace is inherited, can reset and keeps DOM and paint strings unmodified" {
+  if @linux_text.require_grayscale_raster() is Err(_) { return }
+  let page = LiveDomLayout::new(600, 120)
+  let html =
+    #|<main><p><span id="one">第2章</span></p><p class="raw"><span id="two">第2章</span></p><p class="raw"><span id="three" style="text-autospace:normal">第2章</span></p></main>
+  let css =
+    #|body,p{margin:0;font-family:sans-serif;font-size:16px;line-height:26px}
+    #|main{text-autospace:normal}.raw{text-autospace:no-autospace}
+  page.set_document(html, css=[css])
+  let dl = page.ensure_layout()
+  let runs = dl.cmds.filter(c => c.op == 5)
+  assert_eq(runs.map(c => dl.text_autospace(c)), [true, false, true])
+  let one = scrolled_box(page, "one")
+  let two = scrolled_box(page, "two")
+  assert_eq(one.width - two.width, 4.0)
+  assert_eq(one.width, scrolled_box(page, "three").width)
+  for c in runs {
+    let i = c.text_offset.reinterpret_as_int()
+    let n = c.text_len.reinterpret_as_int()
+    assert_eq(@utf8.decode(dl.text_pool[i:i+n]), "第2章")
+  }
+  assert_true(page.get_bounding_client_rect("text-spaced") is None)
+  let probe = page.prepare_frame_probes(Map([("one", true)]), []).stringify()
+  assert_true(probe.contains("第2章"))
+}
+
+///|
+test "text-autospace ellipsis maps shaped indices back to complete source clusters" {
+  if @linux_text.require_grayscale_raster() is Err(_) { return }
+  let label = "第2章Aのe\u{0301}本5冊"
+  let page = LiveDomLayout::new(66, 80)
+  let css = "body{margin:0;font-family:sans-serif;font-size:14px;line-height:20px;text-autospace:normal}div{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}"
+  page.set_document("<div>" + label + "</div>", css=[css])
+  let family = @utf8.encode(web_family("sans-serif", label))
+  for width in [34.0, 49.0, 66.0, 78.0, 93.0] {
+    page.set_viewport(width, 80)
+    let run = only_painted_run(page)
+    assert_true(run.has_suffix("…"))
+    assert_true(label.has_prefix(run[:run.length() - 1].to_owned()))
+    assert_false(run.has_suffix("e…"))
+    let b = @utf8.encode(run)
+    let advance = web_measure(b, b.length(), family, family.length(), 14, 400, -1, 1)
+    assert_true(advance > 0 && advance <= width)
+  }
+  page.set_viewport(400, 80)
+  assert_eq(only_painted_run(page), label)
+}
+
+///|
+test "fallback glyphs do not inflate a solitary inline or move the next paragraph" {
+  if @linux_text.require_grayscale_raster() is Err(_) { return }
+  let page = LiveDomLayout::new(420, 180)
+  let html =
+    #|<p><span id="latin">Book</span></p><p><span id="mixed">第2章</span></p><p id="next">More</p>
+  page.set_document(html, css=[
+    "body,p{margin:0;font-family:sans-serif;font-size:16px;line-height:36px}",
+  ])
+  let latin = scrolled_box(page, "latin")
+  let mixed = scrolled_box(page, "mixed")
+  assert_eq(latin.height, mixed.height)
+  assert_eq(mixed.y - latin.y, 36.0)
+  assert_eq(latin.y, ((36.0 - latin.height) / 2.0).floor())
+  assert_eq(scrolled_box(page, "next").y, 72.0)
+}
+
+///|
+test "scrolling reuses natural run metrics but snaps each new line origin" {
+  if @linux_text.require_grayscale_raster() is Err(_) { return }
+  let cache = InkCache::new()
+  let family = web_family("sans-serif", "Page 1")
+  fn origin(y : Double) -> Double raise {
+    let before = text_ink(12.25, y, 100, 20, 21, family, "Page 1", 14, 400)
+    let after = text_ink(12.25, y, 100, 20, 21, family, "Page 1", 14, 400, cache~)
+    assert_eq(after, before)
+    after.1
+  }
+  let first = origin(92.25)
+  assert_eq(origin(31.75), first - 60)
+  assert_eq(origin(31.25), first - 61)
+  assert_eq(cache.runs.length(), 1)
+  for (text, font, size, weight) in [
+    ("Page 2", family, 14.0, 400.0),
+    ("Page 1", web_family("serif", "Page 1"), 14.0, 400.0),
+    ("Page 1", family, 12.0, 400.0),
+    ("Page 1", family, 14.0, 700.0),
+  ] {
+    assert_true(
+      ink_measure(text, font, size, weight, cache~) ==
+      ink_measure(text, font, size, weight),
+    )
+  }
+  assert_eq(cache.runs.length(), 5)
+  cache.units = 65536
+  assert_true(
+    ink_measure("Page 3", family, 14, 400, cache~) ==
+    ink_measure("Page 3", family, 14, 400),
+  )
+  assert_eq(cache.runs.length(), 5)
+}
+
+///|
+test "text metrics are private to the layout and survive a wheel frame only" {
+  if @linux_text.require_grayscale_raster() is Err(_) { return }
+  let page = LiveDomLayout::new(250, 160)
+  page.set_document(
+    "<article data-crater-domid='84'><div>North</div><div>South</div></article>",
+    css=["body{margin:0}article{height:120px;overflow:auto}div{height:100px;line-height:20px}"],
+  )
+  let first = page.ensure_layout()
+  let cache = page.source.unwrap().ink
+  let count = cache.runs.length()
+  assert_true(count >= 2)
+  assert_eq(page.wheel(32, 32, 0, 16), Some(84))
+  let moved = page.ensure_layout()
+  assert_eq(page.reflow_count(), 1)
+  assert_eq(page.source.unwrap().ink.runs.length(), count)
+  assert_true(first.text_pool == moved.text_pool)
+  let a = first.cmds.filter(c => c.op == 5)
+  let b = moved.cmds.filter(c => c.op == 5)
+  assert_eq(a.length(), 2)
+  assert_eq(b[0].y, a[0].y - 16)
+  page.set_document("<article></article>")
+  ignore(page.ensure_layout())
+  assert_eq(page.source.unwrap().ink.runs.length(), 0)
+}
+
+///|
+test "shared Pango map preserves unwrapped platform metrics and fallback faces" {
+  if @linux_text.require_grayscale_raster() is Err(_) { return }
+  let simple = @text.TextDocument::new("Hg").unwrap()
+  // Pango versions predating fractional advances retain the native path.
+  if natural_metrics(simple, "sans-serif", 14, 400) is None {
+    assert_true(styled_metrics(simple, "sans-serif", 14, 400, -1) is Ok(_))
+    return
+  }
+  for family in ["Liberation Sans,Noto Sans CJK JP", "DejaVu Serif", "system-ui"] {
+    for (size,weight) in [(12.0,400), (13.5,600), (20.0,700)] {
+      for text in ["Way", "1日 2章", "e\u{0301}lan", "a\tb", "a\n次", "עכבר", "🖍"] {
+        let doc = @text.TextDocument::new(text).unwrap()
+        let original = @linux_text.measure_styled_run(doc, family, size, weight).unwrap()
+        let shared = natural_metrics(doc, family, size, weight).unwrap()
+        assert_true(shared == original)
+      }
+    }
+  }
+}
+
+///|
+test "native metric output is bounded and unsupported input stays on the platform path" {
+  let text = @utf8.encode("Ab")
+  let font = @utf8.encode("sans-serif")
+  let out = FixedArray::make(7, -16.0)
+  for capacity in [0, 5, 7] {
+    assert_eq(web_natural_metrics(text, 2, font, font.length(), 13, 400, out, capacity), 0)
+  }
+  assert_eq(web_natural_metrics(text, 2, font, font.length(), 0, 400, out, 6), 0)
+  assert_eq(web_natural_metrics(text, 2, font, font.length(), 13, 1001, out, 6), 0)
+  assert_eq(web_natural_metrics(b"\xff", 1, font, font.length(), 13, 400, out, 6), 0)
+  assert_eq(web_natural_metrics(text, 2, b"a\x00b", 3, 13, 400, out, 6), 0)
+  assert_true(out.iter().all(x => x == -16.0))
+  ignore(web_natural_metrics(text, 2, font, font.length(), 13, 400, out, 6))
+  assert_eq(out[6], -16.0)
+  let doc = @text.TextDocument::new("Ab").unwrap()
+  assert_true(natural_metrics(doc, "  ", 13, 400) is None)
 }

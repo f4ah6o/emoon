@@ -855,7 +855,8 @@ fn ElectronV2Runtime::render_window_scene(
       // Electron's default BrowserWindow canvas is opaque white. Composite
       // transparent document and page colors over it, including on resize.
       background=0xffffffffU,
-      web_paint=linux && self.next_image_id == 1U,
+      web_paint=linux,
+      web_text=linux && self.next_image_id == 1U,
     ) {
     Ok(c) => c
     Err(e) => return Err(e)

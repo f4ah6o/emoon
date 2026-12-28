@@ -162,14 +162,7 @@ fn measure_run(
     weight.to_int()
   }
   let wrap = if width < 0.0 { -1.0 } else { width }
-  match
-    @linux_text.measure_styled_run(
-      doc,
-      family_str,
-      clamped_size,
-      clamped_weight,
-      wrap_width_px=wrap,
-    ) {
+  match styled_metrics(doc, family_str, clamped_size, clamped_weight, wrap) {
     Err(_) => -1
     Ok(m) =>
       if width == -2.0 {
@@ -186,7 +179,7 @@ fn measure_run(
 // A line of mixed text gets its strut from surrounding text. A single-line
 // non-replaced inline paints its font box, excluding half-leading. Wait for
 // the first layout so wrapped runs keep their authored baseline spacing.
-fn fit_text_inline(parent : @node.Node, child : @node.Node, box : @core_layout.Layout) -> Bool {
+fn fit_text_inline(parent : @node.Node, child : @node.Node, box : @core_layout.Layout, hints : TextLayoutHints) -> Bool {
   let s = child.style
   guard parent.style.display == Block && (s.display == Inline || s.display == InlineFlex) &&
     (s.position == Static || s.position == Relative) && s.width is Auto && s.height is Auto &&
@@ -221,7 +214,7 @@ fn fit_text_inline(parent : @node.Node, child : @node.Node, box : @core_layout.L
   // shaping. The first layout already established a single physical line.
   leaf.style.white_space = Nowrap
   leaf.style.line_height = natural
-  child.children[0] = measure_system_text(leaf, single_height=natural)
+  child.children[0] = measure_system_text(leaf, single_height=natural, autospace=hints.spaces_text(child.dom_id))
   true
 }
 
@@ -229,7 +222,7 @@ fn fit_text_inline(parent : @node.Node, child : @node.Node, box : @core_layout.L
 // Crater wraps an entire trailing text node after an atomic inline. Where
 // an ideographic run allows a break within the text, use the remaining
 // width on the current line before continuing at the next line origin.
-fn wrap_ideographic_tail(node : @node.Node, box : @core_layout.Layout) -> Bool {
+fn wrap_ideographic_tail(node : @node.Node, box : @core_layout.Layout, hints : TextLayoutHints) -> Bool {
   let i = node.children.length() - 1
   guard node.style.display == Block && i > 0 && box.children.length() == i + 1 else { return false }
   let leaf = node.children[i]
@@ -252,20 +245,25 @@ fn wrap_ideographic_tail(node : @node.Node, box : @core_layout.Layout) -> Bool {
   for k in 1..<text.length() {
     if ideograph(text[k-1]) && ideograph(text[k]) { breaks.push(k) }
   }
-  let family = @utf8.encode(s.font_family)
+  let autospace = hints.spaces_text(node.dom_id)
+  let family = @utf8.encode(if autospace { web_family(s.font_family, text) } else { s.font_family })
   let mut lo = 0
   let mut hi = breaks.length()
   while lo < hi {
     let mid = (lo + hi) / 2
     let bytes = @utf8.encode(text[:breaks[mid]].to_owned())
-    let width = measure_run(bytes, bytes.length(), family, family.length(), s.font_size, s.font_weight, -1.0)
+    let width = if autospace {
+      web_measure(bytes, bytes.length(), family, family.length(), s.font_size, s.font_weight.to_int(), -1.0, 1)
+    } else {
+      measure_run(bytes, bytes.length(), family, family.length(), s.font_size, s.font_weight, -1.0).to_double()
+    }
     if width < 0 { return false }
-    if width.to_double() <= room { lo = mid + 1 } else { hi = mid }
+    if width <= room { lo = mid + 1 } else { hi = mid }
   }
   guard lo > 0 else { return false }
   let split = breaks[lo-1]
   fn fragment(content : String) -> @node.Node {
-    measure_system_text(@node.Node::text("#text", s, measure, content), single_height=s.line_height)
+    measure_system_text(@node.Node::text("#text", s, measure, content), single_height=s.line_height, autospace~)
   }
   node.children[i] = fragment(text[:split].to_owned())
   node.children.push(@node.Node::new("br", s, []))
@@ -276,7 +274,7 @@ fn wrap_ideographic_tail(node : @node.Node, box : @core_layout.Layout) -> Bool {
 ///|
 // Override only horizontal text leaves. Avoid global renderer hooks so that
 // vertical text and unsupported platforms keep the original measure closure.
-fn measure_system_text(node : @node.Node, single_height? : Double) -> @node.Node {
+fn measure_system_text(node : @node.Node, single_height? : Double, autospace? : Bool = false) -> @node.Node {
   let s = node.style
   guard node.text is Some(text) && node.measure is Some(original) else { return node }
   if s.writing_mode != HorizontalTb || text.trim().is_empty() || s.line_height <= 0 ||
@@ -288,7 +286,7 @@ fn measure_system_text(node : @node.Node, single_height? : Double) -> @node.Node
   let resolved = @utf8.encode(web_family(s.font_family,text))
   fn metric(width : Double) -> Double {
     if s.font_family != "system-ui" {
-      let result = web_measure(bytes,bytes.length(),resolved,resolved.length(),s.font_size,s.font_weight.to_int(),width)
+      let result = web_measure(bytes,bytes.length(),resolved,resolved.length(),s.font_size,s.font_weight.to_int(),width, if autospace { 1 } else { 0 })
       if result >= 0 { return result }
     }
     measure_run(bytes, bytes.length(), family, family.length(), s.font_size, s.font_weight, width).to_double()
@@ -335,7 +333,8 @@ fn normal_text_height(font : String, text : String, size : Double, weight : Doub
 ///|
 // A lone inline does not supply the enclosing block's strut. Keep the line
 // box and the following flow at their authored height, but give the inline
-// the physical text bounds. Only refine a verified single-line run.
+// the primary font's bounds. A taller fallback glyph may paint outside
+// that box. Only refine a verified single-line run.
 fn shape_single_inline(node : @node.Node, box : @core_layout.Layout) -> Unit {
   guard node.style.display == Block && node.children is [span] &&
     box.children is [item] && span.id == item.id && span.id != "#text" &&
@@ -352,15 +351,18 @@ fn shape_single_inline(node : @node.Node, box : @core_layout.Layout) -> Unit {
   let s = leaf.style
   let w = (measure.func)(0.0,0.0).max_width
   let room = box.width - box.padding.left - box.padding.right - box.border.left - box.border.right
-  guard w > 0 && w <= room &&
-    normal_text_height(s.font_family,text,s.font_size,s.font_weight) is Some(h) &&
-    h <= item.height else { return }
+  guard w > 0 && w <= room && @linux_text.require_grayscale_raster() is Ok(_) &&
+    ink_measure("Hg", web_family(s.font_family, text), s.font_size, s.font_weight)
+    is Some(font) else { return }
+  let (ascent, descent) = font_edges(font)
+  let h = ascent + descent
+  guard h > 0 && h <= item.height else { return }
   let x = match node.style.text_align {
     Center => item.x + (item.width - w) / 2
     End | Right => item.x + item.width - w
     _ => item.x
   }
-  let y = item.y + (item.height - h) / 2
+  let y = item.y + ((item.height - h) / 2).floor()
   s.line_height = h
   span.style.line_height = h
   box.children[0] = { ..item, x, y, width:w, height:h,

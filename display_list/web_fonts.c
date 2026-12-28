@@ -54,8 +54,8 @@ static WebFonts *web_fonts(void) {
  * takes that space from the first available font, so the next word
  * otherwise drifts, especially in mixed-script labels. Keep ordinary
  * kerning pairs together, and skip faces without a space of their own. */
-static void use_primary_spaces(PangoLayout *layout, const uint8_t *text, int len) {
-  PangoAttrList *attrs = NULL;
+static void use_primary_spaces(PangoLayout *layout, const uint8_t *text, int len,
+                               PangoAttrList *attrs) {
   PangoFont *primary = NULL;
   int spans = 0;
   for (int i = 1; i < len && spans < 256; ++i) {
@@ -85,9 +85,79 @@ static void use_primary_spaces(PangoLayout *layout, const uint8_t *text, int len
   }
 }
 
+/* text-autospace: normal. Keep the gap in the private Pango layout
+ * so measurement, elision and ink use exactly the same advances. The DOM
+ * and command stream keep the original UTF-8, including combining marks. */
+enum { GAP_LIMIT = 256, OBJECT_BYTES = 3 };
+typedef struct {
+  int count;
+  int offset[GAP_LIMIT];
+} WebGaps;
+
+static int spacing_class(gunichar c) {
+  if (!g_unichar_isalpha(c) && !g_unichar_isdigit(c)) return 0;
+  if (!g_unichar_iswide(c)) return 1;
+  switch (g_unichar_get_script(c)) {
+    case G_UNICODE_SCRIPT_HAN:
+    case G_UNICODE_SCRIPT_KATAKANA:
+    case G_UNICODE_SCRIPT_HIRAGANA:
+    case G_UNICODE_SCRIPT_HANGUL:
+    case G_UNICODE_SCRIPT_BOPOMOFO:
+      return 2;
+    default:
+      return c == 0x30fc ? 2 : 0;
+  }
+}
+
+static GString *insert_gaps(const char *s, int len, double size, WebGaps *gaps,
+                            PangoAttrList **attrs) {
+  int prev = 0;
+  gaps->count = 0;
+  for (const char *p = s; p < s + len; p = g_utf8_next_char(p)) {
+    gunichar c = g_utf8_get_char(p);
+    if (g_unichar_ismark(c)) continue;
+    int kind = spacing_class(c);
+    if (kind && prev && kind != prev) {
+      if (gaps->count == GAP_LIMIT) {
+        gaps->count = 0;
+        return NULL;
+      }
+      gaps->offset[gaps->count++] = (int)(p - s);
+    }
+    prev = kind;
+  }
+  if (!gaps->count) return NULL;
+  PangoRectangle ink = {0, 0, 0, 0};
+  PangoRectangle box = {0, 0, (int)lround(size * PANGO_SCALE / 8.0), 0};
+  *attrs = pango_attr_list_new();
+  GString *out = g_string_sized_new(len + gaps->count * OBJECT_BYTES);
+  int start = 0;
+  for (int i = 0; i < gaps->count; ++i) {
+    int at = gaps->offset[i];
+    g_string_append_len(out, s + start, at - start);
+    PangoAttribute *gap = pango_attr_shape_new(&ink, &box);
+    gap->start_index = out->len;
+    g_string_append_unichar(out, 0xfffc);
+    gap->end_index = out->len;
+    pango_attr_list_insert(*attrs, gap);
+    start = at;
+  }
+  g_string_append_len(out, s + start, len - start);
+  return out;
+}
+
+static int source_offset(const WebGaps *gaps, int cut) {
+  for (int i = 0; i < gaps->count && gaps->offset[i] < cut; ++i)
+    cut -= OBJECT_BYTES;
+  return cut;
+}
+
+typedef enum { CSS_ADVANCES, NATIVE_INK } WebShapeMode;
+
 static PangoLayout *web_layout(WebFonts *fonts, const uint8_t *text, int len,
                                const uint8_t *family, int family_len,
-                               double size, int weight) {
+                               double size, int weight, WebGaps *gaps,
+                               WebShapeMode mode) {
   if (!text || !family || len < 1 || len > 16384 ||
       family_len < 1 || family_len > 256 ||
       !isfinite(size) || size <= 0 || size > 512 ||
@@ -100,7 +170,7 @@ static PangoLayout *web_layout(WebFonts *fonts, const uint8_t *text, int len,
   if (!context) return NULL;
   pango_context_set_language(context, pango_language_from_string("en"));
   pango_context_set_base_dir(context, PANGO_DIRECTION_LTR);
-  pango_context_set_round_glyph_positions(context, FALSE);
+  if (mode == CSS_ADVANCES) pango_context_set_round_glyph_positions(context, FALSE);
   PangoLayout *layout = pango_layout_new(context);
   g_object_unref(context);
   if (!layout) return NULL;
@@ -112,19 +182,71 @@ static PangoLayout *web_layout(WebFonts *fonts, const uint8_t *text, int len,
   pango_font_description_set_absolute_size(font, size * PANGO_SCALE);
   pango_layout_set_font_description(layout, font);
   pango_font_description_free(font);
+  if (mode == NATIVE_INK) {
+    pango_layout_set_text(layout, (const gchar *)text, len);
+    return layout;
+  }
+  PangoAttrList *attrs = NULL;
+  GString *expanded = gaps ? insert_gaps((const char *)text, len, size, gaps, &attrs) : NULL;
+  if (expanded) {
+    text = (const uint8_t *)expanded->str;
+    len = (int)expanded->len;
+  }
   pango_layout_set_text(layout, (const gchar *)text, len);
-  use_primary_spaces(layout, text, len);
+  use_primary_spaces(layout, text, len, attrs);
+  if (expanded) g_string_free(expanded, TRUE);
   return layout;
 }
 #endif
 #endif
 
+/* Geometry for an unwrapped *native* text run. Keep Pango's default
+ * glyph rounding and spacing for the GPUI ink box. Intrinsic widths and
+ * line breaking use the fractional CSS path below. Share only the thread's
+ * font map, not the layout or the caller's text. */
+int32_t emoon_web_natural_metrics(const uint8_t *text, int32_t len,
+                                 const uint8_t *family, int32_t family_len,
+                                 double size, int32_t weight, double *out,
+                                 int32_t capacity) {
+#ifndef EMOON_FRACTIONAL_PANGO
+  (void)text; (void)len; (void)family; (void)family_len;
+  (void)size; (void)weight; (void)out; (void)capacity;
+  return 0;
+#else
+  if (!out || capacity != 6) return 0;
+  WebFonts *fonts = web_fonts();
+  if (!fonts) return 0;
+  PangoLayout *layout = web_layout(fonts, text, len, family, family_len, size,
+                                   weight, NULL, NATIVE_INK);
+  if (!layout) return 0;
+  PangoRectangle logical = {0};
+  pango_layout_get_extents(layout, NULL, &logical);
+  int lines = pango_layout_get_line_count(layout);
+  int missing = pango_layout_get_unknown_glyphs_count(layout);
+  int baseline = pango_layout_get_baseline(layout);
+  PangoRectangle first = {0};
+  PangoLayoutLine *line = pango_layout_get_line_readonly(layout, 0);
+  if (line) pango_layout_line_get_extents(line, NULL, &first);
+  g_object_unref(layout);
+  if (logical.width < 0 || logical.height < 0 || lines < 1 || missing < 0)
+    return 0;
+  out[0] = logical.width / (double)PANGO_SCALE;
+  out[1] = logical.height / (double)PANGO_SCALE;
+  out[2] = baseline / (double)PANGO_SCALE;
+  out[3] = (first.height > 0 ? first.height : logical.height) / (double)PANGO_SCALE;
+  out[4] = lines;
+  out[5] = missing;
+  return 1;
+#endif
+}
+
 /* width < 0: natural width, width == 0: min-content, width > 0: line count.
  * The only caller passes the actual byte lengths of its borrowed slices. */
 double emoon_web_measure(const uint8_t *text, int32_t len,
                          const uint8_t *family, int32_t family_len,
-                         double size, int32_t weight, double width) {
+                         double size, int32_t weight, double width, int32_t autospace) {
 #ifndef EMOON_FRACTIONAL_PANGO
+  (void)autospace;
   (void)text; (void)len; (void)family; (void)family_len;
   (void)size; (void)weight; (void)width;
   return -1;
@@ -132,7 +254,9 @@ double emoon_web_measure(const uint8_t *text, int32_t len,
   if (!isfinite(width) || width > 1048576) return -1;
   WebFonts *fonts = web_fonts();
   if (!fonts) return -1;
-  PangoLayout *layout = web_layout(fonts, text, len, family, family_len, size, weight);
+  WebGaps gaps;
+  PangoLayout *layout = web_layout(fonts, text, len, family, family_len, size,
+                                   weight, autospace ? &gaps : NULL, CSS_ADVANCES);
   if (!layout) return -1;
   if (width >= 0) {
     pango_layout_set_wrap(layout, width == 0 ? PANGO_WRAP_WORD : PANGO_WRAP_WORD_CHAR);
@@ -158,8 +282,9 @@ double emoon_web_measure(const uint8_t *text, int32_t len,
  * len means no elision, -1 means the platform does not support this run. */
 int32_t emoon_web_ellipsis(const uint8_t *text, int32_t len,
                            const uint8_t *family, int32_t family_len,
-                           double size, int32_t weight, double room) {
+                           double size, int32_t weight, double room, int32_t autospace) {
 #ifndef EMOON_FRACTIONAL_PANGO
+  (void)autospace;
   (void)text; (void)len; (void)family; (void)family_len;
   (void)size; (void)weight; (void)room;
   return -1;
@@ -167,7 +292,9 @@ int32_t emoon_web_ellipsis(const uint8_t *text, int32_t len,
   if (!isfinite(room) || room < 0 || room > 1048576) return -1;
   WebFonts *fonts = web_fonts();
   if (!fonts) return -1;
-  PangoLayout *layout = web_layout(fonts, text, len, family, family_len, size, weight);
+  WebGaps gaps;
+  PangoLayout *layout = web_layout(fonts, text, len, family, family_len, size,
+                                   weight, autospace ? &gaps : NULL, CSS_ADVANCES);
   if (!layout) return -1;
   pango_layout_set_width(layout, (int)(room * PANGO_SCALE));
   pango_layout_set_ellipsize(layout, PANGO_ELLIPSIZE_END);
@@ -179,17 +306,18 @@ int32_t emoon_web_ellipsis(const uint8_t *text, int32_t len,
     for (GSList *p = line->runs; p && cut < 0; p = p->next) {
       PangoGlyphItem *run = p->data;
       if (run->item->analysis.flags & PANGO_ANALYSIS_FLAG_IS_ELLIPSIS)
-        cut = run->item->offset;
+        cut = autospace ? source_offset(&gaps, run->item->offset) : run->item->offset;
     }
     /* CSS clips the first grapheme, rather than eliding the entire
      * line, when even that grapheme plus the ellipsis cannot fit. */
     if (cut == 0) {
       int count = 0;
       const PangoLogAttr *attrs = pango_layout_get_log_attrs_readonly(layout, &count);
-      const char *base = (const char *)text;
+      const char *base = pango_layout_get_text(layout);
       for (int i = 1; i < count; ++i) {
         if (attrs[i].is_cursor_position) {
           cut = (int)(g_utf8_offset_to_pointer(base, i) - base);
+          if (autospace) cut = source_offset(&gaps, cut);
           break;
         }
       }
@@ -244,7 +372,6 @@ static FT_Face run_face(WebFonts *fonts, PangoFont *font, double size) {
  * full precision in the advance, then choose a phase at each glyph. */
 static int draw_glyph(FT_Face face, PangoGlyph glyph, double x, int y,
                       int w, int h, uint32_t color, uint8_t *dest) {
-  if (glyph == PANGO_GLYPH_EMPTY) return 1;
   if ((glyph & PANGO_GLYPH_UNKNOWN_FLAG) || x < -512 || x > w + 512) return 0;
   int q = (int)lround(x * 4);
   int left = (int)floor(q * 0.25);
@@ -280,10 +407,11 @@ static int draw_glyph(FT_Face face, PangoGlyph glyph, double x, int y,
  * On failure ignore all partial output and draw the original text run. */
 int32_t emoon_web_raster(const uint8_t *text, int32_t len,
                          const uint8_t *family, int32_t family_len,
-                         double size, int32_t weight, double origin_x,
+                         double size, int32_t weight, int32_t autospace, double origin_x,
                          int32_t origin_y, int32_t width, int32_t height,
                          uint32_t color, uint8_t *dest, int32_t capacity) {
 #ifndef EMOON_FRACTIONAL_PANGO
+  (void)autospace;
   (void)text; (void)len; (void)family; (void)family_len; (void)size; (void)weight;
   (void)origin_x; (void)origin_y; (void)width; (void)height; (void)color;
   (void)dest; (void)capacity;
@@ -296,7 +424,9 @@ int32_t emoon_web_raster(const uint8_t *text, int32_t len,
       capacity != width * height * 4) return 0;
   WebFonts *fonts = web_fonts();
   if (!fonts) return 0;
-  PangoLayout *layout = web_layout(fonts, text, len, family, family_len, size, weight);
+  WebGaps gaps;
+  PangoLayout *layout = web_layout(fonts, text, len, family, family_len, size,
+                                   weight, autospace ? &gaps : NULL, CSS_ADVANCES);
   if (!layout) return 0;
   int ok = 0;
   if (pango_layout_get_line_count(layout) != 1) goto done;
@@ -308,13 +438,22 @@ int32_t emoon_web_raster(const uint8_t *text, int32_t len,
   for (GSList *p = line->runs; p; p = p->next) {
     if (++count > 64) goto done;
     PangoGlyphItem *run = p->data;
-    FT_Face face = run_face(fonts, run->item->analysis.font, size);
-    if (!face) goto done;
+    FT_Face face = NULL;
     for (int i = 0; i < run->glyphs->num_glyphs; ++i) {
       const PangoGlyphInfo *g = &run->glyphs->glyphs[i];
+      /* A Pango shape may carry only advance (e.g. an autospace).
+       * Empty glyphs have no ink and no meaningful color flag. */
+      if (g->glyph == PANGO_GLYPH_EMPTY) {
+        advance += g->geometry.width;
+        continue;
+      }
 #if PANGO_VERSION_CHECK(1, 50, 0)
       if (g->attr.is_color) goto done;
 #endif
+      if (!face) {
+        face = run_face(fonts, run->item->analysis.font, size);
+        if (!face) goto done;
+      }
       double x = origin_x + (advance + g->geometry.x_offset) / (double)PANGO_SCALE;
       int y = baseline + (int)lround(g->geometry.y_offset / (double)PANGO_SCALE);
       if (!draw_glyph(face, g->glyph, x, y, width, height, color, dest)) {

@@ -1,0 +1,41 @@
+{
+  "schema": 1,
+  "name": "Box measurements · ResizeObserver",
+  "windows": { "main": { "size": [560, 400] } },
+  "probes": {
+    "panel": { "id": "panel" },
+    "bar": { "id": "bar" },
+    "copy": { "id": "copyBar" },
+    "zero": { "id": "copyData", "text": "Copy content width 0 px" },
+    "normal": { "id": "stats", "text": "Inner 192 x 64 at 14, 10" },
+    "padded": { "id": "stats", "text": "Inner 172 x 52 at 24, 16" },
+    "insets": { "id": "insets", "text": "Inset 2, 2 / 184 x 28" },
+    "boxes": { "id": "boxes", "text": "Border 224 / client 220 x 84" }
+  },
+  "steps": [
+    {
+      "id": "open",
+      "window": "main",
+      "observe": ["panel", "bar", "copy", "normal", "boxes", "insets"],
+      "ready": ["panel"]
+    },
+    {
+      "id": "padding",
+      "action": { "type": "resize", "size": [460, 400] },
+      "observe": ["panel", "bar", "copy", "padded", "boxes", "insets"],
+      "ready": ["panel"]
+    },
+    {
+      "id": "hide",
+      "action": { "type": "resize", "size": [400, 400] },
+      "observe": ["panel", "bar", "zero", "padded", "boxes", "insets"],
+      "ready": ["panel"]
+    },
+    {
+      "id": "restore",
+      "action": { "type": "resize", "size": [560, 400] },
+      "observe": ["panel", "bar", "copy", "normal", "boxes", "insets"],
+      "ready": ["panel"]
+    }
+  ]
+}

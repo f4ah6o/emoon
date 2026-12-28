@@ -238,11 +238,62 @@ fn icon_source(src : String) -> String? {
   if stack.is_empty() { Some(xml) } else { None }
 }
 
+///| Raster pixels outlive a single scroll frame, but not their layout.
+/// Always re-read local assets and validate the XML before lookup. A path
+/// may name different content over time. Neither position nor display-list
+/// offsets belong to the reusable pixels.
+priv struct IconRasterCache {
+  images : Map[(String, Int, Int, UInt?, Double), Bytes]
+  mut bytes : Int
+}
+
 ///|
-fn emit_svg(src : String, x : Double, y : Double, w : Double, h : Double, opacity : Double, cmds : Array[DrawCmd], pool : Array[Byte], tint? : UInt? = None) -> Unit {
+fn IconRasterCache::new() -> IconRasterCache {
+  { images: {}, bytes: 0 }
+}
+
+///|
+fn IconRasterCache::emit_svg(
+  self : IconRasterCache,
+  src : String,
+  x : Double,
+  y : Double,
+  w : Double,
+  h : Double,
+  opacity : Double,
+  cmds : Array[DrawCmd],
+  pool : Array[Byte],
+  tint? : UInt? = None,
+) -> Unit {
   guard w >= 1 && h >= 1 && w <= 1024 && h <= 1024 && w*h <= 65536 && pool.length() < 8388608 && icon_source(src) is Some(xml) else { return }
   let iw = (w + 0.5).to_int()
   let ih = (h + 0.5).to_int()
+  let key = (xml, iw, ih, tint, opacity)
+  let start = pool.length()
+  if self.images.get(key) is Some(data) {
+    for b in data { pool.push(b) }
+  } else {
+    append_icon_pixels(xml, iw, ih, opacity, tint, pool)
+    if pool.length() == start { return }
+    // Include UTF-16 keys in the budget. A full cache only costs time.
+    let cost = pool.length() - start + 2 * xml.length()
+    if self.images.length() < 64 && self.bytes + cost <= 1048576 {
+      self.images[key] = Bytes::from_array(pool[start:])
+      self.bytes += cost
+    }
+  }
+  cmds.push({ op: 6, x, y, w: iw.to_double(), h: ih.to_double(), rgba: 0U, radius: 0, border_width: 0, text_offset: start.reinterpret_as_uint(), text_len: (pool.length() - start).reinterpret_as_uint(), font_size: 0, image_id: 0U })
+}
+
+///|
+fn append_icon_pixels(
+  xml : String,
+  iw : Int,
+  ih : Int,
+  opacity : Double,
+  tint : UInt?,
+  pool : Array[Byte],
+) -> Unit {
   guard @svg.parse_svg_document(xml) is Some(doc) else { return }
   if doc.root.view_box is Some(v) {
     if v.width < 1 || v.height < 1 { return }
@@ -252,7 +303,6 @@ fn emit_svg(src : String, x : Double, y : Double, w : Double, h : Double, opacit
   let scale = if iw <= 64 && ih <= 64 { 4 } else { 2 }
   let samples = scale * scale
   let img = render_icon(doc, iw * scale, ih * scale)
-  let start = pool.length()
   for row in 0..<ih {
     for col in 0..<iw {
       let mut r = 0
@@ -281,7 +331,6 @@ fn emit_svg(src : String, x : Double, y : Double, w : Double, h : Double, opacit
       pool.push(clamp_byte((alpha.to_double() * opacity / samples.to_double() + 0.5).to_int()).to_byte())
     }
   }
-  cmds.push({ op: 6, x, y, w: iw.to_double(), h: ih.to_double(), rgba: 0U, radius: 0, border_width: 0, text_offset: start.reinterpret_as_uint(), text_len: (pool.length() - start).reinterpret_as_uint(), font_size: 0, image_id: 0U })
 }
 
 ///| The SVG backend supports linear gradients on rectangles but not paths.

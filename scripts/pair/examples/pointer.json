@@ -22,29 +22,39 @@
     "status": {
       "id": "status"
     },
+    "badge": {
+      "id": "@class:badge"
+    },
+    "preview": {
+      "id": "@class:preview"
+    },
+    "count": {
+      "id": "status",
+      "text": "Item count"
+    },
     "idle": {
       "id": "status",
       "text": "Ready"
     },
     "first": {
       "id": "status",
-      "text": "Preview North"
+      "text": "Preview North at 24 / 100"
     },
     "second": {
       "id": "status",
-      "text": "Preview East"
+      "text": "Preview East at 4 / 100"
     },
     "third": {
       "id": "status",
-      "text": "Preview West"
+      "text": "Preview West at 104 / 100"
     }
   },
   "steps": [
     {
       "id": "open",
       "window": "main",
-      "observe": ["shelf", "north", "east", "west", "idle"],
-      "ready": ["idle"]
+      "observe": ["badge", "shelf", "north", "east", "west", "idle"],
+      "ready": ["badge", "idle"]
     },
     {
       "id": "beside",
@@ -52,7 +62,7 @@
         "type": "move",
         "at": [275, 85]
       },
-      "observe": ["shelf", "north", "east", "west", "idle"],
+      "observe": ["badge", "shelf", "north", "east", "west", "idle"],
       "ready": ["idle"]
     },
     {
@@ -61,9 +71,14 @@
         "type": "resize",
         "size": [500, 400]
       },
-      "observe": ["shelf", "north", "east", "west", "first"],
+      "observe": ["badge", "shelf", "north", "east", "west", "preview", "first"],
       "ready": ["first"],
       "checks": [
+        {
+          "probe": "badge",
+          "axis": "x",
+          "range": [-80, -80]
+        },
         {
           "probe": "shelf",
           "axis": "x",
@@ -77,7 +92,7 @@
         "type": "move",
         "at": [214, 74]
       },
-      "observe": ["shelf", "north", "east", "west", "first"],
+      "observe": ["badge", "shelf", "north", "east", "west", "preview", "first"],
       "ready": ["first"]
     },
     {
@@ -88,7 +103,7 @@
         "direction": "down",
         "ticks": 1
       },
-      "observe": ["shelf", "north", "east", "west", "second"],
+      "observe": ["badge", "shelf", "north", "east", "west", "preview", "second"],
       "ready": ["second"],
       "checks": [
         {
@@ -109,7 +124,7 @@
         "type": "move",
         "at": [214, 176]
       },
-      "observe": ["shelf", "north", "east", "west", "third"],
+      "observe": ["badge", "shelf", "north", "east", "west", "preview", "third"],
       "ready": ["third"]
     },
     {
@@ -118,7 +133,7 @@
         "type": "move",
         "at": [32, 325]
       },
-      "observe": ["shelf", "north", "east", "west", "idle"],
+      "observe": ["badge", "shelf", "north", "east", "west", "idle"],
       "ready": ["idle"]
     },
     {
@@ -127,7 +142,7 @@
         "type": "move",
         "at": [275, 85]
       },
-      "observe": ["shelf", "north", "east", "west", "second"],
+      "observe": ["badge", "shelf", "north", "east", "west", "preview", "second"],
       "ready": ["second"]
     },
     {
@@ -136,15 +151,54 @@
         "type": "resize",
         "size": [660, 400]
       },
-      "observe": ["shelf", "north", "east", "west", "idle"],
+      "observe": ["badge", "shelf", "north", "east", "west", "idle"],
       "ready": ["idle"],
       "checks": [
+        {
+          "probe": "badge",
+          "axis": "x",
+          "range": [80, 80]
+        },
         {
           "probe": "shelf",
           "axis": "x",
           "range": [160, 160]
         }
       ]
+    },
+    {
+      "id": "besideBadge",
+      "action": {
+        "type": "move",
+        "at": [233, 316]
+      },
+      "observe": ["badge", "shelf", "idle"],
+      "ready": ["idle"]
+    },
+    {
+      "id": "badgeIn",
+      "action": {
+        "type": "resize",
+        "size": [500, 400]
+      },
+      "observe": ["badge", "shelf", "count"],
+      "ready": ["count"],
+      "checks": [
+        {
+          "probe": "badge",
+          "axis": "x",
+          "range": [-80, -80]
+        }
+      ]
+    },
+    {
+      "id": "badgeOut",
+      "action": {
+        "type": "resize",
+        "size": [660, 400]
+      },
+      "observe": ["badge", "shelf", "idle"],
+      "ready": ["idle"]
     }
   ]
 }
