@@ -38,3 +38,47 @@ test "missing length defaults do not replace scoped or inline variables" {
     #|.a{font:14px sans-serif;margin:-10px calc(-1*var(--inline,8px)) var(--dark,12px);content:"var(--missing,14px)"}
   assert_eq(normalize_lengths(source, names), expected)
 }
+
+///|
+test "rewrite live hover selectors without changing media conditions and literal content" {
+  let input =
+    #|@media (hover:hover){.card:hover i,[data-label=":hover"]:hover{content:":hover";--a::hover}}
+    #|button:not(:hover),:hovering,.\:hover{color:blue}
+    #|@supports selector(:hover){:hover{color:green}}
+  let expected =
+    #|@media (hover:hover){.card[data-emoon-hover] i,[data-label=":hover"][data-emoon-hover]{content:":hover";--a::hover}}
+    #|button:not([data-emoon-hover]),:hovering,.\:hover{color:blue}
+    #|@supports selector(:hover){[data-emoon-hover]{color:green}}
+  assert_eq(normalize_selectors(input, true), expected)
+  assert_eq(normalize_selectors(input, false), input)
+}
+
+///|
+test "desktop pointer media filters false branches without changing unrelated queries" {
+  let sheet =
+    #|@media (hover: none), (pointer: coarse){a{color:red}}
+    #|@media (any-pointer:none),(max-width:400px){p{color:blue}}
+    #|@media not screen and (any-hover:none){b:hover{color:black}}
+    #|@media (hover: hover) and (pointer: fine){i{color:white}}
+    #|@media (hover:none) or (width < 240px){p{color:blue}}
+    #|.demo{content:"@media (hover:none){ }"}
+  let expected =
+    #|@media not all, not all{a{color:red}}
+    #|@media not all, (max-width:400px){p{color:blue}}
+    #|@media all{b[data-emoon-hover]{color:black}}
+    #|@media (hover: hover) and (pointer: fine){i{color:white}}
+    #|@media (hover:none) or (width < 240px){p{color:blue}}
+    #|.demo{content:"@media (hover:none){ }"}
+  assert_eq(normalize_selectors(sheet, true), expected)
+  assert_eq(normalize_selectors(sheet, false), sheet)
+  assert_eq(normalize_selectors("@media (pointer:coarse){i{width:0}}", true),
+    "@media not all{i{width:0}}")
+}
+
+///|
+test "desktop pointer media and hover accept ASCII case-insensitive keywords" {
+  assert_eq(normalize_selectors("@MEDIA (HOVER: NONE){a:HOVER{color:red}}", true),
+    "@MEDIA not all{a[data-emoon-hover]{color:red}}")
+  assert_eq(normalize_selectors("@media (POINTER: COARSE){b{color:blue}}", true),
+    "@media not all{b{color:blue}}")
+}

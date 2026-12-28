@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { settle } from '../capture.mjs'
+import { settle, waitForClick } from '../capture.mjs'
 import { frameReader, prefix } from '../adapters.mjs'
 import { decodeXwd, profile, digest, until } from '../x11.mjs'
 const base = { version: 1, window: '12', serial: 1, wheels: 0, viewport: [100, 60], scroll: [0, 0], boxes: [] }
@@ -123,4 +123,39 @@ test('new profiles use only their own XDG paths and an allowlisted environment',
     readFileSync(join(env.XDG_CONFIG_HOME, 'user-dirs.dirs'), 'utf8'),
     'XDG_DOCUMENTS_DIR="$HOME/Documents"\n',
   )
+})
+
+test('click marks are optional on legacy frames and monotone once advertised', () => {
+  for (const bad of [
+    { clicks: 0, lastClick: null },
+    { clicks: 1, lastClick: [1, 2] },
+    { clicks: 2, lastClick: [1] },
+    { clicks: 2.5, lastClick: [1, 2] },
+    { clicks: 2, lastClick: [1, 'other'] },
+    {},
+  ]) {
+    const pipe = frameReader()
+    pipe.feed(line({ clicks: 1, lastClick: [12, 5] }))
+    pipe.feed(line({ serial: 2, ...bad }))
+    assert.throws(() => pipe.get(), /click frame/)
+  }
+  const pipe = frameReader()
+  pipe.feed(line({ clicks: 0, lastClick: null }) + line({ serial: 2, clicks: 1, lastClick: [10, 8] }))
+  pipe.feed(line({ serial: 3, clicks: 1, lastClick: [10, 8] }))
+  pipe.feed(line({ window: '13' }))
+  assert.equal(pipe.get().get('12').clicks, 1)
+  assert.equal(pipe.get().get('13').clicks, undefined)
+})
+
+test('click delivery ignores old stable frames and rejects duplicates or a different point', async () => {
+  const stale = { clicks: 2, lastClick: [18, 3] }
+  const next = { clicks: 3, lastClick: [31, 42] }
+  const frames = [stale, stale, stale, undefined, next]
+  await waitForClick(async () => frames.shift(), stale, [31, 42], 1000)
+  assert.equal(frames.length, 0)
+  await waitForClick(async () => assert.fail('legacy frame'), {}, [31, 42], 100)
+  await assert.rejects(waitForClick(async () => next, stale, [31, 43], 100), /different coordinates/)
+  await assert.rejects(waitForClick(async () => ({ ...next, window: '13' }), { ...stale, window: '12' }, [31, 42], 100), /different window/)
+  await assert.rejects(waitForClick(async () => next, { clicks: 1 }, [31, 42], 100), /extra click/)
+  await assert.rejects(waitForClick(async () => stale, stale, [31, 42], 1), /click delivery/)
 })

@@ -235,3 +235,173 @@ test('a live input serializes one escaped current value and no sibling text', ()
   doc.body.appendChild(textarea)
   assert.match(snapshot(), /<textarea [^>]*>two\nlines<\/textarea>/)
 })
+
+test('hover follows the hit element and its ancestors without exposing wire attributes', () => {
+  const win = renderer(), doc = win.document
+  const tile = doc.createElement('button'), icon = doc.createElement('i')
+  tile.id = 'tile'
+  tile.appendChild(icon)
+  doc.body.appendChild(tile)
+  tile.setAttribute('data-emoon-hover', 'authored')
+  const before = win.__emoonLayoutSnapshot(480, 320)
+  assert.doesNotMatch(before.html, /data-emoon-hover/)
+  assert.equal(tile.matches(':hover'), false)
+  assert.equal(win.__emoonPointerAt(icon._uid, 12, 18, true), true)
+  assert.equal(tile.matches('button:hover'), true)
+  assert.equal(icon.matches('#tile:hover'), false)
+  assert.equal(icon.closest('#tile:hover'), tile)
+  assert.equal(doc.querySelector('i:hover'), icon)
+  const hover = win.__emoonLayoutSnapshot()
+  assert.deepEqual([...hover.pointer], [12, 18])
+  assert.match(hover.html, /<button [^>]*data-emoon-hover=""/)
+  assert.match(hover.html, /<i [^>]*data-emoon-hover=""/)
+  assert.equal(tile.getAttribute('data-emoon-hover'), 'authored')
+  assert.equal(icon.hasAttribute('data-emoon-hover'), false)
+  assert.doesNotMatch(win.__emoonSerializeDocument(), /data-emoon-hover=""/)
+  assert.equal(win.__emoonPointerAt(null, 510, 18, false), true)
+  assert.equal(tile.matches(':hover'), false)
+  assert.doesNotMatch(win.__emoonLayoutSnapshot().html, /data-emoon-hover/)
+})
+
+test('sibling transitions bubble over and out but leave the common ancestor hovered', () => {
+  const win = renderer(), doc = win.document
+  const parent = doc.createElement('section'), a = doc.createElement('button'), b = doc.createElement('button')
+  a.id = 'first'
+  b.id = 'second'
+  parent.appendChild(a)
+  parent.appendChild(b)
+  doc.body.appendChild(parent)
+  win.__emoonLayoutSnapshot(400, 300)
+  const log = []
+  for (const node of [parent, a, b]) {
+    for (const t of ['pointerout', 'pointerleave', 'pointerover', 'pointerenter', 'mouseout', 'mouseleave', 'mouseover', 'mouseenter']) {
+      node.addEventListener(t, e => {
+        assert.equal(e.clientX, 32)
+        assert.equal(e.clientY, 15)
+        assert.equal(e.currentTarget, node)
+        assert.equal(e instanceof win.PointerEvent, t.startsWith('pointer'))
+        assert.equal(e instanceof win.MouseEvent, true)
+        log.push([t, node.id || 'parent', e.relatedTarget?.id || '-'].join(' '))
+      })
+    }
+  }
+  assert.equal(win.__emoonPointerAt(a._uid, 32, 15, true), true)
+  log.length = 0
+  assert.equal(win.__emoonPointerAt(a._uid, 32, 15, false), false)
+  assert.equal(win.__emoonPointerAt(b._uid, 32, 15, false), true)
+  assert.deepEqual(log, ['pointer', 'mouse'].flatMap(type => [
+    type + 'out first second', type + 'out parent second', type + 'leave first second',
+    type + 'over second first', type + 'over parent first', type + 'enter second first',
+  ]))
+  b.onmouseleave = () => log.push('detached')
+  parent.removeChild(b)
+  win.__emoonLayoutSnapshot()
+  assert.equal(win.__emoonPointerAt(a._uid, 32, 15, false), true)
+  assert.equal(b.matches(':hover'), false)
+  assert.equal(log.includes('detached'), false)
+})
+
+test('stationary hit tests do not synthesize motion or request redundant paints', async () => {
+  const win = renderer(), doc = win.document, panel = doc.createElement('section')
+  doc.body.appendChild(panel)
+  win.__emoonLayoutSnapshot(400, 300)
+  const moves = []
+  panel.onpointermove = e => moves.push([e.pointerType, e.clientX, e.buttons, e.button])
+  assert.equal(win.__emoonPointerAt(panel._uid, 3, 4, true), true)
+  win.__emoonLayoutSnapshot()
+  assert.equal(win.__emoonPointerAt(panel._uid, 7, 4, true), false)
+  assert.equal(win.__emoonPointerAt(panel._uid, 7, 4, false), false)
+  assert.deepEqual(moves, [['mouse', 3, 0, -1], ['mouse', 7, 0, -1]])
+  assert.equal(win.__emoonRunTimers(), false)
+  panel.onmousemove = e => { panel.style.left = e.clientX + 'px' }
+  assert.equal(win.__emoonPointerAt(panel._uid, 8, 4, true), true)
+  win.__emoonLayoutSnapshot()
+  assert.equal(win.__emoonRunTimers(), false)
+  panel.onmousemove = () => win.queueMicrotask(() => panel.setAttribute('title', 'changed'))
+  assert.equal(win.__emoonPointerAt(panel._uid, 9, 4, true), false)
+  await Promise.resolve()
+  assert.equal(win.__emoonRunTimers(), true)
+  assert.equal(win.__emoonRunTimers(), false)
+})
+
+test('a native click carries coordinates and respects cancelled pointerdown', () => {
+  const win = renderer(), doc = win.document, button = doc.createElement('button')
+  button.id = 'submit'
+  doc.body.appendChild(button)
+  win.__emoonLayoutSnapshot(480, 280)
+  const log = []
+  for (const name of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) {
+    button.addEventListener(name, e => { log.push([e.type, e.clientX, e.clientY, e.buttons]) })
+  }
+  assert.equal(win.__emoonPointerClick('submit', 35, 28), true)
+  assert.deepEqual(log, [
+    ['pointerdown', 35, 28, 1], ['mousedown', 35, 28, 1], ['pointerup', 35, 28, 0],
+    ['mouseup', 35, 28, 0], ['click', 35, 28, 0],
+  ])
+  log.length = 0
+  button.onpointerdown = e => e.preventDefault()
+  assert.equal(win.__emoonPointerClick('submit', 8, 14), true)
+  assert.deepEqual(log.map(row => row[0]), ['pointerdown', 'pointerup', 'click'])
+  assert.equal(win.__emoonPointerClick('missing', 8, 14), false)
+})
+
+test('reflects input type and keeps password edits out of the layout wire and outerHTML', () => {
+  const win = renderer(), doc = win.document, control = doc.createElement('input')
+  doc.body.appendChild(control)
+  assert.equal(control.type, 'text')
+  assert.equal(control.hasAttribute('type'), false)
+  control.type = 'password'
+  control.value = 'Example🌐'
+  assert.equal(control.getAttribute('type'), 'password')
+  for (const html of [win.__emoonLayoutSnapshot().html, win.__emoonSerializeLayout()]) {
+    assert.match(html, /value="\*{8}"/)
+    assert.doesNotMatch(html, /Example/)
+  }
+  assert.doesNotMatch(control.outerHTML, /Example/)
+  assert.equal(control.value, 'Example🌐')
+  control.setAttribute('TYPE', 'PASSWORD')
+  control.setAttribute('value', 'Initial')
+  assert.equal(control.type, 'password')
+  assert.doesNotMatch(win.__emoonLayoutSnapshot().html, /Initial|Example/)
+  control.removeAttribute('type')
+  assert.equal(control.type, 'text')
+  assert.match(win.__emoonLayoutSnapshot().html, /value="Example🌐"/)
+})
+
+test('desktop pointer and hover media agree with styles, including negative cases', () => {
+  const win = renderer()
+  win.__emoonLayoutSnapshot(660, 400)
+  for (const query of ['(hover:hover)', '(any-hover)', '(any-pointer: fine)', '(pointer: fine) and (min-width: 600px)']) {
+    assert.equal(win.matchMedia(query).matches, true, query)
+  }
+  for (const query of ['(any-hover: none)', '(pointer: coarse)', '(hover:none), (any-pointer: none)']) {
+    assert.equal(win.matchMedia(query).matches, false, query)
+  }
+  const style = win.document.createElement('style')
+  style.textContent = 'section:hover { color: red }'
+  style.media = '(hover: none)'
+  win.document.head.appendChild(style)
+  assert.deepEqual([...win.__emoonLayoutSnapshot().styles], [])
+  style.media = '(pointer: fine) and (hover: hover)'
+  assert.deepEqual([...win.__emoonLayoutSnapshot().styles], [style.textContent])
+})
+
+test('clicking an anonymous layout target bubbles to its delegated handler', () => {
+  const win = renderer(), doc = win.document, tile = doc.createElement('div')
+  doc.body.appendChild(tile)
+  win.__emoonLayoutSnapshot(480, 320)
+  const targets = []
+  doc.body.addEventListener('click', e => targets.push(e.target))
+  assert.equal(win.__emoonPointerClick('', 32, 48, tile._uid), true)
+  assert.equal(win.__emoonPointerClick('', 6, 8, -1), true)
+  assert.deepEqual(targets, [tile, doc.body])
+})
+
+test('desktop pointer media is case-insensitive and simple negation fails closed for unknown syntax', () => {
+  const win = renderer()
+  win.__emoonLayoutSnapshot(660, 400)
+  for (const query of ['(HOVER: HOVER)', 'NOT SCREEN AND (ANY-HOVER:NONE)', 'not (pointer: coarse)'])
+    assert.equal(win.matchMedia(query).matches, true, query)
+  for (const query of ['(POINTER: COARSE)', 'NOT (POINTER: FINE)', 'not (unknown-feature: none)', 'not ((hover:none) or (pointer:coarse))'])
+    assert.equal(win.matchMedia(query).matches, false, query)
+})

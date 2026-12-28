@@ -176,3 +176,23 @@ test "spaces after fallback glyphs keep the primary font's advance" {
   assert_true((gap - width(" ")).abs() <= 2.0 / 64.0)
   assert_true((width("章  b") - width("章 b") - width(" ")).abs() <= 2.0 / 64.0)
 }
+
+///|
+test "the CSS line origin is rounded independently of fractional half-leading" {
+  if @linux_text.require_grayscale_raster() is Err(_) {
+    return
+  }
+  for text in ["Night reading", "夜の読書", "1日の散歩"] {
+    let family = web_family("sans-serif", text)
+    for size in [10.0, 11.0, 12.0, 12.5, 13.0, 14.0, 15.0, 16.0] {
+      fn origin(y : Double) -> Double {
+        text_ink(2.25, y, 180, 24, size * 1.5, family, text, size, 400).1
+      }
+      let y = origin(24)
+      assert_eq(origin(24.25), y)
+      assert_eq(origin(24.5), y + 1)
+      assert_eq(origin(24.75), y + 1)
+      assert_eq(origin(25.0), y + 1)
+    }
+  }
+}

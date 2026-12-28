@@ -279,3 +279,22 @@ test('repeat checks also catch a changing scrollport with the same pixels', (t) 
   assert.equal(exitCode(report), 1)
   assert.deepEqual(report.instability[0].changed, ['scrollers'])
 })
+
+test('offline scoring checks advertised click delivery without rejecting legacy traces', t => {
+  const { trace, src, run } = fixture(t)
+  trace.scenario.steps[1].action = { type: 'click', at: [17, 13] }
+  for (const pair of [run.reference, run.candidate]) {
+    pair.steps[1].input = { type: 'click', point: [17, 13], aim: 'absolute' }
+    pair.steps[1].wheels = 0
+    pair.steps[1].lastWheel = null
+  }
+  assert.equal(exitCode(analyze(trace, src, src)), 0)
+  const [before, after] = run.candidate.steps
+  Object.assign(before, { clicks: 0, lastClick: null })
+  Object.assign(after, { clicks: 1, lastClick: [17, 13] })
+  assert.equal(exitCode(analyze(trace, src, src)), 0)
+  for (const invalid of [{ clicks: 0 }, { clicks: 2 }, { clicks: undefined }, { lastClick: [16, 13] }]) {
+    Object.assign(after, { clicks: 1, lastClick: [17, 13] }, invalid)
+    assert.equal(exitCode(analyze(trace, src, src)), 2)
+  }
+})

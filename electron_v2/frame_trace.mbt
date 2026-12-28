@@ -11,6 +11,8 @@ priv struct FrameTrace {
   mut serial : Int32
   mut wheels : Int32
   mut last_wheel : Json
+  mut clicks : Int32
+  mut last_click : Json
 }
 
 ///|
@@ -57,6 +59,8 @@ fn FrameTrace::parse(config : String) -> FrameTrace? {
     serial: 0,
     wheels: 0,
     last_wheel: Json::null(),
+    clicks: 0,
+    last_click: Json::null(),
   })
 }
 
@@ -93,6 +97,21 @@ fn FrameTrace::wheel(
 }
 
 ///|
+fn FrameTrace::click(self : FrameTrace, x : Double, y : Double) -> Unit {
+  self.clicks += 1
+  self.last_click = Json::array([Json::number(x), Json::number(y)])
+  // Also acknowledge an input which intentionally left the DOM unchanged.
+  self.pending = true
+}
+
+///|
+/// Record after dispatch, never at dequeue time. Otherwise a queued key or
+/// pointer move can publish a frame that predates the click handler.
+pub fn ManagedWindow::record_click(self : ManagedWindow, x : Double, y : Double) -> Unit {
+  if self.frame_trace is Some(trace) { trace.click(x, y) }
+}
+
+///|
 fn FrameTrace::submitted(
   self : FrameTrace,
   window_id : UInt64,
@@ -116,6 +135,8 @@ fn FrameTrace::submitted(
     ]),
     "wheels": Json::number(self.wheels.to_double()),
     "lastWheel": self.last_wheel,
+    "clicks": Json::number(self.clicks.to_double()),
+    "lastClick": self.last_click,
     "boxes": self.boxes,
   })
   Some("emoon: frame " + frame.stringify())

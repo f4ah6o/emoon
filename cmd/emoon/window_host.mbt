@@ -1151,6 +1151,12 @@ fn sync_renderer_dom(rt : @electron_v2.ElectronV2Runtime, id : UInt64, notify? :
   // Scroll listeners and observers must see the same committed sizes and
   // offsets. Coalesce both kinds of mutation into one extra layout.
   let mut changed = win.sync_scroll_metrics()
+  // Re-hit a stationary pointer after scrolling, resizing or replacing the
+  // DOM. Bound hover-induced changes to the same single extra layout pass.
+  if notify && snapshot is { "pointer": [Number(x,..), Number(y,..)], .. } &&
+    update_pointer(win, x, y, false) {
+    changed = true
+  }
   if notify && snapshot is { "measures": Array(keys), .. } && !keys.is_empty() {
     let rows : Array[Json] = []
     for key in keys {
@@ -1177,6 +1183,26 @@ fn sync_renderer_dom(rt : @electron_v2.ElectronV2Runtime, id : UInt64, notify? :
 }
 
 ///|
+fn update_pointer(
+  win : @electron_v2.ManagedWindow,
+  x : Double,
+  y : Double,
+  moved : Bool,
+) -> Bool {
+  if !win.document_started {
+    return false
+  }
+  let target = if x < 0 || y < 0 || x >= win.layout.viewport_w ||
+    y >= win.layout.viewport_h {
+    "null"
+  } else {
+    win.layout.wheel_target(x, y).to_string()
+  }
+  let script = "typeof __emoonPointerAt === 'function' && __emoonPointerAt(\{target},\{x},\{y},\{moved})"
+  win.renderer_ctx.eval_json(script, "<pointer>") == Some("true")
+}
+
+///|
 fn dispatch_pointer_click(
   rt : @electron_v2.ElectronV2Runtime,
   window_id : UInt64,
@@ -1185,17 +1211,20 @@ fn dispatch_pointer_click(
 ) -> Unit {
   let target = match rt.window_hit_test_id(window_id, x, y) {
     Ok(Some(target_id)) => target_id
-    _ => return
+    Ok(None) => ""
+    Err(_) => return
   }
   guard rt.windows.get(window_id) is Some(win) else { return }
-  let script = "(() => { const el = __emoonHitTarget(" +
+  let uid = if target.is_empty() { win.layout.wheel_target(x, y) } else { -1 }
+  let script = "__emoonPointerClick(" +
     Json::string(target).stringify() +
-    "); if (!el) return false; for (const type of ['mousedown', 'mouseup']) el.dispatchEvent(new MouseEvent(type, { bubbles: true, button: 0 })); el.click(); return true; })()"
+    ",\{x},\{y},\{uid})"
   guard win.renderer_ctx.eval_json(script, "<input>") == Some("true") else {
     return
   }
   // V8 kAuto microtask policy drains the entire microtask queue recursively in one checkpoint.
   ignore(win.isolate.perform_microtask_checkpoint())
+  win.record_click(x, y)
   if sync_renderer_dom(rt, window_id) {
     println("emoon: dispatched click id=\{window_id} target=\{target}")
   }
@@ -1250,6 +1279,12 @@ fn pump_ui(rt : @electron_v2.ElectronV2Runtime) -> Unit {
       Some(event) =>
         match event.kind {
           8 => ignore(sync_renderer_dom(rt, event.window_id))
+          2 =>
+            if rt.windows.get(event.window_id) is Some(win) {
+              let changed = update_pointer(win, event.x, event.y, true)
+              ignore(win.isolate.perform_microtask_checkpoint())
+              if changed { ignore(sync_renderer_dom(rt, event.window_id)) }
+            }
           1 =>
             if event.button == 0 || event.button == 1 {
               dispatch_pointer_click(rt, event.window_id, event.x, event.y)

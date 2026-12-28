@@ -855,7 +855,7 @@ fn ElectronV2Runtime::render_window_scene(
       // Electron's default BrowserWindow canvas is opaque white. Composite
       // transparent document and page colors over it, including on resize.
       background=0xffffffffU,
-      web_text=linux && self.next_image_id == 1U,
+      web_paint=linux && self.next_image_id == 1U,
     ) {
     Ok(c) => c
     Err(e) => return Err(e)
@@ -1019,6 +1019,14 @@ pub fn ElectronV2Runtime::poll_event(self : ElectronV2Runtime) -> NativeEvent? {
       Ok(Some(ev)) => {
         let win_id = self.gpui_to_window_id.get(ev.window().value()).unwrap_or(0UL)
         match ev.kind() {
+          Input(PointerMoved(position~)) =>
+            return Some({
+              window_id: win_id,
+              kind: 2,
+              x: position.x(),
+              y: position.y(),
+              button: 0,
+            })
           Input(PointerButtonPressed(position~, button~, ..)) =>
             return Some({
               window_id: win_id,

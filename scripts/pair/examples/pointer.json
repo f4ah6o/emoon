@@ -1,0 +1,150 @@
+{
+  "schema": 1,
+  "name": "Reading shelf · Pointer hit testing",
+  "windows": {
+    "main": {
+      "size": [660, 400]
+    }
+  },
+  "probes": {
+    "shelf": {
+      "id": "shelf"
+    },
+    "north": {
+      "id": "north"
+    },
+    "east": {
+      "id": "east"
+    },
+    "west": {
+      "id": "west"
+    },
+    "status": {
+      "id": "status"
+    },
+    "idle": {
+      "id": "status",
+      "text": "Ready"
+    },
+    "first": {
+      "id": "status",
+      "text": "Preview North"
+    },
+    "second": {
+      "id": "status",
+      "text": "Preview East"
+    },
+    "third": {
+      "id": "status",
+      "text": "Preview West"
+    }
+  },
+  "steps": [
+    {
+      "id": "open",
+      "window": "main",
+      "observe": ["shelf", "north", "east", "west", "idle"],
+      "ready": ["idle"]
+    },
+    {
+      "id": "beside",
+      "action": {
+        "type": "move",
+        "at": [275, 85]
+      },
+      "observe": ["shelf", "north", "east", "west", "idle"],
+      "ready": ["idle"]
+    },
+    {
+      "id": "narrow",
+      "action": {
+        "type": "resize",
+        "size": [500, 400]
+      },
+      "observe": ["shelf", "north", "east", "west", "first"],
+      "ready": ["first"],
+      "checks": [
+        {
+          "probe": "shelf",
+          "axis": "x",
+          "range": [-160, -160]
+        }
+      ]
+    },
+    {
+      "id": "inside",
+      "action": {
+        "type": "move",
+        "at": [214, 74]
+      },
+      "observe": ["shelf", "north", "east", "west", "first"],
+      "ready": ["first"]
+    },
+    {
+      "id": "down",
+      "action": {
+        "type": "wheel",
+        "at": [214, 74],
+        "direction": "down",
+        "ticks": 1
+      },
+      "observe": ["shelf", "north", "east", "west", "second"],
+      "ready": ["second"],
+      "checks": [
+        {
+          "probe": "north",
+          "axis": "y",
+          "range": [-120, -120]
+        },
+        {
+          "probe": "shelf",
+          "axis": "y",
+          "range": [0, 0]
+        }
+      ]
+    },
+    {
+      "id": "change",
+      "action": {
+        "type": "move",
+        "at": [214, 176]
+      },
+      "observe": ["shelf", "north", "east", "west", "third"],
+      "ready": ["third"]
+    },
+    {
+      "id": "outside",
+      "action": {
+        "type": "move",
+        "at": [32, 325]
+      },
+      "observe": ["shelf", "north", "east", "west", "idle"],
+      "ready": ["idle"]
+    },
+    {
+      "id": "return",
+      "action": {
+        "type": "move",
+        "at": [275, 85]
+      },
+      "observe": ["shelf", "north", "east", "west", "second"],
+      "ready": ["second"]
+    },
+    {
+      "id": "wide",
+      "action": {
+        "type": "resize",
+        "size": [660, 400]
+      },
+      "observe": ["shelf", "north", "east", "west", "idle"],
+      "ready": ["idle"],
+      "checks": [
+        {
+          "probe": "shelf",
+          "axis": "x",
+          "range": [160, 160]
+        }
+      ]
+    }
+  ]
+}

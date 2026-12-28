@@ -42,6 +42,24 @@ fn unpack_float_color(rgba : UInt) -> Result[@primitives.FloatColor, String] {
 }
 
 ///|
+// Snap both edges, not the width in isolation. Adjacent boxes retain their
+// shared edge, and the layout, clipping, and hit-test coordinates stay exact.
+fn snap_web_box(c : @display_list.DrawCmd) -> @display_list.DrawCmd {
+  if !(c.op is (1 | 2)) || c.w < 1 || c.h < 1 {
+    return c
+  }
+  let x = (c.x + 0.5).floor()
+  let y = (c.y + 0.5).floor()
+  {
+    ..c,
+    x,
+    y,
+    w: (c.x + c.w + 0.5).floor() - x,
+    h: (c.y + c.h + 0.5).floor() - y,
+  }
+}
+
+///|
 fn clamp_half_min(value : Double, w : Double, h : Double) -> Double {
   let limit = (if w < h { w } else { h }) / 2.0
   if value < 0.0 {
@@ -199,7 +217,7 @@ pub fn display_list_to_scene(
   viewport_height : Double,
   scale? : Double = 1.0,
   background? : UInt,
-  web_text? : Bool = false,
+  web_paint? : Bool = false,
 ) -> Result[ConvertedScene, String] {
   let vw = if viewport_width > 0.0 { viewport_width } else { 1.0 }
   let vh = if viewport_height > 0.0 { viewport_height } else { 1.0 }
@@ -267,7 +285,7 @@ pub fn display_list_to_scene(
   // image storage to 256 uploads and 64 MiB.
   let mut slots = 0
   let mut budget = 0
-  if web_text && effective_scale == 1.0 {
+  if web_paint && effective_scale == 1.0 {
     slots = 256
     budget = 64 * 1024 * 1024
     for c in dl.cmds {
@@ -279,7 +297,12 @@ pub fn display_list_to_scene(
     slots = slots.min(128)
     budget = budget.min(8 * 1024 * 1024)
   }
-  for c in dl.cmds {
+  for source in dl.cmds {
+    let c = if web_paint && effective_scale == 1.0 {
+      snap_web_box(source)
+    } else {
+      source
+    }
     match c.op {
       // EMOON_DRAW_FILL_RECT
       1 => {

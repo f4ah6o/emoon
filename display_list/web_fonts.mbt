@@ -120,7 +120,10 @@ fn text_ink(
   } else {
     (line - ascent - descent) * 0.5
   }
-  let top = (y + leading).floor() + ascent - (m.baseline + 0.5).floor()
+  // Blink rounds the line origin independently of the integral leading
+  // before the text. Combining those fractions moves half-pixel lines up
+  // or down when consecutive rows have fractional heights.
+  let top = (y + 0.5).floor() + leading.floor() + ascent - (m.baseline + 0.5).floor()
   (x, top, w.max(m.logical_width + 1.0), h.max(m.logical_height + 1.0))
 }
 
