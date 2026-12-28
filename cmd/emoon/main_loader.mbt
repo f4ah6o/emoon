@@ -46,11 +46,14 @@ fn main_bootstrap(
     #|        process.exitCode = 1;
     #|        throw Error('BrowserWindow host unavailable');
     #|      },
+    #|      onWindowRaise(id) {
+    #|        if (call(JSON.stringify(['raise', id])) !== 0) throw Error('Cannot raise native window');
+    #|      },
     #|      onWindowVisible(id, visible) {
     #|        call(JSON.stringify(['setVisible', id, visible === true]));
     #|      },
     #|      onFileRevoked(id, enqueue) { call(id, enqueue); },
-    #|      onLoadFile(id, file, preload, enqueue, current, extraArguments) {
+    #|      onLoadFile(id, file, preload, enqueue, current, extraArguments, location) {
     #|        function embeddedPath(value) {
     #|          const path = value.replace(/^[/]emoon-app[/]/, '');
     #|          if (path.includes(String.fromCharCode(92)) ||
@@ -65,9 +68,7 @@ fn main_bootstrap(
     #|        const args = Array.isArray(extraArguments)
     #|          ? extraArguments.filter(value => typeof value === 'string') : [];
     #|        // Only the owning Node worker sees enqueue.
-    #|        const request = (script !== null || args.length > 0)
-    #|          ? JSON.stringify(['loadFile', id, embeddedPath(String(file)), script, args, process.platform])
-    #|          : JSON.stringify(['loadFile', id, embeddedPath(String(file)), script]);
+    #|        const request = JSON.stringify(['loadFile', id, embeddedPath(String(file)), script, args, process.platform, location]);
     #|        // Path conversion can reenter Main and supersede this load.
     #|        if (!current()) throw Error('Document revoked');
     #|        const result = call(request, enqueue);
@@ -114,7 +115,7 @@ fn main_bootstrap(
     #|    return id === 'node:path' || id === 'node:events' || id === 'node:os';
     #|  }
     #|  function allowedElectronBuiltin(id) {
-    #|    return allowedBuiltin(id) || id === 'node:child_process';
+    #|    return allowedBuiltin(id) || id === 'node:child_process' || id === 'node:url';
     #|  }
     #|  function resolveEmbedded(id, parent) {
     #|    if (id === 'electron') return electronURL;

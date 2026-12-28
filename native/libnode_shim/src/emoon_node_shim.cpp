@@ -24,6 +24,7 @@
 #include <node_version.h>
 #include <uv.h>
 #include <v8.h>
+#include "local_modules.h"
 #include "web_random.h"
 #endif
 
@@ -161,6 +162,9 @@ struct DocumentAuthority {
 
 // Handed to the owner only while window_call sleeps on the reply.
 struct LoadBatch {
+  // A synchronous test-driver reply belongs to one owner dispatch. Never
+  // retain handles or share V8 objects across the two isolates.
+  std::string test_json;
   int32_t window = 0;
   uint64_t document = 0;
   size_t capacity = 0;
@@ -641,11 +645,16 @@ int32_t load_window(v8::Isolate* iso, v8::Local<v8::String> json) {
   if (!a->Get(ctx, 0).ToLocal(&op) || !op->IsString() ||
       !a->Get(ctx, 1).ToLocal(&id) || !id->IsInt32()) return 0;
   if (op->StrictEquals(v8::String::NewFromUtf8Literal(iso, "loadFile"))) {
-    if ((length != 4 && length != 6) ||
+    if ((length != 4 && length != 6 && length != 7) ||
         !a->Get(ctx, 2).ToLocal(&path) || !path->IsString() ||
         !a->Get(ctx, 3).ToLocal(&preload) ||
-        !(preload->IsNull() || preload->IsString())) return 0;
-    if (length == 6) {
+        !(preload->IsNull() || preload->IsString() || preload->IsArray())) return 0;
+    if (length == 7) {
+      v8::Local<v8::Value> location;
+      if (!a->Get(ctx, 6).ToLocal(&location) || !location->IsArray() ||
+          location.As<v8::Array>()->Length() != 4) return 0;
+    }
+    if (length >= 6) {
       v8::Local<v8::Value> extra, platform;
       if (!a->Get(ctx, 4).ToLocal(&extra) || !extra->IsArray() ||
           !a->Get(ctx, 5).ToLocal(&platform) || !platform->IsString()) return 0;
@@ -658,7 +667,7 @@ int32_t load_window(v8::Isolate* iso, v8::Local<v8::String> json) {
         !a->Get(ctx, 2).ToLocal(&generation) || !generation->IsNumber() ||
         !a->Get(ctx, 3).ToLocal(&bundle) || !bundle->IsObject() ||
         !a->Get(ctx, 4).ToLocal(&preload) ||
-        !(preload->IsNull() || preload->IsString())) return 0;
+        !(preload->IsNull() || preload->IsString() || preload->IsArray())) return 0;
     if (length == 7) {
       v8::Local<v8::Value> extra, platform;
       if (!a->Get(ctx, 5).ToLocal(&extra) || !extra->IsArray() ||
@@ -730,6 +739,14 @@ void window_call(const v8::FunctionCallbackInfo<v8::Value>& args) {
       batch.authority->revoke();
     }
     batch.jobs.clear();
+    if (!batch.test_json.empty() && reply == 0) {
+      v8::Local<v8::String> value;
+      if (v8::String::NewFromUtf8(iso, batch.test_json.data(),
+                                  v8::NewStringType::kNormal,
+                                  static_cast<int>(batch.test_json.size())).ToLocal(&value))
+        args.GetReturnValue().Set(value);
+      return;
+    }
     args.GetReturnValue().Set(reply);
   } catch (...) {
     // Zero indicates an unavailable host.
@@ -825,6 +842,8 @@ struct V8ContextState {
   // edges are parent URL + newline + exact import specifier.
   std::unordered_map<std::string, ModuleRecord> modules;
   std::unordered_map<std::string, std::string> module_edges;
+  std::string module_root;
+  size_t local_source_bytes = 0;
   // Bounded cache of compiled UnboundScripts for small hot polling expressions
   // (e.g. <timers>, <ipc-outbox>, <renderer-resource-outbox>).
   std::unordered_map<std::string, v8::Global<v8::UnboundScript>> script_cache;
@@ -1002,6 +1021,42 @@ v8::MaybeLocal<v8::Module> compile_registered_module(
   return module;
 }
 
+std::optional<std::string> resolve_module_edge(V8ContextState* state,
+    const std::string& parent, const std::string& spec) {
+  const auto edge = state->module_edges.find(module_edge_key(parent, spec));
+  if (edge != state->module_edges.end()) return edge->second;
+  if (state->module_root.empty() || !state->active() ||
+      state->modules.find(parent) == state->modules.end()) return {};
+  auto key = emoon_local::resolve(parent, spec);
+  if (!key) return {};
+  if (state->modules.find(*key) == state->modules.end()) {
+    if (state->modules.size() >= 4096) return {};
+    auto source = emoon_local::read_source(state->module_root, *key,
+        emoon_local::kMaxSources - state->local_source_bytes);
+    if (!source) return {};
+    state->local_source_bytes += source->size();
+    state->modules[*key].source = std::move(*source);
+  }
+  return key;
+}
+
+void initialize_import_meta(v8::Local<v8::Context> ctx, v8::Local<v8::Module> mod,
+                            v8::Local<v8::Object> meta) {
+  auto* state = module_state_from_context(ctx);
+  if (!state || !state->active()) return;
+  auto* iso = state->isolate;
+  for (const auto& [name, entry] : state->modules) {
+    if (entry.module.IsEmpty() || entry.module.Get(iso) != mod) continue;
+    const auto url = state->module_root.empty() ? name :
+        emoon_local::file_url(state->module_root + "/" + name);
+    v8::Local<v8::String> value;
+    if (v8::String::NewFromUtf8(iso, url.c_str()).ToLocal(&value))
+      (void)meta->CreateDataProperty(ctx, v8::String::NewFromUtf8Literal(iso, "url"),
+                                     value).FromMaybe(false);
+    break;
+  }
+}
+
 v8::MaybeLocal<v8::Module> resolve_registered_module(
     v8::Local<v8::Context> context, v8::Local<v8::String> specifier,
     v8::Local<v8::FixedArray> import_attributes, v8::Local<v8::Module> referrer) {
@@ -1022,13 +1077,13 @@ v8::MaybeLocal<v8::Module> resolve_registered_module(
     }
   }
   const std::string exact = utf8_value(iso, specifier);
-  auto edge = state->module_edges.find(module_edge_key(parent, exact));
-  if (edge == state->module_edges.end()) {
+  auto target = resolve_module_edge(state, parent, exact);
+  if (!target) {
     iso->ThrowException(v8::Exception::Error(v8::String::NewFromUtf8Literal(
         iso, "emoon: module resolution failed")));
     return {};
   }
-  return compile_registered_module(state, context, edge->second);
+  return compile_registered_module(state, context, *target);
 }
 
 struct DynamicImportState {
@@ -1100,13 +1155,13 @@ v8::MaybeLocal<v8::Promise> import_registered_module_dynamically(
   }
   const std::string parent = utf8_value(iso, resource_name);
   const std::string exact = utf8_value(iso, specifier);
-  auto edge = state->module_edges.find(module_edge_key(parent, exact));
-  if (edge == state->module_edges.end()) {
+  auto target = resolve_module_edge(state, parent, exact);
+  if (!target) {
     return reject_text("emoon: module resolution failed");
   }
   v8::TryCatch caught(iso);
   v8::Local<v8::Module> module;
-  if (!compile_registered_module(state, context, edge->second).ToLocal(&module)) {
+  if (!compile_registered_module(state, context, *target).ToLocal(&module)) {
     v8::Local<v8::Value> reason = caught.HasCaught()
         ? caught.Exception()
         : v8::String::NewFromUtf8Literal(iso, "emoon: module compilation failed").As<v8::Value>();
@@ -1735,6 +1790,23 @@ uint64_t emoon_node_current_document(void) {
   return 0;
 }
 
+int32_t emoon_node_test_reply(const uint8_t* data, int32_t len) {
+#ifdef EMOON_HAS_LIBNODE
+  if (!current_load || current_load->document || !current_load->test_json.empty() ||
+      !data || len <= 0 || len > (4 << 20)) return -1;
+  try {
+    current_load->test_json.assign(reinterpret_cast<const char*>(data), len);
+    return 0;
+  } catch (...) {
+    return -1;
+  }
+#else
+  (void)data;
+  (void)len;
+  return -1;
+#endif
+}
+
 uint64_t emoon_node_stage_invoke(uint64_t document, EmoonSlice channel, EmoonSlice args) {
 #ifdef EMOON_HAS_LIBNODE
   auto* batch = current_load;
@@ -2035,6 +2107,7 @@ EmoonResult emoon_v8_isolate_create(void) {
     v8::Isolate::Initialize(state->isolate, params);
     state->isolate->SetHostImportModuleDynamicallyCallback(
         import_registered_module_dynamically);
+    state->isolate->SetHostInitializeImportMetaObjectCallback(initialize_import_meta);
     g_isolates.emplace(handle, std::move(state));
 #else
     auto state = std::make_unique<StubIsolate>();
@@ -2142,6 +2215,28 @@ EmoonResult emoon_v8_context_create(
   } catch (...) {
     return make_err(EMOON_ERR_INTERNAL, "unknown C++ exception in emoon_v8_context_create");
   }
+}
+
+int32_t emoon_v8_install_module_root(EmoonV8ContextHandle id, const uint8_t* root,
+                                     int32_t length) {
+#ifdef EMOON_HAS_LIBNODE
+  try {
+    if (!root || length <= 0 || length > 4096 || root[0] != '/' ||
+        std::memchr(root, 0, static_cast<size_t>(length))) return -1;
+    std::lock_guard<std::mutex> lock(g_state_mu);
+    auto it = g_contexts.find(id);
+    if (it == g_contexts.end()) return -1;
+    auto& state = *it->second;
+    if (state.kind != EMOON_CTX_RENDERER || state.revoked->load() ||
+        state.owner != std::this_thread::get_id() || !state.module_root.empty() ||
+        !state.modules.empty()) return -1;
+    state.module_root.assign(reinterpret_cast<const char*>(root), static_cast<size_t>(length));
+    return 0;
+  } catch (...) { return -1; }
+#else
+  (void)id; (void)root; (void)length;
+  return -1;
+#endif
 }
 
 int32_t emoon_v8_install_measure(EmoonV8ContextHandle id, void* user,

@@ -145,9 +145,17 @@ fn main {
 
   if is_nodecute {
     println("=== 8. Verifying nodecute selective build against DeepSeek Harness contract ===")
+    let ci_report = env_or("EMOON_NODECUTE_CI_REPORT", "0") == "1"
+    if ci_report {
+      run_or_die("sha256sum '" + emoon_exe + "' > /tmp/nodecute-dsh-prestrip.sha256")
+    }
     run_or_die(
-      "node targets/deepseek-harness/verify_nodecute_libnode.mjs --libnode-dir '" + libnode_dir + "' --smoke '" + smoke + "' --emoon '" + emoon_exe + "'",
+      "node targets/deepseek-harness/verify_nodecute_libnode.mjs --libnode-dir '" + libnode_dir + "' --smoke '" + smoke + "' --emoon '" + emoon_exe + "'" +
+      (if ci_report { " --report-out /tmp/nodecute-dsh-report.json" } else { "" }),
     )
+    if ci_report {
+      run_or_die("sha256sum -c /tmp/nodecute-dsh-prestrip.sha256 && test -s /tmp/nodecute-dsh-report.json")
+    }
   }
 
   if env_or("EMOON_NO_STRIP", "0") != "1" {
@@ -165,6 +173,10 @@ fn main {
     run_or_die("node targets/deepseek-harness/gate2_host_ipc.mjs '" + emoon_exe + "'")
   }
 
+  if is_nodecute && env_or("EMOON_NODECUTE_CI_REPORT", "0") == "1" {
+    // Bind the final executable and its mandatory pre-strip audit report.
+    run_or_die("sha256sum '" + emoon_exe + "' /tmp/nodecute-dsh-report.json > /tmp/nodecute-dsh-final.sha256")
+  }
   run_or_die("node scripts/sdk_inventory.mjs verify-unchanged '" + libnode_dir + "' \"$(cat '" + snap_file + "')\"")
   run_or_die("moon run scripts/size_report.mbtx --target native")
 

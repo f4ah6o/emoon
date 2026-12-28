@@ -9,21 +9,34 @@ fn main_bootstrap_dir(
   user_data : String,
   resources_path : String,
   packaged : Bool,
+  app_args : Array[String],
+  test_driver : String,
 ) -> String {
   let loader =
-    #|(function(entry, appDir, factory, options) {
+    #|(function(entry, appDir, factory, options, appArgs, driver) {
     #|  const { registerHooks, createRequire } = require('module');
     #|  const { pathToFileURL } = require('url');
     #|  const path = require('path');
     #|  const electronURL = 'file:///emoon-internal/electron.mjs';
     #|  const bootstrapURL = 'file:///emoon-internal/bootstrap.mjs';
     #|  const root = path.resolve(appDir);
+    #|  process.argv = [process.execPath, ...(options.isPackaged ? [] : [root]), ...appArgs];
     #|  const entryPath = path.resolve(root, entry);
     #|  if (entryPath !== root && !entryPath.startsWith(root + path.sep))
     #|    throw Error('Application entry escapes its directory');
     #|  const electronSource = factory + `
     #|    import { fileURLToPath as __emoonFileURLToPath } from 'node:url';
     #|    import { relative as __emoonRelative } from 'node:path';
+    #|    import { readFileSync as __emoonRead } from 'node:fs';
+    #|    // Session scripts are registered by privileged Main, which may use
+    #|    // dependencies outside the app tree. Pass bytes, never file access,
+    #|    // into the isolated sandbox. Keep the window preload under the root.
+    #|    function preloadInput(preload, frames) {
+    #|      const script = preload === undefined ? null : appRelative(preload);
+    #|      if (!frames.length) return script;
+    #|      const sources = frames.map(file => __emoonRead(file, 'utf8'));
+    #|      return [script, sources];
+    #|    }
     #|    const __appRoot = ${JSON.stringify(root)};
     #|    const call = globalThis.__emoonWindowCall;
     #|    delete globalThis.__emoonWindowCall;
@@ -58,6 +71,9 @@ fn main_bootstrap_dir(
     #|        process.exitCode = 1;
     #|        throw Error('BrowserWindow host unavailable');
     #|      },
+    #|      onWindowRaise(id) {
+    #|        if (call(JSON.stringify(['raise', id])) !== 0) throw Error('Cannot raise native window');
+    #|      },
     #|      onWindowVisible(id, visible) {
     #|        call(JSON.stringify(['setVisible', id, visible === true]));
     #|      },
@@ -66,13 +82,13 @@ fn main_bootstrap_dir(
     #|        return typeof sendIpc === 'function' &&
     #|          sendIpc(windowId, channel, argsJson, sendId) === true;
     #|      },
-    #|      onLoadURL(id, generation, bundle, preload, enqueue, current, extraArguments) {
+    #|      onLoadURL(id, generation, bundle, preload, enqueue, current, extraArguments, frames) {
     #|        if (!bundle || typeof bundle !== 'object') throw Error('Invalid navigation bundle');
     #|        if (preload !== undefined) {
     #|          if (typeof preload !== 'string') throw Error('Invalid preload path');
     #|          appRelative(preload);
     #|        }
-    #|        const script = preload === undefined ? null : appRelative(preload);
+    #|        const script = preloadInput(preload, frames);
     #|        const args = Array.isArray(extraArguments)
     #|          ? extraArguments.filter(value => typeof value === 'string') : [];
     #|        const request = JSON.stringify(['loadURL', id, generation, bundle, script, args, process.platform]);
@@ -90,18 +106,16 @@ fn main_bootstrap_dir(
     #|        throw Error('Invalid BrowserWindow host request');
     #|      },
     #|      onFileRevoked(id, enqueue) { call(id, enqueue); },
-    #|      onLoadFile(id, file, preload, enqueue, current, extraArguments) {
+    #|      onLoadFile(id, file, preload, enqueue, current, extraArguments, location, frames) {
     #|        const page = appRelative(file);
     #|        if (preload !== undefined) {
     #|          if (typeof preload !== 'string') throw Error('Invalid preload path');
     #|          appRelative(preload);
     #|        }
-    #|        const script = preload === undefined ? null : appRelative(preload);
+    #|        const script = preloadInput(preload, frames);
     #|        const args = Array.isArray(extraArguments)
     #|          ? extraArguments.filter(value => typeof value === 'string') : [];
-    #|        const request = (script !== null || args.length > 0)
-    #|          ? JSON.stringify(['loadFile', id, page, script, args, process.platform])
-    #|          : JSON.stringify(['loadFile', id, page, script]);
+    #|        const request = JSON.stringify(['loadFile', id, page, script, args, process.platform, location]);
     #|        if (!current()) throw Error('Document revoked');
     #|        const result = call(request, enqueue);
     #|        if (result === id && id > 0) return;
@@ -148,6 +162,9 @@ fn main_bootstrap_dir(
     #|    };
     #|    globalThis.__emoonHandleSyncIpc = (windowId, channel, argsJson) =>
     #|      api.ipcMain._sendSync(windowId, channel, argsJson);
+    #|    const driver = globalThis.__emoonTestDriver;
+    #|    delete globalThis.__emoonTestDriver;
+    #|    if (driver) driver(api, call);
     #|    export default api;
     #|  `;
     #|  process.resourcesPath = options.resourcesPath;
@@ -218,6 +235,23 @@ fn main_bootstrap_dir(
     #|  });
     #|  const start = createRequire(path.join(root, '__emoon_bootstrap__.cjs'));
     #|  const { boot } = start(bootstrapURL);
+    #|  // Explicit CLI opt-in only. The test harness owns the pipe, policy and
+    #|  // transport. Neither the preload nor the renderer receives this hook.
+    #|  if (driver) {
+    #|    globalThis.__emoonTestDriver = (api, dispatch) => start(driver)(api, (id, source) => {
+    #|      if (!Number.isSafeInteger(id) || id < 1 || typeof source !== 'string' ||
+    #|          Buffer.byteLength(source) > 2 ** 20) throw Error('Invalid evaluation request');
+    #|      const result = dispatch(JSON.stringify(['test-eval', id, source]));
+    #|      if (typeof result !== 'string') throw Error('Renderer evaluation failed (' + result + ')');
+    #|      return JSON.parse(result);
+    #|    }, (id, x, y) => {
+    #|      if (!Number.isSafeInteger(id) || id < 1 || !Number.isFinite(x) || !Number.isFinite(y))
+    #|        throw Error('Invalid hit test');
+    #|      const result = dispatch(JSON.stringify(['test-hit', id, x, y]));
+    #|      if (typeof result !== 'string') throw Error('Hit test failed (' + result + ')');
+    #|      return JSON.parse(result);
+    #|    });
+    #|  }
     #|  boot(pathToFileURL(entryPath).href).catch((error) => {
     #|    console.error(error && error.stack ? error.stack : String(error));
     #|    process.exitCode = 1;
@@ -240,6 +274,8 @@ fn main_bootstrap_dir(
     Json::Json(app_dir),
     Json::Json(@electron_v2.electron_virtual_module_js()),
     options,
+    Json::Json(app_args),
+    Json::string(test_driver),
   ])
   loader + "(...JSON.parse(" + Json::Json(args.stringify()).stringify() + "));"
 }

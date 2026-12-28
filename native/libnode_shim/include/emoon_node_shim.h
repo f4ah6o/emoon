@@ -136,6 +136,8 @@ typedef void (*EmoonOwnerPump)(void*);
  * a callback-bearing load. Stage copies authorized UTF-8 bytes synchronously.
  * Returns a nonzero request ID on admission only, never a handler result. */
 uint64_t emoon_node_current_document(void);
+/* Owner only, during a synchronous diagnostic request. Copies data. */
+int32_t emoon_node_test_reply(const uint8_t* data, int32_t len);
 uint64_t emoon_node_stage_invoke(uint64_t document, EmoonSlice channel, EmoonSlice args_json);
 /* Stage after a load has committed, while the owner pump is running. The
  * worker checks the live document token before calling Main. */
@@ -216,6 +218,10 @@ EmoonResult emoon_v8_context_destroy(EmoonV8ContextHandle ctx);
 typedef size_t (*EmoonMeasureFn)(void*, EmoonSlice, char*, size_t);
 int32_t emoon_v8_install_measure(EmoonV8ContextHandle ctx, void* user,
     EmoonMeasureFn measure, void (*release)(void*));
+
+/** Enable relative JS imports for an app-directory renderer only. */
+int32_t emoon_v8_install_module_root(EmoonV8ContextHandle ctx,
+    const uint8_t* root, int32_t length);
 
 /** Install synchronous IPC host binding (`__emoonSendSync`) on a Preload Context. */
 int32_t emoon_v8_install_send_sync(EmoonV8ContextHandle ctx, int32_t window_id);

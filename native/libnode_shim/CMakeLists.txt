@@ -72,3 +72,9 @@ add_executable(emoon_node_smoke
   src/smoke_main.cpp
 )
 target_link_libraries(emoon_node_smoke PRIVATE emoon_node_shim)
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" OR APPLE)
+  # Header-only resolver tests run with either SDK or stub configuration.
+  add_executable(emoon_local_modules_test EXCLUDE_FROM_ALL test/local_modules.cpp)
+  target_include_directories(emoon_local_modules_test PRIVATE src)
+endif()

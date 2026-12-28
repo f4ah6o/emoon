@@ -21,7 +21,8 @@ globalThis.__emoonWindowCall = (json, enqueue) => {
   }
   const request = JSON.parse(json)
   if (request[0] === 'create') return 17
-  assert.deepEqual(request, ['loadFile', 17, 'page.html', null])
+  assert.deepEqual(request, ['loadFile', 17, 'page.html', null, [], process.platform,
+    ['file:///emoon-app/page.html', '/emoon-app/page.html', '', '']])
   retained = enqueue
   if (reply < 0) queued = enqueue('read', '[]')
   return reply
@@ -57,6 +58,10 @@ for (const invalidate of [
 const previous = retained
 await assert.rejects(win.loadFile({
   toString() { win.webContents.reload(); return 'page.html' },
+}), /Document revoked/)
+assert.equal(retained, previous)
+await assert.rejects(win.loadFile('page.html', {
+  get hash() { win.webContents.reload(); return 'other' },
 }), /Document revoked/)
 assert.equal(retained, previous)
 await win.loadFile('page.html')

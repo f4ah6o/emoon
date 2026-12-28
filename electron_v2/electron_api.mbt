@@ -6,6 +6,8 @@ pub(all) struct NativeEvent {
   x : Double
   y : Double
   button : Int
+  // Keyboard only. Shift, Control, Alt, Meta and auto-repeat occupy bits 0..4.
+  key_flags : Int
 }
 
 ///|
@@ -1060,6 +1062,7 @@ pub fn ElectronV2Runtime::poll_event(self : ElectronV2Runtime) -> NativeEvent? {
                 x,
                 y: position.y(),
                 button: 0,
+                key_flags: 0,
               })
             }
             return Some({
@@ -1068,6 +1071,7 @@ pub fn ElectronV2Runtime::poll_event(self : ElectronV2Runtime) -> NativeEvent? {
               x: position.x(),
               y: position.y(),
               button: 0,
+              key_flags: 0,
             })
           }
           Input(PointerButtonPressed(position~, button~, ..)) =>
@@ -1077,8 +1081,9 @@ pub fn ElectronV2Runtime::poll_event(self : ElectronV2Runtime) -> NativeEvent? {
               x: position.x(),
               y: position.y(),
               button: mouse_button_to_int(button),
+              key_flags: 0,
             })
-          Input(KeyPressed(key~, modifiers~, ..)) => {
+          Input(KeyPressed(key~, modifiers~, repeat~)) => {
             if modifiers.control() &&
               !modifiers.alt() &&
               !modifiers.meta() &&
@@ -1089,6 +1094,7 @@ pub fn ElectronV2Runtime::poll_event(self : ElectronV2Runtime) -> NativeEvent? {
                 x: 0.0,
                 y: 0.0,
                 button: 0,
+                key_flags: 0,
               })
             }
             let sym = key_to_x11_keysym(key)
@@ -1099,6 +1105,11 @@ pub fn ElectronV2Runtime::poll_event(self : ElectronV2Runtime) -> NativeEvent? {
                 x: 0.0,
                 y: 0.0,
                 button: sym,
+                key_flags: (if modifiers.shift() { 1 } else { 0 }) +
+                  (if modifiers.control() { 2 } else { 0 }) +
+                  (if modifiers.alt() { 4 } else { 0 }) +
+                  (if modifiers.meta() { 8 } else { 0 }) +
+                  (if repeat { 16 } else { 0 }),
               })
             }
           }
@@ -1109,6 +1120,7 @@ pub fn ElectronV2Runtime::poll_event(self : ElectronV2Runtime) -> NativeEvent? {
               x: 0.0,
               y: 0.0,
               button: 0,
+              key_flags: 0,
             })
           ExitRequested =>
             return Some({
@@ -1117,6 +1129,7 @@ pub fn ElectronV2Runtime::poll_event(self : ElectronV2Runtime) -> NativeEvent? {
               x: 0.0,
               y: 0.0,
               button: 0,
+              key_flags: 0,
             })
           Input(Scroll(position~, delta~, ..)) => {
             match self.windows.get(win_id) {
@@ -1137,7 +1150,7 @@ pub fn ElectronV2Runtime::poll_event(self : ElectronV2Runtime) -> NativeEvent? {
                   ignore(win.isolate.perform_microtask_checkpoint())
                   // The DOM host must flush scroll listeners before presenting
                   // the frame. Bare windows without the shim redraw directly.
-                  return Some({ window_id:win_id,kind:8,x,y,button:0 })
+                  return Some({ window_id:win_id,kind:8,x,y,button:0,key_flags:0 })
                 }
                 win.dom_ime.scroll_to(win.layout.scroll_x,win.layout.scroll_y)
                 self.redraw_window(win)
@@ -1150,7 +1163,7 @@ pub fn ElectronV2Runtime::poll_event(self : ElectronV2Runtime) -> NativeEvent? {
               Some(win) => {
                 win.layout.set_viewport(width, height)
                 if win.layout.dirty && win.renderer_ctx.eval_json("typeof __emoonLayoutSnapshot === 'function'", "<resize>") == Some("true") {
-                  return Some({ window_id:win_id,kind:8,x:0,y:0,button:0 })
+                  return Some({ window_id:win_id,kind:8,x:0,y:0,button:0,key_flags:0 })
                 }
                 self.redraw_window(win)
               }

@@ -1,6 +1,9 @@
 ///|
+extern "C" fn x11_window_action(id : Int, lift : Int) -> Int = "emoon_x11_window_action"
+
+///|
 /// Positive replies are managed window IDs. Zero means no dispatcher.
-fn dispatch_window(rt : @electron_v2.ElectronV2Runtime, request : String) -> Int {
+fn dispatch_window(rt : @electron_v2.ElectronV2Runtime, request : String, testing? : Bool = false) -> Int {
   let message = try {
     @json.parse(request)
   } catch {
@@ -9,6 +12,10 @@ fn dispatch_window(rt : @electron_v2.ElectronV2Runtime, request : String) -> Int
   match message {
     Array(items) =>
       match items {
+        [String("test-eval"), Number(n, ..), String(source)] if testing =>
+          dispatch_test_eval(rt, n, source)
+        [String("test-hit"), Number(n, ..), Number(x, ..), Number(y, ..)] if testing =>
+          dispatch_test_hit(rt, n, x, y)
         [String("create"), String(title), Number(w, ..), Number(h, ..)] =>
           dispatch_create_window(rt, title, w, h, true)
         [
@@ -25,12 +32,27 @@ fn dispatch_window(rt : @electron_v2.ElectronV2Runtime, request : String) -> Int
           Number(h, ..),
           False,
         ] => dispatch_create_window(rt, title, w, h, false)
+        [String("raise"), Number(n, ..)] => {
+          if n < 1.0 || n > 2147483647.0 || n != n.to_int().to_double() {
+            return -1
+          }
+          guard rt.windows.get(n.to_int().to_uint64()) is Some(_) &&
+            rt.gpui_backend_name() is Ok("gpui-x11") else { return -1 }
+          x11_window_action(n.to_int(), 1)
+        }
         [String("setVisible"), Number(n, ..), True] => {
           if n < 1.0 || n > 2147483647.0 || n != n.to_int().to_double() {
             return -1
           }
-          match rt.window_set_visible(n.to_int().to_uint64(), true) {
-            Ok(_) => 0
+          let id = n.to_int().to_uint64()
+          match rt.window_set_visible(id, true) {
+            Ok(_) => {
+              // Mapping an X11 window loses the old back buffer.
+              if rt.windows.get(id) is Some(win) && win.document_started {
+                ignore(rt.window_render_to_gpui(id))
+              }
+              0
+            }
             Err(_) => -1
           }
         }
@@ -78,6 +100,22 @@ fn dispatch_window(rt : @electron_v2.ElectronV2Runtime, request : String) -> Int
           }
           dispatch_load_file(rt, n, path, preload, arguments, platform)
         }
+        [
+          String("loadFile"), Number(n, ..), String(path), preload,
+          Array(values), String(platform),
+          Array([String(href), String(pathname), String(search), String(hash)]),
+        ] => {
+          let arguments : Array[String] = []
+          for value in values {
+            guard value is String(text) else { return -1 }
+            arguments.push(text)
+          }
+          if !href.has_prefix("file:///") || href != "file://" + pathname + search + hash {
+            return -1
+          }
+          dispatch_load_file(rt, n, path, preload, arguments, platform,
+            location=(href, pathname, search, hash))
+        }
         [String("loadURL"), Number(n, ..), Number(generation, ..), bundle, preload] =>
           dispatch_load_url(rt, n, generation, bundle, preload, [], "linux")
         [
@@ -117,6 +155,9 @@ fn dispatch_create_window(
   match rt.create_window(title, w, h, visible~) {
     Err(_) => -1
     Ok(id) => {
+      if rt.gpui_backend_name() is Ok("gpui-x11") {
+        ignore(x11_window_action(id.to_int(), 0))
+      }
       println(
         "emoon: managed window id=\{id} size=\{w.to_int()}x\{h.to_int()} count=\{rt.window_count()}",
       )
@@ -434,6 +475,7 @@ fn dispatch_load_file(
   preload : Json,
   arguments : Array[String],
   platform : String,
+  location? : (String, String, String, String) = ("about:blank", "blank", "", ""),
 ) -> Int {
   if window_number != window_number.to_int().to_double() ||
     window_number < 1.0 || window_number > 2147483647.0 {
@@ -446,15 +488,15 @@ fn dispatch_load_file(
     page: path,
     html,
     resources: AppResources,
-    location_url: "about:blank",
+    location_url: location.0,
     location_origin: "null",
-    location_protocol: "about:",
+    location_protocol: if location.0.has_prefix("file:") { "file:" } else { "about:" },
     location_host: "",
     location_hostname: "",
     location_port: "",
-    location_pathname: "blank",
-    location_search: "",
-    location_hash: "",
+    location_pathname: location.1,
+    location_search: location.2,
+    location_hash: location.3,
   }
   guard begin_document_load(rt, id) else { return -1 }
   let result = load_document(
@@ -529,21 +571,28 @@ fn load_document(
   additional_arguments? : Array[String] = [],
   platform? : String = "linux",
 ) -> Int {
-  match preload {
-    Null => ()
-    String(script) => {
-      let result = run_preload(
-        rt,
-        id,
-        script,
-        additional_arguments,
-        platform,
-        location_json=document_location_json(input),
-      )
-      if result != 0 { return result }
-      ipc_stage_outbox(rt, id, true)
+  let frames : Array[String] = []
+  let path = match preload {
+    Null => None
+    String(script) => Some(script)
+    Array([window_script, Array(sources)]) => {
+      for item in sources {
+        guard item is String(source) else { return -1 }
+        frames.push(source)
+      }
+      match window_script {
+        Null => Some("")
+        String(script) => Some(script)
+        _ => return -1
+      }
     }
     _ => return -1
+  }
+  if path is Some(script) {
+    let result = run_preload(rt, id, script, additional_arguments, platform,
+      frames~, location_json=document_location_json(input))
+    if result != 0 { return result }
+    ipc_stage_outbox(rt, id, true)
   }
   let parsed_root = @html.parse_document_v2(input.html)
   let css = collect_stylesheets_from_root(rt, input.page, parsed_root, input.resources)
@@ -554,7 +603,7 @@ fn load_document(
   guard rt.window_set_html(id, input.html, css~) is Ok(_) else { return -1 }
   guard rt.window_render_to_gpui(id) is Ok(commands) else { return -3 }
   println("emoon: submitted document id=\{id} commands=\{commands}")
-  let rendered = run_renderer(rt, id, input, preload is String(_), parsed_root=Some(parsed_root))
+  let rendered = run_renderer(rt, id, input, path is Some(_), parsed_root=Some(parsed_root))
   if rendered == 0 {
     id.to_int()
   } else {
@@ -900,12 +949,28 @@ fn collect_scripts_from_root(
 }
 
 ///|
+#borrow(root)
+extern "C" fn install_module_root(
+  ctx : UInt64,
+  root : Bytes,
+  length : Int,
+) -> Int = "emoon_v8_install_module_root"
+
+///|
 fn register_navigation_modules(
   win : @electron_v2.ManagedWindow,
   resources : DocumentResources,
+  app_dir : String?,
 ) -> Int {
   match resources {
-    AppResources => 0
+    AppResources =>
+      match app_dir {
+        Some(path) => {
+          let root = @utf8.encode(path)
+          install_module_root(win.renderer_ctx.raw, root, root.length())
+        }
+        None => 0
+      }
     UrlResources(bundle) => {
       for _, resource in bundle.resources {
         ignore((resource.status, resource.headers, resource.imports))
@@ -981,6 +1046,7 @@ fn run_renderer(
       Json::number(m.layout_width), Json::number(m.layout_height),
     ]).stringify()
   }
+  let mut scratch_revision = -1.0
   guard win.renderer_ctx.install_measure(fn(request) {
     let snapshot = try { @json.parse(request) } catch { _ => return "" }
     if snapshot is { "uid": Number(uid,..), .. } {
@@ -990,7 +1056,13 @@ fn run_renderer(
       }
       return geometry(m)
     }
+    if snapshot is { "cachedUid": Number(uid,..), "scratchRevision": Number(epoch,..), .. } {
+      guard epoch >= 0.0 && epoch == scratch_revision else { return "" }
+      if scratch.committed_geometry(uid.to_int()) is Some(m) { return geometry(m) }
+      return "[0,0,0,0,0,0,0,0,0,0]"
+    }
     guard snapshot is { "html": String(html), "styles": Array(styles), .. } else { return "" }
+    scratch_revision = -1.0
     let css = initial.copy()
     for sheet in styles {
       guard sheet is String(text) else { return "" }
@@ -1001,6 +1073,9 @@ fn run_renderer(
     scratch.set_document(html, css~)
     if snapshot is { "queryUid": Number(uid,..), .. } {
       ignore(scratch.ensure_layout())
+      if snapshot is { "scratchRevision": Number(epoch,..), .. } && epoch >= 0.0 {
+        scratch_revision = epoch
+      }
       if scratch.committed_geometry(uid.to_int()) is Some(m) {
         return geometry(m)
       }
@@ -1036,7 +1111,7 @@ fn run_renderer(
       return -7
     }
   }
-  guard register_navigation_modules(win, input.resources) == 0 else { return -7 }
+  guard register_navigation_modules(win, input.resources, rt.app_dir) == 0 else { return -7 }
   let body_call = "globalThis.innerWidth=\{live.viewport_w};globalThis.innerHeight=\{live.viewport_h};__emoonSetBodyHtml(" +
     Json::string(input.html).stringify() +
     ");"
@@ -1418,7 +1493,7 @@ fn pump_ui(rt : @electron_v2.ElectronV2Runtime) -> Unit {
                   }
                 None => false
               }
-              if dispatch_native_key(rt, event.window_id, event.button) {
+              if dispatch_native_key(rt, event.window_id, event.button, flags=event.key_flags) {
                 pending = Some(event.window_id)
                 batch_size = batch_size + 1
               } else if sync_after_ime {

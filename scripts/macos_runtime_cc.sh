@@ -30,7 +30,7 @@ for arg; do
       arg="$runtime_archive" ;;
     -L./native/libnode_shim/build) arg="-L$EMOON_BUILD_ROOT/shim" ;;
     @./native/libnode_shim/build/libnode.rsp) node_link=1; continue ;;
-    -lX11|-lEGL|-lGLESv2|-lxkbcommon|-lpangoft2-1.0|-lpango-1.0|-lgobject-2.0|-lglib-2.0|-lfontconfig|-lfreetype|-rdynamic|-lpthread|-ldl|-lm|./native/packed/build/libemoon_unpack.a|-Wl,-Bstatic|-Wl,-Bdynamic|-lzstd|-lcrypto) continue ;;
+    -lX11|-lxcb|-lEGL|-lGLESv2|-lxkbcommon|-lpangoft2-1.0|-lpango-1.0|-lgobject-2.0|-lglib-2.0|-lfontconfig|-lfreetype|-rdynamic|-lpthread|-ldl|-lm|./native/packed/build/libemoon_unpack.a|-Wl,-Bstatic|-Wl,-Bdynamic|-lzstd|-lcrypto) continue ;;
     -lstdc++) arg=-lc++ ;;
   esac
   args+=("$arg")
