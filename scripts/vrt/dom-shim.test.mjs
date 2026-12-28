@@ -442,3 +442,22 @@ test('leave handler microtasks update DOM without reviving the stationary pointe
   assert.equal(snap.pointer, null)
   assert.equal(child.matches(':hover'), false)
 })
+
+test('native pointer fixture does not advertise readiness before its actual renderer listeners', () => {
+  const win = renderer()
+  const fixture = name => readFileSync(new URL('../../tests/fixtures/app-dir-pointer-leave/' + name, import.meta.url), 'utf8')
+  win.__emoonSetBodyHtml(fixture('index.html'))
+  const status = win.document.getElementById('status')
+  assert.equal(status.textContent, 'loading')
+  runInNewContext(fixture('renderer.js'), win)
+  assert.equal(status.textContent, 'outside:0:0:0:0:0')
+  win.__emoonLayoutSnapshot(240,200)
+  const uid = win.document.getElementById('target')._uid
+  assert.equal(win.__emoonPointerAt(uid,30,30,true),true)
+  assert.equal(status.textContent, 'inside:1:0:1:30:30')
+  win.__emoonLayoutSnapshot(240,200)
+  assert.equal(win.__emoonPointerAt(uid,31,31,true),true)
+  assert.equal(status.textContent, 'inside:1:0:2:31:31')
+  assert.equal(win.__emoonPointerLeave(700,500),true)
+  assert.equal(status.textContent, 'outside:1:1:2:700:500')
+})

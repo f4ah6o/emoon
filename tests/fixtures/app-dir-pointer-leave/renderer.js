@@ -9,3 +9,5 @@ function report(event) {
 target.addEventListener('pointerenter', event => { enters++; report(event) })
 target.addEventListener('pointerleave', event => { leaves++; report(event) })
 target.addEventListener('pointermove', event => { moves++; report(event) })
+
+status.textContent = 'outside:0:0:0:0:0' // listeners installed; initial frame is not ready
