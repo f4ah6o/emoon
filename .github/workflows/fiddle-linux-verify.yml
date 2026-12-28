@@ -7,7 +7,12 @@ on:
       - "electron_v2/**"
       - "libnode_ffi/**"
       - "native/libnode_shim/**"
+      - "script/linux_text_cc.sh"
+      - "script/x11_pointer_leave.h"
       - "scripts/link_with_libnode.mbtx"
+      - "scripts/pair/**"
+      - "tests/fixtures/app-dir-pointer-leave/**"
+      - "tests/fixtures/x11-pointer-leave/**"
       - "integration.lock.json"
       - ".github/workflows/fiddle-linux-verify.yml"
   workflow_dispatch:
