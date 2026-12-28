@@ -105,8 +105,7 @@ fn diagnostic_boxes(
     let text_out = if !class_text && key.has_prefix("@class:") {
       ""
     } else if key == "@editor" {
-      // Strip the synthetic U+200B caret line-height placeholder emitted by
-      // react_dom_shim for empty contenteditable hosts.
+      // The synthetic caret line for an empty host is layout-only.
       value.replace_all(old="\u{200b}", new="")
     } else {
       value

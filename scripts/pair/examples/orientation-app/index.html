@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Boxes and signs</title>
+<style>
+  body { margin:0; color:#193546; background:#f8f9fb; font:15px/24px sans-serif }
+  #card { position:absolute; top:68px; left:30px; box-sizing:border-box; width:116px; height:48px; background:#d6ece7; border:2px solid #235546; padding:6px; transform:rotate(90deg) }
+  #data { position:absolute; top:30px; left:186px; width:176px }
+  #data div { height:24px }
+  svg { position:absolute; top:210px; display:block }
+  @media (max-width:489px) { #card { width:96px; transform:rotate(-90deg) } }
+</style>
+<body>
+<div id="card"></div>
+<section id="data">
+  <div id="paint"></div><div id="client"></div><div id="offset"></div>
+  <div id="border"></div><div id="content"></div><div id="copy"></div>
+</section>
+<svg id="right" width="64" height="44" viewBox="0 0 64 44"
+     style="left:20px; transform:rotate(0deg)">
+  <path d="M4 15H38V2L60 22L38 42V29H4Z" fill="#4059a3"></path>
+  <rect x="6" y="17" width="10" height="10" fill="#ffc247"></rect>
+</svg>
+<svg id="down" width="64" height="44" viewBox="0 0 64 44"
+     style="left:102px; transform:rotate(90deg)">
+  <path d="M4 15H38V2L60 22L38 42V29H4Z" fill="#4059a3"></path>
+  <rect x="6" y="17" width="10" height="10" fill="#ffc247"></rect>
+</svg>
+<svg id="left" width="64" height="44" viewBox="0 0 64 44"
+     style="left:184px; transform:rotate(180deg)">
+  <path d="M4 15H38V2L60 22L38 42V29H4Z" fill="#4059a3"></path>
+  <rect x="6" y="17" width="10" height="10" fill="#ffc247"></rect>
+</svg>
+<svg id="up" width="64" height="44" viewBox="0 0 64 44"
+     style="left:266px; transform:rotate(-90deg)">
+  <path d="M4 15H38V2L60 22L38 42V29H4Z" fill="#4059a3"></path>
+  <rect x="6" y="17" width="10" height="10" fill="#ffc247"></rect>
+</svg>
+<svg id="again" width="64" height="44" viewBox="0 0 64 44"
+     style="left:348px; transform:rotate(450deg)">
+  <path d="M4 15H38V2L60 22L38 42V29H4Z" fill="#4059a3"></path>
+  <rect x="6" y="17" width="10" height="10" fill="#ffc247"></rect>
+</svg>
+<script src="renderer.js"></script>
+</body></html>

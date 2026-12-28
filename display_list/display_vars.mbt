@@ -123,6 +123,14 @@ fn resolve_display_vars(
   // tagging anonymous masks; these keys must not enter the hit-test map.
   let reserved : Map[String,Bool] = Map([])
   fn reserve(el : @html.Element) -> Unit {
+    // Both the first HTML paint and later live snapshots need the same
+    // empty caret line. Add it only to the private rendering tree, after
+    // :empty matching, so it follows line-height and any authored minimum.
+    if el.children.is_empty() && el.attributes.get("contenteditable") is Some(mode) &&
+      mode.to_lower() is ("" | "true" | "plaintext-only") &&
+      !(el.tag is ("input" | "textarea" | "select" | "img" | "svg" | "br" | "hr")) {
+      el.children.push(Text("\u{200b}"))
+    }
     if el.tag == "input" { inputs = true }
     el.attributes.remove("data-emoon-scrollbar")
     if el.attributes.get(@renderer.crater_dom_id_attr) is Some(id) { reserved[id] = true }

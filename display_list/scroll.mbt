@@ -28,10 +28,12 @@ priv struct ScrollPort {
 }
 
 ///|
-/// CSS pixel geometry from one placement. The border box uses viewport
-/// coordinates. The content rectangle is local to the padding box.
+/// The visual border bounds are in viewport coordinates. Layout sizes
+/// exclude visual rotation; the content origin is local to the padding box.
 pub struct BoxGeometry {
   border : LayoutBox
+  layout_width : Double
+  layout_height : Double
   client_left : Double
   client_top : Double
   client_width : Double
@@ -256,14 +258,9 @@ fn overflow_end(
       continue
     }
     let a = if x_axis { child.x } else { child.y }
-    // A negative trailing margin pulls following content back. It cannot
-    // subtract the child's own border box from scrollable overflow.
-    let v = if x_axis {
-      child.width + child.margin.right.max(0.0)
-    } else {
-      child.height + child.margin.bottom.max(0.0)
-    }
-    end = end.max(a + v)
+    // Visible overflow propagates border edges. Margins participate only
+    // in the containing flow, never in a passive element's own extent.
+    end = end.max(a + (if x_axis { child.width } else { child.height }))
     if (if x_axis { child.overflow_x } else { child.overflow_y }) == Visible &&
       !child.children.is_empty() {
       end = end.max(a + overflow_end(src, child, x_axis, cache?))
@@ -276,17 +273,80 @@ fn overflow_end(
 }
 
 ///|
-/// Padding contributes at the end of in-flow content. Descendant visual
-/// overflow (e.g. a full-bleed positioned child) is already in border-box
-/// coordinates and must not receive a second copy of the padding.
-fn scroll_limit(
+/// Fixed explicit grid tracks (including empty ones) determine the flow
+/// area. A grid item's margin does not enlarge a fixed track. Fall back to
+/// measured items for implicit tracks, mixed placement or intrinsic sizes.
+fn grid_flow_end(
   src : @node.Node,
   b : @core_layout.Layout,
   horizontal : Bool,
-  client : Double,
-  origin : Double,
-  cache? : Map[Int32, Double],
+) -> Double? {
+  let s = src.style
+  guard s.display is (Grid | InlineGrid) && s.writing_mode == HorizontalTb &&
+    s.direction == Ltr else { return None }
+  let tracks = if horizontal { s.grid_template_columns } else { s.grid_template_rows }
+  let align = if horizontal { s.justify_content } else { s.align_content }
+  guard !tracks.is_empty() && align is (Start | FlexStart | Stretch | Left | Center | End | FlexEnd) else {
+    return None
+  }
+  let gap = if horizontal { s.column_gap } else { s.row_gap }
+  let mut size = if tracks.length() == 1 {
+    0.0
+  } else {
+    guard gap is Length(g) else { return None }
+    g * (tracks.length() - 1).to_double()
+  }
+  for t in tracks {
+    guard t is Length(length) else { return None }
+    size += length
+  }
+  let mut count = 0
+  let mut placed = false
+  for n in src.children {
+    if n.style.position is (Absolute | Fixed) ||
+      (n.id == "#text" && n.text.unwrap_or("").trim().is_empty()) {
+      continue
+    }
+    let item = if horizontal { n.style.grid_column } else { n.style.grid_row }
+    if item is { start: Line(i), end: Auto } && i >= 1 && i <= tracks.length() {
+      placed = true
+    } else if n.style.grid_column == @values.GridLine::auto() &&
+      n.style.grid_row == @values.GridLine::auto() {
+      count += 1
+    } else {
+      return None
+    }
+  }
+  if placed && count > 0 { return None }
+  if (s.grid_auto_flow is (Row | RowDense)) != horizontal {
+    let across = if horizontal { s.grid_template_rows } else { s.grid_template_columns }
+    if count > tracks.length() * across.length().max(1) {
+      return None
+    }
+  }
+  let start = if horizontal { b.border.left + b.padding.left } else { b.border.top + b.padding.top }
+  let available = if horizontal {
+    b.width - start - b.border.right - b.padding.right
+  } else {
+    b.height - start - b.border.bottom - b.padding.bottom
+  }
+  let offset = match align {
+    Center => (available - size) / 2.0
+    End | FlexEnd => available - size
+    _ => 0.0
+  }
+  Some(start + offset + size)
+}
+
+///|
+fn flow_end(
+  src : @node.Node,
+  b : @core_layout.Layout,
+  horizontal : Bool,
 ) -> Double {
+  if grid_flow_end(src, b, horizontal) is Some(edge) {
+    return edge
+  }
   let mut flow = 0.0
   let mut j = 0
   for child in b.children {
@@ -304,6 +364,22 @@ fn scroll_limit(
     }
     flow = flow.max(edge)
   }
+  flow
+}
+
+///|
+/// Padding contributes at the end of in-flow content. Descendant visual
+/// overflow (e.g. a full-bleed positioned child) is already in border-box
+/// coordinates and must not receive a second copy of the padding.
+fn scroll_limit(
+  src : @node.Node,
+  b : @core_layout.Layout,
+  horizontal : Bool,
+  client : Double,
+  origin : Double,
+  cache? : Map[Int32, Double],
+) -> Double {
+  let flow = flow_end(src, b, horizontal)
   let padded = if horizontal {
     flow + b.padding.right + b.border.right - b.width
   } else {
@@ -378,7 +454,7 @@ fn ScrollState::place(
   let ends_x : Map[Int32, Double] = Map([])
   let ends_y : Map[Int32, Double] = Map([])
   let max_x = (layout.x +
-  layout.width.max(overflow_end(root, layout, true, cache=ends_x)) -
+  layout.width.max(flow_end(root, layout, true)).max(overflow_end(root, layout, true, cache=ends_x)) -
   viewport_w).max(0.0)
   // Crater expands a viewport-height body to cover *all* descendants,
   // even the ones in clipped flex panes. Start at the declared minimum
@@ -387,7 +463,7 @@ fn ScrollState::place(
   let declared = scroll_length(root.style.height, viewport_h)
     .unwrap_or(0.0)
     .max(body_min)
-  let end_y = overflow_end(root, layout, false, cache=ends_y) +
+  let end_y = flow_end(root, layout, false).max(overflow_end(root, layout, false, cache=ends_y)) +
     layout.padding.bottom +
     layout.border.bottom
   let max_y = (layout.y +
@@ -495,8 +571,10 @@ fn ScrollState::place(
     let lower = if bar is Some(g) && g.horizontal { g.height } else { 0.0 }
     let both = bar is Some({ both: true, .. })
     let left_gutter = if both || s.direction == Rtl { gutter } else { 0.0 }
-    let inner_w = n.width - b.border.left - b.border.right
-    let inner_h = n.height - b.border.top - b.border.bottom
+    // A rotated rectangle can swap the painted dimensions. Its local
+    // viewport, scroll extent and observed sizes still use the layout axes.
+    let inner_w = b.width - b.border.left - b.border.right
+    let inner_h = b.height - b.border.top - b.border.bottom
     let client_width = (inner_w - (if both { 2.0 } else { 1.0 }) * gutter).max(0.0)
     let client_height = (inner_h - lower).max(0.0)
     if src.dom_id is Some(id) && n.tag != "#text" {
@@ -504,6 +582,8 @@ fn ScrollState::place(
       // that padding once for content and exclude it from the CSS offset.
       self.bounds[id] = {
         border: outer,
+        layout_width: b.width,
+        layout_height: b.height,
         client_left: b.border.left + left_gutter,
         client_top: b.border.top,
         client_width,
@@ -747,7 +827,14 @@ fn ScrollState::place(
         append_bar(children, nested, g, x, y, false, true)
       }
     }
-    let placed = { ..n, x: x - ox, y: y - oy, children, clip: rect, }
+    let placed = {
+      ..n,
+      x: x - ox,
+      y: y - oy,
+      children,
+      clip: rect,
+      visual_polygon: image_corners(src, n),
+    }
     if n.tag == "input" && n.text is Some(value) && s.writing_mode == HorizontalTb {
       place_input_text(placed, b, value)
     } else {

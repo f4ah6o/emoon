@@ -80,7 +80,11 @@ node cli.mjs run --scenario examples/panes.json --app examples/panes-app \
 
 `examples/measure.json` では、同じ ID の要素が一時的に存在する複製と元の要素を `ResizeObserver` で個別に計測します。枠線と余白を含む外寸を保って余白だけを変え、内容領域の寸法と位置、表示領域の寸法を確認します。監視していない要素の枠線を除いた寸法、親の右端から張り出した複製による内容幅、非表示にした複製の幅 0 と再表示後の幅も比較します。
 
+`examples/orientation.json` は、回転した SVG の向きと、回転前後で異なる寸法を比較します。幅を縮めて戻すたびに、`getBoundingClientRect()` の外接矩形、`clientWidth`、`offsetWidth`、`ResizeObserver` の枠線と内容の寸法を確認します。
+
 `examples/typography.json` は同じ文字を直接配置した列と、`display:contents` とインラインのフレックス要素を経由する列で比較します。小さいラベルの縦位置、文字の太さ、正負の字間、和欧混植と結合文字、幅の変更後の再配置を確認します。
+
+`examples/overflow.json` は、子の余白とスクロール領域、はみ出した絶対配置の子、空の列を含むグリッド、空の編集欄の初期の高さを比較します。一覧とグリッドを別々にスクロールし、下端で追加入力した際に周囲が動かないことも確認します。
 
 `examples/gutter.json` は、一覧より幅の広い固定見出しと行がスクロールバーを覆わないことを確認します。ホイールで 120px、下端までの残り 12px と移動し、先頭に戻ります。
 
@@ -91,8 +95,12 @@ node cli.mjs run --scenario examples/pointer.json --app examples/pointer-app \
   --electron "$ELECTRON_BIN" --emoon "$EMOON_BIN" --repeat 3 --out pointer
 node cli.mjs run --scenario examples/measure.json --app examples/measure-app \
   --electron "$ELECTRON_BIN" --emoon "$EMOON_BIN" --repeat 3 --out measure
+node cli.mjs run --scenario examples/orientation.json --app examples/orientation-app \
+  --electron "$ELECTRON_BIN" --emoon "$EMOON_BIN" --repeat 3 --out orientation
 node cli.mjs run --scenario examples/typography.json --app examples/typography-app \
   --electron "$ELECTRON_BIN" --emoon "$EMOON_BIN" --repeat 3 --out typography
+node cli.mjs run --scenario examples/overflow.json --app examples/overflow-app \
+  --electron "$ELECTRON_BIN" --emoon "$EMOON_BIN" --repeat 3 --out overflow
 node cli.mjs run --scenario examples/gutter.json --app examples/gutter-app \
   --electron "$ELECTRON_BIN" --emoon "$EMOON_BIN" --repeat 3 --out gutter
 ```
@@ -136,7 +144,7 @@ npm run test:linux
 `build-linux.mjs` は `integration.lock.json` が指定する `f4ah6o/nodecute` の GitHub Actions 成果物を `gh run download` で取得します。読み取り可能な GitHub 認証と成果物の保持期間に依存します。展開済みの同一成果物が手元にある場合は、`--artifact-dir /path/to/extracted-artifact` でダウンロードを省けます。`scripts/stage_producer_sdk.mjs` にリビジョン・プロファイル・エビデンスの SHA-256 を渡して照合し、`scripts/link_with_libnode.mbtx` でリンクします。SDK を上書きしないよう毎回 `third_party/libnode-pair-*` を新規作成します。MoonBit のワークスペース構成では、スクリプトが最後に出力する実行ファイルのパスを使用してください。
 
 
-Linux の emoon ビルドでは、固定した GPUI X11 バックエンドが未通知のウィンドウ離脱を、emoon の C コンパイラアダプタで同じイベント列に取り込みます。GPUI のソースや依存ピンは変更しません。アダプタ（`script/linux_text_cc.sh`、`script/x11_pointer_leave.h`）の更新後は MoonBit の増分ビルドが外部ヘッダの変更を検知しない場合があるため、既存の native オブジェクトを再利用せず `moon clean` の後にビルドしてください。実 X11 の回帰テストは Fiddle Linux CI が Xvfb 上で実行します。計測フィクスチャもネイティブ emoon 上で初期表示・余白変更・複製の非表示と再表示の確定フレームを検証します。CP14 のスクロール溝と文字組みも、実 X11 のホイール入力、ウィンドウ寸法変更、確定フレームの要素・文字寸法で回帰検証します。Electron との画像・位置比較は別途 `cli.mjs run` で行います。
+Linux の emoon ビルドでは、固定した GPUI X11 バックエンドが未通知のウィンドウ離脱を、emoon の C コンパイラアダプタで同じイベント列に取り込みます。GPUI のソースや依存ピンは変更しません。アダプタ（`script/linux_text_cc.sh`、`script/x11_pointer_leave.h`）の更新後は MoonBit の増分ビルドが外部ヘッダの変更を検知しない場合があるため、既存の native オブジェクトを再利用せず `moon clean` の後にビルドしてください。実 X11 の回帰テストは Fiddle Linux CI が Xvfb 上で実行します。計測フィクスチャもネイティブ emoon 上で初期表示・余白変更・複製の非表示と再表示の確定フレームを検証します。CP14 のスクロール溝と文字組みも、実 X11 のホイール入力、ウィンドウ寸法変更、確定フレームの要素・文字寸法で回帰検証します。CP15 では実 X11 の回転 SVG の非対称な色マーカー、確定フレームの論理寸法、スクロール境界、空の編集欄へのキー入力も検証します。Electron との画像・位置比較は別途 `cli.mjs run` で行います。
 
 ## dsh の実アプリを比較する
 

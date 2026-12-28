@@ -1,0 +1,86 @@
+{
+  "schema": 1,
+  "name": "Overflow margins and aligned tracks",
+  "windows": { "main": { "size": [464, 360] } },
+  "probes": {
+    "active": {"id": "active"},
+    "moving": {"id": "moving"},
+    "passive": {"id": "passive"},
+    "positioned": {"id": "positioned"},
+    "track": {"id": "track"},
+    "cell": {"id": "cell"},
+    "empty": {"id": "empty"},
+    "spill": {"id": "spill"},
+    "editors": {"id": "editors"},
+    "line": {"id": "line"},
+    "minimum": {"id": "minimum"}
+  },
+  "steps": [
+    {
+      "id": "open",
+      "window": "main",
+      "observe": ["active", "moving", "passive", "positioned", "track", "cell", "empty", "spill", "editors", "line", "minimum"],
+      "ready": ["moving", "cell", "minimum"]
+    },
+    {
+      "id": "flow",
+      "action": {"type": "wheel", "at": [72, 48], "direction": "down", "ticks": 1},
+      "observe": ["active", "moving", "passive", "positioned", "track", "cell", "empty", "spill", "editors", "line", "minimum"],
+      "ready": ["moving", "cell"],
+      "checks": [
+        {"probe": "moving", "axis": "y", "range": [-27, -27]},
+        {"probe": "cell", "axis": "y", "range": [0, 0]},
+        {"probe": "editors", "axis": "y", "range": [0, 0]},
+        {"probe": "$scroll", "axis": "y", "range": [0, 0]}
+      ]
+    },
+    {
+      "id": "grid",
+      "action": {"type": "wheel", "at": [84, 166], "direction": "down", "ticks": 1},
+      "observe": ["active", "moving", "passive", "positioned", "track", "cell", "empty", "spill", "editors", "line", "minimum"],
+      "ready": ["moving", "cell"],
+      "checks": [
+        {"probe": "moving", "axis": "y", "range": [0, 0]},
+        {"probe": "cell", "axis": "y", "range": [-11, -11]},
+        {"probe": "editors", "axis": "y", "range": [0, 0]},
+        {"probe": "$scroll", "axis": "y", "range": [0, 0]}
+      ]
+    },
+    {
+      "id": "boundary",
+      "action": {"type": "wheel", "at": [84, 166], "direction": "down", "ticks": 1},
+      "observe": ["active", "moving", "passive", "positioned", "track", "cell", "empty", "spill", "editors", "line", "minimum"],
+      "ready": ["moving", "cell"],
+      "checks": [
+        {"probe": "moving", "axis": "y", "range": [0, 0]},
+        {"probe": "cell", "axis": "y", "range": [0, 0]},
+        {"probe": "editors", "axis": "y", "range": [0, 0]},
+        {"probe": "$scroll", "axis": "y", "range": [0, 0]}
+      ]
+    },
+    {
+      "id": "back",
+      "action": {"type": "wheel", "at": [84, 166], "direction": "up", "ticks": 1},
+      "observe": ["active", "moving", "passive", "positioned", "track", "cell", "empty", "spill", "editors", "line", "minimum"],
+      "ready": ["moving", "cell"],
+      "checks": [
+        {"probe": "moving", "axis": "y", "range": [0, 0]},
+        {"probe": "cell", "axis": "y", "range": [11, 11]},
+        {"probe": "editors", "axis": "y", "range": [0, 0]},
+        {"probe": "$scroll", "axis": "y", "range": [0, 0]}
+      ]
+    },
+    {
+      "id": "home",
+      "action": {"type": "wheel", "at": [72, 48], "direction": "up", "ticks": 1},
+      "observe": ["active", "moving", "passive", "positioned", "track", "cell", "empty", "spill", "editors", "line", "minimum"],
+      "ready": ["moving", "cell"],
+      "checks": [
+        {"probe": "moving", "axis": "y", "range": [27, 27]},
+        {"probe": "cell", "axis": "y", "range": [0, 0]},
+        {"probe": "editors", "axis": "y", "range": [0, 0]},
+        {"probe": "$scroll", "axis": "y", "range": [0, 0]}
+      ]
+    }
+  ]
+}

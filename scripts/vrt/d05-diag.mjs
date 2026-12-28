@@ -38,3 +38,49 @@ export function hasDisplayDelta(a, b, width, height, box = null) {
   }
   return diff.fullDiffPixels > 0
 }
+
+// Retain actual renderer control-key / WebSocket counter diagnostics separately
+// from the large frame JSON stream. Only enumerate known safe fields; never
+// copy arbitrary renderer strings, payloads, URLs, drafts or text into this log.
+export function parseKeyDiagLine(line) {
+  const match = /^emoon: key-diag id=(\d+) key=(Enter|Escape|Tab|Backspace|Delete) diag=(.*)$/.exec(line)
+  if (!match || match[3].length > 4096) return null
+  try {
+    let raw = JSON.parse(match[3])
+    // eval_json may return a serialized JS string or a direct JSON object.
+    if (typeof raw === 'string') raw = JSON.parse(raw)
+    const key = raw?.key
+    const ws = raw?.ws
+    const fields = ['targetEditable','keydownAllowed','actionHandled','actionCanceled','actionInput','keyupAllowed','isComposing']
+    const counters = ['openCount','openedCount','sendCount','sendErrorCount','messageCount','closeCount','lastReadyState']
+    return {
+      windowId: match[1],
+      dispatchedKey: match[2],
+      rendererKey: key?.key === match[2] ? key.key : null,
+      targetTag: typeof key?.targetTag === 'string' && /^[A-Z][A-Z0-9-]{0,31}$/.test(key.targetTag) ? key.targetTag : null,
+      ...Object.fromEntries(fields.map(k => [k, typeof key?.[k] === 'boolean' ? key[k] : null])),
+      ws: ws && typeof ws === 'object'
+        ? Object.fromEntries(counters.map(k => [k, Number.isSafeInteger(ws[k]) ? ws[k] : null]))
+        : null,
+    }
+  } catch {
+    return null
+  }
+}
+
+export function createKeyDiagnostics(limit = 24) {
+  const records = []
+  let count = 0, invalid = 0
+  return {
+    observe(line, elapsedMs) {
+      if (!line.startsWith('emoon: key-diag ')) return false
+      const parsed = parseKeyDiagLine(line)
+      if (!parsed) { invalid++; return true }
+      count++
+      records.push({ elapsedMs, ...parsed })
+      if (records.length > limit) records.shift()
+      return true
+    },
+    snapshot() { return { count, invalid, records: records.slice() } },
+  }
+}

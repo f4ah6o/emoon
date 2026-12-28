@@ -810,3 +810,110 @@ test('resize observer may mutate its box and disconnect another observer without
   first.disconnect()
   assert.equal(win.__emoonDeliverSizes(row(120)),false)
 })
+
+test('offset sizes use layout dimensions while the client rectangle follows transforms', () => {
+  const requests = []
+  const win = renderer({__emoonMeasureSnapshot(value) {
+    requests.push(JSON.parse(value))
+    return JSON.stringify([64, 34, 48, 116, 2, 2, 112, 44, 116, 48])
+  }})
+  const el = win.document.createElement('div')
+  win.document.body.appendChild(el)
+  win.__emoonLayoutSnapshot(500, 300)
+  const box = el.getBoundingClientRect()
+  assert.deepEqual([box.x, box.y, box.width, box.height], [64, 34, 48, 116])
+  assert.deepEqual([el.clientWidth, el.clientHeight], [112, 44])
+  assert.deepEqual([el.offsetWidth, el.offsetHeight], [116, 48])
+  assert.deepEqual(requests, Array(5).fill({uid: el._uid}))
+  const copy = el.cloneNode(true)
+  win.document.body.appendChild(copy)
+  assert.equal(copy.offsetWidth, 116)
+  assert.ok(requests.at(-1).html)
+  assert.equal(requests.at(-1).queryUid, copy._uid)
+})
+
+test('rotation alone does not notify a border-box ResizeObserver', () => {
+  const win = renderer(), el = win.document.createElement('div'), sizes = []
+  win.document.body.appendChild(el)
+  const obs = new win.ResizeObserver(([entry]) => sizes.push(entry.borderBoxSize[0]))
+  obs.observe(el, {box: 'border-box'})
+  const [key] = win.__emoonLayoutSnapshot(500, 300).measures
+  const place = (width, height, layoutWidth) => win.__emoonDeliverSizes([
+    [key, 12, 15, width, height, layoutWidth - 4, {
+      uid: el._uid, clientHeight: 44, layout: [layoutWidth, 48], content: [6, 6, layoutWidth - 16, 32],
+    }],
+  ])
+  assert.equal(place(116, 48, 116), true)
+  assert.equal(place(48, 116, 116), false)
+  assert.equal(el.getBoundingClientRect().width, 48)
+  assert.equal(el.offsetWidth, 116)
+  assert.equal(el.offsetHeight, 48)
+  assert.equal(place(48, 96, 96), true)
+  assert.deepEqual(sizes.map(s => [s.inlineSize, s.blockSize]), [[116, 48], [96, 48]])
+})
+
+test('a pending clone reads its own client box without consuming the live layout', () => {
+  const requests = []
+  const win = renderer({__emoonMeasureSnapshot(value) {
+    const query = JSON.parse(value)
+    requests.push(query)
+    return JSON.stringify(query.html
+      ? [64, 34, 48, 116, 2, 2, 112, 44, 116, 48]
+      : [44, 28, 48, 96, 2, 2, 92, 44, 96, 48])
+  }})
+  const card = win.document.createElement('div')
+  card.id = 'card'
+  win.document.body.appendChild(card)
+  win.__emoonLayoutSnapshot(500, 300)
+  const copy = card.cloneNode(true)
+  assert.equal(copy.clientWidth, 0)
+  assert.equal(requests.length, 0)
+  win.document.body.appendChild(copy)
+  assert.deepEqual([copy.clientLeft, copy.clientTop, copy.clientWidth, copy.clientHeight], [2, 2, 112, 44])
+  assert.equal(requests.length, 4)
+  assert.ok(requests.every(q => q.html && q.queryUid === copy._uid))
+  win.__emoonLayoutSnapshot(400, 300)
+  assert.equal(copy.clientWidth, 92)
+  assert.deepEqual(requests.at(-1), {uid: copy._uid})
+})
+
+test('empty editable hosts stay empty for selector matching in live snapshots', () => {
+  const win = renderer()
+  const host = win.document.createElement('div')
+  host.setAttribute('contenteditable', 'true')
+  win.document.body.appendChild(host)
+  const live = win.__emoonLayoutSnapshot(240, 160)
+  assert.doesNotMatch(live.html, /\u200b|min-height:/)
+  assert.equal(host.textContent, '')
+  assert.equal(host.childNodes.length, 0)
+  host.textContent = 'input'
+  assert.match(win.__emoonLayoutSnapshot().html, />input<\/div>/)
+  host.textContent = ''
+  assert.doesNotMatch(win.__emoonLayoutSnapshot().html, /\u200b|min-height:/)
+})
+
+test('a hidden transformed clone never falls back to its duplicate author ID', () => {
+  const requests = []
+  const win = renderer({
+    __emoonSyncRect() { return {x:99,y:99,width:99,height:99} },
+    __emoonMeasureSnapshot(value) {
+      const q = JSON.parse(value)
+      requests.push(q)
+      return JSON.stringify(q.queryUid != null
+        ? [0,0,0,0,0,0,0,0,0,0]
+        : [4,5,48,116,2,2,112,44,116,48])
+    },
+  })
+  const card = win.document.createElement('div')
+  card.id = 'card'
+  win.document.body.appendChild(card)
+  win.__emoonLayoutSnapshot(500,300)
+  const copy = card.cloneNode(true)
+  copy.style.display = 'none'
+  win.document.body.appendChild(copy)
+  assert.deepEqual([copy.getBoundingClientRect().width,copy.offsetWidth,copy.offsetHeight,copy.clientWidth,copy.clientHeight],[0,0,0,0,0])
+  assert.ok(requests.every(q=>q.queryUid===copy._uid))
+  copy.remove()
+  win.__emoonLayoutSnapshot()
+  assert.equal(card.offsetWidth,116)
+})

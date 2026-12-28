@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { performance } from 'node:perf_hooks'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fixture, listen } from './d05-model.mjs'
-import { diffPixels, hasDisplayDelta } from './d05-diag.mjs'
+import { createKeyDiagnostics, diffPixels, hasDisplayDelta } from './d05-diag.mjs'
 import { evaluateQuitOutcome, parseChildExitLine, verifyHostChildLifecycle, verifyHostChildSnapshot } from './d05-host-child.mjs'
 import { verifyIsolation } from './d05-isolation.mjs'
 import { frame, prepare, until, withDisplay } from './desktop.mjs'
@@ -396,10 +396,12 @@ async function candidate({ env, run, start }, step) {
   let rows = [], welcome = [], main
   let layoutCount = 0, lastLayoutMs = -1, lastLayoutLineLen = 0
   const childExits = []
+  const keyDiagnostics = createKeyDiagnostics()
   const prefix = 'emoon: layout '
   const rl = createInterface({ input: proc.stdout })
   const stdoutClosed = new Promise(resolve => rl.once('close', resolve))
   rl.on('line', line => {
+    if (keyDiagnostics.observe(line, Number((performance.now() - t0).toFixed(1)))) return
     stdoutTail = (stdoutTail + line + '\n').slice(-4096)
     const childExit = parseChildExitLine(line)
     if (childExit) {
@@ -446,6 +448,7 @@ async function candidate({ env, run, start }, step) {
       stage: 'Workspace',
       stderrTail,
       stdoutTail,
+      keyDiagnostics: keyDiagnostics.snapshot(),
       procExit: proc.exitCode,
       procSignal: proc.signalCode,
     }))
@@ -455,9 +458,11 @@ async function candidate({ env, run, start }, step) {
     throw error
   }
   return { proc, childExits, stdoutClosed,
+    keyDiagnostics: () => keyDiagnostics.snapshot(),
     diagnostics: () => {
       const panelBox = find('@class:_mainPanel')
       return {
+        keyDiagnostics: keyDiagnostics.snapshot(),
         errors: errors.slice(-1024),
         stdoutTail: stdoutTail.slice(-1024),
         layoutCount,
@@ -725,6 +730,12 @@ async function exercise(ctx, engine, step, model, workspace, summary) {
       }))
       throw error
     }
+  }
+  if (ui.keyDiagnostics) {
+    console.log('D05_CANCEL_DIAG', engine, JSON.stringify({
+      abortKeys: model.abortKeys,
+      keyDiagnostics: ui.keyDiagnostics(),
+    }))
   }
   await step('response stable', async () => {
     await delay(500)
