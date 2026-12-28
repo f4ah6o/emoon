@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<title>Field Notes</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 0; color: #1b3245; background: #eef3f7; font-family: sans-serif; overflow: hidden; }
+  header { height: 64px; padding: 18px 26px; font-size: 22px; font-weight: bold; color: white; background: #173c4b; }
+  main { display: flex; height: 456px; }
+  aside { width: 190px; background: #e0eaef; padding: 30px 18px; }
+  .folder { padding: 10px 12px; height: 40px; font-size: 15px; }
+  #selected { color: #075b56; background: #c1dfdb; border-radius: 6px; }
+  section { flex: 1; padding: 24px 28px; min-width: 0; }
+  h1 { font-size: 20px; margin: 0; height: 44px; }
+  #list { height: 360px; background: white; overflow-y: auto; border: 1px solid #cad7dd; }
+  .row { display: flex; align-items: center; height: 64px; border-bottom: 1px solid #e2e8eb; padding: 10px 16px; font-size: 16px; }
+  .mark { background: #e8eff4; color: #526e80; width: 40px; height: 34px; padding: 8px 10px; margin-right: 16px; border-radius: 5px; font-size: 14px; }
+  #anchor .mark { color: white; background: #087868; }
+  #anchor { color: #075b56; background: #e7f7f2; }
+</style>
+</head>
+<body>
+<header id="header">Field Notes</header>
+<main>
+  <aside id="sidebar">
+    <div class="folder" id="selected">All notes</div>
+    <div class="folder">Pinned</div>
+    <div class="folder">Archive</div>
+  </aside>
+  <section>
+    <h1 id="title">Station log</h1>
+    <div id="list" data-testid="station-list">
+      <div class="row" id="row1"><span class="mark">01</span>Morning transect</div>
+      <div class="row" id="row2"><span class="mark">02</span>Water temperature</div>
+      <div class="row" id="row3"><span class="mark">03</span>Tide marks</div>
+      <div class="row" id="anchor"><span class="mark">04</span>Estuary sample</div>
+      <div class="row" id="row5"><span class="mark">05</span>Bird count</div>
+      <div class="row" id="row6"><span class="mark">06</span>Gravel survey</div>
+      <div class="row" id="row7"><span class="mark">07</span>Rainfall</div>
+      <div class="row" id="row8"><span class="mark">08</span>Stream gauge</div>
+      <div class="row" id="row9"><span class="mark">09</span>Canopy cover</div>
+      <div class="row" id="row10"><span class="mark">10</span>Weather station</div>
+      <div class="row" id="row11"><span class="mark">11</span>Restoration zone</div>
+      <div class="row" id="row12"><span class="mark">12</span>Night survey</div>
+    </div>
+  </section>
+</main>
+</body></html>

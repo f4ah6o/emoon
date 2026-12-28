@@ -40,3 +40,39 @@ test "bounded group transform, local luminance mask, gradient and white line" {
   }
   assert_true(icon_source("data:image/svg+xml,<svg><defs><mask id='a'><path mask='url(#a)'/></mask></defs></svg>") is None)
 }
+
+///|
+test "inline HTML restores SVG paint server casing and opacity before drawing" {
+  let html =
+    #|<svg viewBox="0 0 40 40" width="20" height="20" fill="none">
+    #|  <rect x="2" y="2" width="36" height="36" rx="2" fill="url(#wash)" fill-opacity="0.8"></rect>
+    #|  <defs><linearGradient id="wash" x1="20" y1="2" x2="20" y2="38" gradientUnits="userSpaceOnUse">
+    #|    <stop stop-color="#ff0000"></stop><stop offset="1" stop-color="#0000ff"></stop>
+    #|  </linearGradient></defs>
+    #|</svg>
+  let dl = render_html_to_display_list(html, [], 150, 80)
+  guard dl.cmds.filter(fn(c) { c.op == 6 }) is [image] else { fail("missing icon") }
+  assert_eq(image.w, 20.0)
+  let start = image.text_offset.reinterpret_as_int()
+  let top = start + 4*(4*20+10)
+  let bottom = start + 4*(16*20+10)
+  assert_true(dl.text_pool[top] > dl.text_pool[top+2])
+  assert_true(dl.text_pool[bottom+2] > dl.text_pool[bottom])
+  assert_eq(dl.text_pool[top+3], b'\xcc')
+  assert_eq(dl.text_pool[start+3], b'\x00')
+}
+
+///|
+test "an inline stroke inherits no fill but siblings keep explicit fills" {
+  let html =
+    #|<svg width="20" height="20" viewBox="0 0 20 20" fill="none">
+    #|  <g><path d="M4 2L16 10L4 18" stroke="#2468ff" stroke-width="2"></path></g>
+    #|  <rect x="0" y="0" width="3" height="3" fill="#ff0000"></rect>
+    #|</svg>
+  let dl = render_html_to_display_list(html, ["body{color:#131313}"], 100, 100)
+  guard dl.cmds.filter(fn(c) { c.op == 6 }) is [image] else { fail("missing icon") }
+  let start = image.text_offset.reinterpret_as_int()
+  assert_eq(dl.text_pool[start + 4*(10*20+8)+3], b'\x00')
+  assert_eq(dl.text_pool[start + 4*(1*20+1)], b'\xff')
+  assert_true(dl.text_pool[start + 4*(10*20+15)+3] > b'\x00')
+}

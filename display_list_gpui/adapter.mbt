@@ -190,12 +190,16 @@ fn clip_chain_id_for(
 ///|
 /// Convert a Crater `DisplayList` 1:1 into a `gpui.mbt` `SceneSnapshot` using
 /// native SDF `RoundedQuad`/`RoundedBorder`, GPU `ImageItem`, `ClipChain`, and
-/// `StyledTextRunItem` (introduced in `f4ah6o/gpui@0.10.8`).
+/// `StyledTextRunItem` (introduced in `f4ah6o/gpui@0.10.8`). A Linux host that
+/// uploads and releases the returned images for each frame can opt in to
+/// fractional web text. Default conversions retain semantic text runs.
 pub fn display_list_to_scene(
   dl : @display_list.DisplayList,
   viewport_width : Double,
   viewport_height : Double,
   scale? : Double = 1.0,
+  background? : UInt,
+  web_text? : Bool = false,
 ) -> Result[ConvertedScene, String] {
   let vw = if viewport_width > 0.0 { viewport_width } else { 1.0 }
   let vh = if viewport_height > 0.0 { viewport_height } else { 1.0 }
@@ -216,6 +220,65 @@ pub fn display_list_to_scene(
   let items : Array[@scene.SceneItem] = []
   let mut next_item_id : UInt64 = 1UL
   let mut next_resource_id : UInt64 = 1UL
+  if background is Some(rgba) {
+    let color = match unpack_color(rgba) { Ok(c) => c; Err(e) => return Err(e) }
+    match @scene.SceneItem::quad(next_item_id, viewport, color, identity, 1.0, None) {
+      Ok(item) => { items.push(item); next_item_id += 1UL }
+      Err(_) => return Err("failed to initialize window canvas")
+    }
+  }
+  fn emit_image(
+    iw : Int,
+    ih : Int,
+    bounds : @primitives.Rect,
+    rgba : Bytes,
+  ) -> Result[Unit, String] {
+    let mut resource_id = next_resource_id
+    for existing in images {
+      if existing.width == iw && existing.height == ih && existing.rgba == rgba {
+        resource_id = existing.resource_id
+        break
+      }
+    }
+    if resource_id == next_resource_id {
+      let content_id = image_content_identity(resource_id, iw, ih, rgba)
+      let img_data = match @scene.ImageData::new(content_id, iw, ih, 1) {
+        Ok(d) => d
+        Err(_) => return Err("failed to construct ImageData")
+      }
+      resources.push(@scene.SceneResource::image(resource_id, img_data))
+      images.push({ resource_id, frame_index: 0, width: iw, height: ih, rgba, })
+      next_resource_id += 1UL
+    }
+    let clip_id = clip_chain_id_for(clip_chains, clip_stack)
+    match
+      @scene.SceneItem::image(
+        next_item_id, resource_id, 0, bounds, bounds, identity, 1.0, clip_id,
+      ) {
+      Ok(item) => {
+        items.push(item)
+        next_item_id += 1UL
+        Ok(())
+      }
+      Err(_) => Err("failed to build ImageItem")
+    }
+  }
+  // Reserve the document's image slots first. GPUI Linux hosts bound
+  // image storage to 256 uploads and 64 MiB.
+  let mut slots = 0
+  let mut budget = 0
+  if web_text && effective_scale == 1.0 {
+    slots = 256
+    budget = 64 * 1024 * 1024
+    for c in dl.cmds {
+      if c.op == 6 {
+        slots -= 1
+        budget -= c.text_len.min(budget.reinterpret_as_uint()).reinterpret_as_int()
+      }
+    }
+    slots = slots.min(128)
+    budget = budget.min(8 * 1024 * 1024)
+  }
   for c in dl.cmds {
     match c.op {
       // EMOON_DRAW_FILL_RECT
@@ -373,6 +436,22 @@ pub fn display_list_to_scene(
         } else {
           None
         }
+        if slots > 0 &&
+          budget > 0 &&
+          c.x < vw &&
+          c.y < vh &&
+          c.x + bw > 0 &&
+          c.y + bh > 0 &&
+          family_opt is Some(family) &&
+          raster_text(c, text, family, weight, budget)
+          is Some((iw, ih, rect, rgba)) {
+          if emit_image(iw, ih, rect, rgba) is Err(e) {
+            return Err(e)
+          }
+          slots -= 1
+          budget -= rgba.length()
+          continue
+        }
         let clip_id = clip_chain_id_for(clip_chains, clip_stack)
         let built = match family_opt {
           Some(family) =>
@@ -447,69 +526,8 @@ pub fn display_list_to_scene(
           Ok(r) => r
           Err(_) => continue
         }
-        let mut reused_id : UInt64? = None
-        for existing in images {
-          if existing.width == iw &&
-            existing.height == ih &&
-            existing.rgba == rgba {
-            reused_id = Some(existing.resource_id)
-            break
-          }
-        }
-        let clip_id = clip_chain_id_for(clip_chains, clip_stack)
-        match reused_id {
-          Some(resource_id) =>
-            match
-              @scene.SceneItem::image(
-                next_item_id,
-                resource_id,
-                0,
-                bounds,
-                bounds,
-                identity,
-                1.0,
-                clip_id,
-              ) {
-              Ok(item) => {
-                items.push(item)
-                next_item_id = next_item_id + 1UL
-              }
-              Err(_) => return Err("failed to build ImageItem")
-            }
-          None => {
-            let resource_id = next_resource_id
-            let content_id = image_content_identity(resource_id, iw, ih, rgba)
-            let img_data = match @scene.ImageData::new(content_id, iw, ih, 1) {
-              Ok(d) => d
-              Err(_) => return Err("failed to construct ImageData")
-            }
-            match
-              @scene.SceneItem::image(
-                next_item_id,
-                resource_id,
-                0,
-                bounds,
-                bounds,
-                identity,
-                1.0,
-                clip_id,
-              ) {
-              Ok(item) => {
-                resources.push(@scene.SceneResource::image(resource_id, img_data))
-                images.push({
-                  resource_id,
-                  frame_index: 0,
-                  width: iw,
-                  height: ih,
-                  rgba,
-                })
-                items.push(item)
-                next_resource_id = next_resource_id + 1UL
-                next_item_id = next_item_id + 1UL
-              }
-              Err(_) => return Err("failed to build ImageItem")
-            }
-          }
+        if emit_image(iw, ih, bounds, rgba) is Err(e) {
+          return Err(e)
         }
       }
       _ => ()

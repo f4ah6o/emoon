@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Reading Queue</title>
+  <style>
+    * { box-sizing: border-box }
+    body { margin: 0; background: #f6f7fb; color: #202c43; overflow: hidden; font: 16px/24px sans-serif }
+    header { padding: 22px 24px; background: #253651; color: white; height: 72px; font-size: 22px }
+    #shelf { width: 100%; height: 96px; overflow: auto hidden; background: #e8edf3 }
+    #strip { display: flex; width: 1160px; height: 80px; padding: 12px 20px; gap: 16px }
+    .book { flex: none; padding: 16px; width: 208px; height: 56px; border-radius: 6px; background: white }
+    #current { background: #d2e9df; color: #214f42 }
+    main { padding: 22px 20px; display: flex; gap: 28px }
+    #outer { width: 440px; height: 280px; background: white; overflow: auto }
+    #pin { position: sticky; top: 0; height: 40px; padding: 8px 16px; background: #325d55; color: #ffffff; z-index: 1 }
+    #inner { overflow: auto; height: 140px }
+    .item, button {
+      display: block; width: 100%; height: 60px; margin: 0; padding: 18px 16px;
+      font: 16px/24px sans-serif; border: none; text-align: left; background: white; color: #253651
+    }
+    #guard { background: #f9f2e4 }
+    #read { background: #e0edf8; color: #1a4676 }
+    #tail { height: 260px; padding: 18px 16px; background: #eff2f6 }
+    aside { width: 270px }
+    #status { height: 40px; padding: 8px 0; font-weight: bold }
+    aside button { margin-top: 10px; border-radius: 6px; border: 1px solid #cad5e2 }
+  </style>
+</head>
+<body>
+  <header id="title">Reading queue</header>
+  <div id="shelf">
+    <div id="strip">
+      <div class="book">Geography</div>
+      <div class="book">History</div>
+      <div class="book" id="current">Field guides</div>
+      <div class="book">Natural history</div>
+      <div class="book">Travel writing</div>
+    </div>
+  </div>
+  <main>
+    <div id="outer">
+      <div id="pin">Reading list</div>
+      <div id="inner">
+        <div class="item" id="guard">Scroll locked on this row</div>
+        <div class="item">Coastal walks</div>
+        <div class="item">Trees in winter</div>
+        <button id="read">Open Mountain trails</button>
+        <div class="item">Garden birds</div>
+        <div class="item" id="last">Estuaries</div>
+      </div>
+      <div id="tail">More from this collection</div>
+    </div>
+    <aside>
+      <div id="status">Ready</div>
+      <button id="jump">Go to end</button>
+      <button id="reset">Back to start</button>
+    </aside>
+  </main>
+  <script src="renderer.js"></script>
+</body>
+</html>

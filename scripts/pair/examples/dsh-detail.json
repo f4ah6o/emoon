@@ -1,0 +1,387 @@
+{
+  "schema": 1,
+  "name": "DeepSeek Harness Desktop · Detail & resize",
+  "locale": "ja_JP.UTF-8",
+  "settle": {
+    "samples": 4,
+    "intervalMs": 150,
+    "timeoutMs": 60000
+  },
+  "windows": {
+    "welcome": {
+      "size": [
+        600,
+        700
+      ],
+      "urlIncludes": "welcome.html"
+    },
+    "workspace": {
+      "size": [
+        1280,
+        820
+      ],
+      "urlIncludes": "dsh-app://app/"
+    }
+  },
+  "probes": {
+    "api": {
+      "id": "api-key"
+    },
+    "input": {
+      "id": "key-input"
+    },
+    "skip": {
+      "id": "skip-key"
+    },
+    "editor": {
+      "id": "@editor",
+      "index": 0
+    },
+    "body": {
+      "id": "@class:_pageBody"
+    },
+    "sidebar": {
+      "id": "@class:_sidebarCol"
+    },
+    "main": {
+      "id": "@class:_mainPanel"
+    },
+    "plugins": {
+      "id": "@class:_panelTitle",
+      "text": "プラグイン"
+    },
+    "page": {
+      "id": "@class:_pageTitle",
+      "text": "プラグイン"
+    },
+    "group": {
+      "id": "@class:_groupTitle",
+      "text": "組み込みプラグイン設定"
+    },
+    "card": {
+      "id": "@class:_cardOpen",
+      "text": "エージェントループ"
+    },
+    "detail": {
+      "id": "@class:_detailTitle",
+      "text": "エージェントループ"
+    },
+    "back": {
+      "id": "@class:_crumb"
+    },
+    "summary": {
+      "id": "@class:_detailDesc"
+    },
+    "sections": {
+      "id": "@class:_detailSections"
+    },
+    "intro": {
+      "id": "@class:_pageIntro"
+    }
+  },
+  "steps": [
+    {
+      "id": "welcome",
+      "title": "Welcome",
+      "window": "welcome",
+      "observe": [
+        "api"
+      ],
+      "ready": [
+        "api"
+      ]
+    },
+    {
+      "id": "key-form",
+      "title": "API キー入力画面",
+      "action": {
+        "type": "click",
+        "target": "api"
+      },
+      "observe": [
+        "input",
+        "skip"
+      ],
+      "ready": [
+        "skip"
+      ],
+      "masks": [
+        [
+          94,
+          366,
+          3,
+          20
+        ]
+      ]
+    },
+    {
+      "id": "workspace",
+      "title": "キーを入れずに開始",
+      "window": "workspace",
+      "action": {
+        "type": "click",
+        "target": "skip"
+      },
+      "observe": [
+        "sidebar",
+        "main",
+        "plugins",
+        "editor"
+      ],
+      "ready": [
+        "plugins",
+        "editor"
+      ],
+      "masks": [
+        [
+          434,
+          417,
+          3,
+          18
+        ]
+      ]
+    },
+    {
+      "id": "plugins",
+      "title": "プラグインを開く",
+      "action": {
+        "type": "click",
+        "target": "plugins"
+      },
+      "observe": [
+        "plugins",
+        "sidebar",
+        "card",
+        "body",
+        "page",
+        "group",
+        "intro"
+      ],
+      "ready": [
+        "group"
+      ]
+    },
+    {
+      "id": "down",
+      "title": "一覧で下へ 1 ノッチ",
+      "action": {
+        "type": "wheel",
+        "at": [
+          820,
+          560
+        ],
+        "direction": "down",
+        "ticks": 1
+      },
+      "observe": [
+        "plugins",
+        "sidebar",
+        "card",
+        "body",
+        "page",
+        "group",
+        "intro"
+      ],
+      "checks": [
+        {
+          "probe": "plugins",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "card",
+          "axis": "y",
+          "range": [
+            -200,
+            -1
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "id": "inspect",
+      "title": "スクロール後に設定を開く",
+      "action": {
+        "type": "click",
+        "target": "card"
+      },
+      "observe": [
+        "plugins",
+        "sidebar",
+        "back",
+        "body",
+        "detail",
+        "summary",
+        "sections"
+      ],
+      "ready": [
+        "detail",
+        "back"
+      ]
+    },
+    {
+      "id": "close",
+      "title": "一覧に戻る",
+      "action": {
+        "type": "click",
+        "target": "back"
+      },
+      "observe": [
+        "plugins",
+        "sidebar",
+        "card",
+        "body",
+        "page",
+        "group",
+        "intro"
+      ],
+      "ready": [
+        "group"
+      ]
+    },
+    {
+      "id": "compact",
+      "title": "小さいウィンドウに変更",
+      "action": {
+        "type": "resize",
+        "size": [
+          1040,
+          690
+        ]
+      },
+      "observe": [
+        "plugins",
+        "sidebar",
+        "card",
+        "body",
+        "page",
+        "group",
+        "intro"
+      ],
+      "ready": [
+        "card"
+      ]
+    },
+    {
+      "id": "away",
+      "title": "縮小したまま下へ 1 ノッチ",
+      "action": {
+        "type": "wheel",
+        "at": [
+          716,
+          526
+        ],
+        "direction": "down",
+        "ticks": 1
+      },
+      "observe": [
+        "plugins",
+        "sidebar",
+        "card",
+        "body",
+        "page",
+        "group",
+        "intro"
+      ],
+      "checks": [
+        {
+          "probe": "plugins",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "id": "limit",
+      "title": "下端まで移動",
+      "action": {
+        "type": "wheel",
+        "at": [
+          716,
+          526
+        ],
+        "direction": "down",
+        "ticks": 3
+      },
+      "observe": [
+        "plugins",
+        "sidebar",
+        "card",
+        "body",
+        "page",
+        "group",
+        "intro"
+      ]
+    },
+    {
+      "id": "grow",
+      "title": "元のウィンドウに拡大",
+      "action": {
+        "type": "resize",
+        "size": [
+          1280,
+          820
+        ]
+      },
+      "observe": [
+        "plugins",
+        "sidebar",
+        "card",
+        "body",
+        "page",
+        "group",
+        "intro"
+      ]
+    },
+    {
+      "id": "again",
+      "title": "先頭へ戻す",
+      "action": {
+        "type": "wheel",
+        "at": [
+          716,
+          526
+        ],
+        "direction": "up",
+        "ticks": 2
+      },
+      "observe": [
+        "plugins",
+        "sidebar",
+        "card",
+        "body",
+        "page",
+        "group",
+        "intro"
+      ],
+      "ready": [
+        "group"
+      ],
+      "checks": [
+        {
+          "probe": "card",
+          "axis": "y",
+          "range": [
+            -1,
+            1
+          ],
+          "from": "plugins"
+        }
+      ]
+    }
+  ]
+}

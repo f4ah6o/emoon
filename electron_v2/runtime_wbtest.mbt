@@ -142,3 +142,41 @@ test "ElectronV2Runtime hidden window creation, visibility toggle, title update,
   assert_eq(rgba[idx + 3], b'\xff')
   assert_true(rt.shutdown() is Ok(_))
 }
+
+///|
+test "frame-local raster text survives repeated multi-window capture and registered image fallback" {
+  let rt = match ElectronV2Runtime::start(@assets.Vfs::new(), worker_threads=2) {
+    Ok(r) => r
+    Err(e) => fail(e)
+  }
+  defer { ignore(rt.shutdown()) }
+  let first = match rt.create_window("First", 320.0, 240.0) {
+    Ok(id) => id
+    Err(e) => fail(e)
+  }
+  let second = match rt.create_window("Second", 320.0, 240.0) {
+    Ok(id) => id
+    Err(e) => fail(e)
+  }
+  let mut previous : FixedArray[Byte]? = None
+  for i in 0..<18 {
+    let id = if i % 2 == 0 { first } else { second }
+    let mut html = "<main style='background:white;font-family:DejaVu Sans;font-size:13px'>"
+    for j in 0..<18 { html += "<div style='height:13px'>Frame " + i.to_string() + " row " + j.to_string() + "</div>" }
+    html += "</main>"
+    assert_true(rt.window_set_html(id, html) is Ok(_))
+    guard rt.windows.get(id) is Some(win) else { fail("window") }
+    guard @display_list_gpui.display_list_to_scene(win.layout.ensure_layout(), 320.0, 240.0, web_text=true) is Ok(converted) else {
+      fail("scene")
+    }
+    assert_true(converted.images.length() > 0)
+    guard rt.window_capture_rgba(id, 320, 240) is Ok(pixels) else { fail("capture") }
+    assert_eq(pixels.length(), 320 * 240 * 4)
+    if previous is Some(old) { assert_true(old != pixels) }
+    previous = Some(pixels)
+  }
+  let px = Bytes::from_array([b'\x00', b'\xFF', b'\x00', b'\xFF'])
+  assert_true(rt.register_image(px, 1, 1) is Ok(_))
+  assert_true(rt.window_set_html(first, "<div style='font-family:DejaVu Sans;color:red'>After registration</div>") is Ok(_))
+  assert_true(rt.window_capture_rgba(first, 320, 240) is Ok(_))
+}

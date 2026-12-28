@@ -48,6 +48,9 @@ pub struct LiveDomLayout {
   mut viewport_h : Double
   mut scroll_x : Double
   mut scroll_y : Double
+  priv scroll : ScrollState
+  priv mut source : LayoutSource?
+  priv mut reflows : Int
   mut dirty : Bool
   mut layout_count : Int
   mut cached : DisplayList?
@@ -66,6 +69,9 @@ pub fn LiveDomLayout::new(
     viewport_h,
     scroll_x: 0.0,
     scroll_y: 0.0,
+    scroll: ScrollState::new(),
+    source: None,
+    reflows: 0,
     dirty: true,
     layout_count: 0,
     cached: None,
@@ -86,6 +92,7 @@ pub fn LiveDomLayout::set_document(
   css? : Array[String] = [],
 ) -> Unit {
   if self.html == html && self.css == css { return }
+  self.source = None
   self.html = html
   self.css = css
   self.dirty = true
@@ -97,6 +104,7 @@ pub fn LiveDomLayout::set_scroll(
   scroll_x : Double,
   scroll_y : Double,
 ) -> Unit {
+  self.scroll.native_page = false
   let sx = if scroll_x < 0.0 { 0.0 } else { scroll_x }
   let sy = if scroll_y < 0.0 { 0.0 } else { scroll_y }
   if self.scroll_x != sx || self.scroll_y != sy {
@@ -113,6 +121,7 @@ pub fn LiveDomLayout::set_viewport(
   height : Double,
 ) -> Unit {
   if self.viewport_w != width || self.viewport_h != height {
+    self.source = None
     self.viewport_w = width
     self.viewport_h = height
     self.dirty = true
@@ -127,18 +136,7 @@ pub fn LiveDomLayout::ensure_layout(self : LiveDomLayout) -> DisplayList {
       None => ()
     }
   }
-  let dl = render_html_to_display_list_scrolled(
-    self.html,
-    self.css,
-    self.viewport_w,
-    self.viewport_h,
-    self.scroll_x,
-    self.scroll_y,
-    icon_reader=self.icon_reader,
-  )
-  self.layout_count = self.layout_count + 1
-  self.dirty = false
-  self.cached = Some(dl)
+  let (_,dl,_) = self.render_layout(None)
   dl
 }
 
@@ -160,6 +158,12 @@ pub fn LiveDomLayout::client_width(self : LiveDomLayout, box : LayoutBox) -> Dou
 ///|
 pub fn LiveDomLayout::layout_pass_count(self : LiveDomLayout) -> Int {
   self.layout_count
+}
+
+///|
+/// Layout engine runs, excluding display-list updates after scrolling.
+pub fn LiveDomLayout::reflow_count(self : LiveDomLayout) -> Int {
+  self.reflows
 }
 
 ///|
@@ -194,22 +198,80 @@ pub fn render_html_to_display_list_scrolled(
   scroll_y : Double,
   icon_reader? : (String) -> String? = fn(_) { None },
 ) -> DisplayList {
-  let dark = native_theme_is_dark()
-  let prepared = @css_prepare.prepare_external_css(
-    external_css, viewport_width, viewport_height, scoped=true, dark~, document_html=html,
-  )
-  let ctx = { ..@renderer.RenderContext::default(), viewport_width, viewport_height, color_scheme: if dark { Dark } else { Light } }
-  let masks = Map([])
-  let insets = Map([])
-  let inert = Map([])
-  let root = paint_document(parse_layout_document(html), ctx, prepared, scroll_x, scroll_y, masks, insets, inert)
-  display_list_from_paint(root, viewport_width, viewport_height, scroll_x, scroll_y, icon_reader, masks, insets, inert)
+  let view = LiveDomLayout::new(viewport_width, viewport_height)
+  view.set_document(html,css=external_css)
+  view.set_icon_reader(icon_reader)
+  view.set_scroll(scroll_x,scroll_y)
+  view.ensure_layout()
+}
+
+///|
+/// Keep the unscrolled document for wheel-only frames. The DOM, CSS,
+/// viewport or requested probes invalidate it. Offset changes need a new
+/// display list and hit map but do not require another CSS cascade.
+priv struct LayoutSource {
+  root : @node.Node
+  layout : @core_layout.Layout
+  paint : @model.PaintNode
+  effects : Map[Int, ScrollStyle]
+  gutters : Map[Int, ScrollbarGutter]
+  masks : Map[String,(String,Bool)]
+  insets : Map[String,Double]
+  inert : Map[String,Bool]
+  probes : (Bool,Array[String],Map[String,Bool]?)?
+  ids : Map[String,Array[String]]
+  prefix : String
+}
+
+///|
+fn LiveDomLayout::render_layout(
+  self : LiveDomLayout,
+  probes : (Bool,Array[String],Map[String,Bool]?)?,
+) -> (@model.PaintNode,DisplayList,LayoutSource) {
+  let source = match self.source {
+    Some(source) if source.probes == probes => source
+    _ => {
+      let doc = parse_layout_document(self.html)
+      let ids = Map([])
+      let mut prefix = "__emoon_vrt_"
+      let doc = match probes {
+        None => doc
+        Some((live,suffixes,requested)) => {
+          while self.html.contains(prefix) { prefix += "_" }
+          { ..doc, root:diagnostic_element(doc.root,ids,prefix,live,suffixes,requested) }
+        }
+      }
+      let dark = native_theme_is_dark()
+      let ctx = { ..@renderer.RenderContext::default(),
+        viewport_width:self.viewport_w, viewport_height:self.viewport_h,
+        color_scheme:if dark {Dark} else {Light} }
+      let css = @css_prepare.prepare_external_css(
+        self.css,self.viewport_w,self.viewport_h,scoped=true,dark~,document_html=self.html)
+      let prepared = layout_document(doc,ctx,css,probes,ids,prefix)
+      self.source = Some(prepared)
+      self.reflows += 1
+      prepared
+    }
+  }
+  let root = self.scroll.place(source.root, source.layout, source.paint,
+    self.viewport_w,self.viewport_h,self.scroll_x,self.scroll_y,source.effects,source.gutters)
+  self.sync_page_offset()
+  let list = display_list_from_paint(root,self.viewport_w,self.viewport_h,self.scroll_x,
+    self.scroll_y,self.icon_reader,source.masks,source.insets,source.inert)
+  // A synthetic probe must never intercept a native click on an ancestor.
+  let dl = if probes is Some((true,_,_)) {
+    { ..list, hit_boxes: list.hit_boxes.filter(fn(b) { !b.id.has_prefix(source.prefix) }) }
+  } else { list }
+  self.layout_count += 1
+  self.dirty = false
+  self.cached = Some(dl)
+  (root,dl,source)
 }
 
 ///|
 // Preserve the DOM through selector matching and inheritance. Flex layout and
 // painting must then see the same child order, including out-of-flow siblings.
-fn expand_flex_contents(node : @node.Node, intrinsic_parent? : Bool = false) -> Unit {
+fn expand_flex_contents(node : @node.Node, hints : TextLayoutHints, intrinsic_parent? : Bool = false) -> Unit {
   let s = node.style
   // A fixed flex container stretched between zero block insets has a
   // definite cross size before alignment, not just at paint time.
@@ -220,6 +282,8 @@ fn expand_flex_contents(node : @node.Node, intrinsic_parent? : Bool = false) -> 
        s.border.top is Length(0.0) && s.border.bottom is Length(0.0))) {
     s.height = Percent(1.0)
   }
+  if (node.id == "textarea" || node.id.has_prefix("textarea#") || node.id.has_prefix("textarea.")) &&
+     s.font_family == "serif" { s.font_family = "monospace" }
   // Crater substitutes an opaque placeholder for exactly transparent img
   // backgrounds. Keep SVG transparency below one 8-bit alpha step instead,
   // without suppressing explicit author backgrounds (even placeholder gray).
@@ -245,7 +309,19 @@ fn expand_flex_contents(node : @node.Node, intrinsic_parent? : Bool = false) -> 
   for i in 0..<node.children.length() {
     let child = node.children[i]
     if child.id == "#text" {
-      node.children[i] = measure_system_text(child)
+      if (node.id == "textarea" || node.id.has_prefix("textarea#") || node.id.has_prefix("textarea.")) &&
+         child.style.font_family == "serif" {
+        child.style.font_family = "monospace"
+      }
+      if node.dom_id is Some(uid) && hints.normal_text.contains(uid) &&
+         child.text is Some(text) && child.style.writing_mode == HorizontalTb &&
+         normal_text_height(child.style.font_family, text, child.style.font_size, child.style.font_weight) is Some(height) {
+        s.line_height = height
+        child.style.line_height = height
+        node.children[i] = measure_system_text(child, single_height=height)
+      } else {
+        node.children[i] = measure_system_text(child)
+      }
     } else {
       let c = child.style
       // A growing row gets its width after intrinsic measurement. A lone
@@ -282,6 +358,14 @@ fn expand_flex_contents(node : @node.Node, intrinsic_parent? : Bool = false) -> 
         c.width = Length(0.0)
       }
       let column = (s.display == Flex || s.display == InlineFlex) && s.flex_direction == Column
+      // The renderer turns an auto-sized replaced control into a fixed
+      // intrinsic width. Restore auto where the flex cross axis stretches it.
+      if column && child.dom_id is Some(uid) && hints.auto_inputs.contains(uid) &&
+         (c.align_self == Stretch || (c.align_self == Auto && s.align_items == Stretch)) &&
+         c.position != Absolute && c.position != Fixed &&
+         !(c.margin.left is Auto) && !(c.margin.right is Auto) {
+        c.width = Auto
+      }
       // A full-width border box bleeding into both margins has exactly the
       // stretch size. Avoid losing the additive term of calc in the flex pass.
       if column && c.box_sizing == BorderBox && c.width is Calc(extra, 1.0) && extra > 0 &&
@@ -308,7 +392,7 @@ fn expand_flex_contents(node : @node.Node, intrinsic_parent? : Bool = false) -> 
         c.flex_basis = Auto
       }
       // flex-basis does not participate in block formatting contexts.
-      expand_flex_contents(child, intrinsic_parent=intrinsic && (s.display == Block || (column && c.flex_basis is Auto)))
+      expand_flex_contents(child, hints, intrinsic_parent=intrinsic && (s.display == Block || (column && c.flex_basis is Auto)))
     }
   }
   match node.style.display {
@@ -489,7 +573,14 @@ fn fix_capped_widths(node : @node.Node, box : @core_layout.Layout) -> Bool {
 }
 
 ///|
-fn paint_document(doc : @html.Document, ctx : @renderer.RenderContext, css : Array[String], scroll_x : Double, scroll_y : Double, masks : Map[String,(String,Bool)], insets : Map[String,Double], inert : Map[String,Bool]) -> @model.PaintNode {
+fn layout_document(
+  doc : @html.Document, ctx : @renderer.RenderContext, css : Array[String],
+  probes : (Bool,Array[String],Map[String,Bool]?)?,
+  ids : Map[String,Array[String]], prefix : String,
+) -> LayoutSource {
+  let masks = Map([])
+  let insets = Map([])
+  let inert = Map([])
   if css.any(fn(sheet) { sheet.contains("[data-emoon-css-empty]") || sheet.contains("[data-emoon-css-disabled]") }) {
     mark_css_states(doc.root)
   }
@@ -499,21 +590,31 @@ fn paint_document(doc : @html.Document, ctx : @renderer.RenderContext, css : Arr
   normalize_box_edges(prepared)
   expand_box_rules(prepared)
   let gutters = Map([])
-  resolve_display_vars(doc.root, prepared, ctx, masks, gutters, inert)
+  let effects = Map([])
+  let hints : TextLayoutHints = { normal_text: Map([]), auto_inputs: Map([]) }
+  resolve_display_vars(doc.root, prepared, ctx, masks, gutters, inert, effects, hints)
   resolve_pre_fonts(doc.root, prepared, ctx)
   resolve_sprite_icons(doc.root)
   let node = @renderer.build_render_root_node(doc, ctx, prepared)
   if !gutters.is_empty() { apply_scrollbar_gutters(node, gutters) }
-  expand_flex_contents(node)
+  expand_flex_contents(node, hints)
   let first = @renderer.compute_layout_from_render_root(node, prepared, ctx)
   let (node, auto) = apply_auto_gutters(node, first, gutters, insets)
-  let layout = if fix_capped_widths(node, first) || auto {
-    @renderer.compute_layout_from_render_root(node, prepared, ctx)
-  } else { first }
-  match @paint_render.from_node_and_layout_with_viewport_rect(node, layout, scroll_x, scroll_y, scroll_x + ctx.viewport_width, scroll_y + ctx.viewport_height, 0.0, 0.0) {
-    Some(tree) => tree
-    None => @paint_render.from_node_and_layout(node, layout)
+  let (node,layout) = if fix_capped_widths(node, first) || auto {
+    let second = @renderer.compute_layout_from_render_root(node, prepared, ctx)
+    let (node,coupled) = apply_auto_gutters(node,second,gutters,insets)
+    (node, if coupled { @renderer.compute_layout_from_render_root(node, prepared, ctx) } else { second })
+  } else { (node,first) }
+  fn refine(n : @node.Node, box : @core_layout.Layout) -> Unit {
+    if n.children.length() != box.children.length() { return }
+    shape_single_inline(n, box)
+    for i, child in n.children {
+      if child.id == box.children[i].id { refine(child, box.children[i]) }
+    }
   }
+  refine(node,layout)
+  { root:node,layout,paint:@paint_render.from_node_and_layout(node,layout),
+    effects,gutters,masks,insets,inert,probes,ids,prefix }
 }
 
 ///|
@@ -559,6 +660,14 @@ fn display_list_from_paint(
     cache[src] = data
     data
   }
+  // A background on the document's root covers the canvas even when
+  // the content is smaller than the viewport. Paint translucent colors once.
+  let root = if root.tag is ("body" | "html") && !root.paint.background_color.is_transparent() &&
+                root.paint.should_render() && root.paint.opacity > 0.001 {
+    let fill = clip_cmd(viewport,1)
+    cmds.push({ ..fill, rgba:pack_rgba_with_opacity(root.paint.background_color,root.paint.opacity) })
+    { ..root, paint:{ ..root.paint,background_color:@values.Color::transparent() } }
+  } else { root }
   collect_node(root, -scroll_x, -scroll_y, 1.0, cmds, boxes, text_bytes, hit_boxes, viewport, local_icon, masks)
   cmds.push({
     op: 4, // EMOON_DRAW_POP_CLIP
@@ -599,26 +708,22 @@ fn pack_rgba_with_opacity(c : @values.Color, opacity : Double) -> UInt {
 
 ///|
 fn effective_radius(props : @model.PaintProperties, w : Double, h : Double) -> Double {
-  let mut r = props.border_top_left_radius
-  if props.border_top_right_radius > r {
-    r = props.border_top_right_radius
+  // Crater stores percentage radii as negative fractions until the box
+  // has a used size. GPUI's single circular radius uses the shorter edge.
+  let side = w.min(h)
+  fn resolve(value : Double) -> Double {
+    if value < 0 { -value * side } else { value }
   }
-  if props.border_bottom_right_radius > r {
-    r = props.border_bottom_right_radius
-  }
-  if props.border_bottom_left_radius > r {
-    r = props.border_bottom_left_radius
-  }
-  if r <= 0.0 {
-    return 0.0
-  }
-  let max_r = (if w < h { w } else { h }) / 2.0
-  if r > max_r { max_r } else { r }
+  resolve(props.border_top_left_radius)
+    .max(resolve(props.border_top_right_radius))
+    .max(resolve(props.border_bottom_right_radius))
+    .max(resolve(props.border_bottom_left_radius))
+    .min(side / 2.0)
 }
 
 ///|
 fn extract_dom_id(raw : String) -> String {
-  if raw == "#text" {
+  if raw is ("#text" | "#text-ellipsis") {
     return ""
   }
   match raw.find("#") {
@@ -642,6 +747,16 @@ fn intersect_clip(box : LayoutBox, clip : LayoutBox) -> LayoutBox {
   let r = if box.x + box.width < clip.x + clip.width { box.x + box.width } else { clip.x + clip.width }
   let b = if box.y + box.height < clip.y + clip.height { box.y + box.height } else { clip.y + clip.height }
   { ..box, x, y, width: r - x, height: b - y }
+}
+
+///|
+fn needs_stacking(nodes : Array[@model.PaintNode]) -> Bool {
+  nodes.length() > 1 && nodes.any(fn(n) { n.paint.z_index_value() != 0 })
+}
+
+///|
+fn compare_layers(a : @model.PaintNode,b : @model.PaintNode) -> Int {
+  a.paint.z_index_value().compare(b.paint.z_index_value())
 }
 
 ///|
@@ -674,8 +789,12 @@ fn collect_node(
   } else {
     0.0
   }
-  let clips = w > 0.0 && h > 0.0 && node.clips_content()
+  let clip = clipped_to(clip,node.clip,x,y)
+  let has_inset = node.clip is Rect(..)
+  if has_inset { cmds.push(clip_cmd(clip,3)) }
+  let clips = w > 0.0 && h > 0.0 && (node.overflow_x != Visible || node.overflow_y != Visible)
   let mut child_clip = clip
+  let mut image_painted = false
   if w > 0.0 && h > 0.0 {
     let mask = masks.get(node.id)
     let box : LayoutBox = {
@@ -777,18 +896,24 @@ fn collect_node(
       }
     }
     if node.src is Some(src) {
+      let before = cmds.length()
       emit_svg(if is_svg_path(src) { local_icon(src) } else { src }, x, y, w, h, opacity, cmds, text_bytes)
+      image_painted = cmds.length() > before
     }
     match node.text {
-      Some(t) =>
-        if t.length() > 0 {
+      Some(full) =>
+        if !image_painted && full.length() > 0 {
           let fg = pack_rgba_with_opacity(node.paint.color, opacity)
           if (fg & 0xFFU) > 0U {
+            let t = if node.id == "#text-ellipsis" {
+              elide_label(full, node.paint, w)
+            } else { full }
             let encoded = @utf8.encode(t)
             // TEXT reuses three otherwise unused command fields: radius is
             // line height, border_width is weight, image_id counts UTF-8
             // family bytes immediately before the run. Zero preserves defaults.
-            let family = @utf8.encode(node.paint.font_family)
+            let resolved_family = web_family(node.paint.font_family,t)
+            let family = @utf8.encode(resolved_family)
             let family_len = if family.length() <= 1024 { family.length() } else { 0 }
             for i in 0..<family_len { text_bytes.push(family[i]) }
             let offset = text_bytes.length().reinterpret_as_uint()
@@ -801,15 +926,17 @@ fn collect_node(
             } else {
               16.0
             }
+            let weight = if node.paint.is_bold && node.paint.font_weight < 600 { 700.0 } else { node.paint.font_weight }
+            let (tx,ty,tw,th) = text_ink(x,y,w,h,node.paint.line_height,resolved_family,t,font_size,weight)
             cmds.push({
               op: 5, // EMOON_DRAW_TEXT
-              x,
-              y,
-              w,
-              h,
+              x: tx,
+              y: ty,
+              w: tw,
+              h: th,
               rgba: fg,
               radius: node.paint.line_height,
-              border_width: if node.paint.is_bold && node.paint.font_weight < 600 { 700.0 } else { node.paint.font_weight },
+              border_width: weight,
               text_offset: offset,
               text_len: len,
               font_size,
@@ -845,7 +972,15 @@ fn collect_node(
       image_id: 0U,
     })
   }
-  for child in node.children {
+  // Positive stacking contexts such as sticky headers paint over
+  // ordinary scrolling siblings. Keep document order for measurements.
+  let ordered = if needs_stacking(node.children) {
+    let items = node.children.copy()
+    items.sort_by(compare_layers)
+    items
+  } else { node.children }
+  for child in ordered {
+    if image_painted && node.tag == "img" && child.tag == "#text" { continue }
     collect_node(child, x, y, opacity, cmds, boxes, text_bytes, hit_boxes, child_clip, local_icon, masks)
   }
   if clips {
@@ -864,6 +999,7 @@ fn collect_node(
       image_id: 0U,
     })
   }
+  if has_inset { cmds.push(clip_cmd(clip,4)) }
 }
 
 ///|

@@ -1,0 +1,327 @@
+{
+  "schema": 1,
+  "name": "Reading Queue · Nested panes",
+  "windows": {
+    "main": {
+      "size": [800, 520]
+    }
+  },
+  "probes": {
+    "title": {
+      "id": "title"
+    },
+    "shelf": {
+      "id": "shelf"
+    },
+    "current": {
+      "id": "current"
+    },
+    "outer": {
+      "id": "outer"
+    },
+    "pin": {
+      "id": "pin"
+    },
+    "inner": {
+      "id": "inner"
+    },
+    "read": {
+      "id": "read"
+    },
+    "last": {
+      "id": "last"
+    },
+    "tail": {
+      "id": "tail"
+    },
+    "status": {
+      "id": "status"
+    },
+    "reset": {
+      "id": "reset"
+    },
+    "jump": {
+      "id": "jump"
+    },
+    "locked": {
+      "id": "status",
+      "text": "Locked"
+    },
+    "moved": {
+      "id": "status",
+      "text": "List 120 / 220"
+    },
+    "opened": {
+      "id": "status",
+      "text": "Opened at 120"
+    },
+    "end": {
+      "id": "status",
+      "text": "List 220 / 220"
+    },
+    "resetDone": {
+      "id": "status",
+      "text": "List 0 / 220"
+    }
+  },
+  "steps": [
+    {
+      "id": "start",
+      "title": "内側と外側の一覧",
+      "window": "main",
+      "observe": ["title", "shelf", "current", "outer", "pin", "inner", "read", "last", "tail", "status", "reset", "jump"],
+      "ready": ["outer", "inner", "title"]
+    },
+    {
+      "id": "cancel",
+      "title": "スクロールを禁止した行",
+      "action": {
+        "type": "wheel",
+        "at": [120, 254],
+        "direction": "down",
+        "ticks": 1
+      },
+      "observe": ["title", "shelf", "current", "outer", "pin", "inner", "read", "last", "tail", "status", "reset", "jump", "locked"],
+      "ready": ["status"],
+      "checks": [
+        {
+          "probe": "read",
+          "axis": "y",
+          "range": [0, 0]
+        },
+        {
+          "probe": "inner",
+          "axis": "y",
+          "range": [0, 0]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "range": [0, 0]
+        }
+      ]
+    },
+    {
+      "id": "down",
+      "title": "一覧を1ノッチ移動",
+      "action": {
+        "type": "wheel",
+        "at": [130, 328],
+        "direction": "down",
+        "ticks": 1
+      },
+      "observe": ["title", "shelf", "current", "outer", "pin", "inner", "read", "last", "tail", "status", "reset", "jump", "moved"],
+      "ready": ["status"],
+      "checks": [
+        {
+          "probe": "read",
+          "axis": "y",
+          "range": [-120, -120]
+        },
+        {
+          "probe": "inner",
+          "axis": "y",
+          "range": [0, 0]
+        },
+        {
+          "probe": "pin",
+          "axis": "y",
+          "range": [0, 0]
+        }
+      ]
+    },
+    {
+      "id": "click",
+      "title": "移動した行をクリック",
+      "action": {
+        "type": "click",
+        "target": "read"
+      },
+      "observe": ["title", "shelf", "current", "outer", "pin", "inner", "read", "last", "tail", "status", "reset", "jump", "opened"],
+      "ready": ["status"],
+      "checks": [
+        {
+          "probe": "read",
+          "axis": "y",
+          "range": [0, 0]
+        }
+      ]
+    },
+    {
+      "id": "end",
+      "title": "一覧の下端に到達",
+      "action": {
+        "type": "wheel",
+        "at": [130, 338],
+        "direction": "down",
+        "ticks": 1
+      },
+      "observe": ["title", "shelf", "current", "outer", "pin", "inner", "read", "last", "tail", "status", "reset", "jump", "end"],
+      "ready": ["status"],
+      "checks": [
+        {
+          "probe": "read",
+          "axis": "y",
+          "range": [-100, -100]
+        },
+        {
+          "probe": "tail",
+          "axis": "y",
+          "range": [0, 0]
+        }
+      ]
+    },
+    {
+      "id": "chain",
+      "title": "下端から外側の一覧へ",
+      "action": {
+        "type": "wheel",
+        "at": [130, 329],
+        "direction": "down",
+        "ticks": 1
+      },
+      "observe": ["title", "shelf", "current", "outer", "pin", "inner", "read", "last", "tail", "status", "reset", "jump"],
+      "ready": ["status"],
+      "checks": [
+        {
+          "probe": "inner",
+          "axis": "y",
+          "range": [-120, -120]
+        },
+        {
+          "probe": "pin",
+          "axis": "y",
+          "range": [0, 0]
+        },
+        {
+          "probe": "title",
+          "axis": "y",
+          "range": [0, 0]
+        }
+      ]
+    },
+    {
+      "id": "bottom",
+      "title": "外側の下端に到達",
+      "action": {
+        "type": "wheel",
+        "at": [230, 420],
+        "direction": "down",
+        "ticks": 1
+      },
+      "observe": ["title", "shelf", "current", "outer", "pin", "inner", "read", "last", "tail", "status", "reset", "jump"],
+      "ready": ["status"],
+      "checks": [
+        {
+          "probe": "inner",
+          "axis": "y",
+          "range": [-40, -40]
+        },
+        {
+          "probe": "pin",
+          "axis": "y",
+          "range": [0, 0]
+        }
+      ]
+    },
+    {
+      "id": "reset",
+      "title": "ボタンで先頭に戻す",
+      "action": {
+        "type": "click",
+        "target": "reset"
+      },
+      "observe": ["title", "shelf", "current", "outer", "pin", "inner", "read", "last", "tail", "status", "reset", "jump", "resetDone"],
+      "ready": ["status"],
+      "checks": [
+        {
+          "probe": "inner",
+          "axis": "y",
+          "range": [160, 160]
+        }
+      ]
+    },
+    {
+      "id": "jump",
+      "title": "ボタンで末尾へ移動",
+      "action": {
+        "type": "click",
+        "target": "jump"
+      },
+      "observe": ["title", "shelf", "current", "outer", "pin", "inner", "read", "last", "tail", "status", "reset", "jump", "end"],
+      "ready": ["status"],
+      "checks": [
+        {
+          "probe": "last",
+          "axis": "y",
+          "range": [-220, -220]
+        }
+      ]
+    },
+    {
+      "id": "right",
+      "title": "横の棚を2ノッチ進める",
+      "action": {
+        "type": "wheel",
+        "at": [400, 98],
+        "direction": "right",
+        "ticks": 2
+      },
+      "observe": ["title", "shelf", "current", "outer", "pin", "inner", "read", "last", "tail", "status", "reset", "jump"],
+      "ready": ["status"],
+      "checks": [
+        {
+          "probe": "current",
+          "axis": "x",
+          "range": [-240, -240]
+        },
+        {
+          "probe": "pin",
+          "axis": "y",
+          "range": [0, 0]
+        }
+      ]
+    },
+    {
+      "id": "left",
+      "title": "棚の左端まで戻す",
+      "action": {
+        "type": "wheel",
+        "at": [400, 98],
+        "direction": "left",
+        "ticks": 3
+      },
+      "observe": ["title", "shelf", "current", "outer", "pin", "inner", "read", "last", "tail", "status", "reset", "jump"],
+      "ready": ["status"],
+      "checks": [
+        {
+          "probe": "current",
+          "axis": "x",
+          "range": [240, 240]
+        }
+      ]
+    },
+    {
+      "id": "return",
+      "title": "一覧を初期位置に戻す",
+      "action": {
+        "type": "click",
+        "target": "reset"
+      },
+      "observe": ["title", "shelf", "current", "outer", "pin", "inner", "read", "last", "tail", "status", "reset", "jump", "resetDone"],
+      "ready": ["status"],
+      "checks": [
+        {
+          "probe": "last",
+          "axis": "y",
+          "range": [220, 220]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "range": [0, 0]
+        }
+      ]
+    }
+  ]
+}

@@ -25,8 +25,11 @@ supported_targets = "native"
 pkgtype(kind: "library")
 
 options(
+  "native-stub": ["web_fonts.c"],
   link: {
     "native": {
+      "stub-cc": "script/linux_text_cc.sh",
+      "stub-cc-flags": "-O2 -std=c11 -Wall -Wextra",
       "cc-link-flags": "-lpangoft2-1.0 -lpango-1.0 -lgobject-2.0 -lglib-2.0 -lfontconfig -lfreetype -lpthread -ldl -lm",
     },
   },

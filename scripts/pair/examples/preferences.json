@@ -1,0 +1,137 @@
+{
+  "schema": 1,
+  "name": "Reading preferences · Live forms",
+  "windows": {
+    "main": {
+      "size": [
+        720,
+        460
+      ]
+    }
+  },
+  "probes": {
+    "back": {
+      "id": "back"
+    },
+    "title": {
+      "id": "title"
+    },
+    "intro": {
+      "id": "intro"
+    },
+    "description": {
+      "id": "description"
+    },
+    "settings": {
+      "id": "settings"
+    },
+    "length": {
+      "id": "length"
+    },
+    "sample": {
+      "id": "sample"
+    },
+    "reset": {
+      "id": "reset"
+    },
+    "restored": {
+      "id": "sample",
+      "text": "Default length"
+    },
+    "preview": {
+      "id": "preview",
+      "text": "Easy Reading 読書ガイド — A preview of the next chapter at the selected line length."
+    }
+  },
+  "steps": [
+    {
+      "id": "open",
+      "window": "main",
+      "observe": [
+        "back",
+        "title",
+        "intro",
+        "description",
+        "settings",
+        "length",
+        "sample",
+        "reset",
+        "preview"
+      ],
+      "ready": [
+        "settings"
+      ]
+    },
+    {
+      "id": "narrow",
+      "action": {
+        "type": "resize",
+        "size": [
+          440,
+          380
+        ]
+      },
+      "observe": [
+        "back",
+        "title",
+        "intro",
+        "description",
+        "settings",
+        "length",
+        "sample",
+        "reset",
+        "preview"
+      ],
+      "ready": [
+        "settings"
+      ]
+    },
+    {
+      "id": "reset-length",
+      "action": {
+        "type": "click",
+        "target": "reset"
+      },
+      "observe": [
+        "back",
+        "title",
+        "intro",
+        "description",
+        "settings",
+        "length",
+        "sample",
+        "reset",
+        "restored",
+        "preview"
+      ],
+      "ready": [
+        "restored"
+      ]
+    },
+    {
+      "id": "wide",
+      "action": {
+        "type": "resize",
+        "size": [
+          720,
+          460
+        ]
+      },
+      "observe": [
+        "back",
+        "title",
+        "intro",
+        "description",
+        "settings",
+        "length",
+        "sample",
+        "reset",
+        "restored",
+        "preview"
+      ],
+      "ready": [
+        "restored"
+      ]
+    }
+  ]
+}

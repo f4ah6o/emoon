@@ -1,7 +1,32 @@
 ///|
+// The renderer serializes live paragraphs with element children as neutral
+// elements. Restore both tag selectors and stable ids before the CSS cascade.
+// Static HTML keeps the HTML parser's normal implied end tags.
+fn parse_layout_document(source : String) -> @html.Document {
+  let doc = parse_preformatted_document(source)
+  if !source.contains("<emoon-p ") { return doc }
+  fn restore(parent : @html.Element) -> Unit {
+    for i, child in parent.children {
+      guard child is Element(el) else { continue }
+      restore(el)
+      if el.tag == "emoon-p" &&
+         el.attributes.get(@renderer.crater_dom_id_attr) is Some(value) &&
+         value.strip_prefix("p:") is Some(id) {
+        let uid = @string.parse_int(id.to_owned()) catch { _ => -1 }
+        if uid < 0 || uid.to_string() != id.to_owned() { continue }
+        el.attributes[@renderer.crater_dom_id_attr] = id.to_owned()
+        parent.children[i] = Element({ ..el, tag: "p" })
+      }
+    }
+  }
+  restore(doc.root)
+  doc
+}
+
+///|
 // The HTML tree builder collapses standalone whitespace before CSS is known.
 // Protect only newlines between tags inside serialized preformatted content.
-fn parse_layout_document(source : String) -> @html.Document {
+fn parse_preformatted_document(source : String) -> @html.Document {
   if !source.contains("<pre") || !source.contains(">\n<") { return @html.parse_document(source) }
   let result = StringBuilder()
   let mut start = 0

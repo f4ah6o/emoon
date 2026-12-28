@@ -8,12 +8,43 @@ fn is_svg_path(src : String) -> Bool {
   src[:end].to_owned().to_lower().has_suffix(".svg")
 }
 
+///|
+/// HTML lowercases tag names, while SVG paint servers are case sensitive.
+/// Restore SVG spelling before Crater serializes the inline fragment. Also
+/// keep an explicit inherited fill of none on stroked descendants: the
+/// serializer otherwise substitutes the enclosing CSS text color.
+fn prepare_inline_svg(el : @html.Element, no_fill : Bool) -> Unit {
+  let inherit_none = if el.tag is ("svg" | "g") {
+    match el.attributes.get("fill") {
+      Some(fill) => fill.trim().to_owned().to_lower() == "none"
+      None => no_fill
+    }
+  } else { false }
+  for i, node in el.children {
+    guard node is Element(child) else { continue }
+    if inherit_none && !child.attributes.contains("fill") &&
+       child.tag is ("rect" | "path" | "line" | "polygon" | "polyline" | "circle" | "ellipse") {
+      child.attributes["fill"] = "none"
+    }
+    let tag = match child.tag {
+      "lineargradient" => "linearGradient"
+      "clippath" => "clipPath"
+      name => name
+    }
+    if child.tag != tag {
+      el.children[i] = Element({ ..child, tag })
+    }
+    prepare_inline_svg(child, inherit_none)
+  }
+}
+
 ///| Resolve only a single local use referencing a flat shape symbol. Never
 /// follow another use (including cycles), external documents or stylesheets.
 fn resolve_sprite_icons(root : @html.Element) -> Unit {
   let symbols : Map[String, @html.Element] = Map([])
   let icons : Array[@html.Element] = []
-  fn walk(el : @html.Element) -> Unit {
+  let inline : Array[@html.Element] = []
+  fn walk(el : @html.Element, in_svg : Bool) -> Unit {
     if el.tag == "symbol" {
       if el.id is Some(id) && el.children.length() <= 64 && el.children.all(fn(n) {
         match n {
@@ -23,10 +54,13 @@ fn resolve_sprite_icons(root : @html.Element) -> Unit {
       }) { symbols["#" + id] = el }
       return
     }
-    if el.tag == "svg" && el.children.length() == 1 { icons.push(el) }
-    for child in el.children { if child is Element(e) { walk(e) } }
+    if el.tag == "svg" {
+      if !in_svg { inline.push(el) }
+      if el.children.length() == 1 { icons.push(el) }
+    }
+    for child in el.children { if child is Element(e) { walk(e, in_svg || el.tag == "svg") } }
   }
-  walk(root)
+  walk(root, false)
   for el in icons {
     guard el.children[0] is Element(use_el) && use_el.tag == "use" else { continue }
     guard use_el.attributes.get("href") is Some(ref_id) && symbols.get(ref_id) is Some(sym) else { continue }
@@ -44,6 +78,7 @@ fn resolve_sprite_icons(root : @html.Element) -> Unit {
       }
     }
   }
+  for el in inline { prepare_inline_svg(el, false) }
 }
 
 ///| The path parser repeats the last command on implicit arguments. In
@@ -114,6 +149,29 @@ fn icon_transform(value : StringView) -> Bool {
   count > 0
 }
 
+///| Allow static palette variables in a local SVG. Remove the style block,
+/// accept only bounded hex colors, then validate the resulting markup with
+/// the same shape and attribute allowlist as any other icon.
+fn static_svg_palette(xml : String) -> String? {
+  guard xml.find("<style>") is Some(i) else { return Some(xml) }
+  guard xml.find("</style>") is Some(j) && i < j && j - i <= 4096 else { return None }
+  let css = @css_prepare.strip_inactive_dark_media(xml[i+7:j].to_owned(), dark=native_theme_is_dark())
+  let vars : Map[String, String] = Map([])
+  for rule in @css.parse_stylesheet(css).rules {
+    guard rule.selector_text.trim() == ":root" else { return None }
+    for d in rule.declarations {
+      guard d.property.has_prefix("--") && d.value is Value(value) else { return None }
+      let v = value.trim().to_owned()
+      if !(v.length() is (4|7|9)) || !v.has_prefix("#") { return None }
+      for c in v[1:] { if !(c is ('0'..='9'|'a'..='f'|'A'..='F')) { return None } }
+      vars[d.property] = v
+    }
+  }
+  let plain = xml[:i].to_owned() + xml[j+8:].to_owned()
+  let result = @css_prepare.resolve_css_variables(plain,vars)
+  if result.contains("var(") || result.length() > 32768 { None } else { Some(result) }
+}
+
 ///| Small static SVG subset. Bound nesting and check the attribute vocabulary
 /// before invoking the rasterizer. Only paint-server fragment URLs are local.
 fn icon_source(src : String) -> String? {
@@ -125,6 +183,7 @@ fn icon_source(src : String) -> String? {
     src[19:].to_owned()
   } else { return None }
   guard xml.length() <= 32768 && xml.has_prefix("<svg") else { return None }
+  guard static_svg_palette(xml) is Some(xml) else { return None }
   let mut rest = xml[:]
   let stack : Array[String] = []
   let mut tags = 0
@@ -138,8 +197,10 @@ fn icon_source(src : String) -> String? {
       (re"^<[A-Za-z]+" as open, after=tail) => {
         let tag = open[1:].to_owned()
         if (tag == "svg") != (tags == 0) || (tags > 0 && stack.is_empty()) || tags >= 128 || stack.length() >= 12 { return None }
-        if !["svg", "g", "path", "line", "circle", "ellipse", "rect", "polygon", "polyline", "defs", "mask", "linearGradient", "lineargradient", "stop"].contains(tag) { return None }
-        if tag == "mask" && !(stack is ["svg", "defs"]) { return None }
+        if !["svg", "g", "path", "line", "circle", "ellipse", "rect", "polygon", "polyline", "defs", "clipPath", "clippath", "mask", "linearGradient", "lineargradient", "stop"].contains(tag) { return None }
+        if tag is ("mask" | "clipPath" | "clippath") && !(stack is ["svg", "defs"]) { return None }
+        if stack is ["svg","defs",("clipPath"|"clippath")] && tag != "rect" { return None }
+        if stack is ["svg","defs",("clipPath"|"clippath"), ..] && stack.length() > 3 { return None }
         tags += 1
         stack.push(tag)
         let mut attrs = tail
@@ -156,7 +217,9 @@ fn icon_source(src : String) -> String? {
                 _ => return None
               }
               if name.has_prefix("on") || name.contains("href") || name == "filter" { return None }
-              if name.contains("transform") && !(name == "transform" && stack is ["svg", "g"] && icon_transform(value)) { return None }
+              if name.contains("transform") && !(name == "transform" &&
+                 stack is (["svg", "g"] | ["svg","defs",("clipPath"|"clippath"),"rect"]) && icon_transform(value)) { return None }
+              if name == "clip-path" && (!(stack is ["svg","g"]) || !value.has_prefix("url(#") || !value.has_suffix(")")) { return None }
               if name == "mask" && (!(stack is ["svg", "g", "path"]) || !value.has_prefix("url(#") || !value.has_suffix(")")) { return None }
               if ["d", "points", "viewbox", "stroke-width", "x", "y", "cx", "cy", "r", "rx", "ry", "x1", "x2", "y1", "y2", "width", "height"].contains(name) && !icon_geometry(value, name == "d") { return None }
               let lower = value.to_owned().to_lower()
@@ -177,7 +240,7 @@ fn icon_source(src : String) -> String? {
 
 ///|
 fn emit_svg(src : String, x : Double, y : Double, w : Double, h : Double, opacity : Double, cmds : Array[DrawCmd], pool : Array[Byte], tint? : UInt? = None) -> Unit {
-  guard w >= 1 && h >= 1 && w <= 256 && h <= 256 && pool.length() < 8388608 && icon_source(src) is Some(xml) else { return }
+  guard w >= 1 && h >= 1 && w <= 1024 && h <= 1024 && w*h <= 65536 && pool.length() < 8388608 && icon_source(src) is Some(xml) else { return }
   let iw = (w + 0.5).to_int()
   let ih = (h + 0.5).to_int()
   guard @svg.parse_svg_document(xml) is Some(doc) else { return }

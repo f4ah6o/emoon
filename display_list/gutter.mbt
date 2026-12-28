@@ -1,85 +1,168 @@
 ///|
 priv struct ScrollbarGutter {
   width : Double
+  height : Double
   stable : Bool
+  custom : Bool
   both : Bool
-  mut reserved : Bool
+  mut vertical : Bool
+  mut horizontal : Bool
 }
 
 ///|
-fn reserve_scrollbar(node : @node.Node, gutter : ScrollbarGutter) -> Unit {
-  gutter.reserved = true
+fn ScrollbarGutter::inline_size(self : ScrollbarGutter) -> Double {
+  if !self.vertical {
+    0.0
+  } else if self.both {
+    2.0 * self.width
+  } else {
+    self.width
+  }
+}
+
+///|
+fn reserve_scrollbar(
+  node : @node.Node,
+  gutter : ScrollbarGutter,
+  vertical : Bool,
+) -> Unit {
   let s = node.style
-  let px = gutter.width
-  let both = gutter.both
+  let px = if vertical { gutter.width } else { gutter.height }
   fn add(d : @values.Dimension) -> @values.Dimension {
     match d {
       Length(v) => Length(v + px)
-      Percent(p) => Calc(px,p)
-      Calc(v,p) => Calc(v + px,p)
+      Percent(p) => Calc(px, p)
+      Calc(v, p) => Calc(v + px, p)
       _ => d
     }
   }
   let padding = s.padding
-  let rtl = s.direction == Rtl
-  s.padding = {
-    ..padding,
-    left: if both || rtl { add(padding.left) } else { padding.left },
-    right: if both || !rtl { add(padding.right) } else { padding.right },
+  if vertical {
+    gutter.vertical = true
+    let rtl = s.direction == Rtl
+    s.padding = {
+      ..padding,
+      left: if gutter.both || rtl {
+        add(padding.left)
+      } else {
+        padding.left
+      },
+      right: if gutter.both || !rtl {
+        add(padding.right)
+      } else {
+        padding.right
+      },
+    }
+  } else {
+    gutter.horizontal = true
+    s.padding = { ..padding, bottom: add(padding.bottom), }
   }
 }
 
 ///|
-// Reserve stable and forced gutters before layout; defer auto to the
-// measured content extent. Hidden only reserves space with stable.
-fn apply_scrollbar_gutters(node : @node.Node, gutters : Map[Int,ScrollbarGutter]) -> Unit {
+// Reserve stable and forced gutters before layout. Defer auto until
+// content has been measured. Stable gutters only affect inline edges.
+fn apply_scrollbar_gutters(
+  node : @node.Node,
+  gutters : Map[Int32, ScrollbarGutter],
+) -> Unit {
   let s = node.style
-  if node.dom_id is Some(id) && gutters.get(id) is Some(g) &&
-     s.writing_mode == HorizontalTb && (s.overflow_y == Scroll ||
-     (g.stable && s.overflow_y is (Auto | Hidden))) {
-    reserve_scrollbar(node, g)
+  if node.dom_id is Some(id) &&
+    gutters.get(id) is Some(g) &&
+    s.writing_mode == HorizontalTb {
+    if g.width > 0 &&
+      (s.overflow_y == Scroll || (g.stable && s.overflow_y is (Auto | Hidden))) {
+      reserve_scrollbar(node, g, true)
+    }
+    if g.height > 0 && s.overflow_x == Scroll {
+      reserve_scrollbar(node, g, false)
+    }
   }
-  for child in node.children { apply_scrollbar_gutters(child, gutters) }
+  for child in node.children {
+    apply_scrollbar_gutters(child, gutters)
+  }
 }
 
 ///|
-// Layout positions are relative to the border box. Crater scroll_height
-// also propagates clipped descendants, so measure visible overflow only.
-fn exceeds_scrollport(box : @core_layout.Layout, limit : Double) -> Bool {
-  for child in box.children {
-    if child.y + child.height + child.margin.bottom > limit { return true }
-    if child.overflow_y == Visible && exceeds_scrollport(child, limit - child.y) { return true }
-  }
-  false
-}
-
-///|
-fn apply_auto_gutters(node : @node.Node, box : @core_layout.Layout, gutters : Map[Int,ScrollbarGutter], insets : Map[String,Double]) -> (@node.Node, Bool) {
+// Adding a bar on one axis can make the other axis overflow. Reserve each
+// edge at most once, using only overflow that reaches this scrollport.
+fn apply_auto_gutters(
+  node : @node.Node,
+  box : @core_layout.Layout,
+  gutters : Map[Int32, ScrollbarGutter],
+  insets : Map[String, Double],
+) -> (@node.Node, Bool) {
   let mut changed = false
   let mut result = node
-  if node.dom_id is Some(id) && gutters.get(id) is Some(g) && !g.stable &&
-     node.style.writing_mode == HorizontalTb && node.style.overflow_y == Auto &&
-     exceeds_scrollport(box, box.height - box.padding.bottom - box.border.bottom) {
-    reserve_scrollbar(node, g)
-    // Crater memoizes resolved padding on each node. Keep identity and
-    // measurements but invalidate that memo before the second layout.
-    result = @node.Node::with_uid_and_measure(node.id, node.uid, node.style, node.children, node.measure, node.text, src=node.src)
-    result.set_dom_id(node.dom_id)
-    changed = true
+  let s = node.style
+  let gutter = match node.dom_id {
+    Some(id) => gutters.get(id)
+    None => None
+  }
+  if gutter is Some(g) && s.writing_mode == HorizontalTb {
+    let before = g.inline_size()
+    let below = if g.horizontal { g.height } else { 0.0 }
+    let vw = box.width - box.border.left - box.border.right - before
+    let vh = box.height - box.border.top - box.border.bottom - below
+    let left = box.border.left +
+      (if s.direction == Rtl || g.both { before.min(g.width) } else { 0.0 })
+    if !g.vertical &&
+      g.width > 0 &&
+      s.overflow_y == Auto &&
+      scroll_limit(node, box, false, vh, box.border.top) >= 0.5 {
+      reserve_scrollbar(node, g, true)
+      changed = true
+    }
+    if !g.horizontal &&
+      g.height > 0 &&
+      s.overflow_x == Auto &&
+      scroll_limit(node, box, true, vw, left) >= 0.5 {
+      reserve_scrollbar(node, g, false)
+      changed = true
+    }
+    if changed {
+      // Crater memoizes resolved padding on each node. Keep identity and
+      // measurements but invalidate that memo before the second layout.
+      result = @node.Node::with_uid_and_measure(
+        node.id,
+        node.uid,
+        node.style,
+        node.children,
+        node.measure,
+        node.text,
+        src=node.src,
+      )
+      result.set_dom_id(node.dom_id)
+    }
   }
   let key = extract_dom_id(node.id)
   if key != "" {
-    let bars = if node.dom_id is Some(id) && gutters.get(id) is Some(g) && g.reserved {
-      if g.both { 2.0 * g.width } else { g.width }
-    } else { 0.0 }
-    let inset = box.border.left + box.border.right + bars
-    if inset > 0 { insets[key] = inset }
-  }
-  for i, child in node.children {
-    if i < box.children.length() && child.id == box.children[i].id {
-      let (updated, reflow) = apply_auto_gutters(child, box.children[i], gutters, insets)
-      if reflow { node.children[i] = updated; changed = true }
+    let bars = match gutter {
+      Some(g) => g.inline_size()
+      None => 0.0
     }
+    let inset = box.border.left + box.border.right + bars
+    if inset > 0 {
+      insets[key] = inset
+    }
+  }
+  let mut j = 0
+  for child in box.children {
+    j = matching_child(node, j)
+    if j >= node.children.length() {
+      break
+    }
+    let (updated, reflow) = apply_auto_gutters(
+      node.children[j],
+      child,
+      gutters,
+      insets,
+    )
+    if reflow {
+      node.children[j] = updated
+      changed = true
+    }
+    j += 1
   }
   (result, changed)
 }

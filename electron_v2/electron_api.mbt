@@ -439,6 +439,7 @@ pub struct ManagedWindow {
   mut closed : Bool
   mut visible : Bool
   mut redraw_pending : Bool
+  priv frame_trace : FrameTrace?
 }
 
 ///|
@@ -666,6 +667,8 @@ pub fn ManagedWindow::begin_document(self : ManagedWindow) -> Result[Unit, Strin
   if self.closed { return Err("window closed") }
   self.ipc_document = 0UL
   self.ipc_pending.clear()
+  self.layout.reset_scroll()
+  self.dom_ime.scroll_to(0,0)
   if !self.document_started {
     self.document_started = true
     return Ok(())
@@ -731,6 +734,7 @@ pub fn ElectronV2Runtime::create_window(
     current_url: "",
     closed: false,
     redraw_pending: false,
+    frame_trace: FrameTrace::from_env(),
     visible,
   })
   Ok(id)
@@ -827,6 +831,9 @@ fn ElectronV2Runtime::render_window_scene(
     win.redraw_pending = false
     win.last_capture_rgba = None
   }
+  if !capture && win.frame_trace is Some(trace) {
+    trace.prepare(win.layout)
+  }
   let dl = win.layout.ensure_layout()
   if target_w != win.surface_w || target_h != win.surface_h {
     match self.gpui_host.set_size(win.gpui_window, target_w, target_h) {
@@ -837,17 +844,36 @@ fn ElectronV2Runtime::render_window_scene(
       Err(e) => return Err(e)
     }
   }
+  // Registered images share the Linux upload budget with transient
+  // scene resources. Keep the standard text path if any are registered.
+  let linux = self.gpui_host is (Headless(_) | X11(_))
   let converted = match
     @display_list_gpui.display_list_to_scene(
       dl,
       target_w.to_double(),
       target_h.to_double(),
+      // Electron's default BrowserWindow canvas is opaque white. Composite
+      // transparent document and page colors over it, including on resize.
+      background=0xffffffffU,
+      web_text=linux && self.next_image_id == 1U,
     ) {
     Ok(c) => c
     Err(e) => return Err(e)
   }
   if !capture && converted.snapshot.items().is_empty() {
     return Ok(dl.cmds.length())
+  }
+  // Frame-local images are uploaded on every presentation, including
+  // deferred redraws. Do not let unused slots from an earlier, larger
+  // scene consume the next window's budget. Registered ids use bit 63.
+  defer {
+    for img in converted.images {
+      match self.gpui_host {
+        Headless(h) => ignore(h.release_image(img.resource_id))
+        X11(h) => ignore(h.release_image(img.resource_id))
+        Macos(_, _) => ()
+      }
+    }
   }
   for img in converted.images {
     match
@@ -878,6 +904,11 @@ fn ElectronV2Runtime::render_window_scene(
         // X11 releases its frame fence only when the UI pump consumes
         // FrameCompleted. Retrying synchronously would block that same pump.
         win.redraw_pending = status is Deferred
+        if status is Presented && win.frame_trace is Some(trace) {
+          if trace.submitted(win.id, win.layout) is Some(line) {
+            println(line)
+          }
+        }
         Ok(dl.cmds.length())
       }
       Err(e) =>
@@ -964,6 +995,18 @@ fn ElectronV2Runtime::redraw_window(
 }
 
 ///|
+/// Commit scroll and size changes before ResizeObserver and paint. The
+/// optional trace and renderer consume the same layout, including clipping.
+pub fn ManagedWindow::sync_scroll_metrics(self : ManagedWindow) -> Bool {
+  if self.frame_trace is Some(trace) { trace.prepare(self.layout) }
+  ignore(self.layout.ensure_layout())
+  self.dom_ime.scroll_to(self.layout.scroll_x,self.layout.scroll_y)
+  let rows = self.layout.scroll_metrics().stringify()
+  let script = "typeof __emoonScrollMetrics === 'function' && __emoonScrollMetrics(" + rows + ")"
+  self.renderer_ctx.eval_json(script, "<scroll>") == Some("true")
+}
+
+///|
 /// Non-blocking poll for the next actionable native window/input event.
 pub fn ElectronV2Runtime::poll_event(self : ElectronV2Runtime) -> NativeEvent? {
   if self.shutting_down {
@@ -1025,12 +1068,27 @@ pub fn ElectronV2Runtime::poll_event(self : ElectronV2Runtime) -> NativeEvent? {
               button: 0,
             })
           Input(Scroll(position~, delta~, ..)) => {
-            ignore(position)
             match self.windows.get(win_id) {
               Some(win) => {
-                let next_x = win.dom_ime.scroll_x + delta.x()
-                let next_y = win.dom_ime.scroll_y + delta.y()
-                ignore(self.window_set_scroll(win_id, next_x, next_y))
+                // GPUI X11 represents a discrete button tick as 40. Chromium
+                // scrolls three such lines. Keep continuous backends in pixels.
+                let factor = if self.gpui_host is X11(_) { 3.0 } else { 1.0 }
+                let dx = delta.x() * factor
+                let dy = delta.y() * factor
+                let x = position.x()
+                let y = position.y()
+                if win.frame_trace is Some(trace) { trace.wheel(x,y,dx,dy) }
+                let target = win.layout.wheel_target(x,y)
+                let script = "typeof __emoonWheel === 'function' ? __emoonWheel(\{target},\{x},\{y},\{dx},\{dy}) : null"
+                let allow = win.renderer_ctx.eval_json(script, "<wheel>")
+                if allow != Some("false") { ignore(win.layout.wheel(x,y,dx,dy)) }
+                if allow is Some("true"|"false") {
+                  ignore(win.isolate.perform_microtask_checkpoint())
+                  // The DOM host must flush scroll listeners before presenting
+                  // the frame. Bare windows without the shim redraw directly.
+                  return Some({ window_id:win_id,kind:8,x,y,button:0 })
+                }
+                win.dom_ime.scroll_to(win.layout.scroll_x,win.layout.scroll_y)
                 self.redraw_window(win)
               }
               None => ()
@@ -1040,6 +1098,9 @@ pub fn ElectronV2Runtime::poll_event(self : ElectronV2Runtime) -> NativeEvent? {
             match self.windows.get(win_id) {
               Some(win) => {
                 win.layout.set_viewport(width, height)
+                if win.layout.dirty && win.renderer_ctx.eval_json("typeof __emoonLayoutSnapshot === 'function'", "<resize>") == Some("true") {
+                  return Some({ window_id:win_id,kind:8,x:0,y:0,button:0 })
+                }
                 self.redraw_window(win)
               }
               None => ()

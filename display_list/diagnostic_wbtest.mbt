@@ -437,3 +437,110 @@ test "balanced negative margins preserve calc width and single line clamp" {
     assert_true(many.height > one.height)
   }
 }
+
+///|
+test "live paragraphs retain nested contents, CSS ancestry and diagnostic bounds" {
+  let page = LiveDomLayout::new(320, 200)
+  let html =
+    #|<main><emoon-p data-crater-domid="p:42" class="x_summary" id="desc"><div><div>Introduction</div></div></emoon-p><section id="next"></section></main>
+  let css =
+    #|body{margin:0}main{display:flex;flex-direction:column;gap:8px}
+    #|p{margin:0;line-height:22px}p div{display:contents}section{height:12px}
+  page.set_document(html, css=[css])
+  let rows = page.prepare_diagnostic_layout(live=true, suffixes=["_summary"], class_text=true)
+  assert_true(rows.contains("@class:_summary"))
+  assert_true(rows.contains("Introduction"))
+  assert_eq(scrolled_box(page, "desc").height, 22.0)
+  assert_eq(scrolled_box(page, "next").y, 30.0)
+  page.set_viewport(240, 200)
+  assert_eq(scrolled_box(page, "desc").width, 240.0)
+  assert_eq(scrolled_box(page, "next").y, 30.0)
+}
+
+///|
+test "paragraph layout ids survive scrolling and ordinary HTML still closes an open p" {
+  let page = LiveDomLayout::new(320, 200)
+  let html =
+    #|<emoon-p data-crater-domid="p:51" id="desc"><div id="inside"></div></emoon-p>
+    #|<emoon-p data-crater-domid="52" id="custom"></emoon-p>
+    #|<p id="plain"><div id="outside"></div></p>
+  let css =
+    #|body{margin:0}p{margin:0;overflow:auto;height:32px}div{height:80px}
+    #|emoon-p{display:block;height:12px}
+  page.set_document(html, css=[css])
+  assert_eq(scrolled_box(page, "custom").height, 12.0)
+  assert_eq(scrolled_box(page, "outside").y, scrolled_box(page, "plain").y + 32.0)
+  assert_eq(page.wheel(8, 8, 0, 120), Some(51))
+  assert_eq(scrolled_box(page, "inside").y, -48.0)
+  assert_eq(page.scroll_y, 0.0)
+}
+
+///|
+test "single-line controls stretch in a column and keep authored widths and box sizing" {
+  let page = LiveDomLayout::new(300, 240)
+  let html =
+    #|<main><input id="wide" value="72"><input type="number" id="fixed" style="width:124px;box-sizing:border-box"><input type="search" id="search"><div id="next"></div></main>
+  let sheet =
+    #|body{margin:0}main{display:flex;flex-direction:column;gap:6px}
+    #|input{height:32px;border:1px solid;padding:0 12px;font-size:13px;line-height:20px}
+    #|div{height:16px}
+  page.set_document(html, css=[sheet])
+  for width in [300.0, 200.0] {
+    page.set_viewport(width, 240)
+    let wide = scrolled_box(page, "wide")
+    assert_eq(wide.width, width)
+    assert_eq(wide.height, 34.0)
+    assert_eq(scrolled_box(page, "fixed").width, 124.0)
+    assert_eq(scrolled_box(page, "fixed").height, 32.0)
+    assert_eq(scrolled_box(page, "search").height, 32.0)
+    assert_eq(scrolled_box(page, "next").y, 116.0)
+    assert_eq(page.ensure_layout().hit_test_id(width - 4, 16), Some("wide"))
+    let runs = page.ensure_layout().cmds.filter(fn(cmd) { cmd.op == 5 })
+    assert_eq(runs.length(), 1)
+    assert_eq(runs[0].x, 13.0)
+    assert_true(runs[0].y >= 1 && runs[0].y < 17)
+  }
+  page.set_document(html, css=[sheet + "main{align-items:flex-start}"])
+  assert_true(scrolled_box(page, "wide").width < 200)
+}
+
+///|
+test "painted input text and placeholders are absent from DOM text probes" {
+  let page = LiveDomLayout::new(360, 240)
+  let html =
+    #|<main id="group"><input id="name" value="Example"><input id="empty" placeholder="Hint"><span>After</span></main>
+  page.set_document(html, css=["main{display:flex;flex-direction:column}"])
+  let rows = page.prepare_diagnostic_layout(live=true)
+  assert_true(rows.contains("After"))
+  assert_false(rows.contains("Example"))
+  assert_false(rows.contains("Hint"))
+}
+
+///|
+test "percentage radii use the final box after resizing" {
+  let page = LiveDomLayout::new(80, 110)
+  page.set_document("<div></div><aside></aside>", css=[
+    "body{margin:0}div{width:50%;height:40px;background:#ffeedd;border-radius:50%}aside{width:20px;height:20px;border-radius:6px;background:#887766}",
+  ])
+  for w in [80.0, 40.0, 120.0] {
+    page.set_viewport(w, 110)
+    let fills = page.ensure_layout().cmds.filter(fn(c) { c.op == 1 })
+    assert_true(fills.any(fn(c) { c.rgba == 0xffeeddffU && c.radius == (w / 4).min(20.0) }))
+    assert_true(fills.any(fn(c) { c.rgba == 0x887766ffU && c.radius == 6.0 }))
+  }
+}
+
+///|
+test "transparent sRGB fills resolve scoped variables without applying alpha twice" {
+  let sheet =
+    #|:root{--tone:#246a97;--accent:var(--tone)}
+    #|div{width:20px;height:20px;background:color-mix(in srgb, var(--accent) 10%, transparent)}
+    #|.alt{--accent:#985412}
+  let html =
+    #|<div></div><div class="alt"></div><div style="background:#887766"></div>
+  let dl = render_html_to_display_list(html, [sheet], 130, 120)
+  let fills = dl.cmds.filter(fn(c) { c.op == 1 }).map(fn(c) { c.rgba })
+  assert_true(fills.contains(0x246a971aU))
+  assert_true(fills.contains(0x9854121aU))
+  assert_true(fills.contains(0x887766ffU))
+}
