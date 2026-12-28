@@ -1019,7 +1019,22 @@ fn normalize_selectors(css : String, scoped : Bool, has_list? : ((String) -> Str
   let mut i = 0
   while i < n {
     let ch = chars[i]
-    if ch == '\\' { new_subject = false; i += 2; continue }
+    if ch == '\\' {
+      // A CSS hexadecimal escape consumes up to six digits and one
+      // optional whitespace terminator. That whitespace is part of the
+      // identifier token, not a descendant combinator.
+      new_subject = false
+      i += 1
+      if i < n && is_hex_digit(chars[i]) {
+        let limit = i + 6
+        while i < n && i < limit && is_hex_digit(chars[i]) { i += 1 }
+        if i < n && chars[i] is (' ' | '\n' | '\t' | '\r' | '\u{c}') {
+          if chars[i] == '\r' && i + 1 < n && chars[i+1] == '\n' { i += 1 }
+          i += 1
+        }
+      } else { i += 1 }
+      continue
+    }
     if ch == '/' && i+1 < n && chars[i+1] == '*' {
       i += 2
       while i+1 < n && !(chars[i] == '*' && chars[i+1] == '/') { i += 1 }

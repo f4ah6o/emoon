@@ -107,3 +107,12 @@ test "generated selectors distinguish comments, queries and declaration values" 
     #|.tag:before,.tag> *::after,.x:before語{color:green}
   assert_eq(normalize_selectors(sheet, true), expected)
 }
+
+///|
+test "hex escape terminators are not implicit descendant combinators" {
+  let sheet =
+    #|.x\20 ::before,.x\000020 ::AFTER,.x\2b  ::after,.g>/**/::before{content:"ok"}
+  let expected =
+    #|.x\20 ::before,.x\000020 ::after,.x\2b  *::after,.g>/**/*::before{content:"ok"}
+  assert_eq(normalize_selectors(sheet, true), expected)
+}

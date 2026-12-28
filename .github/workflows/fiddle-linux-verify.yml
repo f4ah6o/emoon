@@ -96,6 +96,11 @@ jobs:
           set -euo pipefail
           EMOON_BIN="$PWD/_build/native/release/build/cmd/emoon/emoon.exe" node scripts/pair/test/x11-measure.mjs
 
+      - name: Verify real X11 gutter and typography frames on emoon
+        run: |
+          set -euo pipefail
+          EMOON_BIN="$PWD/_build/native/release/build/cmd/emoon/emoon.exe" node scripts/pair/test/x11-cp14.mjs
+
       - name: Download and unpack unmodified Electron Fiddle (amd64 Linux)
         run: |
           set -euo pipefail
