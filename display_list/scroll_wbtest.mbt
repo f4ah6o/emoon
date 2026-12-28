@@ -313,3 +313,17 @@ test "passive overflow stops at clips and excludes fixed descendants" {
   assert_eq((clip.max_x, clip.max_y), (102.0, 110.0))
   assert_eq(page.wheel(50, 50, 0, 120), None)
 }
+
+///|
+test "navigation clears committed geometry before reusing a document UID" {
+  let page = LiveDomLayout::new(320, 200)
+  page.set_document("<div data-crater-domid='41' style='width:80px;height:32px'></div>")
+  ignore(page.ensure_layout())
+  assert_true(page.committed_geometry(41) is Some(_))
+  page.reset_scroll()
+  assert_true(page.committed_geometry(41) is None)
+  page.set_document("<div data-crater-domid='41' style='width:20px;height:12px'></div>")
+  assert_true(page.committed_geometry(41) is None)
+  ignore(page.ensure_layout())
+  assert_eq(page.committed_bounds(41).map(b => b.width), Some(20.0))
+}

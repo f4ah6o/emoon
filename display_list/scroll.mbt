@@ -162,6 +162,7 @@ pub fn LiveDomLayout::reset_scroll(self : LiveDomLayout) -> Unit {
   self.scroll.ports.clear()
   self.scroll.by_id.clear()
   self.scroll.hits.clear()
+  self.scroll.bounds.clear()
   self.scroll.requested.clear()
   self.set_scroll(0, 0)
   self.dirty = true

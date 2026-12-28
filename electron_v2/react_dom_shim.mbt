@@ -481,8 +481,6 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|  // ResizeObserver watches. A committed query must not run layout.
     #|  function clientMetric(el, index) {
     #|    if (!el.isConnected) return 0;
-    #|    if (index === 6 && el._port) return el._port.clientWidth;
-    #|    if (index === 7 && el._port) return el._port.clientHeight;
     #|    if (typeof syncRect === 'function' && layoutTargets.uids?.get(el._uid) === el) {
     #|      const result = syncRect(JSON.stringify({uid: el._uid}));
     #|      if (result) {
@@ -490,6 +488,8 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|        if (values[index] != null) return Math.round(values[index]);
     #|      }
     #|    }
+    #|    if (index === 6 && el._port) return el._port.clientWidth;
+    #|    if (index === 7 && el._port) return el._port.clientHeight;
     #|    if (index === 6) return Math.round(el._clientWidth ?? el.offsetWidth);
     #|    if (index === 7) return Math.round(el._clientHeight ?? el.offsetHeight);
     #|    return 0;
@@ -823,14 +823,6 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    get clientWidth() { return clientMetric(this, 6); }
     #|    get clientHeight() { return clientMetric(this, 7); }
     #|    getBoundingClientRect() {
-    #|      // Legacy hosts return a rectangle object for an element ID.
-    #|      if (this.isConnected && this.id && typeof rectById === 'function') {
-    #|        const rect = rectById(this.id);
-    #|        if (rect) {
-    #|          const {x,y,width,height} = rect;
-    #|          return {x,y,width,height,top:y,left:x,right:x+width,bottom:y+height};
-    #|        }
-    #|      }
     #|      // Only clones and their originals need the temporary tree. Avoid
     #|      // serializing a full document on each caret or pointer query.
     #|      // An observed ancestor can temporarily drop an attribute to measure expanded content.
@@ -846,6 +838,14 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|        const result = syncRect(JSON.stringify(temporary ? layoutSnapshot(this) : {uid: this._uid}));
     #|        if (result) {
     #|          const [x,y,width,height] = JSON.parse(result);
+    #|          return {x,y,width,height,top:y,left:x,right:x+width,bottom:y+height};
+    #|        }
+    #|      }
+    #|      // Legacy hosts return a rectangle object for an element ID.
+    #|      if (this.isConnected && this.id && typeof rectById === 'function') {
+    #|        const rect = rectById(this.id);
+    #|        if (rect) {
+    #|          const {x,y,width,height} = rect;
     #|          return {x,y,width,height,top:y,left:x,right:x+width,bottom:y+height};
     #|        }
     #|      }

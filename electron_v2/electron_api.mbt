@@ -439,7 +439,20 @@ pub struct ManagedWindow {
   mut closed : Bool
   mut visible : Bool
   mut redraw_pending : Bool
+  priv mut layout_resync_pending : Bool
   priv frame_trace : FrameTrace?
+}
+
+///|
+pub fn ManagedWindow::defer_layout_resync(self : ManagedWindow) -> Unit {
+  self.layout_resync_pending = true
+}
+
+///|
+pub fn ManagedWindow::take_layout_resync(self : ManagedWindow) -> Bool {
+  let pending = self.layout_resync_pending
+  self.layout_resync_pending = false
+  pending
 }
 
 ///|
@@ -654,6 +667,7 @@ fn new_document() -> Result[(@libnode_ffi.V8Isolate, @libnode_ffi.V8Context, @li
 /// The isolate owns both realms, including queued microtasks and bridge proxies.
 pub fn ManagedWindow::discard_document(self : ManagedWindow) -> Result[Unit, String] {
   self.redraw_pending = false
+  self.layout_resync_pending = false
   self.document_started = true
   self.ipc_document = 0UL
   self.ipc_pending.clear()
@@ -668,6 +682,7 @@ pub fn ManagedWindow::begin_document(self : ManagedWindow) -> Result[Unit, Strin
   self.ipc_document = 0UL
   self.ipc_pending.clear()
   self.layout.reset_scroll()
+  self.layout_resync_pending = false
   self.dom_ime.scroll_to(0,0)
   if !self.document_started {
     self.document_started = true
@@ -734,6 +749,7 @@ pub fn ElectronV2Runtime::create_window(
     current_url: "",
     closed: false,
     redraw_pending: false,
+    layout_resync_pending: false,
     frame_trace: FrameTrace::from_env(),
     visible,
   })

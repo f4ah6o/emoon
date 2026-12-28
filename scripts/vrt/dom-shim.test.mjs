@@ -757,3 +757,56 @@ test('unobserved client sizes exclude the border and include a leading scrollbar
   assert.deepEqual([el.clientLeft, el.clientTop, el.clientWidth, el.clientHeight], [0, 0, 0, 0])
   assert.equal(queries.length, 7)
 })
+
+test('committed UID geometry wins over duplicate author IDs and stale observer caches', () => {
+  const metrics = new Map()
+  const win = renderer({
+    __emoonSyncRect() { return {x:1,y:2,width:9,height:10} },
+    __emoonMeasureSnapshot(value) {
+      const {uid} = JSON.parse(value)
+      return JSON.stringify(metrics.get(uid) ?? [0,0,0,0,0,0,0,0])
+    },
+  })
+  const doc = win.document
+  const a = doc.createElement('div'), b = doc.createElement('div')
+  a.id = b.id = 'duplicate'
+  doc.body.appendChild(a); doc.body.appendChild(b)
+  const observer = new win.ResizeObserver(() => {})
+  observer.observe(b)
+  const snapshot = win.__emoonLayoutSnapshot(400,300)
+  metrics.set(a._uid,[2,3,30,40,1,1,28,38])
+  metrics.set(b._uid,[60,70,80,90,2,3,76,84])
+  win.__emoonDeliverSizes([[snapshot.measures[0],60,70,80,90,76,{uid:b._uid,clientHeight:84}]])
+  assert.equal(a.getBoundingClientRect().x,2)
+  assert.equal(b.getBoundingClientRect().x,60)
+  observer.unobserve(b)
+  b.style.display='none'
+  win.__emoonLayoutSnapshot()
+  metrics.delete(b._uid)
+  assert.deepEqual([b.offsetWidth,b.offsetHeight,b.clientWidth,b.clientHeight],[0,0,0,0])
+  assert.equal(b.getBoundingClientRect().width,0)
+  b.remove()
+  assert.equal(b.getBoundingClientRect().width,0)
+})
+
+test('resize observer may mutate its box and disconnect another observer without stale callbacks', () => {
+  const win = renderer(), el = win.document.createElement('section')
+  win.document.body.appendChild(el)
+  const seen = []
+  let other
+  const first = new win.ResizeObserver(([entry]) => {
+    seen.push(entry.contentRect.width)
+    el.style.width = '100px'
+    other.disconnect()
+  })
+  other = new win.ResizeObserver(() => assert.fail('disconnected callback fired'))
+  first.observe(el); other.observe(el)
+  const [key] = win.__emoonLayoutSnapshot().measures
+  const row = width => [[key,0,0,width,30,width,{uid:el._uid,clientHeight:30}]]
+  assert.equal(win.__emoonDeliverSizes(row(80)),true)
+  assert.equal(win.__emoonDeliverSizes(row(100)),true)
+  assert.equal(win.__emoonDeliverSizes(row(100)),false)
+  assert.deepEqual(seen,[80,100])
+  first.disconnect()
+  assert.equal(win.__emoonDeliverSizes(row(120)),false)
+})

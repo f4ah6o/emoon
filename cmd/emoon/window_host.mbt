@@ -973,7 +973,10 @@ fn run_renderer(
   guard win.renderer_ctx.install_measure(fn(request) {
     let snapshot = try { @json.parse(request) } catch { _ => return "" }
     if snapshot is { "uid": Number(uid,..), .. } {
-      guard live.committed_geometry(uid.to_int()) is Some(m) else { return "" }
+      guard live.committed_geometry(uid.to_int()) is Some(m) else {
+        // A known live UID without a committed box is not a legacy host.
+        return "[0,0,0,0,0,0,0,0]"
+      }
       let b = m.border
       // Keep the original border tuple first for getBoundingClientRect.
       return Json::array([
@@ -1213,6 +1216,11 @@ fn sync_renderer_dom(
       changed = true
     }
   }
+  // If the bounded pass skipped observers or a final scroll callback
+  // mutated the DOM, resume on the next owner pump instead of dropping it.
+  if pass >= 2 && (changed || (snapshot is { "measures": Array(keys), .. } && !keys.is_empty())) {
+    win.defer_layout_resync()
+  }
   if changed {
     ignore(win.isolate.perform_microtask_checkpoint())
     if pass < 2 {
@@ -1305,7 +1313,9 @@ fn pump_renderer_timers(rt : @electron_v2.ElectronV2Runtime) -> Unit {
       Some(win) =>
         if win.document_started {
           let probe = "typeof __emoonRunTimers === 'function' && __emoonRunTimers()"
-          if win.renderer_ctx.eval_json(probe, "<timers>") == Some("true") {
+          let timer_changed = win.renderer_ctx.eval_json(probe, "<timers>") == Some("true")
+          let layout_pending = win.take_layout_resync()
+          if timer_changed || layout_pending {
             // V8 kAuto microtask policy drains the entire microtask queue recursively in one checkpoint.
             ignore(win.isolate.perform_microtask_checkpoint())
             ignore(sync_renderer_dom(rt, id))
