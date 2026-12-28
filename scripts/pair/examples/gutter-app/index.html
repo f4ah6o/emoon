@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8">
+  <title>Scroll gutters</title>
+  <style>
+    body { margin: 0; background: white }
+    main {
+      box-sizing: border-box;
+      margin: 14px;
+      width: 392px;
+      height: 268px;
+      border: 2px solid #17253d;
+      overflow: hidden auto;
+      background: #f2f7fe;
+    }
+    main::-webkit-scrollbar { width: 24px }
+    main::-webkit-scrollbar-thumb { border-radius: 12px; background: rgba(0, 0, 0, .1) }
+    /* Wide content must stop at the track even on a higher stacking layer. */
+    header {
+      position: sticky;
+      top: 0;
+      z-index: 7;
+      width: 410px;
+      height: 96px;
+      background: #204f70;
+    }
+    article { width: 390px; height: 100px; background: #b2d9fc }
+    section { width: 390px; height: 100px; background: #83c6be }
+    footer { width: 390px; height: 100px; background: #eec786 }
+  </style>
+  <body>
+    <main id="pane">
+      <header id="head"></header>
+      <article id="one"></article>
+      <section id="two"></section>
+      <footer id="three"></footer>
+    </main>
+  </body>
+</html>

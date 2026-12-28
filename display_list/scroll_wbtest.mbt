@@ -327,3 +327,96 @@ test "navigation clears committed geometry before reusing a document UID" {
   ignore(page.ensure_layout())
   assert_eq(page.committed_bounds(41).map(b => b.width), Some(20.0))
 }
+
+///|
+test "wide sticky children stop at the scrollport for paint and hits" {
+  let page = LiveDomLayout::new(420, 296)
+  let html =
+    #|<main id="pane" data-crater-domid="31"><header id="pin" data-crater-domid="32"></header><div id="wide"></div></main>
+  let css =
+    #|body{margin:0}main{box-sizing:border-box;margin:14px;width:392px;height:268px;border:2px solid;overflow:hidden auto}main::-webkit-scrollbar{width:24px}header{position:sticky;top:0;z-index:7;width:410px;height:96px;background:#204f70}#wide{width:390px;height:300px;background:#b2d9fc}
+  page.set_document(html, css=[css])
+  for y in [0.0, 120.0, 132.0] {
+    page.request_scroll(31, 0, y)
+    let list = page.ensure_layout()
+    assert_eq(list.hit_test_id(379, 42), Some("pin"))
+    assert_eq(page.wheel_target(379, 42), 32)
+    assert_eq(page.wheel_target(380, 42), 31)
+    assert_eq(list.hit_test_id(380, 42), Some("pane"))
+    assert_eq(list.hit_test_id(390, 235), Some("pane"))
+    assert_eq(scrolled_box(page, "pin").width, 410.0)
+    assert_eq(scrolled_box(page, "pin").y, 16.0)
+    assert_eq(scrolled_box(page, "wide").y, 112.0 - y)
+    let mut depth = 0
+    let mut seen = 0
+    for cmd in list.cmds {
+      if cmd.op == 3 {
+        depth += 1
+        if cmd.x == 16 && cmd.y == 16 && cmd.w == 364 && cmd.h == 264 {
+          seen += 1
+        }
+      } else if cmd.op == 4 {
+        depth -= 1
+      }
+      assert_true(depth >= 0)
+    }
+    assert_eq(depth, 0)
+    assert_eq(seen, 1)
+  }
+}
+
+///|
+test "clip excludes left, right and bottom gutters without shrinking DOM boxes" {
+  let page = LiveDomLayout::new(300, 180)
+  let html =
+    #|<div id="pane" data-crater-domid="85"><section id="wide" data-crater-domid="86"></section></div>
+  for (direction, reserve, left, right) in [
+    ("ltr", "stable", 2.0, 204.0),
+    ("rtl", "stable", 18.0, 220.0),
+    ("ltr", "stable both-edges", 18.0, 204.0),
+  ] {
+    let css = "body{margin:0}div{box-sizing:border-box;width:222px;height:112px;border:2px solid;overflow:scroll;direction:" +
+      direction + ";scrollbar-gutter:" + reserve +
+      "}div::-webkit-scrollbar{width:16px;height:12px}section{margin-left:-60px;margin-right:-60px;width:320px;height:200px}"
+    page.set_document(html, css=[css])
+    let list = page.ensure_layout()
+    assert_eq(scrolled_box(page, "wide").width, 320.0)
+    assert_eq(list.hit_test_id(left + 1, 97), Some("wide"))
+    assert_eq(list.hit_test_id(right - 1, 97), Some("wide"))
+    for (x, y) in [(left - 1, 34.0), (right, 34.0), (120.0, 98.0)] {
+      assert_eq(page.wheel_target(x, y), 85)
+      assert_eq(list.hit_test_id(x, y), Some("pane"))
+    }
+  }
+}
+
+///|
+test "generated content after a combinator belongs only to matching children" {
+  let page = LiveDomLayout::new(540, 290)
+  let html =
+    #|<main><p id="plain" data-crater-domid="61">One line</p><div class="group"><p id="match" data-crater-domid="63">Inside</p></div></main>
+  let css =
+    #|body{margin:0}p{margin:0;position:relative;font-size:14px;line-height:22px}.group>:before{position:absolute;content:"";top:22px;left:3px;width:10px;height:11px;background:#32587d}
+  page.set_document(html, css=[css])
+  let list = page.ensure_layout()
+  assert_eq(scrolled_box(page, "plain").height, 22.0)
+  assert_true(page.scroll.ports.get(61) is None)
+  guard page.scroll.ports.get(63) is Some(box) else { fail("matching pseudo-element") }
+  assert_eq((box.rect.height, box.max_y), (22.0, 11.0))
+  assert_eq(list.cmds.filter(c => c.rgba == 0x32587dffU).length(), 1)
+}
+
+///|
+test "an unrelated generated box cannot lengthen the active scroll range" {
+  let page = LiveDomLayout::new(320, 180)
+  let html =
+    #|<main data-crater-domid="60"><p id="row" data-crater-domid="61">One line</p></main>
+  let css =
+    #|body{margin:0}main{height:22px;width:220px;overflow:auto}p{margin:0;line-height:22px;position:relative}.step > ::after{position:absolute;content:"";left:0;top:22px;height:11px;width:2px;opacity:0}
+  page.set_document(html, css=[css])
+  ignore(page.ensure_layout())
+  guard page.scroll.ports.get(60) is Some(scroller) else { fail("missing port") }
+  assert_eq((scroller.rect.width, scroller.max_y), (220.0, 0.0))
+  assert_true(page.scroll.ports.get(61) is None)
+  assert_eq(page.wheel(40, 10, 0, 120), None)
+}

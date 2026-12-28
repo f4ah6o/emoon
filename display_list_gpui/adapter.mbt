@@ -468,7 +468,7 @@ pub fn display_list_to_scene(
           c.x + bw > 0 &&
           c.y + bh > 0 &&
           family_opt is Some(family) &&
-          raster_text(c, text, family, weight, budget, autospace=dl.text_autospace(c))
+          raster_text(c, text, family, weight, budget, autospace=dl.text_autospace(c), spacing=dl.letter_spacing(c))
           is Some((iw, ih, rect, rgba)) {
           if emit_image(iw, ih, rect, rgba) is Err(e) {
             return Err(e)

@@ -34,14 +34,23 @@ pub struct DisplayList {
   boxes : Array[LayoutBox]
   priv hit_boxes : Array[LayoutBox]
   priv client_insets : Map[String,Double]
-  priv autospace_offsets : Map[UInt, Bool]
+  priv text_spacing : Map[UInt, (Bool, Double)]
   text_pool : Bytes
 }
 
 ///|
 /// Extra text shaping metadata lives outside the fixed native draw command.
 pub fn DisplayList::text_autospace(self : DisplayList, cmd : DrawCmd) -> Bool {
-  cmd.op == 5 && self.autospace_offsets.contains(cmd.text_offset)
+  cmd.op == 5 && self.text_spacing.get(cmd.text_offset) is Some((true, _))
+}
+
+///|
+pub fn DisplayList::letter_spacing(self : DisplayList, cmd : DrawCmd) -> Double {
+  if cmd.op == 5 && self.text_spacing.get(cmd.text_offset) is Some((_, gap)) {
+    gap
+  } else {
+    0.0
+  }
 }
 
 ///|
@@ -658,7 +667,7 @@ fn display_list_from_paint(
     image_id: 0U,
   })
   let hit_boxes = []
-  let autospace_offsets = Map([])
+  let text_spacing = Map([])
   let viewport : LayoutBox = { id: "", tag: "", x: 0, y: 0, width: viewport_width, height: viewport_height }
   let cache : Map[String, String] = Map([])
   fn local_icon(src : String) -> String {
@@ -679,7 +688,7 @@ fn display_list_from_paint(
     cmds.push({ ..fill, rgba:pack_rgba_with_opacity(root.paint.background_color,root.paint.opacity) })
     { ..root, paint:{ ..root.paint,background_color:@values.Color::transparent() } }
   } else { root }
-  collect_node(root, -scroll_x, -scroll_y, 1.0, cmds, boxes, text_bytes, hit_boxes, viewport, local_icon, source, autospace_offsets)
+  collect_node(root, -scroll_x, -scroll_y, 1.0, cmds, boxes, text_bytes, hit_boxes, viewport, local_icon, source, text_spacing)
   cmds.push({
     op: 4, // EMOON_DRAW_POP_CLIP
     x: 0.0,
@@ -694,7 +703,7 @@ fn display_list_from_paint(
     font_size: 0.0,
     image_id: 0U,
   })
-  { cmds, boxes, hit_boxes: hit_boxes.filter(fn(b) { !source.inert.contains(b.id) }), client_insets:source.insets, autospace_offsets, text_pool: Bytes::from_array(text_bytes) }
+  { cmds, boxes, hit_boxes: hit_boxes.filter(fn(b) { !source.inert.contains(b.id) }), client_insets:source.insets, text_spacing, text_pool: Bytes::from_array(text_bytes) }
 }
 
 ///|
@@ -853,7 +862,7 @@ fn collect_node(
   clip : LayoutBox,
   local_icon : (String) -> String,
   source : LayoutSource,
-  autospace_offsets : Map[UInt, Bool],
+  text_spacing : Map[UInt, (Bool, Double)],
 ) -> Unit {
   if !node.paint.should_render() {
     return
@@ -969,7 +978,9 @@ fn collect_node(
             let family_len = if family.length() <= 1024 { family.length() } else { 0 }
             for i in 0..<family_len { text_bytes.push(family[i]) }
             let offset = text_bytes.length().reinterpret_as_uint()
-            if autospace { autospace_offsets[offset] = true }
+            if autospace || node.paint.letter_spacing != 0 {
+              text_spacing[offset] = (autospace, node.paint.letter_spacing)
+            }
             let len = encoded.length().reinterpret_as_uint()
             for i = 0; i < encoded.length(); i = i + 1 {
               text_bytes.push(encoded[i])
@@ -1034,7 +1045,7 @@ fn collect_node(
   } else { node.children }
   for child in ordered {
     if image_painted && node.tag == "img" && child.tag == "#text" { continue }
-    collect_node(child, x, y, opacity, cmds, boxes, text_bytes, hit_boxes, child_clip, local_icon, source, autospace_offsets)
+    collect_node(child, x, y, opacity, cmds, boxes, text_bytes, hit_boxes, child_clip, local_icon, source, text_spacing)
   }
   if clips {
     cmds.push({

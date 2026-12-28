@@ -63,6 +63,7 @@ test "web ink rejects invalid encodings or buffer lengths before drawing" {
       12,
       400,
       0,
+      0.0,
       2,
       2,
       width,
@@ -275,4 +276,27 @@ test "box snapping is independent of text rasterization and keeps scaled geometr
     assert_eq(bounds.origin.y, y)
   }
   assert_eq(dl.cmds[0].y, 30.5)
+}
+
+///|
+test "letter spacing moves later glyphs, keeps the first in place and rejects oversize gaps" {
+  if @linux_text.require_grayscale_raster() is Err(_) { return }
+  let cmd = make_cmd(5, 10, 10, 130, 24, 0xffffffffU, font_size=14, text_len=4U)
+  fn label(gap : Double) -> Bytes raise {
+    guard raster_text(cmd, "mmmm", "DejaVu Sans", 400, 65536, spacing=gap)
+      is Some((_, _, _, pixels)) else { fail("missing text") }
+    pixels
+  }
+  let normal = label(0)
+  let loose = label(2.25)
+  let tight = label(-0.5)
+  assert_true(normal != loose && tight != normal)
+  for y in 0..<32 {
+    for x in 0..<15 {
+      let i = (y * 139 + x) * 4 + 3
+      assert_eq(normal[i], loose[i])
+      assert_eq(normal[i], tight[i])
+    }
+  }
+  assert_true(raster_text(cmd, "mmmm", "DejaVu Sans", 400, 65536, spacing=1024) is None)
 }

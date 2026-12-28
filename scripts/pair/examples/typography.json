@@ -1,0 +1,54 @@
+{
+  "schema": 1,
+  "name": "Typography · inherited labels",
+  "windows": { "main": { "size": [704, 418] } },
+  "probes": {
+    "full": { "id": "mode", "text": "Standard" },
+    "small": { "id": "mode", "text": "Compact" },
+    "direct0": { "id": "direct0", "text": "release 1.0.0" },
+    "direct1": { "id": "direct1", "text": "開発ツールと設定" },
+    "direct2": { "id": "direct2", "text": "Recent documents" },
+    "direct3": { "id": "direct3", "text": "Chapter 3の図表" },
+    "direct4": { "id": "direct4", "text": "Café window" },
+    "direct5": { "id": "direct5", "text": "Plot timeline" },
+    "direct6": { "id": "direct6", "text": "Reading preferences" },
+    "nested0": { "id": "nested0", "text": "release 1.0.0" },
+    "nested1": { "id": "nested1", "text": "開発ツールと設定" },
+    "nested2": { "id": "nested2", "text": "Recent documents" },
+    "nested3": { "id": "nested3", "text": "Chapter 3の図表" },
+    "nested4": { "id": "nested4", "text": "Café window" },
+    "nested5": { "id": "nested5", "text": "Plot timeline" },
+    "nested6": { "id": "nested6", "text": "Reading preferences" }
+  },
+  "steps": [
+    {
+      "id": "open",
+      "window": "main",
+      "observe": [
+        "full", "direct0", "direct1", "direct2", "direct3", "direct4", "direct5", "direct6",
+        "nested0", "nested1", "nested2", "nested3", "nested4", "nested5", "nested6"
+      ],
+      "ready": ["full"]
+    },
+    {
+      "id": "compact",
+      "window": "main",
+      "action": { "type": "resize", "size": [568, 418] },
+      "observe": [
+        "small", "direct0", "direct1", "direct2", "direct3", "direct4", "direct5", "direct6",
+        "nested0", "nested1", "nested2", "nested3", "nested4", "nested5", "nested6"
+      ],
+      "ready": ["small"]
+    },
+    {
+      "id": "restore",
+      "window": "main",
+      "action": { "type": "resize", "size": [704, 418] },
+      "observe": [
+        "full", "direct0", "direct1", "direct2", "direct3", "direct4", "direct5", "direct6",
+        "nested0", "nested1", "nested2", "nested3", "nested4", "nested5", "nested6"
+      ],
+      "ready": ["full"]
+    }
+  ]
+}

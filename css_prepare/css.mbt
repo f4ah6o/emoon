@@ -982,6 +982,7 @@ fn normalize_selectors(css : String, scoped : Bool, has_list? : ((String) -> Str
   let lower_css = if scoped { css.to_lower() } else { css }
   if has_list is None && !css.contains(":empty") && !css.contains(":where(:scope,*)") &&
      !(scoped && (css.contains("::-webkit-scrollbar") || css.contains(":disabled") || css.contains(":focus") || lower_css.contains(":hover") ||
+         lower_css.contains(":before") || lower_css.contains(":after") ||
          (lower_css.contains("@media") && (lower_css.contains("hover") || lower_css.contains("pointer"))))) { return css }
   let chars = css.to_array()
   let n = chars.length()
@@ -989,17 +990,59 @@ fn normalize_selectors(css : String, scoped : Bool, has_list? : ((String) -> Str
   let pending : Array[(Int, Int, String)] = []
   let mut inactive_depth = 0
   let mut at_rule = false
+  // Crater removes the pseudo-element suffix to match its originating
+  // element. Leaving a trailing combinator makes that selector invalid
+  // and can leak generated content onto unrelated elements. Preserve the
+  // implied universal selector, including across comments.
+  let mut new_subject = true
+  fn generated(at : Int) -> (Int, String)? {
+    let double = at + 1 < n && chars[at + 1] == ':'
+    let k = at + (if double { 2 } else { 1 })
+    let name = if k + 6 <= n && chars[k:k+6] is [
+      ('b' | 'B'), ('e' | 'E'), ('f' | 'F'), ('o' | 'O'), ('r' | 'R'), ('e' | 'E'),
+    ] {
+      "before"
+    } else if k + 5 <= n && chars[k:k+5] is [
+      ('a' | 'A'), ('f' | 'F'), ('t' | 'T'), ('e' | 'E'), ('r' | 'R'),
+    ] {
+      "after"
+    } else {
+      return None
+    }
+    let end = k + name.length()
+    if end < n && (is_ident_char(chars[end]) || chars[end] == '\\' || chars[end] >= '\u{80}') {
+      return None
+    }
+    Some((end - at, (if double { "::" } else { ":" }) + name))
+  }
   let mut start = 0
   let mut i = 0
   while i < n {
     let ch = chars[i]
-    if ch == '\\' { i += 2; continue }
+    if ch == '\\' {
+      // A CSS hexadecimal escape consumes up to six digits and one
+      // optional whitespace terminator. That whitespace is part of the
+      // identifier token, not a descendant combinator.
+      new_subject = false
+      i += 1
+      if i < n && is_hex_digit(chars[i]) {
+        let limit = i + 6
+        while i < n && i < limit && is_hex_digit(chars[i]) { i += 1 }
+        if i < n && chars[i] is (' ' | '\n' | '\t' | '\r' | '\u{c}') {
+          if chars[i] == '\r' && i + 1 < n && chars[i+1] == '\n' { i += 1 }
+          i += 1
+        }
+      } else { i += 1 }
+      continue
+    }
     if ch == '/' && i+1 < n && chars[i+1] == '*' {
       i += 2
       while i+1 < n && !(chars[i] == '*' && chars[i+1] == '/') { i += 1 }
       i += 2
       continue
     }
+    let implicit = new_subject
+    new_subject = ch is (' ' | '\n' | '\t' | '\r' | '\u{c}' | ',' | '>' | '+' | '~' | '{' | '}' | ';')
     if ch == '"' || ch == '\'' {
       i += 1
       while i < n && chars[i] != ch { i += if chars[i] == '\\' { 2 } else { 1 } }
@@ -1055,7 +1098,10 @@ fn normalize_selectors(css : String, scoped : Bool, has_list? : ((String) -> Str
       at_rule = false
       pending.clear()
     } else if ch == ':' {
-      if has_list is Some(resolve) && i+5 <= n && chars[i:i+5] is [':','h','a','s','('] {
+      if scoped && !at_rule && generated(i) is Some((count, suffix)) {
+        pending.push((i, count, if implicit { "*" + suffix } else { suffix }))
+        i += count - 1
+      } else if has_list is Some(resolve) && i+5 <= n && chars[i:i+5] is [':','h','a','s','('] {
         let mut j = i+5
         let mut depth = 1
         let args = StringBuilder()

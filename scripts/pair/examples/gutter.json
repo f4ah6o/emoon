@@ -1,0 +1,53 @@
+{
+  "schema": 1,
+  "name": "Oversized sticky header with a reserved scrollbar",
+  "windows": { "main": { "size": [420, 296] } },
+  "probes": {
+    "pane": { "id": "pane" },
+    "head": { "id": "head" },
+    "one": { "id": "one" },
+    "two": { "id": "two" },
+    "three": { "id": "three" }
+  },
+  "steps": [
+    {
+      "id": "open",
+      "window": "main",
+      "observe": ["pane", "head", "one", "two", "three"],
+      "ready": ["pane", "head"]
+    },
+    {
+      "id": "scroll",
+      "action": {"type": "wheel", "at": [80, 180], "direction": "down", "ticks": 1},
+      "observe": ["pane", "head", "one", "two", "three"],
+      "ready": ["pane"],
+      "checks": [
+        {"probe": "head", "axis": "y", "range": [0, 0]},
+        {"probe": "three", "axis": "y", "range": [-120, -120]},
+        {"probe": "$scroll", "axis": "y", "range": [0, 0]}
+      ]
+    },
+    {
+      "id": "bottom",
+      "action": {"type": "wheel", "at": [80, 180], "direction": "down", "ticks": 1},
+      "observe": ["pane", "head", "one", "two", "three"],
+      "ready": ["pane"],
+      "checks": [
+        {"probe": "head", "axis": "y", "range": [0, 0]},
+        {"probe": "three", "axis": "y", "range": [-12, -12]},
+        {"probe": "$scroll", "axis": "y", "range": [0, 0]}
+      ]
+    },
+    {
+      "id": "home",
+      "action": {"type": "wheel", "at": [80, 180], "direction": "up", "ticks": 2},
+      "observe": ["pane", "head", "one", "two", "three"],
+      "ready": ["pane"],
+      "checks": [
+        {"probe": "head", "axis": "y", "range": [0, 0]},
+        {"probe": "three", "axis": "y", "range": [132, 132]},
+        {"probe": "$scroll", "axis": "y", "range": [0, 0]}
+      ]
+    }
+  ]
+}

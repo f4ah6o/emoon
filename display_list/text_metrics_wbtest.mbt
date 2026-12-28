@@ -152,7 +152,7 @@ test "a solitary inline keeps its shaped advance without collapsing the block st
   let phrase = scrolled_box(page, "phrase")
   let text = b"Read the next chapter."
   let family = @utf8.encode(web_family("sans-serif", "Read the next chapter."))
-  let advance = web_measure(text, text.length(), family, family.length(), 14.0, 400, -1.0, 0)
+  let advance = web_measure(text, text.length(), family, family.length(), 14.0, 400, -1.0, 0, 0.0)
   if advance > 0 {
     assert_eq(phrase.width, advance)
     assert_true(phrase.height < 30)
@@ -169,7 +169,7 @@ test "spaces after fallback glyphs keep the primary font's advance" {
   let family = @utf8.encode(web_family("sans-serif", "次の章"))
   fn width(text : String) -> Double {
     let run = @utf8.encode(text)
-    web_measure(run, run.length(), family, family.length(), 13, 400, -1, 0)
+    web_measure(run, run.length(), family, family.length(), 13, 400, -1, 0, 0.0)
   }
   let gap = width("章 b") - width("章") - width("b")
   // Three independently rounded widths may differ by two LayoutUnits.
@@ -209,7 +209,7 @@ test "text-autospace normal adds one eighth em at CJK and letter or number bound
       let family = @utf8.encode(web_family("sans-serif", text))
       let b = @utf8.encode(text)
       fn width(mode : Int) -> Double {
-        web_measure(b, b.length(), family, family.length(), size, 400, -1, mode)
+        web_measure(b, b.length(), family, family.length(), size, 400, -1, mode, 0.0)
       }
       assert_eq(width(1) - width(0), count.to_double() * size / 8)
     }
@@ -258,7 +258,7 @@ test "text-autospace ellipsis maps shaped indices back to complete source cluste
     assert_true(label.has_prefix(run[:run.length() - 1].to_owned()))
     assert_false(run.has_suffix("e…"))
     let b = @utf8.encode(run)
-    let advance = web_measure(b, b.length(), family, family.length(), 14, 400, -1, 1)
+    let advance = web_measure(b, b.length(), family, family.length(), 14, 400, -1, 1, 0.0)
     assert_true(advance > 0 && advance <= width)
   }
   page.set_viewport(400, 80)
@@ -381,4 +381,109 @@ test "native metric output is bounded and unsupported input stays on the platfor
   assert_eq(out[6], -16.0)
   let doc = @text.TextDocument::new("Ab").unwrap()
   assert_true(natural_metrics(doc, "  ", 13, 400) is None)
+}
+
+///|
+test "computed font weight survives plain and display contents wrappers" {
+  let html =
+    #|<div><span><span>Title</span></span><span class="slot"><span>Subtitle</span></span><span class="reset">Regular</span><span><strong>Strong</strong></span><span class="reset"><em>Child</em></span></div>
+  let dl = render_html_to_display_list(html, [
+    "div{font-weight:600}.slot{display:contents}.reset{font-weight:normal}",
+  ], 760, 180)
+  let runs = dl.cmds.filter(c => c.op == 5)
+  assert_eq(runs.map(c => c.border_width), [600.0, 600.0, 400.0, 700.0, 400.0])
+}
+
+///|
+test "inline weight and custom properties respect nearer font resets" {
+  let html =
+    #|<main style="font-weight:300"><span>Light</span><div class="var"><span><span>Medium</span></span></div><div style="font:14px Arial"><span>Normal</span></div><b style="font-weight:inherit">Inherited</b></main>
+  let dl = render_html_to_display_list(html, [
+    "main{--label-weight:500}.var{font-weight:var(--label-weight)}",
+  ], 600, 220)
+  let runs = dl.cmds.filter(c => c.op == 5)
+  assert_eq(runs.map(c => c.border_width), [300.0, 500.0, 400.0, 300.0])
+}
+
+///|
+test "changing size on a nested label keeps the ancestor weight" {
+  let html =
+    #|<div style="font-weight:600;font-size:18px"><span><span class="name">Reports</span></span><span class="slot"><span><span class="name">Billing</span></span></span></div>
+  let dl = render_html_to_display_list(html, [
+    "div{white-space:nowrap}span{display:inline-flex;align-items:center}.slot{display:contents}.name{font-size:14px;line-height:20px;letter-spacing:0}",
+  ], 600, 220)
+  let runs = dl.cmds.filter(c => c.op == 5)
+  assert_eq(runs.map(c => c.border_width), [600.0, 600.0])
+  assert_eq(runs.map(c => c.font_size), [14.0, 14.0])
+}
+
+///|
+test "a short inline flex label aligns to its surrounding line, including through wrappers" {
+  if @linux_text.require_grayscale_raster() is Err(_) { return }
+  let page = LiveDomLayout::new(580, 420)
+  let html =
+    #|<div id="line"><span class="mini" id="first">A</span></div><div id="outer"><span><span class="mini" id="nested">B</span></span></div><div><span class="mini" id="top">C</span></div><div class="flex" id="row"><span class="mini" id="flex">D</span></div>
+  page.set_document(html, css=[
+    "body{margin:0}div{font:18px/24px Arial;white-space:nowrap}span{display:inline-flex;align-items:center}.mini{font:6px/10px 'Liberation Mono'}#top{vertical-align:top}.flex{display:flex}",
+  ])
+  let line = scrolled_box(page, "line")
+  let outer = scrolled_box(page, "outer")
+  let first = scrolled_box(page, "first")
+  let nested = scrolled_box(page, "nested")
+  let top = scrolled_box(page, "top")
+  let flex = scrolled_box(page, "flex")
+  assert_eq(first.height, 10.0)
+  assert_true(first.y > line.y)
+  assert_true(line.height >= 24.0)
+  assert_eq(outer.y, line.y + line.height)
+  assert_eq(nested.y - outer.y, first.y - line.y)
+  assert_eq(top.y, outer.y + outer.height)
+  assert_eq(flex.y, scrolled_box(page, "row").y)
+}
+
+///|
+test "letter spacing is per grapheme, including the last, without spacing a synthetic gap" {
+  if @linux_text.require_grayscale_raster() is Err(_) { return }
+  let font = @utf8.encode("Arial,Liberation Sans,Noto Sans CJK JP")
+  fn advance(label : String, gap : Double) -> Double {
+    let bytes = @utf8.encode(label)
+    web_measure(bytes, bytes.length(), font, font.length(), 14, 400, -1, 1, gap)
+  }
+  for (label, count) in [("A", 1.0), ("Cafe\u{301}", 4.0), ("A日B", 3.0), ("A B", 3.0)] {
+    let natural = advance(label, 0)
+    assert_true(natural > 0)
+    for gap in [-0.5, 0.75, 2.0] {
+      let width = advance(label, gap)
+      assert_true((width - natural - count * gap).abs() < 0.02)
+      let bytes = @utf8.encode(label)
+      assert_eq(web_measure(bytes, bytes.length(), font, font.length(), 14, 400, width, 1, gap), 1.0)
+      assert_eq(web_ellipsis(bytes, bytes.length(), font, font.length(), 14, 400, width, 1, gap), bytes.length())
+    }
+    assert_eq(advance(label, 129), -1.0)
+  }
+}
+
+///|
+test "positive and negative spacing survive in the text command metadata" {
+  let html =
+    #|<main><div id="a">Photo</div><div id="b">Photo</div><div id="c">Photo</div></main>
+  let dl = render_html_to_display_list(html, [
+    "main{font:14px/20px Arial;text-autospace:normal}div{display:inline-flex;white-space:nowrap}#a{letter-spacing:1.5px}#b{letter-spacing:-0.5px}",
+  ], 480, 200)
+  let runs = dl.cmds.filter(c => c.op == 5)
+  assert_eq(runs.map(c => dl.letter_spacing(c)), [1.5, -0.5, 0.0])
+  assert_true(runs.all(c => dl.text_autospace(c)))
+}
+
+///|
+test "overriding font size preserves absolute leading declared in a different rule" {
+  let page = LiveDomLayout::new(500, 360)
+  let html =
+    #|<div class="small"><span class="name" id="caption">Settings</span><span class="other" id="scaled">Options</span></div>
+  let common = "body{margin:0}div{font-size:18px;line-height:24px}span{display:inline-flex;align-items:center}.name{font-size:12px;line-height:20px}.other{font-size:12px;line-height:1.5}"
+  for (size, h) in [("14px", 21.0), ("16px", 24.0)] {
+    page.set_document(html, css=[common + ".small span{font-size:" + size + "}"])
+    assert_eq(scrolled_box(page, "caption").height, 20.0)
+    assert_eq(scrolled_box(page, "scaled").height, h)
+  }
 }
