@@ -214,7 +214,7 @@ class Application extends EventEmitter {
 
 export async function launch(bin, options, onLog) {
   checked(options, ['args', 'cwd', 'env', 'executablePath', 'timeout'])
-  const engine = loadInjected(options.cwd ?? process.cwd())
+  const engine = loadInjected(options.cwd ?? process.cwd(), options.standaloneCore === true)
   const transport = new Transport(bin, options, onLog)
   const app = new Application(transport, engine)
   try {

@@ -111,6 +111,11 @@ jobs:
           set -euo pipefail
           EMOON_BIN="$PWD/_build/native/release/build/cmd/emoon/emoon.exe" node scripts/pair/test/x11-cp16.mjs
 
+      - name: Verify real X11 opt-in E2E transport and two-window runtime
+        run: |
+          set -euo pipefail
+          EMOON_BIN="$PWD/_build/native/release/build/cmd/emoon/emoon.exe" EMOON_PAIR_PW_ROOT="$PWD/scripts/pair" EMOON_PAIR_STANDALONE_CORE=1 node scripts/pair/test/e2e-linux.mjs
+
       - name: Download and unpack unmodified Electron Fiddle (amd64 Linux)
         run: |
           set -euo pipefail

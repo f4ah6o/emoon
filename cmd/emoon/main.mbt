@@ -5,6 +5,9 @@ extern "C" fn c_exit(code : Int) -> Unit = "exit"
 extern "C" fn distribution_root() -> Bytes = "emoon_distribution_root"
 
 ///|
+extern "C" fn test_driver_fd_valid() -> Int = "emoon_test_driver_fd_valid"
+
+///|
 #borrow(name, value)
 extern "C" fn c_setenv_if_unset(name : Bytes, value : Bytes) -> Unit = "emoon_setenv_if_unset"
 
@@ -218,6 +221,10 @@ fn main {
   let mut packaged = app_dir != "" && @env.get_env_var("EMOON_PACKAGED_APP_DIR") == Some(app_dir)
   if test_driver != "" && (app_dir == "" || packaged || self_test || dump_rgba_path != "") {
     println("emoon: --test-driver requires an unpackaged --app-dir")
+    c_exit(1)
+  }
+  if test_driver != "" && test_driver_fd_valid() != 1 {
+    println("emoon: --test-driver requires a connected local FD3")
     c_exit(1)
   }
   if args.length() == 1 {

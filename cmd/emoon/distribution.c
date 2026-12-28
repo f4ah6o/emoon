@@ -32,6 +32,11 @@ __attribute__((constructor)) static void emoon_init_macos_gpui_self(void) {
 #endif
 #include "../../native/packed/emoon_unpack.h"
 #include "layout_diagnostics.h"
+#include "test_driver_fd.h"
+
+int emoon_test_driver_fd_valid(void) {
+  return emoon_prepare_test_channel(3);
+}
 
 void emoon_write_layout_line(moonbit_bytes_t line) {
   if (!emoon_write_diagnostic_line(stdout, line, Moonbit_array_length(line))) {

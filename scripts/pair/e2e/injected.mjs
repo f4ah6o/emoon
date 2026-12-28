@@ -21,8 +21,16 @@ export function playwrightAt(cwd) {
   return { version, cli, pw, runner }
 }
 
-export function loadInjected(cwd) {
-  const { version, pw } = playwrightAt(cwd)
+export function loadInjected(cwd, standaloneCore = false) {
+  // Only the repository's synthetic native fixture opts into the already
+  // lockfile-pinned core directly; upstream test runs still require their
+  // actual Playwright Test package and its CLI.
+  const { version, pw } = standaloneCore
+    ? (() => {
+        const pw = createRequire(resolve(cwd, 'package.json'))
+        return { version: pw('playwright-core/package.json').version, pw }
+      })()
+    : playwrightAt(cwd)
   const bundle = pw.resolve('playwright-core/lib/coreBundle')
   const line = readFileSync(bundle, 'utf8').split('src/generated/injectedScriptSource.ts')[2]
     ?.split('\n').find(line => /^\s*source\d* = '/.test(line))

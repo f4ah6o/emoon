@@ -4,14 +4,14 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { PNG } from 'pngjs'
 import { until, withDisplay } from '../x11.mjs'
 import { launch } from '../e2e/driver.mjs'
 
-const { EMOON_BIN, EMOON_PAIR_PW_ROOT, EMOON_PAIR_LIB_DIR, EMOON_PAIR_BIN_DIR, EMOON_PAIR_SETUP } = process.env
+const { EMOON_BIN, EMOON_PAIR_PW_ROOT, EMOON_PAIR_LIB_DIR, EMOON_PAIR_BIN_DIR, EMOON_PAIR_SETUP, EMOON_PAIR_STANDALONE_CORE } = process.env
 if (!EMOON_BIN || !EMOON_PAIR_PW_ROOT) throw Error('Set EMOON_BIN and EMOON_PAIR_PW_ROOT')
 const bin = realpathSync(EMOON_BIN)
 const root = realpathSync(EMOON_PAIR_PW_ROOT)
@@ -37,6 +37,18 @@ await withDisplay(config, EMOON_PAIR_LIB_DIR, async ({ home, env }) => {
     assert.equal(result.status, 1)
     assert.match(result.stdout, message)
   }
+  // The driver module body must never execute without a connected local FD3.
+  const marker = join(dir, 'driver-loaded')
+  writeFileSync(join(dir, 'must-not-load.cjs'), "require('node:fs').writeFileSync(" + JSON.stringify(marker) + ", 'bad')")
+  const regularFd = openSync(join(dir, 'not-a-socket'), 'w')
+  try {
+    for (const stdio of [['ignore','pipe','pipe'], ['ignore','pipe','pipe',regularFd]]) {
+      const result = spawnSync(bin, [...application, ...driver], { env, stdio, encoding: 'utf8', timeout: 5000 })
+      assert.equal(result.status, 1)
+      assert.match(result.stdout, /requires a connected local FD3/)
+      assert.equal(existsSync(marker), false)
+    }
+  } finally { closeSync(regularFd) }
   const write = (name, contents) => writeFileSync(join(dir, name), contents)
   write('package.json', JSON.stringify({ name: 'pair-fixture', version: '1.0.0', main: 'main.cjs' }))
   write('main.cjs', [
@@ -69,7 +81,7 @@ await withDisplay(config, EMOON_PAIR_LIB_DIR, async ({ home, env }) => {
   ].join('\n'))
   write('a.js', "export const a = 'ready'")
   write('b.mjs', "export const b = '!'")
-  const app = await launch(bin, { cwd: root, args: [dir, '--probe'], env })
+  const app = await launch(bin, { cwd: root, args: [dir, '--probe'], env, standaloneCore: EMOON_PAIR_STANDALONE_CORE === '1' })
   try {
     await until('two windows', 20000, () => app.windows().length === 2)
     const [first, second] = app.windows()
