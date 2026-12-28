@@ -13,6 +13,8 @@ export async function waitForClick(sample, previous, point, timeout) {
   if (previous.clicks === undefined) return
   const frame = await until('click delivery', timeout, async () => {
     const current = await sample()
+    if (current && previous.window !== undefined && current.window !== previous.window)
+      throw Error('Click reached a different window')
     return current && current.clicks > previous.clicks && current
   }, 30)
   if (frame.clicks !== previous.clicks + 1) throw Error('Unexpected extra click input')

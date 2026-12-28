@@ -396,3 +396,12 @@ test('clicking an anonymous layout target bubbles to its delegated handler', () 
   assert.equal(win.__emoonPointerClick('', 6, 8, -1), true)
   assert.deepEqual(targets, [tile, doc.body])
 })
+
+test('desktop pointer media is case-insensitive and simple negation fails closed for unknown syntax', () => {
+  const win = renderer()
+  win.__emoonLayoutSnapshot(660, 400)
+  for (const query of ['(HOVER: HOVER)', 'NOT SCREEN AND (ANY-HOVER:NONE)', 'not (pointer: coarse)'])
+    assert.equal(win.matchMedia(query).matches, true, query)
+  for (const query of ['(POINTER: COARSE)', 'NOT (POINTER: FINE)', 'not (unknown-feature: none)', 'not ((hover:none) or (pointer:coarse))'])
+    assert.equal(win.matchMedia(query).matches, false, query)
+})

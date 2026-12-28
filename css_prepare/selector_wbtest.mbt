@@ -74,3 +74,11 @@ test "desktop pointer media filters false branches without changing unrelated qu
   assert_eq(normalize_selectors("@media (pointer:coarse){i{width:0}}", true),
     "@media not all{i{width:0}}")
 }
+
+///|
+test "desktop pointer media and hover accept ASCII case-insensitive keywords" {
+  assert_eq(normalize_selectors("@MEDIA (HOVER: NONE){a:HOVER{color:red}}", true),
+    "@MEDIA not all{a[data-emoon-hover]{color:red}}")
+  assert_eq(normalize_selectors("@media (POINTER: COARSE){b{color:blue}}", true),
+    "@media not all{b{color:blue}}")
+}

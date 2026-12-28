@@ -28,7 +28,8 @@ export function frameReader() {
         if (f.clicks !== undefined || f.lastClick !== undefined || previous?.clicks !== undefined) {
           if (!Number.isSafeInteger(f.clicks) || f.clicks < (previous?.clicks ?? 0) ||
               (f.clicks === 0 ? f.lastClick !== null :
-                !Array.isArray(f.lastClick) || f.lastClick.length !== 2 || !f.lastClick.every(Number.isFinite)))
+                !Array.isArray(f.lastClick) || f.lastClick.length !== 2 || !f.lastClick.every(Number.isFinite)) ||
+              (previous?.clicks === f.clicks && f.clicks > 0 && !equalPair(f.lastClick, previous.lastClick)))
             throw Error('Malformed or out-of-order emoon click frame')
         }
         if (

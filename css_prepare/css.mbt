@@ -979,9 +979,10 @@ fn desktop_pointer_media(query : String) -> String? {
 
 ///|
 fn normalize_selectors(css : String, scoped : Bool, has_list? : ((String) -> String?)? = None) -> String {
+  let lower_css = if scoped { css.to_lower() } else { css }
   if has_list is None && !css.contains(":empty") && !css.contains(":where(:scope,*)") &&
-     !(scoped && (css.contains("::-webkit-scrollbar") || css.contains(":disabled") || css.contains(":focus") || css.contains(":hover") ||
-         (css.contains("@media") && (css.contains("hover") || css.contains("pointer"))))) { return css }
+     !(scoped && (css.contains("::-webkit-scrollbar") || css.contains(":disabled") || css.contains(":focus") || lower_css.contains(":hover") ||
+         (lower_css.contains("@media") && (lower_css.contains("hover") || lower_css.contains("pointer"))))) { return css }
   let chars = css.to_array()
   let n = chars.length()
   let output = StringBuilder()
@@ -1025,7 +1026,7 @@ fn normalize_selectors(css : String, scoped : Bool, has_list? : ((String) -> Str
         i = j
       }
     } else if scoped && ch == '@' && i+6 < n &&
-      chars[i:i+6] is ['@','m','e','d','i','a'] &&
+      chars[i:i+6] is ['@',('m' | 'M'),('e' | 'E'),('d' | 'D'),('i' | 'I'),('a' | 'A')] &&
       chars[i+6] is (' ' | '\t' | '\n' | '\r' | '(') {
       at_rule = true
       let mut j = i + 6
@@ -1069,7 +1070,7 @@ fn normalize_selectors(css : String, scoped : Bool, has_list? : ((String) -> Str
           pending.push((i,j-i+1,replacement))
           i = j
         }
-      } else if scoped && !at_rule && i+6 <= n && chars[i:i+6] is [':','h','o','v','e','r'] && (i+6 == n || !is_ident_char(chars[i+6])) {
+      } else if scoped && !at_rule && i+6 <= n && chars[i:i+6] is [':',('h' | 'H'),('o' | 'O'),('v' | 'V'),('e' | 'E'),('r' | 'R')] && (i+6 == n || !is_ident_char(chars[i+6])) {
         pending.push((i, 6, "[data-emoon-hover]"))
       } else if scoped && i+6 <= n && chars[i:i+6] is [':','f','o','c','u','s'] && (i+6 == n || !is_ident_char(chars[i+6])) {
         pending.push((i, 6, "[data-emoon-focus]"))

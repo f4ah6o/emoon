@@ -2507,19 +2507,24 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|  const preferredScheme = 'dark';
     #|  function matchesMedia(media) {
     #|    return media.toLowerCase().split(',').some(q => {
-    #|      const terms = q.trim().replace(/^only\s+/, '').split(/\s+and\s+/);
-    #|      return terms.every(term => {
+    #|      const text = q.trim();
+    #|      const negate = /^not\s+/.test(text);
+    #|      const terms = text.replace(/^(?:only|not)\s+/, '').split(/\s+and\s+/);
+    #|      const results = terms.map(term => {
     #|        if (term === 'screen' || term === 'all') return true;
+    #|        if (term === 'print') return false;
     #|        const device = term.match(/^\(\s*(?:any-)?(hover|pointer)\s*(?::\s*([\w-]+)\s*)?\)$/);
     #|        if (device) return !device[2] || device[2] === (device[1] === 'hover' ? 'hover' : 'fine');
     #|        const scheme = term.match(/^\(\s*prefers-color-scheme\s*:\s*(light|dark)\s*\)$/);
     #|        if (scheme) return scheme[1] === preferredScheme;
     #|        const size = term.match(/^\(\s*(min-|max-)?(width|height)\s*:\s*(\d+(?:\.\d+)?)px\s*\)$/);
-    #|        if (!size) return false;
+    #|        if (!size) return null;
     #|        const actual = size[2] === 'width' ? g.innerWidth : g.innerHeight;
     #|        const limit = Number(size[3]);
     #|        return size[1] === 'min-' ? actual >= limit : size[1] === 'max-' ? actual <= limit : actual === limit;
     #|      });
+    #|      // Unsupported syntax is not a match, including under negation.
+    #|      return !results.includes(null) && (negate ? !results.every(Boolean) : results.every(Boolean));
     #|    });
     #|  }
     #|  g.matchMedia = query => {

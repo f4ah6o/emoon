@@ -128,6 +128,7 @@ test('new profiles use only their own XDG paths and an allowlisted environment',
 test('click marks are optional on legacy frames and monotone once advertised', () => {
   for (const bad of [
     { clicks: 0, lastClick: null },
+    { clicks: 1, lastClick: [1, 2] },
     { clicks: 2, lastClick: [1] },
     { clicks: 2.5, lastClick: [1, 2] },
     { clicks: 2, lastClick: [1, 'other'] },
@@ -140,6 +141,7 @@ test('click marks are optional on legacy frames and monotone once advertised', (
   }
   const pipe = frameReader()
   pipe.feed(line({ clicks: 0, lastClick: null }) + line({ serial: 2, clicks: 1, lastClick: [10, 8] }))
+  pipe.feed(line({ serial: 3, clicks: 1, lastClick: [10, 8] }))
   pipe.feed(line({ window: '13' }))
   assert.equal(pipe.get().get('12').clicks, 1)
   assert.equal(pipe.get().get('13').clicks, undefined)
@@ -153,6 +155,7 @@ test('click delivery ignores old stable frames and rejects duplicates or a diffe
   assert.equal(frames.length, 0)
   await waitForClick(async () => assert.fail('legacy frame'), {}, [31, 42], 100)
   await assert.rejects(waitForClick(async () => next, stale, [31, 43], 100), /different coordinates/)
+  await assert.rejects(waitForClick(async () => ({ ...next, window: '13' }), { ...stale, window: '12' }, [31, 42], 100), /different window/)
   await assert.rejects(waitForClick(async () => next, { clicks: 1 }, [31, 42], 100), /extra click/)
   await assert.rejects(waitForClick(async () => stale, stale, [31, 42], 1), /click delivery/)
 })

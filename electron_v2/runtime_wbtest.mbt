@@ -166,7 +166,7 @@ test "frame-local raster text survives repeated multi-window capture and registe
     html += "</main>"
     assert_true(rt.window_set_html(id, html) is Ok(_))
     guard rt.windows.get(id) is Some(win) else { fail("window") }
-    guard @display_list_gpui.display_list_to_scene(win.layout.ensure_layout(), 320.0, 240.0, web_text=true) is Ok(converted) else {
+    guard @display_list_gpui.display_list_to_scene(win.layout.ensure_layout(), 320.0, 240.0, web_paint=true) is Ok(converted) else {
       fail("scene")
     }
     assert_true(converted.images.length() > 0)
