@@ -66,7 +66,11 @@ export function compareStep(s, i, reference, candidate) {
   const rows = []
   let maxLayout = 0,
     maxMotion = 0,
-    maxScroll = 0
+    maxScroll = 0,
+    maxElementScroll = null,
+    maxScrollRange = null,
+    maxClient = null,
+    maxExtent = null
   for (const key of [...step.observe, '$scroll']) {
     const root = key === '$scroll'
     const a = point(r, key),
@@ -89,8 +93,32 @@ export function compareStep(s, i, reference, candidate) {
       maxMotion = Math.max(maxMotion, motionError)
       if (motionError > t.motion) reasons.push('motion')
     }
+    // Older captures lack scrollport data. Never infer zero from missing
+    // measurements. Keep the original displacement and image checks active.
+    const left = r.scrollers?.[key],
+      right = c.scrollers?.[key]
+    let scrollport
+    if (left && right) {
+      const offset = subtract(left.offset, right.offset)
+      const client = subtract(left.client, right.client)
+      const extent = subtract(left.extent, right.extent)
+      const range = subtract(subtract(left.client, left.extent), subtract(right.client, right.extent))
+      scrollport = { offset, client, extent, range }
+      maxElementScroll = Math.max(maxElementScroll ?? 0, maximum(offset))
+      maxScrollRange = Math.max(maxScrollRange ?? 0, maximum(range))
+      maxClient = Math.max(maxClient ?? 0, maximum(client))
+      maxExtent = Math.max(maxExtent ?? 0, maximum(extent))
+      if (maximum(offset) > t.motion) reasons.push('element scroll')
+      if (maximum(range) > t.layout) reasons.push('scroll range')
+      if (maximum(client) > t.layout) reasons.push('scrollport size')
+      if (maximum(extent) > t.layout) reasons.push('content size')
+    } else if (r.scrollers && c.scrollers && (left || right)) {
+      const only = left ?? right
+      if (maximum(only.offset) > t.motion || maximum(subtract(only.client, only.extent)) > t.layout)
+        reasons.push(left ? 'missing scrollport' : 'extra scrollport')
+    }
     if (reasons.length) differences.push(key + ' · ' + reasons.join(', '))
-    rows.push({ key, offset, refMove, candMove, motion, reasons })
+    rows.push({ key, offset, refMove, candMove, motion, reasons, ...(scrollport && { scrollport }) })
   }
   const checks = step.checks.map((check) => {
     const j = s.steps.findIndex((x) => x.id === check.from)
@@ -104,7 +132,7 @@ export function compareStep(s, i, reference, candidate) {
     if (!ok(cand)) differences.push('Motion check: ' + label)
     return { ...check, ref, cand, refOK: ok(ref), candOK: ok(cand) }
   })
-  return { maxLayout, maxMotion, maxScroll, rows, checks, errors, differences }
+  return { maxLayout, maxMotion, maxScroll, maxElementScroll, maxScrollRange, maxClient, maxExtent, rows, checks, errors, differences }
 }
 
 export function repeatDifferences(runs) {

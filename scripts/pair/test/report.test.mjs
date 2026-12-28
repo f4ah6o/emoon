@@ -238,3 +238,44 @@ test('portable HTML deduplicates repeated images, rescoring raw frames instead o
   for (const url of Object.values(data.assets)) assert.match(url, /^data:image\/png;base64,iVBOR/)
   assert.throws(() => packReport(trace, src, out), /EEXIST/)
 })
+
+test('local scrolling, range, client and extent are independent of box displacement', (t) => {
+  const { run, src, trace } = fixture(t)
+  const before = { offset: [0, 12], client: [100, 80], extent: [100, 106] }
+  run.reference.steps[1].scrollers = { mark: before }
+  const compare = () => compareStep(sheet, 1, run.reference.steps, run.candidate.steps)
+  // A capture from an older candidate only provides box displacement.
+  assert.equal(compare().maxElementScroll, null)
+  assert.deepEqual(compare().differences, [])
+  run.candidate.steps[1].scrollers = {}
+  assert.match(compare().differences[0], /missing scrollport/)
+  const scrollers = run.candidate.steps[1].scrollers
+  scrollers.mark = { ...before, offset: [0, 9], extent: [100, 110] }
+  const changed = compare()
+  assert.equal(changed.maxElementScroll, 3)
+  assert.equal(changed.maxScrollRange, 4)
+  assert.equal(changed.maxMotion, 0)
+  assert.equal(changed.maxClient, 0)
+  assert.equal(changed.maxExtent, 4)
+  assert.match(changed.differences[0], /element scroll, scroll range/)
+  scrollers.mark = { ...before, client: [100, 65], extent: [100, 91] }
+  assert.equal(compare().maxScrollRange, 0)
+  assert.match(compare().differences[0], /scrollport size, content size/)
+  scrollers.mark = before
+  assert.deepEqual(compare().differences, [])
+  assert.equal(exitCode(analyze(trace, src, src)), 0)
+  for (const bad of [{ offset: [0, 1] }, { ...before, extent: [-1, 20] }, { ...before, client: [NaN, 12] }]) {
+    scrollers.mark = bad
+    assert.equal(exitCode(analyze(trace, src, src)), 2)
+  }
+})
+
+test('repeat checks also catch a changing scrollport with the same pixels', (t) => {
+  const { trace, src } = fixture(t, 2)
+  trace.runs[1].candidate.steps[1].scrollers = {
+    mark: { offset: [0, 0], client: [32, 32], extent: [32, 48] },
+  }
+  const report = analyze(trace, src, src)
+  assert.equal(exitCode(report), 1)
+  assert.deepEqual(report.instability[0].changed, ['scrollers'])
+})

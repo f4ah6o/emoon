@@ -1,0 +1,616 @@
+///|
+/// Properties missing from the layout engine's style model.
+priv struct ScrollStyle {
+  focus : Bool
+  sticky : Bool
+  stop_x : Bool
+  stop_y : Bool
+  translate : String
+  no_marker : Bool
+  clip : String
+}
+
+///|
+/// A scrollport lives in CSS pixels. Only its descendants move. Keep the
+/// parent link for chaining at an edge (never search a covered sibling).
+priv struct ScrollPort {
+  uid : Int32
+  parent : ScrollPort?
+  rect : LayoutBox
+  max_x : Double
+  max_y : Double
+  wheel_x : Bool
+  wheel_y : Bool
+  stop_x : Bool
+  stop_y : Bool
+  mut x : Double
+  mut y : Double
+}
+
+///|
+priv struct ScrollState {
+  mut ports : Map[Int32, ScrollPort]
+  by_id : Map[String, ScrollPort]
+  mut native_page : Bool
+  hits : Array[(LayoutBox, Int32, ScrollPort)]
+  requested : Map[Int32, (Double, Double)]
+}
+
+///|
+fn ScrollState::new() -> ScrollState {
+  {
+    ports: Map([]),
+    by_id: Map([]),
+    hits: [],
+    requested: Map([]),
+    native_page: false,
+  }
+}
+
+///|
+fn ScrollState::hit(
+  self : ScrollState,
+  x : Double,
+  y : Double,
+) -> (Int32, ScrollPort?) {
+  for i = self.hits.length() - 1; i >= 0; i = i - 1 {
+    let (b, uid, port) = self.hits[i]
+    if x >= b.x && y >= b.y && x < b.x + b.width && y < b.y + b.height {
+      return (uid, Some(port))
+    }
+  }
+  (-1, self.ports.get(-1))
+}
+
+///|
+pub fn LiveDomLayout::wheel_target(
+  self : LiveDomLayout,
+  x : Double,
+  y : Double,
+) -> Int32 {
+  ignore(self.ensure_layout())
+  self.scroll.hit(x, y).0
+}
+
+///|
+/// One wheel impulse belongs to the innermost port which can move. Clamp
+/// there. A new impulse at the boundary may chain to an ancestor.
+pub fn LiveDomLayout::wheel(
+  self : LiveDomLayout,
+  x : Double,
+  y : Double,
+  dx : Double,
+  dy : Double,
+) -> Int32? {
+  ignore(self.ensure_layout())
+  let mut next = self.scroll.hit(x, y).1
+  let mut delta_x = dx
+  let mut delta_y = dy
+  while next is Some(p) {
+    let sx = if p.wheel_x { (p.x + delta_x).max(0.0).min(p.max_x) } else { p.x }
+    let sy = if p.wheel_y { (p.y + delta_y).max(0.0).min(p.max_y) } else { p.y }
+    if sx != p.x || sy != p.y {
+      p.x = sx
+      p.y = sy
+      if p.uid == -1 {
+        self.set_scroll(sx, sy)
+        self.scroll.native_page = true
+      }
+      self.dirty = true
+      return Some(p.uid)
+    }
+    if p.stop_x {
+      delta_x = 0
+    }
+    if p.stop_y {
+      delta_y = 0
+    }
+    next = p.parent
+  }
+  None
+}
+
+///|
+fn LiveDomLayout::sync_page_offset(self : LiveDomLayout) -> Unit {
+  if self.scroll.ports.get(-1) is Some(p) {
+    self.scroll_x = p.x
+    self.scroll_y = p.y
+  }
+}
+
+///|
+pub fn LiveDomLayout::reset_scroll(self : LiveDomLayout) -> Unit {
+  self.source = None
+  self.scroll.native_page = false
+  self.scroll.ports.clear()
+  self.scroll.by_id.clear()
+  self.scroll.hits.clear()
+  self.scroll.requested.clear()
+  self.set_scroll(0, 0)
+  self.dirty = true
+}
+
+///|
+/// Numeric tuples for the renderer. A negative id denotes the viewport.
+/// Include hidden ports for JS scrolling. No element names or text cross
+/// the boundary.
+pub fn LiveDomLayout::scroll_metrics(self : LiveDomLayout) -> Json {
+  let rows = []
+  self.scroll.ports.each(fn(_, p) {
+    rows.push(
+      Json::array(
+        [
+          p.uid.to_double(),
+          p.x,
+          p.y,
+          p.rect.width,
+          p.rect.height,
+          p.rect.width + p.max_x,
+          p.rect.height + p.max_y,
+        ].map(fn(n) { Json::number(n) }),
+      ),
+    )
+  })
+  Json::array(rows)
+}
+
+///|
+pub fn LiveDomLayout::request_scroll(
+  self : LiveDomLayout,
+  uid : Int32,
+  x : Double,
+  y : Double,
+) -> Unit {
+  if !x.is_inf() && !y.is_inf() && !x.is_nan() && !y.is_nan() {
+    self.scroll.requested[uid] = (x, y)
+    self.dirty = true
+  }
+}
+
+///|
+fn scroll_length(d : @values.Dimension, size : Double) -> Double? {
+  match d {
+    Length(x) => Some(x)
+    Percent(p) => Some(size * p)
+    Calc(x, p) => Some(x + size * p)
+    _ => None
+  }
+}
+
+///|
+/// Whitespace between block or flex children can be omitted in the layout.
+/// Match the surviving children in tree order.
+fn matching_child(node : @node.Node, start : Int32) -> Int32 {
+  let mut i = start
+  while i < node.children.length() &&
+        node.children[i].id == "#text" &&
+        node.children[i].text.unwrap_or("").trim().is_empty() {
+    i += 1
+  }
+  i
+}
+
+///|
+/// Use the visible overflow of descendants. A clipped grandchild cannot
+/// lengthen the outer scroller. Absolute children contribute, viewport-fixed
+/// layers do not. Layout coordinates are relative to the parent border box.
+fn overflow_end(
+  node : @node.Node,
+  b : @core_layout.Layout,
+  x_axis : Bool,
+) -> Double {
+  let mut end = 0.0
+  let mut j = 0
+  for child in b.children {
+    j = matching_child(node, j)
+    if j >= node.children.length() {
+      break
+    }
+    let src = node.children[j]
+    j += 1
+    if src.style.position == Fixed {
+      continue
+    }
+    let a = if x_axis { child.x } else { child.y }
+    // A negative trailing margin pulls following content back. It cannot
+    // subtract the child's own border box from scrollable overflow.
+    let v = if x_axis {
+      child.width + child.margin.right.max(0.0)
+    } else {
+      child.height + child.margin.bottom.max(0.0)
+    }
+    end = end.max(a + v)
+    if (if x_axis { child.overflow_x } else { child.overflow_y }) == Visible &&
+      !child.children.is_empty() {
+      end = end.max(a + overflow_end(src, child, x_axis))
+    }
+  }
+  end
+}
+
+///|
+/// Padding contributes at the end of in-flow content. Descendant visual
+/// overflow (e.g. a full-bleed positioned child) is already in border-box
+/// coordinates and must not receive a second copy of the padding.
+fn scroll_limit(
+  src : @node.Node,
+  b : @core_layout.Layout,
+  horizontal : Bool,
+  client : Double,
+  origin : Double,
+) -> Double {
+  let mut flow = 0.0
+  let mut j = 0
+  for child in b.children {
+    j = matching_child(src, j)
+    let idx = j
+    j += 1
+    if idx < src.children.length() &&
+      src.children[idx].style.position is (Fixed | Absolute) {
+      continue
+    }
+    let edge = if horizontal {
+      child.x + child.width + child.margin.right
+    } else {
+      child.y + child.height + child.margin.bottom
+    }
+    flow = flow.max(edge)
+  }
+  let padded = if horizontal {
+    flow + b.padding.right + b.border.right - b.width
+  } else {
+    flow + b.padding.bottom + b.border.bottom - b.height
+  }
+  let visible = overflow_end(src, b, horizontal) - origin - client
+  padded.max(visible).max(0.0)
+}
+
+///|
+fn place_sticky(
+  start : Double,
+  size : Double,
+  lower : Double,
+  client : Double,
+  end : Double,
+  before : @values.Dimension,
+  after : @values.Dimension,
+) -> Double {
+  let mut out = start
+  if scroll_length(after, client) is Some(px) {
+    out = out.min(lower + client - size - px)
+  }
+  if scroll_length(before, client) is Some(px) {
+    out = out.max(lower + px).min(end - size)
+  }
+  out
+}
+
+///|
+/// Keep the unscrolled layout intact. Apply independent offsets *before*
+/// drawing, DOM measurements, diagnostic probes and hit testing. We need
+/// the full tree because a wheel can reveal previously culled children.
+fn ScrollState::place(
+  self : ScrollState,
+  root : @node.Node,
+  layout : @core_layout.Layout,
+  paint : @model.PaintNode,
+  viewport_w : Double,
+  viewport_h : Double,
+  scroll_x : Double,
+  scroll_y : Double,
+  effects : Map[Int32, ScrollStyle],
+  gutters : Map[Int32, ScrollbarGutter],
+) -> @model.PaintNode {
+  let old = self.ports
+  self.ports = Map([])
+  self.by_id.clear()
+  self.hits.clear()
+  let viewport : LayoutBox = {
+    id: "",
+    tag: "",
+    x: 0,
+    y: 0,
+    width: viewport_w,
+    height: viewport_h,
+  }
+  let mut root_x = root.style.overflow_x
+  let mut root_y = root.style.overflow_y
+  if root_x == Visible && root_y == Visible {
+    for child in root.children {
+      if child.id == "body" ||
+        child.id.has_prefix("body.") ||
+        child.id.has_prefix("body#") {
+        root_x = child.style.overflow_x
+        root_y = child.style.overflow_y
+      }
+    }
+  }
+  let max_x = (layout.x +
+  layout.width.max(overflow_end(root, layout, true)) -
+  viewport_w).max(0.0)
+  // Crater expands a viewport-height body to cover *all* descendants,
+  // even the ones in clipped flex panes. Start at the declared minimum
+  // instead, then add only overflow which reaches the viewport.
+  let body_min = scroll_length(root.style.min_height, viewport_h).unwrap_or(0.0)
+  let declared = scroll_length(root.style.height, viewport_h)
+    .unwrap_or(0.0)
+    .max(body_min)
+  let end_y = overflow_end(root, layout, false) +
+    layout.padding.bottom +
+    layout.border.bottom
+  let max_y = (layout.y +
+  declared.max(end_y) +
+  layout.margin.bottom -
+  viewport_h).max(0.0)
+  let (scroll_x, scroll_y) = if self.requested.contains(-1) || self.native_page {
+    self.native_page = true
+    let (sx, sy) = self.requested.get(-1).unwrap_or((scroll_x, scroll_y))
+    (sx.max(0.0).min(max_x), sy.max(0.0).min(max_y))
+  } else {
+    (scroll_x, scroll_y)
+  }
+  let page : ScrollPort = {
+    uid: -1,
+    parent: None,
+    rect: viewport,
+    max_x,
+    max_y,
+    wheel_x: root_x != Hidden && root_x != Clip,
+    wheel_y: root_y != Hidden && root_y != Clip,
+    stop_x: false,
+    stop_y: false,
+    x: scroll_x,
+    y: scroll_y,
+  }
+  self.ports[-1] = page
+  let mut serial = -2
+  fn visit(
+    src : @node.Node,
+    b : @core_layout.Layout,
+    n : @model.PaintNode,
+    ox : Double,
+    oy : Double,
+    delta_x : Double,
+    delta_y : Double,
+    port : ScrollPort,
+    clip : LayoutBox,
+    right : Double,
+    bottom : Double,
+    no_marker : Bool,
+    active : Bool,
+  ) -> @model.PaintNode {
+    let s = src.style
+    let uid = src.dom_id.unwrap_or(serial)
+    serial -= 1
+    let info = effects.get(uid)
+    let fixed = s.position == Fixed
+    let mut x = ox + n.x - delta_x
+    let mut y = oy + n.y - delta_y
+    if fixed {
+      x = n.x
+      y = n.y
+    }
+    if info is Some(effect) {
+      if effect.sticky {
+        x = place_sticky(
+          x,
+          n.width,
+          port.rect.x,
+          port.rect.width,
+          right,
+          s.inset.left,
+          s.inset.right,
+        )
+        y = place_sticky(
+          y,
+          n.height,
+          port.rect.y,
+          port.rect.height,
+          bottom,
+          s.inset.top,
+          s.inset.bottom,
+        )
+      }
+      if effect.translate != "" {
+        let parts = effect.translate
+          .split(" ")
+          .filter(fn(v) { !v.is_empty() })
+          .to_array()
+        if parts.length() >= 1 {
+          x += scroll_length(
+            @computed.parse_dimension(parts[0].to_owned()),
+            n.width,
+          ).unwrap_or(0.0)
+        }
+        if parts.length() >= 2 {
+          y += scroll_length(
+            @computed.parse_dimension(parts[1].to_owned()),
+            n.height,
+          ).unwrap_or(0.0)
+        }
+      }
+    }
+    let outer : LayoutBox = {
+      id: "",
+      tag: n.tag,
+      x,
+      y,
+      width: n.width,
+      height: n.height,
+    }
+    let rect = match info {
+      Some(e) => inset_rect(e.clip, n.width, n.height).unwrap_or(n.clip)
+      None => n.clip
+    }
+    let input_clip = clipped_to(if fixed { viewport } else { clip }, rect, x, y)
+    let visible = intersect_clip(outer, input_clip)
+    let drawn = active && n.paint.should_render() && n.paint.opacity > 0.001
+    let mut nested = if fixed { page } else { port }
+    let mut dx = 0.0
+    let mut dy = 0.0
+    let mut child_clip = input_clip
+    let mut limit_x = x + n.width
+    let mut limit_y = y + n.height
+    if n.clips_content() {
+      let bar = gutters.get(uid)
+      let gutter = if bar is Some(g) && g.vertical { g.width } else { 0.0 }
+      let lower = if bar is Some(g) && g.horizontal { g.height } else { 0.0 }
+      let both = bar is Some({ both: true, .. })
+      let client : LayoutBox = {
+        ..outer,
+        x: x +
+        b.border.left +
+        (if both || s.direction == Rtl { gutter } else { 0.0 }),
+        y: y + b.border.top,
+        width: (n.width -
+        b.border.left -
+        b.border.right -
+        (if both { 2.0 } else { 1.0 }) * gutter).max(0.0),
+        height: (n.height - b.border.top - b.border.bottom - lower).max(0.0),
+      }
+      child_clip = intersect_clip(client, input_clip)
+      if n.tag != "html" &&
+        n.tag != "body" &&
+        (
+          s.overflow_x is (Auto | Scroll | Hidden) ||
+          s.overflow_y is (Auto | Scroll | Hidden)
+        ) {
+        let mx = if s.overflow_x == Clip {
+          0.0
+        } else {
+          scroll_limit(src, b, true, client.width, client.x - x)
+        }
+        let my = if s.overflow_y == Clip {
+          0.0
+        } else {
+          scroll_limit(src, b, false, client.height, client.y - y)
+        }
+        let (prev_x, prev_y) = match self.requested.get(uid) {
+          Some(req) => req
+          None =>
+            match old.get(uid) {
+              Some(p) => (p.x, p.y)
+              None => (0.0, 0.0)
+            }
+        }
+        dx = prev_x.max(0.0).min(mx)
+        dy = prev_y.max(0.0).min(my)
+        nested = {
+          uid,
+          parent: Some(nested),
+          rect: client,
+          max_x: mx,
+          max_y: my,
+          x: dx,
+          y: dy,
+          wheel_x: s.overflow_x is (Scroll | Auto | Visible),
+          wheel_y: s.overflow_y is (Scroll | Auto | Visible),
+          stop_x: info is Some({ stop_x: true, .. }),
+          stop_y: info is Some({ stop_y: true, .. }),
+        }
+        self.ports[uid] = nested
+        if n.id.contains("#") {
+          self.by_id[n.id] = nested
+        }
+        limit_x = client.x + client.width + mx - dx
+        limit_y = client.y + client.height + my - dy
+      }
+    }
+    if drawn &&
+      n.tag != "#text" &&
+      s.pointer_events != None &&
+      visible.width > 0 &&
+      visible.height > 0 {
+      self.hits.push((visible, uid, nested))
+    }
+    let children = n.children.copy()
+    let mut j = 0
+    let eliminate = no_marker || info is Some({ no_marker: true, .. })
+    // Keep children in DOM order for probe indices. Record wheel hits in
+    // the same stacking order used by the display list and pointer clicks.
+    fn place_child(i : Int32, source : @node.Node) -> Unit {
+      children[i] = visit(
+        source,
+        b.children[i],
+        n.children[i],
+        x,
+        y,
+        dx,
+        dy,
+        nested,
+        child_clip,
+        limit_x,
+        limit_y,
+        eliminate,
+        drawn,
+      )
+      if drawn &&
+        source.dom_id is Some(k) &&
+        effects.get(k) is Some({ focus: true, .. }) {
+        append_focus_ring(children, children[i])
+      }
+    }
+    let sort = needs_stacking(n.children)
+    let positions : Array[(Int32, @node.Node)] = []
+    for i, child in n.children {
+      if child.id == "#list-marker" && eliminate {
+        children[i] = { ..child, text: None, }
+        continue
+      }
+      j = matching_child(src, j)
+      if j >= src.children.length() || i >= b.children.length() {
+        continue
+      }
+      let source = src.children[j]
+      j += 1
+      if sort {
+        positions.push((i, source))
+      } else {
+        place_child(i, source)
+      }
+    }
+    if sort {
+      positions.sort_by(fn(a, b) {
+        let order = compare_layers(n.children[a.0], n.children[b.0])
+        if order == 0 {
+          a.0.compare(b.0)
+        } else {
+          order
+        }
+      })
+      for (index, source) in positions {
+        place_child(index, source)
+      }
+    }
+    if nested.uid == uid && gutters.get(uid) is Some(g) {
+      if g.vertical &&
+        nested.wheel_y &&
+        (nested.max_y > 0 || s.overflow_y == Scroll) {
+        append_bar(children, nested, g, x, y, s.direction == Rtl, false)
+      }
+      if g.horizontal &&
+        nested.wheel_x &&
+        (nested.max_x > 0 || s.overflow_x == Scroll) {
+        append_bar(children, nested, g, x, y, false, true)
+      }
+    }
+    { ..n, x: x - ox, y: y - oy, children, clip: rect, }
+  }
+  let result = visit(
+    root,
+    layout,
+    paint,
+    -scroll_x,
+    -scroll_y,
+    0,
+    0,
+    page,
+    viewport,
+    viewport_w + max_x - scroll_x,
+    viewport_h + max_y - scroll_y,
+    false,
+    true,
+  )
+  self.requested.clear()
+  result
+}

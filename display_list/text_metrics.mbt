@@ -147,6 +147,7 @@ fn measure_run(
     Some(v) => return v
     None => ()
   }
+  let family_str = web_family(family_str,text_str)
   let clamped_size = if size > @linux_text.max_font_size_px {
     @linux_text.max_font_size_px
   } else {
@@ -282,7 +283,14 @@ fn measure_system_text(node : @node.Node, single_height? : Double) -> @node.Node
       s.letter_spacing < 0 || s.word_spacing != 0 { return node }
   let bytes = @utf8.encode(text)
   let family = @utf8.encode(s.font_family)
+  // Preserve platform-native metrics for system UI runs. For document
+  // fonts use fractional advances for intrinsic sizing and line breaking.
+  let resolved = @utf8.encode(web_family(s.font_family,text))
   fn metric(width : Double) -> Double {
+    if s.font_family != "system-ui" {
+      let result = web_measure(bytes,bytes.length(),resolved,resolved.length(),s.font_size,s.font_weight.to_int(),width)
+      if result >= 0 { return result }
+    }
     measure_run(bytes, bytes.length(), family, family.length(), s.font_size, s.font_weight, width).to_double()
   }
   let natural = metric(-1.0)

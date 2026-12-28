@@ -27,7 +27,7 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|      this._path = [];
     #|      Object.assign(this, init);
     #|    }
-    #|    preventDefault() { if (this.cancelable) this.defaultPrevented = true; }
+    #|    preventDefault() { if (this.cancelable && !this._passive) this.defaultPrevented = true; }
     #|    stopPropagation() { this._stopped = true; }
     #|    stopImmediatePropagation() { this._stopped = true; this._stoppedImmediate = true; }
     #|    composedPath() { return this._path.slice(); }
@@ -195,12 +195,17 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|      for (const l of list.slice()) {
     #|        if (l.capture !== capturePhase || l.removed) continue;
     #|        if (l.once) EventTarget.prototype.removeEventListener.call(node, ev.type, l.fn, { capture: l.capture });
-    #|        l.fn.call(node, ev);
+    #|        ev._passive = l.passive;
+    #|        try { l.fn.call(node, ev); } finally { ev._passive = false; }
     #|        if (ev._stoppedImmediate) return;
     #|      }
     #|    }
     #|    if (!capturePhase && ev.type === 'click' && typeof node._onclick === 'function' && !ev._stoppedImmediate) {
     #|      node._onclick.call(node, ev);
+    #|    }
+    #|    if (!capturePhase && !ev._stoppedImmediate && (ev.type === 'wheel' || ev.type === 'scroll')) {
+    #|      const handler = node['on' + ev.type];
+    #|      if (typeof handler === 'function' && handler.call(node, ev) === false) ev.preventDefault();
     #|    }
     #|  }
     #|  class EventTarget {
@@ -212,7 +217,7 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|      if (!this._listeners.has(type)) this._listeners.set(type, []);
     #|      const list = this._listeners.get(type);
     #|      if (list.some(l => l.fn === fn && l.capture === capture)) return;
-    #|      list.push({ fn, capture, once });
+    #|      list.push({ fn, capture, once, passive: !!opts?.passive });
     #|    }
     #|    removeEventListener(type, fn, opts) {
     #|      const list = this._listeners.get(type);
@@ -465,6 +470,20 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|      for (const [name, value] of this.entries()) yield {name, value};
     #|    }
     #|  }
+    #|  // Keep DOM identity independent of ids, classes, probe aliases and sibling order.
+    #|  const scrollRequests = new Set();
+    #|  function requestScroll(el, key, value) {
+    #|    const n = Number(value);
+    #|    const px = Number.isFinite(n) ? Math.max(0, n) : 0;
+    #|    if (el[key] === px) return;
+    #|    el[key] = px;
+    #|    if (el === document.documentElement) {
+    #|      g.scrollX = g.pageXOffset = el._scrollLeft;
+    #|      g.scrollY = g.pageYOffset = el._scrollTop;
+    #|    }
+    #|    scrollRequests.add(el);
+    #|    markDirty();
+    #|  }
     #|  class Element extends Node {
     #|    constructor(tag, namespaceURI = 'http://www.w3.org/1999/xhtml') {
     #|      super(1, String(tag).toUpperCase());
@@ -481,8 +500,8 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|        });
     #|      }
     #|      this._onclick = null;
-    #|      this.scrollTop = 0;
-    #|      this.scrollLeft = 0;
+    #|      this._scrollTop = 0;
+    #|      this._scrollLeft = 0;
     #|      const selfEl = this;
     #|      this.classList = {
     #|        _set() { return new Set((selfEl.attributes.get('class') || '').split(/\s+/).filter(Boolean)); },
@@ -590,6 +609,11 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    }
     #|    getAttributeNames() { return [...this.attributes.keys()]; }
     #|    getClientRects() { return [this.getBoundingClientRect()]; }
+    #|    get scrollTop() { return this._scrollTop; }
+    #|    set scrollTop(v) { requestScroll(this, '_scrollTop', v); }
+    #|    get scrollLeft() { return this._scrollLeft; }
+    #|    set scrollLeft(v) { requestScroll(this, '_scrollLeft', v); }
+    #|    scroll(...args) { this.scrollTo(...args); }
     #|    scrollIntoView() {}
     #|    scrollTo(x, y) {
     #|      if (x && typeof x === 'object') {
@@ -615,8 +639,8 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    get offsetParent() { return this.parentElement; }
     #|    get offsetTop() { return Math.round(this.getBoundingClientRect().top); }
     #|    get offsetLeft() { return Math.round(this.getBoundingClientRect().left); }
-    #|    get scrollWidth() { return this.offsetWidth; }
-    #|    get scrollHeight() { return this.offsetHeight; }
+    #|    get scrollWidth() { return this._port?.width ?? this.offsetWidth; }
+    #|    get scrollHeight() { return this._port?.height ?? this.offsetHeight; }
     #|    get clientTop() { return 0; }
     #|    get clientLeft() { return 0; }
     #|    getElementsByTagName(tag) {
@@ -775,8 +799,8 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    }
     #|    get offsetWidth() { return Math.round(this.getBoundingClientRect().width); }
     #|    get offsetHeight() { return Math.round(this.getBoundingClientRect().height); }
-    #|    get clientWidth() { return this.isConnected && this._clientWidth != null ? Math.round(this._clientWidth) : this.offsetWidth; }
-    #|    get clientHeight() { return this.offsetHeight; }
+    #|    get clientWidth() { return this._port?.clientWidth ?? (this.isConnected && this._clientWidth != null ? Math.round(this._clientWidth) : this.offsetWidth); }
+    #|    get clientHeight() { return this._port?.clientHeight ?? this.offsetHeight; }
     #|    getBoundingClientRect() {
     #|      // Legacy hosts return a rectangle object for an element ID.
     #|      if (this.isConnected && this.id && typeof rectById === 'function') {
@@ -1955,9 +1979,14 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|      attrs += ` id="${key}"`;
     #|    }
     #|    if (observed && n.id) targets.measures.push(n.id);
+    #|    if (targets?.uids && n !== document.documentElement && n !== document.body) {
+    #|      targets.uids.set(n._uid, n);
+    #|      attrs += ' data-crater-domid="' + n._uid + '"';
+    #|    }
     #|    if (targets && n === document.activeElement && n !== document.body) attrs += ' data-emoon-focus=""';
     #|    for (const [k, v] of n.attributes.entries()) {
     #|      if (targets && k === 'data-emoon-focus') continue;
+    #|      if (targets?.uids && k === 'data-crater-domid') continue;
     #|      if (anonymous && k === 'id') continue;
     #|      if (k !== 'style') attrs += ` ${k}="${escapeAttr(v)}"`;
     #|    }
@@ -2134,24 +2163,9 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|  g.scrollY = 0;
     #|  g.pageXOffset = 0;
     #|  g.pageYOffset = 0;
-    #|  g.scrollTo = (x, y) => {
-    #|    if (x && typeof x === 'object') {
-    #|      if (typeof x.left === 'number') g.scrollX = g.pageXOffset = x.left;
-    #|      if (typeof x.top === 'number') g.scrollY = g.pageYOffset = x.top;
-    #|    } else {
-    #|      if (typeof x === 'number') g.scrollX = g.pageXOffset = x;
-    #|      if (typeof y === 'number') g.scrollY = g.pageYOffset = y;
-    #|    }
-    #|  };
-    #|  g.scrollBy = (x, y) => {
-    #|    if (x && typeof x === 'object') {
-    #|      if (typeof x.left === 'number') g.scrollX = g.pageXOffset += x.left;
-    #|      if (typeof x.top === 'number') g.scrollY = g.pageYOffset += x.top;
-    #|    } else {
-    #|      if (typeof x === 'number') g.scrollX = g.pageXOffset += x;
-    #|      if (typeof y === 'number') g.scrollY = g.pageYOffset += y;
-    #|    }
-    #|  };
+    #|  g.scroll = g.scrollTo = (...args) => document.documentElement.scrollTo(...args);
+    #|  g.scrollBy = (...args) => document.documentElement.scrollBy(...args);
+    #|  Object.defineProperty(document, 'scrollingElement', {get: () => document.documentElement});
     #|  g.screen = g.screen || { width: 1280, height: 800, availWidth: 1280, availHeight: 800, colorDepth: 24, pixelDepth: 24 };
     #|  g.history = g.history || { length: 1, state: null, pushState() {}, replaceState() {}, back() {}, forward() {}, go() {} };
     #|  g.CSS = g.CSS || { supports() { return false; }, escape(s) { return String(s); } };
@@ -2516,15 +2530,20 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|  g.__emoonSerializeDocument = () => serializeBody(null);
     #|  // Initial sheets are already collected by the host. Only live style
     #|  // nodes are present here. Rebuild in tree order, including removals.
+    #|  let measuredViewport = false;
     #|  g.__emoonLayoutSnapshot = (width, height) => {
     #|    if (Number.isFinite(width) && Number.isFinite(height)) {
+    #|      const changed = measuredViewport && (width !== g.innerWidth || height !== g.innerHeight);
     #|      g.innerWidth = width; g.innerHeight = height;
+    #|      measuredViewport = true;
+    #|      if (changed) g.dispatchEvent(new Event('resize'));
     #|    }
     #|    return layoutSnapshot(null);
     #|  };
     #|  function layoutSnapshot(query) {
     #|    const targets = new Map();
     #|    targets.serial = 0;
+    #|    targets.uids = new Map();
     #|    const styles = targets.styles = [];
     #|    const measures = targets.measures = [];
     #|    targets.watched = new Set();
@@ -2552,7 +2571,48 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|      return {html, styles, key};
     #|    }
     #|    layoutTargets = targets;
-    #|    return {html, styles, measures};
+    #|    const scrolls = [];
+    #|    for (const el of scrollRequests) {
+    #|      if (el.isConnected) scrolls.push([el === document.documentElement ? -1 : el._uid, el.scrollLeft, el.scrollTop]);
+    #|    }
+    #|    scrollRequests.clear();
+    #|    return {html, styles, measures, scrolls};
+    #|  };
+    #|  g.__emoonWheel = (uid, clientX, clientY, deltaX, deltaY) => {
+    #|    const target = layoutTargets.uids?.get(uid) || document.body;
+    #|    return target.dispatchEvent(new WheelEvent('wheel', {
+    #|      bubbles: true, cancelable: true, composed: true, clientX, clientY,
+    #|      deltaX, deltaY, deltaMode: 0, view: g,
+    #|    }));
+    #|  };
+    #|  let ports = new Set();
+    #|  // Compare committed coordinates. Assignments are tentative until the
+    #|  // layout pass has clamped them, and a frame may change several ports.
+    #|  g.__emoonScrollMetrics = rows => {
+    #|    const next = new Set();
+    #|    const notify = [];
+    #|    for (const [uid, x, y, cw, ch, w, h] of rows) {
+    #|      const el = uid === -1 ? document.documentElement : layoutTargets.uids?.get(uid);
+    #|      if (!el) continue;
+    #|      next.add(el);
+    #|      if ((el._port?.x ?? 0) !== x || (el._port?.y ?? 0) !== y) notify.push(uid === -1 ? document : el);
+    #|      el._port = {x, y, clientWidth: Math.round(cw), clientHeight: Math.round(ch), width: Math.round(w), height: Math.round(h)};
+    #|      if (!scrollRequests.has(el)) {
+    #|        el._scrollLeft = x;
+    #|        el._scrollTop = y;
+    #|        if (uid === -1) {
+    #|          g.scrollX = g.pageXOffset = x;
+    #|          g.scrollY = g.pageYOffset = y;
+    #|        }
+    #|      }
+    #|    }
+    #|    for (const el of ports) if (!next.has(el)) {
+    #|      delete el._port;
+    #|      el._scrollLeft = el._scrollTop = 0;
+    #|    }
+    #|    ports = next;
+    #|    for (const target of notify) target.dispatchEvent(new Event('scroll', {bubbles: target === document}));
+    #|    return notify.length > 0;
     #|  };
     #|  g.__emoonSerializeLayout = () => {
     #|    const targets = new Map();

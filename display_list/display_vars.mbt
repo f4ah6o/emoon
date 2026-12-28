@@ -2,14 +2,18 @@
 // Crater selects the formatting context before expanding display:var().
 // Use a small index of formatting declarations and their custom properties
 // rather than running a second full cascade over every element.
-fn resolve_display_vars(root : @html.Element, prepared : @renderer.PreparedRenderDocument, ctx : @renderer.RenderContext, masks : Map[String,(String,Bool)], gutters : Map[Int,ScrollbarGutter], inert : Map[String,Bool]) -> Unit {
+fn resolve_display_vars(root : @html.Element, prepared : @renderer.PreparedRenderDocument, ctx : @renderer.RenderContext, masks : Map[String,(String,Bool)], gutters : Map[Int,ScrollbarGutter], inert : Map[String,Bool], effects : Map[Int,ScrollStyle]) -> Unit {
   let names : Map[String,Bool] = Map([])
   let mut scrollbar = false
+  let mut effects_found = false
   let mut pointer = false
   let mut typography = false
   let hide_scrollbars = @env.get_env_var("EMOON_HIDE_SCROLLBARS") == Some("1")
   fn gutter_prop(key : String) -> Bool {
-    key is ("scrollbar-gutter" | "scrollbar-width" | "overflow" | "overflow-y")
+    key is ("scrollbar-gutter" | "scrollbar-width" | "overflow" | "overflow-y" | "overflow-x")
+  }
+  fn effect_prop(key : String) -> Bool {
+    key is ("outline" | "outline-style" | "outline-width" | "position" | "translate" | "overscroll-behavior" | "overscroll-behavior-x" | "overscroll-behavior-y" | "clip-path" | "list-style" | "list-style-type")
   }
   fn collect(value : String) -> Unit {
     let mut start = 0
@@ -26,7 +30,9 @@ fn resolve_display_vars(root : @html.Element, prepared : @renderer.PreparedRende
       let bar = rule.selector_text.contains("[data-emoon-scrollbar]")
       if bar { scrollbar = true }
       for decl in rule.declarations {
-        if ((bar && decl.property == "width") || gutter_prop(decl.property) ||
+        if gutter_prop(decl.property) { scrollbar = true }
+        if effect_prop(decl.property) { effects_found = true }
+        if ((bar && decl.property is ("width" | "height")) || gutter_prop(decl.property) || effect_prop(decl.property) ||
             decl.property is ("display" | "font" | "font-size" | "line-height")) && decl.value is Value(v) {
           collect(v)
         }
@@ -55,13 +61,13 @@ fn resolve_display_vars(root : @html.Element, prepared : @renderer.PreparedRende
   for sheet in prepared.stylesheets {
     for rule in sheet.rules {
       let decls = if rule.selector_text.contains("[data-emoon-scrollbar]") {
-        rule.declarations.filter(fn(d) { d.property is ("width" | "display") }).map(fn(d) {
-          { ..d, property: if d.property == "width" { "-emoon-scrollbar-size" } else { "-emoon-scrollbar-display" } }
+        rule.declarations.filter(fn(d) { d.property is ("width" | "height" | "display") }).map(fn(d) {
+          { ..d, property: match d.property { "width" => "-emoon-scrollbar-size"; "height" => "-emoon-scrollbar-height"; _ => "-emoon-scrollbar-display" } }
         })
       } else { rule.declarations.filter(fn(d) {
         if d.property is ("text-align" | "font-weight" | "line-height" | "font") { typography = true; return true }
         if d.property == "pointer-events" { pointer = true; return true }
-        if scrollbar && gutter_prop(d.property) { return true }
+        if gutter_prop(d.property) || effect_prop(d.property) { return true }
         if mask_prop(d.property) { has_masks = true; return true }
         d.property is ("display" | "font-size" | "-webkit-line-clamp" | "-webkit-box-orient") || names.contains(d.property)
       }) }
@@ -77,9 +83,12 @@ fn resolve_display_vars(root : @html.Element, prepared : @renderer.PreparedRende
   // tagging anonymous masks; these keys must not enter the hit-test map.
   let reserved : Map[String,Bool] = Map([])
   fn reserve(el : @html.Element) -> Unit {
-    if scrollbar {
-      el.attributes.remove("data-emoon-scrollbar")
-      if el.attributes.get(@renderer.crater_dom_id_attr) is Some(id) { reserved[id] = true }
+    el.attributes.remove("data-emoon-scrollbar")
+    if el.attributes.get(@renderer.crater_dom_id_attr) is Some(id) { reserved[id] = true }
+    if el.attributes.contains("data-emoon-focus") { effects_found = true }
+    if el.style is Some(style) {
+      if style.contains("overflow") || style.contains("scrollbar-") { scrollbar = true }
+      if style.contains("position") || style.contains("translate") || style.contains("overscroll") || style.contains("clip-path") || style.contains("list-style") { effects_found = true }
     }
     if el.id is Some(id) { reserved[id] = true }
     if el.style is Some(style) && style.contains("pointer-events") { pointer = true }
@@ -87,7 +96,7 @@ fn resolve_display_vars(root : @html.Element, prepared : @renderer.PreparedRende
     for child in el.children { if child is Element(e) { reserve(e) } }
   }
   reserve(root)
-  if !typography && !has_masks && names.is_empty() && !clamps && !scrollbar && !pointer { return }
+  if !typography && !has_masks && names.is_empty() && !clamps && !scrollbar && !effects_found && !pointer { return }
   let mut serial = 0
   let sheets = [@css.IndexedStylesheet::new(index)]
   let media = Some(@css.MediaEnvironment::with_color_scheme(ctx.viewport_width, ctx.viewport_height, ctx.color_scheme))
@@ -95,12 +104,12 @@ fn resolve_display_vars(root : @html.Element, prepared : @renderer.PreparedRende
     let mut sel = @css.Element::with_classes(el.tag, el.classes)
     if el.id is Some(id) { sel = sel.set_id(id) }
     if parent is Some(p) { sel = sel.set_parent(p) }
-    el.attributes.each(fn(k,v) { sel = sel.set_attribute(k,v) })
+    el.attributes.each(fn(k,v) { if k != @renderer.crater_dom_id_attr { sel = sel.set_attribute(k,v) } })
     if scrollbar { sel = sel.set_attribute("data-emoon-scrollbar", "") }
     let inline = el.style.unwrap_or("")
     let inline_mask = inline.contains("mask") && el.children.is_empty()
-    let declarations = if (inline.contains("pointer-events") || inline_mask || (scrollbar && (inline.contains("scrollbar-") || inline.contains("overflow")))) && @css.parse_stylesheet("*{" + inline + "}").rules is [rule] {
-      rule.declarations.filter(fn(d) { mask_prop(d.property) || gutter_prop(d.property) || d.property == "pointer-events" })
+    let declarations = if !inline.is_empty() && (inline.contains("pointer-events") || inline_mask || scrollbar || effects_found) && @css.parse_stylesheet("*{" + inline + "}").rules is [rule] {
+      rule.declarations.filter(fn(d) { mask_prop(d.property) || gutter_prop(d.property) || effect_prop(d.property) || d.property == "pointer-events" })
     } else { [] }
     let rules = @css.cascade_element_indexed(sel, sheets, declarations, media)
     let disabled = match rules.get_value("pointer-events") {
@@ -140,23 +149,59 @@ fn resolve_display_vars(root : @html.Element, prepared : @renderer.PreparedRende
         }
       }
     }
-    if scrollbar && (rules.has("scrollbar-gutter") || rules.has("overflow") || rules.has("overflow-y")) &&
-       rules.get_value("-emoon-scrollbar-display") != Some("none") &&
-       rules.get_value("-emoon-scrollbar-size") is Some(width) {
-      let raw = rules.get_value("scrollbar-gutter").unwrap_or("auto")
-      let gutter = @css_prepare.resolve_css_variables(raw, vars).trim().to_owned()
-      let mode = rules.get_value("scrollbar-width").unwrap_or("auto")
-      // Headless Chromium suppresses actual bars, not stable CSS gutters.
+    // The live renderer already supplied a stable id. Static documents may
+    // need a private id as well. It is excluded from selector matching.
+    fn dom_id() -> Int {
+      if el.attributes.get(@renderer.crater_dom_id_attr) is Some(value) {
+        let uid = @string.parse_int(value) catch { _ => -1 }
+        if uid >= 0 { return uid }
+      }
+      while reserved.contains(serial.to_string()) { serial += 1 }
+      let uid = serial
+      serial += 1
+      el.attributes[@renderer.crater_dom_id_attr] = uid.to_string()
+      uid
+    }
+    fn resolved(key : String, fallback : String) -> String {
+      match rules.get_value(key) {
+        Some(v) => @css_prepare.resolve_css_variables(v, vars).trim().to_owned()
+        None => fallback
+      }
+    }
+    if effects_found {
+      let focus = el.tag is ("textarea"|"input") && el.attributes.contains("data-emoon-focus") &&
+        resolved("outline","auto") == "auto" && resolved("outline-style","auto") == "auto" &&
+        !(resolved("outline-width","") is ("0"|"0px"))
+      let sticky = resolved("position","") == "sticky"
+      let translate = resolved("translate","")
+      let clip = resolved("clip-path","")
+      let none = resolved("list-style-type",resolved("list-style","")) == "none"
+      let over = resolved("overscroll-behavior","auto")
+      let parts = over.split(" ").filter(fn(v) { !v.is_empty() }).to_array()
+      let stop_x = resolved("overscroll-behavior-x",if parts.is_empty() { "auto" } else { parts[0].to_owned() }) is ("contain" | "none")
+      let stop_y = resolved("overscroll-behavior-y",if parts.is_empty() { "auto" } else { parts[parts.length()-1].to_owned() }) is ("contain" | "none")
+      if focus || sticky || translate != "" || stop_x || stop_y || none || clip.has_prefix("inset(") {
+        effects[dom_id()] = { focus, sticky, translate, stop_x, stop_y, no_marker: none, clip }
+      }
+    }
+    if scrollbar && (rules.has("scrollbar-gutter") || rules.has("overflow") || rules.has("overflow-y") || rules.has("overflow-x")) &&
+       rules.get_value("-emoon-scrollbar-display") != Some("none") {
+      let gutter = resolved("scrollbar-gutter","auto")
+      let mode = resolved("scrollbar-width","auto")
+      // Chromium on Linux uses non-overlay 15px scrollbars at scale 1.
+      fn size(prop : String) -> Double {
+        if mode == "thin" { return 10.0 }
+        let value = resolved(prop,"15px")
+        if value == "0" { return 0.0 }
+        font_px(value,0).unwrap_or(15.0).max(0.0)
+      }
       if (!hide_scrollbars || gutter != "auto") &&
          gutter is ("auto" | "stable" | "stable both-edges" | "both-edges stable") &&
-         @css_prepare.resolve_css_variables(mode, vars).trim() == "auto" &&
-         font_px(@css_prepare.resolve_css_variables(width, vars), 0) is Some(px) && px > 0 {
-        // The renderer transfers this private attribute to Node.dom_id.
-        // Leave author IDs and the hit-test map unchanged.
-        while reserved.contains(serial.to_string()) { serial += 1 }
-        el.attributes[@renderer.crater_dom_id_attr] = serial.to_string()
-        gutters[serial] = { width: px, stable: gutter != "auto", both: gutter.contains("both-edges"), reserved: false }
-        serial += 1
+         mode is ("auto" | "thin") {
+        gutters[dom_id()] = { width:size("-emoon-scrollbar-size"), height:size("-emoon-scrollbar-height"),
+          stable: gutter != "auto", both: gutter.contains("both-edges"),
+          custom: rules.has("-emoon-scrollbar-size") || rules.has("-emoon-scrollbar-height"),
+          vertical:false, horizontal:false }
       }
     }
     let mut style = inline

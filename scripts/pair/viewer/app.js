@@ -398,20 +398,14 @@
       checks.append(el('span', 'ホイールの受信値  ' + vals.map((v) => format(v, true)).join(' / ')))
       for (const [key, v] of Object.entries(step.reference.scrollers ?? {})) {
         const a = axis(step)
-        if (v.extent[a] > v.client[a])
-          checks.append(
-            el(
-              'span',
-              eng(r.engines[0]) +
-                ' · ' +
-                key +
-                (a ? '  scrollTop ' : '  scrollLeft ') +
-                v.offset[a] +
-                ' px / 上限 ' +
-                (v.extent[a] - v.client[a]) +
-                ' px',
-            ),
-          )
+        if (v.extent[a] <= v.client[a]) continue
+        const c = step.candidate?.scrollers?.[key]
+        const describe = (s) => format(s.offset[a]) + ' / ' + format(s.extent[a] - s.client[a]) + ' px'
+        checks.append(
+          el('span', key + (a ? '  scrollTop' : '  scrollLeft') + '（位置 / 上限）  ' +
+            eng(r.engines[0]) + ' ' + describe(v) +
+            (c ? '　' + eng(r.engines[1]) + ' ' + describe(c) : '')),
+        )
       }
     }
   }

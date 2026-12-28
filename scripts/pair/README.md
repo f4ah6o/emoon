@@ -27,19 +27,16 @@ sudo apt-get install -y xvfb xauth x11-apps xdotool xdg-user-dirs \
   fonts-dejavu-core fonts-noto-cjk fontconfig
 ```
 
-### 配布 ZIP と計測用バイナリを使う
+### 計測用の実行ファイルを指定する
+
+後述のビルド手順で作った emoon に `EMOON_BIN` を設定します。ランタイムをビルド済みなら、リポジトリのルートから次を実行してください。
 
 ```sh
-unzip emoon-pair-1.0.0.zip
-tar -xJf emoon-pair-runtime-linux-x64.tar.xz
-(cd emoon-pair-runtime-linux-x64 && sha256sum -c SHA256SUMS)
-export EMOON_BIN="$PWD/emoon-pair-runtime-linux-x64/emoon"
-cd emoon-pair-1.0.0
+export EMOON_BIN="$PWD/_build/native/release/build/cmd/emoon/emoon.exe"
+cd scripts/pair
 npm ci
 npm test
 ```
-
-配布バイナリは Debian 13 で作成した検証用ビルドで、GLIBC 2.38 と GLIBCXX 3.4.31 以降のシンボルを使用します。別環境では後述のソースビルドも利用できます。通常の emoon リリースには本パッチの計測機能がありません。
 
 既に Electron がある場合は `ELECTRON_BIN` にその実行ファイルの絶対パスを指定します。以下は別ディレクトリに比較用の Electron を用意する例です。アプリが要求するバージョンを優先してください。
 
@@ -52,7 +49,7 @@ ELECTRON_RUN_AS_NODE=1 "$ELECTRON_BIN" -p 'process.versions.electron'
 
 ### 最小例で動作確認する
 
-以下はすべて CLI ディレクトリから実行します。パッチ版なら `scripts/pair`、ZIP 版なら展開したディレクトリです。`--out` は毎回、新しい名前を使います。
+以下は `scripts/pair` から実行します。`--out` は毎回、新しい名前を使います。
 
 ```sh
 node cli.mjs check --scenario examples/scroll.json
@@ -70,21 +67,27 @@ node cli.mjs run --scenario examples/scroll.json --app examples/scroll-app \
 
 同じサンプルで `--scenario examples/wheel.json` を指定すると、上下に 2 ノッチずつ、左右に 3 ノッチずつ送ります。横方向にスクロール領域のない一覧で、ページ全体が横に流れないことも検査します。
 
-テキスト入力の例は emoon の既存フィクスチャ `tests/fixtures/app-dir-edit` を使います。ZIP には同じファイルを `examples/edit-app` に収録しています。入力欄に移動してクリックし、`abc`、BackSpace、`d` の順で実際に入力し、アプリが表示した編集履歴を照合します。
+入れ子の操作は `examples/panes.json` と `examples/panes-app` で確認できます。横スクロール、wheel のキャンセル、表示範囲外から現れた行のクリック、上限に達した後の親への伝播、JavaScript による移動と scroll 通知を含む12操作です。
+
+```sh
+node cli.mjs run --scenario examples/panes.json --app examples/panes-app \
+  --electron "$ELECTRON_BIN" --emoon "$EMOON_BIN" --repeat 3 --out nested
+```
+
+テキスト入力の例は emoon の既存フィクスチャ `tests/fixtures/app-dir-edit` を使います。入力欄に移動してクリックし、`abc`、BackSpace、`d` の順で実際に入力し、アプリが表示した編集履歴を照合します。
 
 ```sh
 APP=../../tests/fixtures/app-dir-edit
-test ! -d examples/edit-app || APP=examples/edit-app
 node cli.mjs run --scenario examples/edit.json --app "$APP" \
   --electron "$ELECTRON_BIN" --emoon "$EMOON_BIN" --repeat 3 --out edits
 ```
 
 ## パッチを適用してランタイムをビルドする
 
-配布物の `emoon-pair-1.0.0.patch` はリポジトリのルートに適用するフルパッチです。ZIP にある `runtime.patch` はランタイムの変更だけです。どちらか一方を適用してください。パッチ生成元は `f4ah6o/emoon@70f734951afbcf17535fc81d4364a8c8963b535c` です。開発中の変更を残したい場合は新しい checkout を使います。
+配布物の `emoon-pair-1.1.0.patch` はリポジトリのルートに適用するフルパッチです。前の `emoon-pair-1.0.0.patch` が適用されていれば、代わりに `emoon-pair-1.0-to-1.1.patch` を一度だけ適用します。パッチ生成元は `f4ah6o/emoon@70f734951afbcf17535fc81d4364a8c8963b535c` です。開発中の変更を残したい場合は新しい checkout を使います。
 
 ```sh
-PATCH="$PWD/emoon-pair-1.0.0.patch"
+PATCH="$PWD/emoon-pair-1.1.0.patch"
 git clone https://github.com/f4ah6o/emoon.git
 cd emoon
 git checkout --detach 70f734951afbcf17535fc81d4364a8c8963b535c
@@ -92,7 +95,7 @@ git apply --check "$PATCH"
 git apply "$PATCH"
 ```
 
-上流の Linux ビルド環境と同じく MoonBit CLI、GitHub CLI、C/C++ コンパイラが必要です。計測版では `moon 0.1.20261218` と `moonc v1.0.0-rc3+59b6157b9` を使いました。依存ライブラリの例です。
+上流の Linux ビルド環境と同じく MoonBit CLI、GitHub CLI、C/C++ コンパイラが必要です。計測版では `moon 0.1.20261218` と `moonc v1.1.0-rc3+59b6157b9` を使いました。依存ライブラリの例です。
 
 ```sh
 sudo apt-get install -y build-essential cmake ninja-build pkg-config ccache gh \
@@ -108,8 +111,6 @@ npm run test:linux
 ```
 
 `build-linux.mjs` は `integration.lock.json` が指定する `f4ah6o/nodecute` の GitHub Actions 成果物を `gh run download` で取得します。読み取り可能な GitHub 認証と成果物の保持期間に依存します。展開済みの同一成果物が手元にある場合は、`--artifact-dir /path/to/extracted-artifact` でダウンロードを省けます。`scripts/stage_producer_sdk.mjs` にリビジョン・プロファイル・エビデンスの SHA-256 を渡して照合し、`scripts/link_with_libnode.mbtx` でリンクします。SDK を上書きしないよう毎回 `third_party/libnode-pair-*` を新規作成します。MoonBit のワークスペース構成では、スクリプトが最後に出力する実行ファイルのパスを使用してください。
-
-ZIP からランタイムだけビルドする場合は、同じコミットのクリーンな checkout に `git -C /path/to/emoon apply "$PWD/runtime.patch"` を実行し、続いて ZIP のディレクトリで `node build-linux.mjs --repo /path/to/emoon` を実行します。
 
 ## dsh の実アプリを比較する
 
@@ -137,6 +138,8 @@ node cli.mjs run --scenario examples/dsh.json \
 ```
 
 この例はクリーンなプロファイルで Welcome を開き、API キー入力をスキップしてプラグイン画面に進みます。右の一覧で下、下、上、上、続いて左ペインで下、上を 1 ノッチずつ送ります。アカウント、API キー、モデル応答は不要です。画面の初期化に必要な開発用プロジェクトは dsh 自身の `prepareDevelopmentProject` で作成します。別リビジョンではプロトコル番号、クラス名やラベルの更新が必要になる場合があります。
+
+追加調査用の `examples/dsh-detail.json` は同じアプリ・セットアップで詳細画面を開き、一覧に戻ってから縮小・再拡大します。既存の10操作とは別の試験として実行してください。詳細画面の説明文の欠落や、縮小時の画像差が残っています。
 
 ## 他の Electron アプリに適用する
 
@@ -232,7 +235,7 @@ JS
 3. `xdotool` で両方に同じ X11 入力を送ります。wheel は 1 ノッチごとに座標と受信数を実測し、上端で止まった操作も受信を検証します。生の delta はランタイムごとに単位や倍率が違うため保存し、実際の移動量を判定に使います。クリックや文字操作のアプリ側の効果は ready や要素の差で確認してください。
 4. 表示が安定したら各ウィンドウを同じ `xwd` で取得します。`trace.json` はシナリオ・バイナリ情報・各側の生の記録、`report.json` は両側の比較と再現性、`01/` などは基準画像、比較画像、差分画像です。試行 2 以降では画像ハッシュに加えて矩形、スクロール状態、入力記録を初回と照合します。計測が失敗した場合も取得できた証拠を保存します。
 
-この方式はシナリオの順序、入力、測定、採点を固定します。OS の時刻、アニメーション、Web フォント、ネットワーク応答や乱数を凍結する機能はありません。測るのは安定後の状態で、スクロールの途中の速度や慣性曲線は対象外です。emoon が起動できるアプリ、対応している DOM と描画機能の範囲で使用してください。同じ寸法の複数の emoon ウィンドウは一意に識別できない場合があります。emoon ではネストした各要素の scrollTop を取得できないため、両側で同じ子要素の位置を測ります。
+この方式はシナリオの順序、入力、測定、採点を固定します。OS の時刻、アニメーション、Web フォント、ネットワーク応答や乱数を凍結する機能はありません。測るのは安定後の状態で、スクロールの途中の速度や慣性曲線は対象外です。emoon が起動できるアプリ、対応している DOM と描画機能の範囲で使用してください。同じ寸法の複数の emoon ウィンドウは一意に識別できない場合があります。この版の emoon は、観測対象のスクロール要素について scrollTop / scrollLeft、clientHeight / clientWidth、scrollHeight / scrollWidth も記録します。両側で取得したときは位置、可動範囲、表示サイズ、内容サイズを追加で採点します。旧版の欠測値は null のまま残し、従来の要素位置・移動量・画像の判定を継続します。
 
 ## 安全に共有するために
 

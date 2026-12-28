@@ -138,8 +138,9 @@ fn run_x11_probe(
       return false
     }
   }
+  // A real 40px overflow keeps the target visible after a clamped tick.
   let html1 =
-    #|<div id="bg"><button id="send">Send</button><div id="overlay"></div><input id="editor" /></div>
+    #|<div id="bg"><button id="send">Send</button><div id="overlay"></div><input id="editor" /></div><div style="height:40px"></div>
   let css1 =
     "html,body{margin:0;height:100%}#bg{position:relative;width:100%;height:100%;background:#102030}#send{position:absolute;left:48px;top:32px;width:96px;height:36px;background:#20a040;color:#fff}#overlay{position:absolute;left:110px;top:40px;width:60px;height:40px;background:#c04020}#editor{position:absolute;left:48px;top:90px;width:180px;height:28px;background:#fff;color:#111}"
   let html2 = #|<div id="bg2"><button id="send2">Go</button></div>

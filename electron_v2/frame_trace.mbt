@@ -103,6 +103,7 @@ fn FrameTrace::submitted(
   self.pending = false
   let frame = Json::object({
     "version": 1,
+    "scrollMetrics": true,
     "window": Json::string(window_id.to_string()),
     "serial": Json::number(self.serial.to_double()),
     "viewport": Json::array([

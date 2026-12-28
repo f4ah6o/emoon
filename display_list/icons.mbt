@@ -114,6 +114,29 @@ fn icon_transform(value : StringView) -> Bool {
   count > 0
 }
 
+///| Allow static palette variables in a local SVG. Remove the style block,
+/// accept only bounded hex colors, then validate the resulting markup with
+/// the same shape and attribute allowlist as any other icon.
+fn static_svg_palette(xml : String) -> String? {
+  guard xml.find("<style>") is Some(i) else { return Some(xml) }
+  guard xml.find("</style>") is Some(j) && i < j && j - i <= 4096 else { return None }
+  let css = @css_prepare.strip_inactive_dark_media(xml[i+7:j].to_owned(), dark=native_theme_is_dark())
+  let vars : Map[String, String] = Map([])
+  for rule in @css.parse_stylesheet(css).rules {
+    guard rule.selector_text.trim() == ":root" else { return None }
+    for d in rule.declarations {
+      guard d.property.has_prefix("--") && d.value is Value(value) else { return None }
+      let v = value.trim().to_owned()
+      if !(v.length() is (4|7|9)) || !v.has_prefix("#") { return None }
+      for c in v[1:] { if !(c is ('0'..='9'|'a'..='f'|'A'..='F')) { return None } }
+      vars[d.property] = v
+    }
+  }
+  let plain = xml[:i].to_owned() + xml[j+8:].to_owned()
+  let result = @css_prepare.resolve_css_variables(plain,vars)
+  if result.contains("var(") || result.length() > 32768 { None } else { Some(result) }
+}
+
 ///| Small static SVG subset. Bound nesting and check the attribute vocabulary
 /// before invoking the rasterizer. Only paint-server fragment URLs are local.
 fn icon_source(src : String) -> String? {
@@ -125,6 +148,7 @@ fn icon_source(src : String) -> String? {
     src[19:].to_owned()
   } else { return None }
   guard xml.length() <= 32768 && xml.has_prefix("<svg") else { return None }
+  guard static_svg_palette(xml) is Some(xml) else { return None }
   let mut rest = xml[:]
   let stack : Array[String] = []
   let mut tags = 0
@@ -138,8 +162,10 @@ fn icon_source(src : String) -> String? {
       (re"^<[A-Za-z]+" as open, after=tail) => {
         let tag = open[1:].to_owned()
         if (tag == "svg") != (tags == 0) || (tags > 0 && stack.is_empty()) || tags >= 128 || stack.length() >= 12 { return None }
-        if !["svg", "g", "path", "line", "circle", "ellipse", "rect", "polygon", "polyline", "defs", "mask", "linearGradient", "lineargradient", "stop"].contains(tag) { return None }
-        if tag == "mask" && !(stack is ["svg", "defs"]) { return None }
+        if !["svg", "g", "path", "line", "circle", "ellipse", "rect", "polygon", "polyline", "defs", "clipPath", "clippath", "mask", "linearGradient", "lineargradient", "stop"].contains(tag) { return None }
+        if tag is ("mask" | "clipPath" | "clippath") && !(stack is ["svg", "defs"]) { return None }
+        if stack is ["svg","defs",("clipPath"|"clippath")] && tag != "rect" { return None }
+        if stack is ["svg","defs",("clipPath"|"clippath"), ..] && stack.length() > 3 { return None }
         tags += 1
         stack.push(tag)
         let mut attrs = tail
@@ -156,7 +182,9 @@ fn icon_source(src : String) -> String? {
                 _ => return None
               }
               if name.has_prefix("on") || name.contains("href") || name == "filter" { return None }
-              if name.contains("transform") && !(name == "transform" && stack is ["svg", "g"] && icon_transform(value)) { return None }
+              if name.contains("transform") && !(name == "transform" &&
+                 stack is (["svg", "g"] | ["svg","defs",("clipPath"|"clippath"),"rect"]) && icon_transform(value)) { return None }
+              if name == "clip-path" && (!(stack is ["svg","g"]) || !value.has_prefix("url(#") || !value.has_suffix(")")) { return None }
               if name == "mask" && (!(stack is ["svg", "g", "path"]) || !value.has_prefix("url(#") || !value.has_suffix(")")) { return None }
               if ["d", "points", "viewbox", "stroke-width", "x", "y", "cx", "cy", "r", "rx", "ry", "x1", "x2", "y1", "y2", "width", "height"].contains(name) && !icon_geometry(value, name == "d") { return None }
               let lower = value.to_owned().to_lower()
@@ -177,7 +205,7 @@ fn icon_source(src : String) -> String? {
 
 ///|
 fn emit_svg(src : String, x : Double, y : Double, w : Double, h : Double, opacity : Double, cmds : Array[DrawCmd], pool : Array[Byte], tint? : UInt? = None) -> Unit {
-  guard w >= 1 && h >= 1 && w <= 256 && h <= 256 && pool.length() < 8388608 && icon_source(src) is Some(xml) else { return }
+  guard w >= 1 && h >= 1 && w <= 1024 && h <= 1024 && w*h <= 65536 && pool.length() < 8388608 && icon_source(src) is Some(xml) else { return }
   let iw = (w + 0.5).to_int()
   let ih = (h + 0.5).to_int()
   guard @svg.parse_svg_document(xml) is Some(doc) else { return }

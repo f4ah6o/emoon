@@ -110,3 +110,60 @@ test('__emoonLastKeyDiag is disabled by default and records control key status w
   assert.equal(win.__emoonLastKeyDiag.actionHandled,true)
 })
 
+
+test('wheel uses stable live targets, passive listeners and cancelable bubbling', () => {
+  const win = renderer(), doc = win.document
+  const list = doc.createElement('div'), row = doc.createElement('article')
+  list.appendChild(row)
+  doc.body.appendChild(list)
+  const snap = win.__emoonLayoutSnapshot(400, 300)
+  assert.ok(snap.html.includes('data-crater-domid="' + row._uid + '"'))
+  assert.equal(row.hasAttribute('data-crater-domid'), false)
+  assert.ok(!win.__emoonSerializeDocument().includes('data-crater-domid'))
+  const events = []
+  const record = (ev) => {
+    events.push([ev.target === row, ev.deltaX, ev.deltaY, ev.clientX, ev.clientY, ev.deltaMode])
+    ev.preventDefault()
+  }
+  list.addEventListener('wheel', record, {passive: true})
+  assert.equal(win.__emoonWheel(row._uid, 8, 10, 0, 120), true)
+  list.removeEventListener('wheel', record)
+  list.addEventListener('wheel', record, {passive: false})
+  assert.equal(win.__emoonWheel(row._uid, 12, 3, -120, 0), false)
+  assert.deepEqual(events, [[true, 0, 120, 8, 10, 0], [true, -120, 0, 12, 3, 0]])
+})
+
+test('scroll events use the clamped, committed offset and metrics of every port exactly once', () => {
+  const win = renderer(), doc = win.document
+  const list = doc.createElement('div')
+  doc.body.appendChild(list)
+  const events = []
+  list.addEventListener('scroll', () => events.push([list.scrollTop, list.scrollHeight, list.clientHeight, win.scrollX]))
+  win.addEventListener('scroll', () => events.push(['window', win.pageXOffset, list.scrollLeft]))
+  win.__emoonLayoutSnapshot(400, 300)
+  const rows = (x, y) => [[list._uid, x, y, 190, 80, 260, 100], [-1, x, 0, 400, 300, 600, 300]]
+  assert.equal(win.__emoonScrollMetrics(rows(0, 0)), false)
+  list.scrollTo({top: 600})
+  list.scrollBy(8, 0)
+  win.scrollBy({left: 8})
+  const snap = win.__emoonLayoutSnapshot()
+  assert.equal(snap.scrolls.length, 2)
+  assert.equal(win.__emoonScrollMetrics(rows(8, 20)), true)
+  assert.equal(win.__emoonScrollMetrics(rows(8, 20)), false)
+  assert.deepEqual(events, [[20, 100, 80, 8], ['window', 8, 8]])
+  list.scrollTop = 0
+  win.__emoonLayoutSnapshot()
+  assert.equal(win.__emoonScrollMetrics(rows(8, 0)), true)
+  assert.deepEqual(events.at(-1), [0, 100, 80, 8])
+  list.scrollLeft = 50
+  doc.body.removeChild(list)
+  assert.equal(win.__emoonLayoutSnapshot().scrolls.length, 0)
+})
+
+test('resize handler sees new viewport once per change', () => {
+  const win = renderer()
+  const frames = []
+  win.addEventListener('resize', () => frames.push([win.innerWidth, win.innerHeight]))
+  for (const w of [800, 800, 720, 720, 820]) win.__emoonLayoutSnapshot(w, 520)
+  assert.deepEqual(frames, [[720, 520], [820, 520]])
+})

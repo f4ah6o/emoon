@@ -32,6 +32,10 @@ function loadFrame(src, dest, folder, side, step, frame, previous, reference) {
     typeof frame.complete !== 'boolean'
   )
     fail('Invalid frame metadata at ' + name)
+  if (frame.scrollers !== undefined &&
+      (!frame.scrollers || typeof frame.scrollers !== 'object' || Array.isArray(frame.scrollers) ||
+       Object.keys(frame.scrollers).some((key) => !step.observe.includes(key))))
+    fail('Invalid scroll metrics at ' + name)
   for (const key of step.observe) {
     const b = frame.boxes[key]
     if (b && (!fields.every((k) => Number.isFinite(b[k])) || b.width <= 0 || b.height <= 0))
@@ -39,7 +43,9 @@ function loadFrame(src, dest, folder, side, step, frame, previous, reference) {
     if (frame.complete && step.ready.includes(key) && !inside(b, step.size)) fail('Not ready at ' + name)
     if (b && frame.issues[key]) fail('Conflicting probe at ' + name)
     const scroller = frame.scrollers?.[key]
-    if (scroller && !['offset', 'client', 'extent'].every((k) => validVector(scroller[k], 2)))
+    if (scroller !== undefined && (!scroller || !b ||
+        !['offset', 'client', 'extent'].every((k) => validVector(scroller[k], 2)) ||
+        [...scroller.client, ...scroller.extent].some((n) => n < 0)))
       fail('Invalid scroll metrics at ' + name)
   }
   if (frame.complete && frame.input?.type !== step.action?.type) fail('Input mismatch at ' + name)

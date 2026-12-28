@@ -1132,11 +1132,21 @@ fn sync_renderer_dom(rt : @electron_v2.ElectronV2Runtime, id : UInt64, notify? :
     css.push(text)
   }
   win.layout.set_document(html, css~)
+  if snapshot is { "scrolls": Array(scrolls), .. } {
+    for request in scrolls {
+      if request is [Number(uid,..), Number(x,..), Number(y,..)] {
+        win.layout.request_scroll(uid.to_int(), x, y)
+      }
+    }
+  }
   if win.layout.dirty && @env.get_env_var("EMOON_TEST_LAYOUT") == Some("1") {
     println("emoon: sheets initial=\{win.css.length()} live=\{styles.length()}")
     let suffixes = @env.get_env_var("EMOON_TEST_CLASS_SUFFIXES").unwrap_or("").split(",").filter(fn(s) { !s.is_empty() }).map(fn(s) { s.to_owned() }).to_array()
     println("emoon: layout \{win.layout.prepare_diagnostic_layout(live=true, suffixes~, class_text=@env.get_env_var("EMOON_TEST_CLASS_TEXT") == Some("1"))}")
   }
+  // Scroll listeners and observers must see the same committed sizes and
+  // offsets. Coalesce both kinds of mutation into one extra layout.
+  let mut changed = win.sync_scroll_metrics()
   if notify && snapshot is { "measures": Array(keys), .. } && !keys.is_empty() {
     let rows : Array[Json] = []
     for key in keys {
@@ -1146,9 +1156,12 @@ fn sync_renderer_dom(rt : @electron_v2.ElectronV2Runtime, id : UInt64, notify? :
     }
     let script = "__emoonDeliverSizes(" + Json::array(rows).stringify() + ")"
     if win.renderer_ctx.eval_json(script, "<resize>") == Some("true") {
-      ignore(win.isolate.perform_microtask_checkpoint())
-      return sync_renderer_dom(rt, id, notify=false)
+      changed = true
     }
+  }
+  if changed {
+    ignore(win.isolate.perform_microtask_checkpoint())
+    if notify { return sync_renderer_dom(rt, id, notify=false) }
   }
   match rt.window_render_to_gpui(id) {
     Ok(_) => true
@@ -1232,6 +1245,7 @@ fn pump_ui(rt : @electron_v2.ElectronV2Runtime) -> Unit {
     match next {
       Some(event) =>
         match event.kind {
+          8 => ignore(sync_renderer_dom(rt, event.window_id))
           1 =>
             if event.button == 0 || event.button == 1 {
               dispatch_pointer_click(rt, event.window_id, event.x, event.y)

@@ -93,12 +93,21 @@ export async function withEmoon({ bin, app, s, d }, run) {
     const sample = async () => {
       const f = live().get(selected.get(step.window))
       if (!f || !equalPair(f.viewport, step.size)) return
+      const scrollers = {}
+      const result = selectBoxes(f.boxes, s.probes, step.observe, (key, row) => {
+        if (!('offsets' in row || 'client' in row || 'extent' in row)) return
+        if (![row.offsets, row.client, row.extent].every(
+          (v) => Array.isArray(v) && v.length === 2 && v.every(Number.isFinite),
+        )) throw Error('Malformed emoon scroll metrics for ' + key)
+        scrollers[key] = { offset: row.offsets, client: row.client, extent: row.extent }
+      })
       return {
         window: f.window,
         scroll: f.scroll,
         wheels: f.wheels,
         lastWheel: f.lastWheel,
-        ...selectBoxes(f.boxes, s.probes, step.observe),
+        ...(f.scrollMetrics || Object.keys(scrollers).length ? { scrollers } : {}),
+        ...result,
       }
     }
     return { id, sample }
@@ -147,7 +156,9 @@ function domSample(data, requests) {
       if (!e.checkVisibility({ opacityProperty: true, visibilityProperty: true })) continue
       const { x, y, width, height } = e.getBoundingClientRect()
       if (width <= 0 || height <= 0) continue
+      const style = getComputedStyle(e)
       rows.push({
+        port: [style.overflowX, style.overflowY].some((v) => ['scroll', 'auto', 'hidden'].includes(v)),
         id: p.id,
         x,
         y,
@@ -217,7 +228,7 @@ export async function withElectron({ bin, app, s, d }, run) {
         if (!f.ready || !equalPair(f.viewport, step.size)) return
         const scrollers = {}
         const result = selectBoxes(f.rows, s.probes, step.observe, (k, row) => {
-          if (row.extent.some((v, i) => v > row.client[i])) {
+          if (row.port || row.extent.some((v, i) => v > row.client[i])) {
             scrollers[k] = { offset: row.offsets, client: row.client, extent: row.extent }
           }
         })

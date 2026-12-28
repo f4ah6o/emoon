@@ -74,6 +74,7 @@ fn diagnostic_boxes(
   oy : Double,
   parent_opacity : Double,
   ids : Map[String, Array[String]],
+  ports : Map[String, ScrollPort],
   rows : Array[Json],
   class_text : Bool,
   requested : Map[String, Bool]?,
@@ -96,7 +97,7 @@ fn diagnostic_boxes(
     text.write_string(value)
   }
   for child in node.children {
-    text.write_string(diagnostic_boxes(child, x, y, opacity, ids, rows, class_text, requested))
+    text.write_string(diagnostic_boxes(child, x, y, opacity, ids, ports, rows, class_text, requested))
   }
   let value = text.to_string()
   for i, key in aliases {
@@ -122,6 +123,13 @@ fn diagnostic_boxes(
         rows.push(Json::object(row))
       }
       Some(keys) => {
+        if ports.get(node.id) is Some(port) {
+          let w = port.rect.width
+          let h = port.rect.height
+          row["offsets"] = [Json::number(port.x),Json::number(port.y)]
+          row["client"] = [Json::number((w+0.5).floor()),Json::number((h+0.5).floor())]
+          row["extent"] = [Json::number((w+port.max_x+0.5).floor()),Json::number((h+port.max_y+0.5).floor())]
+        }
         if keys.get(key) == Some(true) {
           row["text"] = Json::string(text_out)
         }
@@ -157,36 +165,9 @@ fn LiveDomLayout::diagnostic_rows(
   class_text : Bool,
   requested : Map[String, Bool]?,
 ) -> Json {
-  let ids : Map[String, Array[String]] = Map([])
-  let mut prefix = "__emoon_vrt_"
-  while self.html.contains(prefix) {
-    prefix += "_"
-  }
-  let doc = parse_layout_document(self.html)
-  let doc = { ..doc, root: diagnostic_element(doc.root, ids, prefix, live, suffixes, requested) }
-  let dark = native_theme_is_dark()
-  let ctx = {
-    ..@renderer.RenderContext::default(),
-    color_scheme: if dark { Dark } else { Light },
-    viewport_width: self.viewport_w,
-    viewport_height: self.viewport_h,
-  }
-  let css = @css_prepare.prepare_external_css(self.css, self.viewport_w, self.viewport_h, scoped=true, dark~, document_html=self.html)
-  let masks = Map([])
-  let insets = Map([])
-  let inert = Map([])
-  let root = paint_document(doc, ctx, css, self.scroll_x, self.scroll_y, masks, insets, inert)
-  let list = display_list_from_paint(
-    root, self.viewport_w, self.viewport_h, self.scroll_x, self.scroll_y, self.icon_reader, masks, insets, inert,
-  )
-  // A synthetic probe on a child must not intercept a native click on
-  // the nearest real control. Keep it available for geometry queries.
-  self.cached = Some(if live {
-    { ..list, hit_boxes: list.hit_boxes.filter(fn(b) { !b.id.has_prefix(prefix) }) }
-  } else { list })
-  self.layout_count += 1
-  self.dirty = false
+  let (root,_,source) = self.render_layout(Some((live,suffixes,requested)))
+  let ids = source.ids
   let rows : Array[Json] = []
-  let _ = diagnostic_boxes(root, -self.scroll_x, -self.scroll_y, 1.0, ids, rows, class_text, requested)
+  let _ = diagnostic_boxes(root, -self.scroll_x, -self.scroll_y, 1.0, ids, self.scroll.by_id, rows, class_text, requested)
   Json::array(rows)
 }

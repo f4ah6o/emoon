@@ -196,6 +196,7 @@ pub fn display_list_to_scene(
   viewport_width : Double,
   viewport_height : Double,
   scale? : Double = 1.0,
+  background? : UInt,
 ) -> Result[ConvertedScene, String] {
   let vw = if viewport_width > 0.0 { viewport_width } else { 1.0 }
   let vh = if viewport_height > 0.0 { viewport_height } else { 1.0 }
@@ -216,6 +217,13 @@ pub fn display_list_to_scene(
   let items : Array[@scene.SceneItem] = []
   let mut next_item_id : UInt64 = 1UL
   let mut next_resource_id : UInt64 = 1UL
+  if background is Some(rgba) {
+    let color = match unpack_color(rgba) { Ok(c) => c; Err(e) => return Err(e) }
+    match @scene.SceneItem::quad(next_item_id, viewport, color, identity, 1.0, None) {
+      Ok(item) => { items.push(item); next_item_id += 1UL }
+      Err(_) => return Err("failed to initialize window canvas")
+    }
+  }
   for c in dl.cmds {
     match c.op {
       // EMOON_DRAW_FILL_RECT
