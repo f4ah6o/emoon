@@ -122,18 +122,37 @@ jobs:
       - name: Link emoon with nodecute static libnode & run real-libnode whitebox + DSH verification
         run: |
           set -euo pipefail
-          moon run scripts/link_with_libnode.mbtx --target native -- "$LIBNODE_STAGE_DIR"
+          rm -f /tmp/nodecute-dsh-report.json /tmp/nodecute-dsh-prestrip.sha256 /tmp/nodecute-dsh-final.sha256
+          EMOON_NODECUTE_CI_REPORT=1 moon run scripts/link_with_libnode.mbtx --target native -- "$LIBNODE_STAGE_DIR"
 
           echo "=== Real static libnode cmd/emoon whitebox tests (process-isolated, rejects 0-match and stub) ==="
           node scripts/verify_real_libnode_wbtest.mjs \
             --smoke native/libnode_shim/build/emoon_node_smoke \
             --report-out /tmp/real-libnode-wbtest-report.json
 
-          node targets/deepseek-harness/verify_nodecute_libnode.mjs \
-            --libnode-dir "$LIBNODE_STAGE_DIR" \
-            --smoke native/libnode_shim/build/emoon_node_smoke \
-            --emoon _build/native/release/build/cmd/emoon/emoon.exe \
-            --report-out /tmp/nodecute-dsh-report.json
+          # The full symbol audit must precede stripping. The link script
+          # generates its report before strip and smoke-tests the final ELF.
+          test -s /tmp/nodecute-dsh-prestrip.sha256
+          test -s /tmp/nodecute-dsh-report.json
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict'
+          import { readFileSync } from 'node:fs'
+          import { resolve } from 'node:path'
+          const { checks } = JSON.parse(readFileSync('/tmp/nodecute-dsh-report.json', 'utf8'))
+          for (const [prefix, binary] of [
+            ['smoke', 'native/libnode_shim/build/emoon_node_smoke'],
+            ['emoon', '_build/native/release/build/cmd/emoon/emoon.exe'],
+          ]) {
+            const symbols = checks[prefix + 'Symbols']
+            assert.equal(symbols.binary, resolve(binary))
+            assert.ok(!symbols.skipped && Object.keys(symbols.counts).length > 0)
+            assert.ok(Object.values(symbols.counts).every(count => count === 0))
+            assert.equal(checks[prefix + 'Builtins'].ok, true)
+            assert.match(checks[prefix + 'Gate2Ipc'], /Gate 2 Host IPC PASS/)
+          }
+          JS
+          sha256sum -c /tmp/nodecute-dsh-final.sha256
+          cat /tmp/nodecute-dsh-prestrip.sha256 /tmp/nodecute-dsh-final.sha256
           moon run scripts/size_report.mbtx --target native | tee /tmp/nodecute-size-report.json
 
       - name: Upload DeepSeek Harness verification reports
@@ -144,6 +163,8 @@ jobs:
           path: |
             /tmp/nodecute-plan.json
             /tmp/nodecute-dsh-report.json
+            /tmp/nodecute-dsh-prestrip.sha256
+            /tmp/nodecute-dsh-final.sha256
             /tmp/nodecute-size-report.json
             /tmp/real-libnode-smoke.log
             /tmp/real-libnode-wbtest-report.json
