@@ -176,10 +176,65 @@ fn measure_run(
 }
 
 ///|
+/// A line with only one atomic inline still has a strut from its parent.
+/// Crater sizes the line to the flex box alone. For a single unwrapped
+/// text item, reserve the missing ascent and descent before the second
+/// layout, so siblings and scroll extents account for the same line.
+fn align_single_flex_label(
+  parent : @node.Node,
+  child : @node.Node,
+  box : @core_layout.Layout,
+) -> Bool {
+  let s = parent.style
+  let c = child.style
+  guard s.display == Block && parent.children.length() == 1 &&
+    s.writing_mode == HorizontalTb && c.display == InlineFlex &&
+    c.vertical_align == Baseline && c.margin.top is Length(0.0) &&
+    c.margin.bottom is Length(0.0) && box.height > 0 &&
+    s.line_height > 0 && @linux_text.require_grayscale_raster() is Ok(_) else {
+    return false
+  }
+  let mut node = child
+  let mut item = box
+  while node.id != "#text" {
+    let a = node.style
+    guard a.display == InlineFlex && a.flex_direction == Row &&
+      a.writing_mode == HorizontalTb && a.position == Static &&
+      a.height is Auto && node.children is [next] && item.children is [nested] &&
+      next.id == nested.id && nested.y == 0 && nested.height == box.height else {
+      return false
+    }
+    node = next
+    item = nested
+  }
+  let label = node.style
+  guard node.text is Some(text) && !text.contains("\n") &&
+    label.line_height == item.height &&
+    (s.line_height != item.height || s.font_size != label.font_size ||
+      s.font_family != label.font_family) else { return false }
+  fn baseline(n : @node.Node) -> Double? {
+    let a = n.style
+    guard ink_measure("Hg", web_family(a.font_family, "Hg"), a.font_size, a.font_weight)
+      is Some(m) else { return None }
+    let (ascent, descent) = font_edges(m)
+    Some(ascent + ((a.line_height - ascent - descent) * 0.5).floor())
+  }
+  guard baseline(parent) is Some(outer) && baseline(node) is Some(inner) else {
+    return false
+  }
+  let top = (outer - inner).max(0.0)
+  let bottom = (s.line_height - outer - (box.height - inner)).max(0.0)
+  if top == 0 && bottom == 0 { return false }
+  c.margin = { ..c.margin, top: Length(top), bottom: Length(bottom) }
+  true
+}
+
+///|
 // A line of mixed text gets its strut from surrounding text. A single-line
 // non-replaced inline paints its font box, excluding half-leading. Wait for
 // the first layout so wrapped runs keep their authored baseline spacing.
 fn fit_text_inline(parent : @node.Node, child : @node.Node, box : @core_layout.Layout, hints : TextLayoutHints) -> Bool {
+  if align_single_flex_label(parent, child, box) { return true }
   let s = child.style
   guard parent.style.display == Block && (s.display == Inline || s.display == InlineFlex) &&
     (s.position == Static || s.position == Relative) && s.width is Auto && s.height is Auto &&
@@ -253,7 +308,7 @@ fn wrap_ideographic_tail(node : @node.Node, box : @core_layout.Layout, hints : T
     let mid = (lo + hi) / 2
     let bytes = @utf8.encode(text[:breaks[mid]].to_owned())
     let width = if autospace {
-      web_measure(bytes, bytes.length(), family, family.length(), s.font_size, s.font_weight.to_int(), -1.0, 1)
+      web_measure(bytes, bytes.length(), family, family.length(), s.font_size, s.font_weight.to_int(), -1.0, 1, 0.0)
     } else {
       measure_run(bytes, bytes.length(), family, family.length(), s.font_size, s.font_weight, -1.0).to_double()
     }
@@ -278,7 +333,9 @@ fn measure_system_text(node : @node.Node, single_height? : Double, autospace? : 
   let s = node.style
   guard node.text is Some(text) && node.measure is Some(original) else { return node }
   if s.writing_mode != HorizontalTb || text.trim().is_empty() || s.line_height <= 0 ||
-      s.letter_spacing < 0 || s.word_spacing != 0 { return node }
+      s.letter_spacing.abs() > 128 || s.word_spacing != 0 ||
+      (s.letter_spacing < 0 && (s.font_family == "system-ui" ||
+        @linux_text.require_grayscale_raster() is Err(_))) { return node }
   let bytes = @utf8.encode(text)
   let family = @utf8.encode(s.font_family)
   // Preserve platform-native metrics for system UI runs. For document
@@ -286,16 +343,18 @@ fn measure_system_text(node : @node.Node, single_height? : Double, autospace? : 
   let resolved = @utf8.encode(web_family(s.font_family,text))
   fn metric(width : Double) -> Double {
     if s.font_family != "system-ui" {
-      let result = web_measure(bytes,bytes.length(),resolved,resolved.length(),s.font_size,s.font_weight.to_int(),width, if autospace { 1 } else { 0 })
+      let result = web_measure(bytes,bytes.length(),resolved,resolved.length(),s.font_size,s.font_weight.to_int(),width, if autospace { 1 } else { 0 }, s.letter_spacing)
       if result >= 0 { return result }
     }
-    measure_run(bytes, bytes.length(), family, family.length(), s.font_size, s.font_weight, width).to_double()
+    let natural = measure_run(bytes, bytes.length(), family, family.length(), s.font_size, s.font_weight, width).to_double()
+    if width < 0 && natural >= 0 && s.letter_spacing != 0 {
+      natural + s.letter_spacing * text.to_array().length().to_double()
+    } else {
+      natural
+    }
   }
-  let natural = metric(-1.0)
-  if natural < 0 { return node }
-  let advance = if s.letter_spacing == 0 { natural } else {
-    natural + s.letter_spacing * text.to_array().length().to_double()
-  }
+  let advance = metric(-1.0)
+  if advance < 0 { return node }
   let nowrap = s.white_space == Nowrap || s.white_space == Pre
   let longest = if nowrap { advance } else { metric(0.0) }
   let minimum = single_height.unwrap_or((original.func)(0.0, 0.0).min_height)

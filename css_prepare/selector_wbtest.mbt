@@ -82,3 +82,28 @@ test "desktop pointer media and hover accept ASCII case-insensitive keywords" {
   assert_eq(normalize_selectors("@media (POINTER: COARSE){b{color:blue}}", true),
     "@media not all{b{color:blue}}")
 }
+
+///|
+test "generated pseudo-elements keep the implicit universal subject" {
+  let sheet =
+    #|.group>:before,.group > ::after,.list ::before,.item+::after,.item ~ :before{content:"text"}
+    #|.fixed::after,p:before,.group>*::before,:before,::after{color:red}
+  let expected =
+    #|.group>*:before,.group > *::after,.list *::before,.item+*::after,.item ~ *:before{content:"text"}
+    #|.fixed::after,p:before,.group>*::before,*:before,*::after{color:red}
+  assert_eq(normalize_selectors(sheet, true), expected)
+  assert_eq(normalize_selectors(sheet, false), sheet)
+}
+
+///|
+test "generated selectors distinguish comments, queries and declaration values" {
+  let sheet =
+    #|@supports selector(:before){.one/**/::before,.two>/**/::after,[data-title=":before"]::after{content:":before";--token: ::after}}
+    #|.x:beforehand,.y::after-effect,.escaped\>:after,.c\+::after{color:blue}
+    #|.tag:BEFORE,.tag> ::AfTeR,.x:before語{color:green}
+  let expected =
+    #|@supports selector(:before){.one/**/::before,.two>/**/*::after,[data-title=":before"]::after{content:":before";--token: ::after}}
+    #|.x:beforehand,.y::after-effect,.escaped\>:after,.c\+::after{color:blue}
+    #|.tag:before,.tag> *::after,.x:before語{color:green}
+  assert_eq(normalize_selectors(sheet, true), expected)
+}

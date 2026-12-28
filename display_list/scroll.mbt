@@ -693,7 +693,7 @@ fn ScrollState::place(
       s.writing_mode == HorizontalTb && s.direction == Ltr &&
       src.children is [leaf] && leaf.id == "#text" && leaf.text is Some(full) &&
       children is [run] && run.id == "#text" &&
-      run.paint.letter_spacing == 0 && run.paint.word_spacing == 0 &&
+      run.paint.letter_spacing.abs() <= 128 && run.paint.word_spacing == 0 &&
       @linux_text.require_grayscale_raster() is Ok(_) {
       let room = n.width - b.border.right - b.padding.right - run.x
       children[0] = if dx > 0 {
@@ -712,7 +712,30 @@ fn ScrollState::place(
         }
       }
     }
-    if nested.uid == uid && gutters.get(uid) is Some(g) {
+    // Paint and hit test the same client area used by the wheel chain.
+    // The normal overflow clip reaches the inner border, so a sticky or
+    // full-bleed child could otherwise cover the track. Keep all content
+    // (including positive z-index layers) inside a boxless clip. Append
+    // scrollbar parts outside it, still under the element's own clip.
+    let children = if n.clips_content() && (gutter > 0 || lower > 0) &&
+      !children.is_empty() {
+      let left = b.border.left + left_gutter
+      let top = b.border.top
+      [
+        @model.PaintNode::new(
+          "", "#scroll-clip", 0, 0, 0, 0, @model.PaintProperties::default(), children,
+          clip=Rect(
+            left~,
+            top~,
+            right=left + client_width,
+            bottom=top + client_height,
+          ),
+        ),
+      ]
+    } else {
+      children
+    }
+    if nested.uid == uid && bar is Some(g) {
       if g.vertical &&
         nested.wheel_y &&
         (nested.max_y > 0 || s.overflow_y == Scroll) {

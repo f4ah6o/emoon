@@ -9,6 +9,7 @@ extern "C" fn web_raster(
   size : Double,
   weight : Int32,
   autospace : Int32,
+  spacing : Double,
   origin_x : Double,
   origin_y : Int32,
   width : Int32,
@@ -29,6 +30,7 @@ fn raster_text(
   weight : Int32,
   budget : Int32,
   autospace? : Bool = false,
+  spacing? : Double = 0.0,
 ) -> (Int32, Int32, @primitives.Rect, Bytes)? {
   guard c.w > 0 &&
     c.w <= 4096 &&
@@ -71,6 +73,7 @@ fn raster_text(
       c.font_size,
       weight,
       if autospace { 1 } else { 0 },
+      spacing,
       c.x - left,
       pad,
       width,

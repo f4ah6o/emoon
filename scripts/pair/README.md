@@ -80,6 +80,10 @@ node cli.mjs run --scenario examples/panes.json --app examples/panes-app \
 
 `examples/measure.json` では、同じ ID の要素が一時的に存在する複製と元の要素を `ResizeObserver` で個別に計測します。枠線と余白を含む外寸を保って余白だけを変え、内容領域の寸法と位置、表示領域の寸法を確認します。監視していない要素の枠線を除いた寸法、親の右端から張り出した複製による内容幅、非表示にした複製の幅 0 と再表示後の幅も比較します。
 
+`examples/typography.json` は同じ文字を直接配置した列と、`display:contents` とインラインのフレックス要素を経由する列で比較します。小さいラベルの縦位置、文字の太さ、正負の字間、和欧混植と結合文字、幅の変更後の再配置を確認します。
+
+`examples/gutter.json` は、一覧より幅の広い固定見出しと行がスクロールバーを覆わないことを確認します。ホイールで 120px、下端までの残り 12px と移動し、先頭に戻ります。
+
 ```sh
 node cli.mjs run --scenario examples/preferences.json --app examples/preferences-app \
   --electron "$ELECTRON_BIN" --emoon "$EMOON_BIN" --repeat 3 --out preferences
@@ -87,6 +91,10 @@ node cli.mjs run --scenario examples/pointer.json --app examples/pointer-app \
   --electron "$ELECTRON_BIN" --emoon "$EMOON_BIN" --repeat 3 --out pointer
 node cli.mjs run --scenario examples/measure.json --app examples/measure-app \
   --electron "$ELECTRON_BIN" --emoon "$EMOON_BIN" --repeat 3 --out measure
+node cli.mjs run --scenario examples/typography.json --app examples/typography-app \
+  --electron "$ELECTRON_BIN" --emoon "$EMOON_BIN" --repeat 3 --out typography
+node cli.mjs run --scenario examples/gutter.json --app examples/gutter-app \
+  --electron "$ELECTRON_BIN" --emoon "$EMOON_BIN" --repeat 3 --out gutter
 ```
 
 テキスト入力の例は emoon の既存フィクスチャ `tests/fixtures/app-dir-edit` を使います。入力欄に移動してクリックし、`abc`、BackSpace、`d` の順で実際に入力し、アプリが表示した編集履歴を照合します。

@@ -42,6 +42,7 @@ test "ellipsis uses shaped advance, leaving the full text in probes and scroll m
       400,
       -1,
       0,
+      0.0,
     )
     assert_true(width > 0 && width <= 104)
     guard page.scroll.ports.get(75) is Some(port) else { fail("label port") }
@@ -114,4 +115,25 @@ test "inline legacy single-line clamp keeps one line and the complete text probe
   assert_true(rows.contains(text))
   assert_true(only_painted_run(page).has_suffix("…"))
   assert_eq(scrolled_box(page, "line").height, 20.0)
+}
+
+///|
+test "a tracked label fits its measured width for both wrapping and ellipsis" {
+  if @linux_text.require_grayscale_raster() is Err(_) { return }
+  let bytes = b"Build 123"
+  let font = b"Arial,Liberation Sans"
+  for gap in [-0.5, 0.0, 0.75, 2.0] {
+    fn lines_or_width(width : Double) -> Double {
+      web_measure(bytes, bytes.length(), font, font.length(), 14, 400, width, 0, gap)
+    }
+    fn cut(width : Double) -> Int {
+      web_ellipsis(bytes, bytes.length(), font, font.length(), 14, 400, width, 0, gap)
+    }
+    let width = lines_or_width(-1)
+    assert_true(width > 0)
+    assert_eq(lines_or_width(width), 1.0)
+    assert_eq(cut(width), bytes.length())
+    assert_true(lines_or_width(width - 0.25) > 1.0)
+    assert_true(cut(width - 0.25) < bytes.length())
+  }
 }

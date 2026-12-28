@@ -72,7 +72,7 @@ fn resolve_display_vars(
         if gutter_prop(decl.property) { scrollbar = true }
         if effect_prop(decl.property) { effects_found = true }
         if ((bar && decl.property is ("width" | "height")) || gutter_prop(decl.property) || effect_prop(decl.property) ||
-            decl.property is ("display" | "font" | "font-size" | "line-height" | "text-autospace")) && decl.value is Value(v) {
+            decl.property is ("display" | "font" | "font-size" | "font-weight" | "line-height" | "text-autospace")) && decl.value is Value(v) {
           collect(v)
         }
       }
@@ -158,7 +158,7 @@ fn resolve_display_vars(
     let inline_clamp = clamps && (inline.contains("display") || inline.contains("-webkit-"))
     let declarations = if !inline.is_empty() && (inline.contains("pointer-events") || inline_mask || text_input || inline_font || inline_clamp || scrollbar || effects_found) && @css.parse_stylesheet("*{" + inline + "}").rules is [rule] {
       rule.declarations.filter(fn(d) { mask_prop(d.property) || gutter_prop(d.property) || effect_prop(d.property) || d.property == "pointer-events" ||
-        (inline_font && d.property is ("font" | "font-size" | "line-height" | "text-autospace")) ||
+        (inline_font && d.property is ("font" | "font-size" | "font-weight" | "line-height" | "text-autospace")) ||
         (inline_clamp && d.property is ("display" | "-webkit-line-clamp" | "-webkit-box-orient")) ||
         (text_input && d.property is ("box-sizing" | "width")) })
     } else { [] }
@@ -288,11 +288,32 @@ fn resolve_display_vars(
     if center && centered && rules.get_value("text-align") != Some("center") && !(el.tag is ("input" | "textarea" | "select")) {
       style += ";text-align:center"
     }
-    let inherited_weight = match rules.get_value("font-weight") {
-      None | Some("inherit" | "unset") => weight
-      Some(w) => Some(w)
+    // Crater can drop a weight at an intermediate wrapper or when the
+    // leaf has its own font size. Forward only computed numeric values.
+    // A new font shorthand resets the weight, as do native form controls.
+    let local_weight = resolved("font-weight", "").to_lower()
+    let font = rules.get_value("font")
+    let inherit_font = font is Some("inherit" | "unset")
+    let inherit_weight = local_weight is ("inherit" | "unset") ||
+      (local_weight == "" && inherit_font)
+    let inherited_weight = match local_weight {
+      "inherit" | "unset" => weight
+      "bold" => Some("700")
+      "normal" | "initial" => Some("400")
+      "" if inherit_font => weight
+      "" if font is Some(_) => None
+      "" if el.tag is ("input" | "textarea" | "button" | "select") => None
+      "" if el.tag is ("b" | "strong" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "th") =>
+        Some("700")
+      "" => weight
+      value => {
+        let w = @string.parse_double(value) catch { _ => 0.0 }
+        if w >= 1 && w <= 1000 { Some(w.to_string()) } else { None }
+      }
     }
-    if rules.get_value("font") == Some("inherit") && !rules.has("font-weight") && !inline.contains("font") && weight is Some(w) {
+    if inherited_weight is Some(w) &&
+      (inherit_weight || (local_weight == "" && font is None &&
+        w != "400" && el.children.any(fn(ch) { ch is Text(_) }))) {
       style += ";font-weight:" + w
     }
     // Single-line legacy boxes with plain text can use the existing ellipsis path.
@@ -324,7 +345,14 @@ fn resolve_display_vars(
           leading = Some(FontMetrics)
         } else if font_px(value, 0) is Some(lh) && lh >= 0 {
           leading = Some(Fixed(lh))
-          if raw != value || raw.has_prefix("calc(") {
+          // A later font-size makes Crater rescale even a line-height
+          // specified in px. Restore the winning fixed length after the
+          // size, except where a font shorthand resets the leading.
+          let size_after = rules.get("font-size") is Some(size) &&
+            rules.get("line-height") is Some(line) &&
+            (size.source_order > line.source_order || inline.contains("font-size")) &&
+            !(rules.get("font") is Some(short) && short.compare_precedence(line) > 0)
+          if raw != value || raw.has_prefix("calc(") || size_after {
             if rules.get_value("font-size") is Some(size) && size.has_prefix("calc(") &&
                font_px(resolved("font-size", ""),0) is Some(px) && px > 0 {
               style += ";font-size:\{px}px"

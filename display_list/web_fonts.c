@@ -157,12 +157,13 @@ typedef enum { CSS_ADVANCES, NATIVE_INK } WebShapeMode;
 static PangoLayout *web_layout(WebFonts *fonts, const uint8_t *text, int len,
                                const uint8_t *family, int family_len,
                                double size, int weight, WebGaps *gaps,
-                               WebShapeMode mode) {
+                               WebShapeMode mode, double spacing) {
   if (!text || !family || len < 1 || len > 16384 ||
       family_len < 1 || family_len > 256 ||
       !isfinite(size) || size <= 0 || size > 512 ||
       weight < 1 || weight > 1000 ||
-      (len + 1) * size > 1048576 ||
+      !isfinite(spacing) || fabs(spacing) > 128 ||
+      (len + 1) * (size + fabs(spacing)) > 1048576 ||
       !g_utf8_validate((const gchar *)text, len, NULL) ||
       !g_utf8_validate((const gchar *)family, family_len, NULL)) return NULL;
 
@@ -193,6 +194,23 @@ static PangoLayout *web_layout(WebFonts *fonts, const uint8_t *text, int len,
     len = (int)expanded->len;
   }
   pango_layout_set_text(layout, (const gchar *)text, len);
+  /* Apply spacing to graphemes, not synthetic autospace objects.
+   * Including a shaped object adds an extra unit while breaking lines
+   * or eliding but not to the final width. Use the expanded byte ranges. */
+  if (spacing != 0) {
+    if (!attrs) attrs = pango_attr_list_new();
+    int start = 0;
+    int count = gaps ? gaps->count : 0;
+    for (int i = 0; i <= count; ++i) {
+      int end = i == count ? len : gaps->offset[i] + OBJECT_BYTES * i;
+      PangoAttribute *attr = pango_attr_letter_spacing_new(
+          (int)lround(spacing * PANGO_SCALE));
+      attr->start_index = start;
+      attr->end_index = end;
+      pango_attr_list_insert(attrs, attr);
+      start = end + OBJECT_BYTES;
+    }
+  }
   use_primary_spaces(layout, text, len, attrs);
   if (expanded) g_string_free(expanded, TRUE);
   return layout;
@@ -217,7 +235,7 @@ int32_t emoon_web_natural_metrics(const uint8_t *text, int32_t len,
   WebFonts *fonts = web_fonts();
   if (!fonts) return 0;
   PangoLayout *layout = web_layout(fonts, text, len, family, family_len, size,
-                                   weight, NULL, NATIVE_INK);
+                                   weight, NULL, NATIVE_INK, 0);
   if (!layout) return 0;
   PangoRectangle logical = {0};
   pango_layout_get_extents(layout, NULL, &logical);
@@ -244,9 +262,9 @@ int32_t emoon_web_natural_metrics(const uint8_t *text, int32_t len,
  * The only caller passes the actual byte lengths of its borrowed slices. */
 double emoon_web_measure(const uint8_t *text, int32_t len,
                          const uint8_t *family, int32_t family_len,
-                         double size, int32_t weight, double width, int32_t autospace) {
+                         double size, int32_t weight, double width, int32_t autospace, double spacing) {
 #ifndef EMOON_FRACTIONAL_PANGO
-  (void)autospace;
+  (void)autospace; (void)spacing;
   (void)text; (void)len; (void)family; (void)family_len;
   (void)size; (void)weight; (void)width;
   return -1;
@@ -256,7 +274,7 @@ double emoon_web_measure(const uint8_t *text, int32_t len,
   if (!fonts) return -1;
   WebGaps gaps;
   PangoLayout *layout = web_layout(fonts, text, len, family, family_len, size,
-                                   weight, autospace ? &gaps : NULL, CSS_ADVANCES);
+                                   weight, autospace ? &gaps : NULL, CSS_ADVANCES, spacing);
   if (!layout) return -1;
   if (width >= 0) {
     pango_layout_set_wrap(layout, width == 0 ? PANGO_WRAP_WORD : PANGO_WRAP_WORD_CHAR);
@@ -270,7 +288,11 @@ double emoon_web_measure(const uint8_t *text, int32_t len,
     pango_layout_get_size(layout, &advance, NULL);
     /* Blink's LayoutUnit has 6 fractional bits. Round the run, not
      * the individual glyphs, to avoid cumulative width errors. */
-    result = ceil(advance * (64.0 / PANGO_SCALE)) / 64.0;
+    /* Pango uses the full spacing when breaking and eliding, then
+     * removes one unit at the edges in the reported width. The CSS
+     * advance includes the final grapheme's spacing too. */
+    double total = fmax(0, (double)advance + lround(spacing * PANGO_SCALE));
+    result = ceil(total * (64.0 / PANGO_SCALE)) / 64.0;
   }
   g_object_unref(layout);
   return result;
@@ -282,9 +304,9 @@ double emoon_web_measure(const uint8_t *text, int32_t len,
  * len means no elision, -1 means the platform does not support this run. */
 int32_t emoon_web_ellipsis(const uint8_t *text, int32_t len,
                            const uint8_t *family, int32_t family_len,
-                           double size, int32_t weight, double room, int32_t autospace) {
+                           double size, int32_t weight, double room, int32_t autospace, double spacing) {
 #ifndef EMOON_FRACTIONAL_PANGO
-  (void)autospace;
+  (void)autospace; (void)spacing;
   (void)text; (void)len; (void)family; (void)family_len;
   (void)size; (void)weight; (void)room;
   return -1;
@@ -294,7 +316,7 @@ int32_t emoon_web_ellipsis(const uint8_t *text, int32_t len,
   if (!fonts) return -1;
   WebGaps gaps;
   PangoLayout *layout = web_layout(fonts, text, len, family, family_len, size,
-                                   weight, autospace ? &gaps : NULL, CSS_ADVANCES);
+                                   weight, autospace ? &gaps : NULL, CSS_ADVANCES, spacing);
   if (!layout) return -1;
   pango_layout_set_width(layout, (int)(room * PANGO_SCALE));
   pango_layout_set_ellipsize(layout, PANGO_ELLIPSIZE_END);
@@ -407,11 +429,12 @@ static int draw_glyph(FT_Face face, PangoGlyph glyph, double x, int y,
  * On failure ignore all partial output and draw the original text run. */
 int32_t emoon_web_raster(const uint8_t *text, int32_t len,
                          const uint8_t *family, int32_t family_len,
-                         double size, int32_t weight, int32_t autospace, double origin_x,
+                         double size, int32_t weight, int32_t autospace, double spacing,
+                         double origin_x,
                          int32_t origin_y, int32_t width, int32_t height,
                          uint32_t color, uint8_t *dest, int32_t capacity) {
 #ifndef EMOON_FRACTIONAL_PANGO
-  (void)autospace;
+  (void)autospace; (void)spacing;
   (void)text; (void)len; (void)family; (void)family_len; (void)size; (void)weight;
   (void)origin_x; (void)origin_y; (void)width; (void)height; (void)color;
   (void)dest; (void)capacity;
@@ -426,7 +449,7 @@ int32_t emoon_web_raster(const uint8_t *text, int32_t len,
   if (!fonts) return 0;
   WebGaps gaps;
   PangoLayout *layout = web_layout(fonts, text, len, family, family_len, size,
-                                   weight, autospace ? &gaps : NULL, CSS_ADVANCES);
+                                   weight, autospace ? &gaps : NULL, CSS_ADVANCES, spacing);
   if (!layout) return 0;
   int ok = 0;
   if (pango_layout_get_line_count(layout) != 1) goto done;
