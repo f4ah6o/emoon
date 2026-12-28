@@ -20,7 +20,10 @@ test('unobserved anchors read committed rectangles without creating a temporary 
   }})
   const el = win.document.createElement('button')
   win.document.body.appendChild(el)
-  assert.equal(el.getBoundingClientRect().width, 0)
+  // Before its first committed frame the new element has a UID scratch box.
+  assert.equal(el.getBoundingClientRect().width, 67.5)
+  assert.equal(requests[0].queryUid, el._uid)
+  assert.ok(requests[0].html)
   win.__emoonLayoutSnapshot(300, 200)
   assert.deepEqual({...el.getBoundingClientRect()},
     {x: 21, y: -12, left: 21, top: -12, right: 88.5, bottom: 26, width: 67.5, height: 38})
@@ -29,7 +32,7 @@ test('unobserved anchors read committed rectangles without creating a temporary 
   assert.equal(el.offsetWidth, 68)
   el.remove()
   assert.equal(el.getBoundingClientRect().height, 0)
-  assert.deepEqual(requests, Array(3).fill({uid: el._uid}))
+  assert.deepEqual(requests.slice(1), Array(3).fill({uid: el._uid}))
   assert.equal(win.__emoonMeasureSnapshot, undefined)
 })
 

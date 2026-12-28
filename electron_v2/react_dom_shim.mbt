@@ -14,10 +14,11 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|  const g = globalThis;
     #|  let hovered = new Set();
     #|  let domRevision = 0;
-    #|  let revision = 0, published = -1;
+    #|  let revision = 0, published = -1, scratchRevision = -1;
     #|  const markHostDirty = g.__emoonMarkDirty;
     #|  g.__emoonMarkDirty = () => {
     #|    revision++;
+    #|    scratchRevision = -1;
     #|    if (typeof markHostDirty === 'function') markHostDirty();
     #|  };
     #|  g.__emoonNeedsLayout = () => revision !== published;
@@ -517,10 +518,25 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|  function nativeBox(el, temporary) {
     #|    // The normal path reads a committed box by DOM identity. Neither
     #|    // synchronous path should advance the live layout or observers.
-    #|    if (typeof syncRect !== 'function' ||
-    #|        (!temporary && layoutTargets.uids?.get(el._uid) !== el)) return null;
-    #|    const request = temporary ? layoutSnapshot(el) : {uid: el._uid};
+    #|    if (typeof syncRect !== 'function') return null;
+    #|    if (!temporary && layoutTargets.uids?.get(el._uid) === el) {
+    #|      const result = syncRect(JSON.stringify({uid: el._uid}));
+    #|      return result ? JSON.parse(result) : null;
+    #|    }
+    #|    // HTML/body have no typed UID layout entry. Keep the legacy fallback.
+    #|    if (el === document.documentElement || el === document.body) return null;
+    #|    // Newly connected nodes can be synchronously measured before their
+    #|    // first committed frame. Reuse an unmodified scratch tree by UID,
+    #|    // never an author ID or a clone-specific forced-visibility snapshot.
+    #|    if (!temporary && scratchRevision === revision) {
+    #|      const result = syncRect(JSON.stringify({cachedUid:el._uid, scratchRevision:revision}));
+    #|      if (result) return JSON.parse(result);
+    #|    }
+    #|    scratchRevision = -1;
+    #|    const request = layoutSnapshot(el, temporary);
+    #|    if (!temporary && request.queryUid != null) request.scratchRevision = revision;
     #|    const result = syncRect(JSON.stringify(request));
+    #|    if (result && request.scratchRevision != null) scratchRevision = revision;
     #|    return result ? JSON.parse(result) : null;
     #|  }
     #|  function clientMetric(el, index) {
@@ -2521,7 +2537,7 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    let css = n.style.cssText;
     #|    // Crater omits invisible boxes from paint. Keep them in the private
     #|    // measurement tree; display:none still suppresses layout.
-    #|    if (targets?.query && (cloned.has(n) || targets.chain.has(n))) css += ';visibility:visible!important';
+    #|    if (targets?.query && targets.forceVisibility && (cloned.has(n) || targets.chain.has(n))) css += ';visibility:visible!important';
     #|    // Legacy serialization has no UID table. Live snapshots reserve the
     #|    // caret line in native layout after CSS has tested :empty.
     #|    if (targets && !targets.uids && !n.childNodes.length && n.hasAttribute('contenteditable') && n.isContentEditable) {
@@ -3111,7 +3127,7 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    }
     #|    return layoutSnapshot(null);
     #|  };
-    #|  function layoutSnapshot(query) {
+    #|  function layoutSnapshot(query, forceVisibility = true) {
     #|    const targets = new Map();
     #|    targets.serial = 0;
     #|    targets.uids = new Map();
@@ -3120,6 +3136,7 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    const measureUids = targets.measureUids = [];
     #|    targets.watched = new Set();
     #|    targets.query = query;
+    #|    targets.forceVisibility = forceVisibility;
     #|    if (query) {
     #|      targets.watched.add(query);
     #|      targets.chain = new Set();
@@ -3144,6 +3161,7 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    }
     #|    layoutTargets = targets;
     #|    published = revision;
+    #|    scratchRevision = -1;
     #|    const scrolls = [];
     #|    for (const el of scrollRequests) {
     #|      if (el.isConnected) scrolls.push([el === document.documentElement ? -1 : el._uid, el.scrollLeft, el.scrollTop]);
@@ -3172,6 +3190,7 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    if (changed) {
     #|      hovered = new Set(next);
     #|      revision++;
+    #|      scratchRevision = -1;
     #|      measured = null;
     #|      // Boundary events bubble only for over/out. A transition between
     #|      // siblings must not send leave or enter to their shared ancestors.

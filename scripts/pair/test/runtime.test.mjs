@@ -144,9 +144,13 @@ test('anonymous measurements are reused until mutation, independently of public 
     return [x, y, b.getBoundingClientRect().width, a.id, b.id]
   }, { __emoonMeasureSnapshot: data => {
     const request = JSON.parse(data)
-    if (request.cached) cached++
-    else {
+    if (request.cachedUid != null) {
+      assert.ok(Number.isInteger(request.scratchRevision))
+      cached++
+    } else {
       assert.ok(request.html.includes(request.key))
+      assert.ok(Number.isInteger(request.queryUid))
+      assert.ok(Number.isInteger(request.scratchRevision))
       full++
     }
     return '[1,2,3,4]'

@@ -1046,6 +1046,7 @@ fn run_renderer(
       Json::number(m.layout_width), Json::number(m.layout_height),
     ]).stringify()
   }
+  let mut scratch_revision = -1.0
   guard win.renderer_ctx.install_measure(fn(request) {
     let snapshot = try { @json.parse(request) } catch { _ => return "" }
     if snapshot is { "uid": Number(uid,..), .. } {
@@ -1055,7 +1056,13 @@ fn run_renderer(
       }
       return geometry(m)
     }
+    if snapshot is { "cachedUid": Number(uid,..), "scratchRevision": Number(epoch,..), .. } {
+      guard epoch >= 0.0 && epoch == scratch_revision else { return "" }
+      if scratch.committed_geometry(uid.to_int()) is Some(m) { return geometry(m) }
+      return "[0,0,0,0,0,0,0,0,0,0]"
+    }
     guard snapshot is { "html": String(html), "styles": Array(styles), .. } else { return "" }
+    scratch_revision = -1.0
     let css = initial.copy()
     for sheet in styles {
       guard sheet is String(text) else { return "" }
@@ -1066,6 +1073,9 @@ fn run_renderer(
     scratch.set_document(html, css~)
     if snapshot is { "queryUid": Number(uid,..), .. } {
       ignore(scratch.ensure_layout())
+      if snapshot is { "scratchRevision": Number(epoch,..), .. } && epoch >= 0.0 {
+        scratch_revision = epoch
+      }
       if scratch.committed_geometry(uid.to_int()) is Some(m) {
         return geometry(m)
       }
