@@ -2660,6 +2660,13 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    }
     #|    return changed || before !== domRevision;
     #|  };
+    #|  // Native window crossing is not an in-window hit test. Clear the
+    #|  // stored point so a subsequent layout cannot revive stale hover.
+    #|  g.__emoonPointerLeave = (clientX, clientY) => {
+    #|    const changed = g.__emoonPointerAt(null, clientX, clientY, false);
+    #|    pointer = null;
+    #|    return changed;
+    #|  };
     #|  g.__emoonPointerClick = (key, clientX, clientY, uid) => {
     #|    // The nearest named control wins. Anonymous areas still receive a
     #|    // bubbling click, including clicks used to dismiss a popup.

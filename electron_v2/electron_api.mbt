@@ -1007,6 +1007,18 @@ pub fn ManagedWindow::sync_scroll_metrics(self : ManagedWindow) -> Bool {
 }
 
 ///|
+/// Decode the reserved GPUI X11 motion carrier. Genuine core X11 motion
+/// coordinates are signed 16-bit values, so no actual motion can alias it.
+fn x11_leave_coordinate(x : Double) -> Double? {
+  let coordinate = x + 16777216.0
+  if coordinate >= -32768.0 && coordinate <= 32767.0 && coordinate == coordinate.floor() {
+    Some(coordinate)
+  } else {
+    None
+  }
+}
+
+///|
 /// Non-blocking poll for the next actionable native window/input event.
 pub fn ElectronV2Runtime::poll_event(self : ElectronV2Runtime) -> NativeEvent? {
   if self.shutting_down {
@@ -1019,7 +1031,20 @@ pub fn ElectronV2Runtime::poll_event(self : ElectronV2Runtime) -> NativeEvent? {
       Ok(Some(ev)) => {
         let win_id = self.gpui_to_window_id.get(ev.window().value()).unwrap_or(0UL)
         match ev.kind() {
-          Input(PointerMoved(position~)) =>
+          Input(PointerMoved(position~)) => {
+            // The emoon X11 adapter forwards genuine LeaveNotify in an
+            // impossible coordinate range through GPUI's existing queue.
+            // Decode before it reaches hit testing or DOM listeners.
+            if self.gpui_host is X11(_) &&
+              x11_leave_coordinate(position.x()) is Some(x) {
+              return Some({
+                window_id: win_id,
+                kind: 9,
+                x,
+                y: position.y(),
+                button: 0,
+              })
+            }
             return Some({
               window_id: win_id,
               kind: 2,
@@ -1027,6 +1052,7 @@ pub fn ElectronV2Runtime::poll_event(self : ElectronV2Runtime) -> NativeEvent? {
               y: position.y(),
               button: 0,
             })
+          }
           Input(PointerButtonPressed(position~, button~, ..)) =>
             return Some({
               window_id: win_id,

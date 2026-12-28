@@ -31,6 +31,12 @@ jobs:
       - name: Test concurrent native layout diagnostics
         run: node --test scripts/vrt/layout-diagnostics.test.mjs
 
+      - name: Test native X11 pointer-leave carrier
+        run: |
+          cc -std=c11 -Wall -Wextra -Werror tests/fixtures/x11-pointer-leave/encoding.c -lX11 -o /tmp/emoon-leave-encoding
+          /tmp/emoon-leave-encoding
+          node --test scripts/vrt/dom-shim.test.mjs
+
       - name: Install MoonBit CLI
         run: |
           curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash

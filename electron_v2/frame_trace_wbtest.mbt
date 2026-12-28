@@ -98,3 +98,15 @@ test "click acknowledgements wait for a successful frame even without layout cha
   assert_true(next.contains("\"lastClick\":[20,72]"))
   assert_eq(layout.layout_pass_count(), passes)
 }
+
+///|
+test "X11 pointer leave carrier decodes only impossible signed16 motion range" {
+  assert_eq(x11_leave_coordinate(-16777216.0), Some(0.0))
+  assert_eq(x11_leave_coordinate(-16777216.0 - 32768.0), Some(-32768.0))
+  assert_eq(x11_leave_coordinate(-16777216.0 + 32767.0), Some(32767.0))
+  assert_eq(x11_leave_coordinate(-32768.0), None)
+  assert_eq(x11_leave_coordinate(32767.0), None)
+  assert_eq(x11_leave_coordinate(-16777216.5), None)
+  assert_eq(x11_leave_coordinate(-16777216.0 + 32768.0), None)
+  assert_eq(x11_leave_coordinate(-16777216.0 - 32769.0), None)
+}

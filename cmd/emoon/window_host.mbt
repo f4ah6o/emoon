@@ -1203,6 +1203,15 @@ fn update_pointer(
 }
 
 ///|
+/// Unlike ordinary out-of-bounds motion, a native crossing can leave while
+/// its coordinates are still inside the old window (e.g. occlusion).
+fn leave_pointer(win : @electron_v2.ManagedWindow, x : Double, y : Double) -> Bool {
+  if !win.document_started { return false }
+  let script = "typeof __emoonPointerLeave === 'function' && __emoonPointerLeave(\{x},\{y})"
+  win.renderer_ctx.eval_json(script, "<pointer-leave>") == Some("true")
+}
+
+///|
 fn dispatch_pointer_click(
   rt : @electron_v2.ElectronV2Runtime,
   window_id : UInt64,
@@ -1279,6 +1288,12 @@ fn pump_ui(rt : @electron_v2.ElectronV2Runtime) -> Unit {
       Some(event) =>
         match event.kind {
           8 => ignore(sync_renderer_dom(rt, event.window_id))
+          9 =>
+            if rt.windows.get(event.window_id) is Some(win) {
+              let changed = leave_pointer(win, event.x, event.y)
+              ignore(win.isolate.perform_microtask_checkpoint())
+              if changed { ignore(sync_renderer_dom(rt, event.window_id)) }
+            }
           2 =>
             if rt.windows.get(event.window_id) is Some(win) {
               let changed = update_pointer(win, event.x, event.y, true)
