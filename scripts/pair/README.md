@@ -1,0 +1,241 @@
+# emoon Pair
+
+同じ Electron アプリを Electron と emoon で起動し、同じ X11 入力の前後を比較します。標準出力の最後に判定と件数を JSON で出します。スクリーンショット、要素の座標、移動量、スクロール位置を保存するので、差分の原因を追うたびにアプリを起動する必要はありません。画像や操作の判定にモデルや外部 API は使いません。
+
+## まず結果を見る
+
+結果ディレクトリの `index.html` または `pack` で作った単一 HTML をブラウザで開きます。左右の矢印キーでステップを変更できます。
+
+- **並べる**で対応する要素の位置と移動量を確認します。要素名を選ぶと、画像上にその矩形が表示されます。オレンジの点は入力座標です。枠は保存画像に描き込みません。
+- **操作前**で直前の同じウィンドウに戻せます。表と集計値は選択中の操作の結果を示します。
+- **変位のグラフ**で同じ要素が最初の共通観測からどれだけ動いたかを追えます。変化がある場合に表示され、グラフのステップ名から画像へ移動できます。
+- **重ねる**で境界線をドラッグし、**差分**で閾値を超えた画素を赤で確認します。マスクは灰色です。
+- **結果を開く**では `report.json` と画像を含むディレクトリを選びます。選択したファイルはブラウザ内で処理します。
+- **実行環境と判定条件**で使用したバイナリの SHA-256、許容差、マスク、試行間の不一致を確認できます。
+
+## Linux x86_64 で実行する
+
+Node.js 22.18 以降と npm、Electron の実行ファイル、`EMOON_TEST_FRAMES` に対応した emoon が必要です。dsh のサンプルは Node.js 24.22.3 で確認しました。展開済みの Electron アプリのディレクトリに `package.json` とビルド済みのエントリーポイントを用意します。ディストリビューションの一般ユーザーで実行してください。
+
+Ubuntu 24.04 / Debian 13 系の実行依存関係を入れる例です。Electron の環境によっては GTK、音声、NSS なども必要です。`ldd` で両方の実行ファイルを確認できます。
+
+```sh
+sudo apt-get update
+sudo apt-get install -y xvfb xauth x11-apps xdotool xdg-user-dirs \
+  libegl1 libgles2 libgl1-mesa-dri libxkbcommon0 libpangoft2-1.0-0 \
+  libgtk-3-0t64 libnss3 libasound2t64 libgbm1 libxss1 \
+  fonts-dejavu-core fonts-noto-cjk fontconfig
+```
+
+### 配布 ZIP と計測用バイナリを使う
+
+```sh
+unzip emoon-pair-1.0.0.zip
+tar -xJf emoon-pair-runtime-linux-x64.tar.xz
+(cd emoon-pair-runtime-linux-x64 && sha256sum -c SHA256SUMS)
+export EMOON_BIN="$PWD/emoon-pair-runtime-linux-x64/emoon"
+cd emoon-pair-1.0.0
+npm ci
+npm test
+```
+
+配布バイナリは Debian 13 で作成した検証用ビルドで、GLIBC 2.38 と GLIBCXX 3.4.31 以降のシンボルを使用します。別環境では後述のソースビルドも利用できます。通常の emoon リリースには本パッチの計測機能がありません。
+
+既に Electron がある場合は `ELECTRON_BIN` にその実行ファイルの絶対パスを指定します。以下は別ディレクトリに比較用の Electron を用意する例です。アプリが要求するバージョンを優先してください。
+
+```sh
+npm install --prefix ./results/electron electron@44.11.5
+node -e "require('./results/electron/node_modules/electron')"
+export ELECTRON_BIN="$PWD/results/electron/node_modules/electron/dist/electron"
+ELECTRON_RUN_AS_NODE=1 "$ELECTRON_BIN" -p 'process.versions.electron'
+```
+
+### 最小例で動作確認する
+
+以下はすべて CLI ディレクトリから実行します。パッチ版なら `scripts/pair`、ZIP 版なら展開したディレクトリです。`--out` は毎回、新しい名前を使います。
+
+```sh
+node cli.mjs check --scenario examples/scroll.json
+
+# まず同じ Electron 同士で計測の揺れを調べる。emoon は不要。
+node cli.mjs run --scenario examples/scroll.json --app examples/scroll-app \
+  --electron "$ELECTRON_BIN" --control electron --repeat 3 --out control
+
+# 一覧だけが動く画面。既知の emoon では差分を検出して終了コード 1 になる。
+node cli.mjs run --scenario examples/scroll.json --app examples/scroll-app \
+  --electron "$ELECTRON_BIN" --emoon "$EMOON_BIN" --repeat 3 --out result
+```
+
+`examples/scroll-app` は固定ヘッダーと左ペイン、スクロール可能な一覧を持つ小さな Electron アプリです。1 ノッチ下、1 ノッチ上、上端でさらに上、横幅変更の順に比べます。`npm run test:linux` はこのアプリを使い、Electron 同士の一致、両実装への操作、emoon の計測有無での描画一致、オフライン再採点を検査します。比較対象間の差は許容し、入力の欠落・試行ごとの変動・自己比較の差は失敗にします。
+
+同じサンプルで `--scenario examples/wheel.json` を指定すると、上下に 2 ノッチずつ、左右に 3 ノッチずつ送ります。横方向にスクロール領域のない一覧で、ページ全体が横に流れないことも検査します。
+
+テキスト入力の例は emoon の既存フィクスチャ `tests/fixtures/app-dir-edit` を使います。ZIP には同じファイルを `examples/edit-app` に収録しています。入力欄に移動してクリックし、`abc`、BackSpace、`d` の順で実際に入力し、アプリが表示した編集履歴を照合します。
+
+```sh
+APP=../../tests/fixtures/app-dir-edit
+test ! -d examples/edit-app || APP=examples/edit-app
+node cli.mjs run --scenario examples/edit.json --app "$APP" \
+  --electron "$ELECTRON_BIN" --emoon "$EMOON_BIN" --repeat 3 --out edits
+```
+
+## パッチを適用してランタイムをビルドする
+
+配布物の `emoon-pair-1.0.0.patch` はリポジトリのルートに適用するフルパッチです。ZIP にある `runtime.patch` はランタイムの変更だけです。どちらか一方を適用してください。パッチ生成元は `f4ah6o/emoon@70f734951afbcf17535fc81d4364a8c8963b535c` です。開発中の変更を残したい場合は新しい checkout を使います。
+
+```sh
+PATCH="$PWD/emoon-pair-1.0.0.patch"
+git clone https://github.com/f4ah6o/emoon.git
+cd emoon
+git checkout --detach 70f734951afbcf17535fc81d4364a8c8963b535c
+git apply --check "$PATCH"
+git apply "$PATCH"
+```
+
+上流の Linux ビルド環境と同じく MoonBit CLI、GitHub CLI、C/C++ コンパイラが必要です。計測版では `moon 0.1.20261218` と `moonc v1.0.0-rc3+59b6157b9` を使いました。依存ライブラリの例です。
+
+```sh
+sudo apt-get install -y build-essential cmake ninja-build pkg-config ccache gh \
+  libx11-dev libssl-dev libzstd-dev libegl1-mesa-dev libgles2-mesa-dev \
+  libxkbcommon-dev libpango1.0-dev libfontconfig1-dev libuv1-dev \
+  libnghttp2-dev libbrotli-dev libicu-dev
+node scripts/pair/build-linux.mjs
+export EMOON_BIN="$PWD/_build/native/release/build/cmd/emoon/emoon.exe"
+cd scripts/pair
+npm ci
+npm test
+npm run test:linux
+```
+
+`build-linux.mjs` は `integration.lock.json` が指定する `f4ah6o/nodecute` の GitHub Actions 成果物を `gh run download` で取得します。読み取り可能な GitHub 認証と成果物の保持期間に依存します。展開済みの同一成果物が手元にある場合は、`--artifact-dir /path/to/extracted-artifact` でダウンロードを省けます。`scripts/stage_producer_sdk.mjs` にリビジョン・プロファイル・エビデンスの SHA-256 を渡して照合し、`scripts/link_with_libnode.mbtx` でリンクします。SDK を上書きしないよう毎回 `third_party/libnode-pair-*` を新規作成します。MoonBit のワークスペース構成では、スクリプトが最後に出力する実行ファイルのパスを使用してください。
+
+ZIP からランタイムだけビルドする場合は、同じコミットのクリーンな checkout に `git -C /path/to/emoon apply "$PWD/runtime.patch"` を実行し、続いて ZIP のディレクトリで `node build-linux.mjs --repo /path/to/emoon` を実行します。
+
+## dsh の実アプリを比較する
+
+dsh 固有の要素、起動準備と日本語ラベルは `examples/dsh.json` と `examples/dsh-setup.mjs` にまとめています。CLI や emoon のネイティブ機能は dsh に依存しません。既に対象ビルドがあれば checkout とビルドは省略できます。
+
+Node.js 24.22.3（`include/node/node_api.h` を含む配布物）、pnpm 11.28.5、C コンパイラ、Git、`xdg-user-dir` を使用します。以下は emoon のロックにある Desktop 0.3.0-rc.2 を再現する例です。プロジェクトのルートと `apps/desktop` の関係を保ってください。
+
+```sh
+git clone https://github.com/deepseek-ai/deepseek-harness.git
+export DSH_ROOT="$PWD/deepseek-harness"
+(
+  set -e
+  cd "$DSH_ROOT"
+  git checkout --detach 5cbf6b8d614020bb10f4c1343b0f26c61a40767f
+  pnpm install --frozen-lockfile
+  pnpm run build:artifacts
+  pnpm --filter ./apps/cli --filter ./apps/desktop-host --filter ./apps/desktop build
+  pnpm run build:check
+)
+
+node cli.mjs run --scenario examples/dsh.json \
+  --app "$DSH_ROOT/apps/desktop" --setup examples/dsh-setup.mjs \
+  --electron "$ELECTRON_BIN" --emoon "$EMOON_BIN" \
+  --repeat 3 --out dsh-result
+```
+
+この例はクリーンなプロファイルで Welcome を開き、API キー入力をスキップしてプラグイン画面に進みます。右の一覧で下、下、上、上、続いて左ペインで下、上を 1 ノッチずつ送ります。アカウント、API キー、モデル応答は不要です。画面の初期化に必要な開発用プロジェクトは dsh 自身の `prepareDevelopmentProject` で作成します。別リビジョンではプロトコル番号、クラス名やラベルの更新が必要になる場合があります。
+
+## 他の Electron アプリに適用する
+
+シナリオは UTF-8 の JSON です。`examples/scroll.json` を複製し、`windows`、`probes` と `steps` を変更してください。最小例は以下の通りです。
+
+```json
+{
+  "schema": 1,
+  "name": "Inbox scroll",
+  "windows": { "main": { "size": [960, 640] } },
+  "probes": {
+    "toolbar": { "id": "toolbar" },
+    "item": { "id": "@testid:mail-row", "index": 3 }
+  },
+  "steps": [
+    { "id": "start", "window": "main", "observe": ["toolbar", "item"], "ready": ["item"] },
+    {
+      "id": "down",
+      "action": { "type": "wheel", "at": [480, 320], "direction": "down", "ticks": 1 },
+      "observe": ["toolbar", "item"],
+      "checks": [
+        { "probe": "toolbar", "axis": "y", "range": [0, 0] },
+        { "probe": "item", "axis": "y", "range": [-200, -1] }
+      ]
+    }
+  ]
+}
+```
+
+| 項目 | 意味 |
+| --- | --- |
+| `windows.NAME.size` | 画面の内寸を `[幅, 高さ]` で指定します。emoon が開く実際のビューポートに合わせます。各辺の上限は 3840 と 2160 です。 |
+| `windows.NAME.urlIncludes` | Electron で複数ウィンドウが開く場合に URL の部分一致で絞ります。emoon ではプロセス、表示寸法、既に選択したウィンドウ ID によって対応付けます。候補が複数なら停止します。 |
+| `probes.NAME.id` | HTML の ID、`data-vrt-probe` の値、`@testid:値`（`data-testid`）、`@class:末尾`、`@tag:button` のような小文字のタグ、`@editor`（`contenteditable="true"`）に対応します。任意の CSS や XPath は使用しません。 |
+| `text` / `index` | 必要な場合だけ指定します。空白を正規化してラベル全体を照合し、0 始まりの出現番号で選びます。複数一致を黙って先頭に丸めません。text は入力欄の value とは異なります。 |
+| `observe` / `ready` | 記録対象と、画面内に現れるまで待つ対象です。ready は observe の部分集合です。アプリ状態が変わる操作には、変化後のみに現れる要素を ready に指定すると検査が明確になります。 |
+| `window` / `action` | 最初はウィンドウを指定して観測だけを行います。以降は直前のウィンドウに 1 操作を送り、その結果を観測します。window を変更すれば、クリックで新しいウィンドウを開く動作も測れます。 |
+| `click` / `move` / `wheel` | `at: [x, y]` または直前に観測した `target` を指定します。既定では基準側の中心座標を両方に流します。`aim: "local"` を指定した場合だけ各側の要素中心を使います。wheel には `direction`（up/down/left/right）と `ticks`（1〜40）も指定します。 |
+| `key` / `type` | `key` は `BackSpace` や `ctrl+shift+p` のような単一の X11 キー操作です。`type` の `text` は表示可能な ASCII です。実際の IME 試験は範囲外です。 |
+| `resize` / `observe` | `size` を指定して実ウィンドウを変更するか、無操作で再測定します。 |
+| `checks` | 前回または `from` のステップからの `probe` の `x` または `y` の変位を閉区間 `range` と照合します。`$scroll` はウィンドウ全体のスクロール位置です。 |
+| `masks` | ステップごとに `[[x,y,幅,高さ],…]` を指定します。両側の XWD 取得直後、保存・安定判定・ハッシュ計算より前に灰色で塗ります。採点の分母からも除きます。 |
+| `locale` | 既定値は `en_US.UTF-8` です。例の dsh は `ja_JP.UTF-8` です。フォント、ロケールとシステムのライブラリを揃えてください。 |
+| `settle` | 既定で `samples: 3`、`intervalMs: 110`、`timeoutMs: 30000`。連続する画像と計測値が一致するまで待ちます。アプリの終了やタイムアウトはエラーです。 |
+
+一連の操作で観測する同じ論理要素には常に同じキーを使います。位置はビューポート左上を原点とした px、右と下が正です。スクロールによって内容が上に動くと、要素の Δy は負、対応する scrollTop の変化は正です。矩形はクリッピング前の座標で、他の要素による遮蔽までは判定しません。
+
+## 判定と再採点
+
+| 項目 | 計算方法 | 既定の許容値 |
+| --- | --- | --- |
+| `layout` | 各要素の x、y、幅、高さを直接比較した絶対差の最大値 | 2 px |
+| `motion` | 両側それぞれの前回からの移動量を算出し、その差の絶対値を比較。ページのスクロール位置差にも適用 | 1 px |
+| `channel` | RGB いずれかの差がこの値を超えた画素を差分として計上 | 16 / 255 |
+| `pixelRatio` | 差分画素数をマスク外の画素数で割った比率 | 0.03 |
+
+厳密な上限はシナリオの `thresholds` で指定できます。例えば `{"channel":0,"pixelRatio":0,"layout":0,"motion":0}` なら 1 画素の差も検出します。しきい値の変更後も試行間の再現性は完全一致で検査します。
+
+```sh
+node cli.mjs score --input result --out result-strict \
+  --layout 0 --motion 0 --channel 0 --pixel-ratio 0
+node cli.mjs pack --input result --out result.html
+```
+
+`score` と `pack` はアプリ、セットアップ、X11 を起動しません。`trace.json` からシナリオと記録を検証し、PNG の寸法・ハッシュ、必要な要素、マスク、ホイール受信座標と回数などを確認して採点し直します。`pack` は重複画像を一度だけ埋め込みます。重複を除いて 128 MiB を超える場合はディレクトリごと渡してください。ハッシュは破損や取り違えの検出用で、出所の証明には署名などが別途必要です。
+
+| 終了コード | 意味 |
+| --- | --- |
+| 0 | 検査がすべて許容内で、同じランタイムの反復結果も一致しました。 |
+| 1 | 閾値超過、比較側の観測要素の欠落、比較側の期待値違反、または反復差を検出しました。結果ファイルは利用できます。 |
+| 2 | シナリオ不正、起動失敗、入力未達、ready 未成立、基準側の期待値違反、単色画面、証拠の不整合などで比較が成立していません。 |
+
+`check` は構文検証だけを行います。`run`、`score`、`pack` は判定に対応する終了コードを返します。差分が想定される場合でも 2 は失敗として扱ってください。
+
+```sh
+# 例。右の一覧と左ペインをそれぞれ操作した直後の移動量を抽出する。
+node --input-type=module - dsh-result/report.json <<'JS'
+import {readFileSync} from 'node:fs'
+const report = JSON.parse(readFileSync(process.argv[2]))
+for (const run of report.runs) for (const step of run.steps) {
+  if (step.reference?.input?.type !== 'wheel') continue
+  for (const r of step.rows) {
+    console.log(run.run, step.id, r.key, r.refMove?.[1], r.candMove?.[1])
+  }
+}
+JS
+```
+
+## 計測の仕組みと制約
+
+1. 各側・各試行を別の Xvfb（96 dpi、認証付き、TCP 無効）、一時 HOME、XDG ディレクトリ、UTC、ソフトウェア描画で起動します。`--repeat` は 1〜20。`--control electron` または `--control emoon` は同じ実装を 2 回起動します。システム外の共有ライブラリが必要なら `--lib-dir DIR` でアプリ用に指定できます。
+2. Electron は Playwright の Electron 接続で表示中の BrowserWindow を選択します。メニューバーを隠し、指定した内寸・位置・倍率 1 に合わせます。DOM から矩形と要素ごとのスクロール情報を読み取り、受動的な wheel リスナーで入力を数えます。emoon は GPUI に提出した描画ツリーから許可された要素の矩形を取得します。フレームはウィンドウ単位で管理し、遅延提出を新しい表示として数えません。通常起動では計測は無効です。
+3. `xdotool` で両方に同じ X11 入力を送ります。wheel は 1 ノッチごとに座標と受信数を実測し、上端で止まった操作も受信を検証します。生の delta はランタイムごとに単位や倍率が違うため保存し、実際の移動量を判定に使います。クリックや文字操作のアプリ側の効果は ready や要素の差で確認してください。
+4. 表示が安定したら各ウィンドウを同じ `xwd` で取得します。`trace.json` はシナリオ・バイナリ情報・各側の生の記録、`report.json` は両側の比較と再現性、`01/` などは基準画像、比較画像、差分画像です。試行 2 以降では画像ハッシュに加えて矩形、スクロール状態、入力記録を初回と照合します。計測が失敗した場合も取得できた証拠を保存します。
+
+この方式はシナリオの順序、入力、測定、採点を固定します。OS の時刻、アニメーション、Web フォント、ネットワーク応答や乱数を凍結する機能はありません。測るのは安定後の状態で、スクロールの途中の速度や慣性曲線は対象外です。emoon が起動できるアプリ、対応している DOM と描画機能の範囲で使用してください。同じ寸法の複数の emoon ウィンドウは一意に識別できない場合があります。emoon ではネストした各要素の scrollTop を取得できないため、両側で同じ子要素の位置を測ります。
+
+## 安全に共有するために
+
+- `--setup PATH.mjs` は明示した信頼できるモジュールだけに使用します。`setup({app,home,env})` で一時プロファイルを準備し、必要なら両側で一致するビルド情報を返します。JSON から任意のスクリプトは読み込みません。
+- テスト対象アプリとセットアップは実行ユーザーの権限で動きます。一時 HOME はセキュリティサンドボックスではなく、ネットワークは遮断しません。実データ、アカウント、実ユーザープロファイルから分離した環境を使ってください。
+- シナリオの `type.text`、ラベル、ファイルパス、画面などは成果物に残り得ます。実際の認証情報を入力せず、共有前に画像と JSON を確認してください。マスクは指定ステップの画像にだけ適用されます。

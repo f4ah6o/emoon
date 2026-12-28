@@ -1,0 +1,99 @@
+{
+  "schema": 1,
+  "name": "DeepSeek Harness Desktop · Plugins",
+  "locale": "ja_JP.UTF-8",
+  "settle": { "samples": 4, "intervalMs": 150, "timeoutMs": 60000 },
+  "windows": {
+    "welcome": { "size": [600, 700], "urlIncludes": "welcome.html" },
+    "workspace": { "size": [1280, 820], "urlIncludes": "dsh-app://app/" }
+  },
+  "probes": {
+    "api": { "id": "api-key" },
+    "input": { "id": "key-input" },
+    "skip": { "id": "skip-key" },
+    "editor": { "id": "@editor", "index": 0 },
+    "body": { "id": "@class:_pageBody" },
+    "sidebar": { "id": "@class:_sidebarCol" },
+    "main": { "id": "@class:_mainPanel" },
+    "plugins": { "id": "@class:_panelTitle", "text": "プラグイン" },
+    "page": { "id": "@class:_pageTitle", "text": "プラグイン" },
+    "group": { "id": "@class:_groupTitle", "text": "組み込みプラグイン設定" },
+    "card": { "id": "@class:_cardOpen", "text": "エージェントループ" }
+  },
+  "steps": [
+    {
+      "id": "welcome", "title": "Welcome", "window": "welcome",
+      "observe": ["api"], "ready": ["api"]
+    },
+    {
+      "id": "key-form", "title": "API キー入力画面",
+      "action": { "type": "click", "target": "api" },
+      "observe": ["input", "skip"], "ready": ["skip"],
+      "masks": [[94, 366, 3, 20]]
+    },
+    {
+      "id": "workspace", "title": "キーを入れずに開始", "window": "workspace",
+      "action": { "type": "click", "target": "skip" },
+      "observe": ["sidebar", "main", "plugins", "editor"], "ready": ["plugins", "editor"],
+      "masks": [[434, 417, 3, 18]]
+    },
+    {
+      "id": "plugins", "title": "プラグインを開く",
+      "action": { "type": "click", "target": "plugins" },
+      "observe": ["plugins", "card", "body", "page", "group", "sidebar"], "ready": ["group"]
+    },
+    {
+      "id": "down", "title": "一覧で下へ 1 ノッチ",
+      "action": { "type": "wheel", "at": [820, 560], "direction": "down", "ticks": 1 },
+      "observe": ["plugins", "card", "body", "page", "group", "sidebar"],
+      "checks": [
+        { "probe": "plugins", "axis": "y", "range": [0, 0] },
+        { "probe": "card", "axis": "y", "range": [-200, -1] },
+        { "probe": "$scroll", "axis": "y", "range": [0, 0] }
+      ]
+    },
+    {
+      "id": "lower", "title": "下端でさらに 1 ノッチ",
+      "action": { "type": "wheel", "at": [820, 560], "direction": "down", "ticks": 1 },
+      "observe": ["plugins", "card", "body", "page", "group", "sidebar"],
+      "checks": [
+        { "probe": "plugins", "axis": "y", "range": [0, 0] },
+        { "probe": "card", "axis": "y", "range": [-1, 1] }
+      ]
+    },
+    {
+      "id": "up", "title": "上へ 1 ノッチ",
+      "action": { "type": "wheel", "at": [820, 560], "direction": "up", "ticks": 1 },
+      "observe": ["plugins", "card", "body", "page", "group", "sidebar"]
+    },
+    {
+      "id": "top", "title": "上端へ戻す",
+      "action": { "type": "wheel", "at": [820, 560], "direction": "up", "ticks": 1 },
+      "observe": ["plugins", "card", "body", "page", "group", "sidebar"],
+      "checks": [
+        { "probe": "card", "axis": "y", "from": "plugins", "range": [-1, 1] },
+        { "probe": "plugins", "axis": "y", "from": "plugins", "range": [0, 0] }
+      ]
+    },
+    {
+      "id": "side-down", "title": "左ペインで下へ 1 ノッチ",
+      "action": { "type": "wheel", "at": [120, 440], "direction": "down", "ticks": 1 },
+      "observe": ["plugins", "card", "body", "page", "group", "sidebar"],
+      "checks": [
+        { "probe": "plugins", "axis": "y", "range": [0, 0] },
+        { "probe": "card", "axis": "y", "range": [0, 0] },
+        { "probe": "$scroll", "axis": "y", "range": [0, 0] }
+      ]
+    },
+    {
+      "id": "side-up", "title": "左ペインで上へ 1 ノッチ",
+      "action": { "type": "wheel", "at": [120, 440], "direction": "up", "ticks": 1 },
+      "observe": ["plugins", "card", "body", "page", "group", "sidebar"],
+      "checks": [
+        { "probe": "plugins", "axis": "y", "range": [0, 0] },
+        { "probe": "card", "axis": "y", "range": [0, 0] },
+        { "probe": "$scroll", "axis": "y", "range": [0, 0] }
+      ]
+    }
+  ]
+}

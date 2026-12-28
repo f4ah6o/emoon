@@ -22,6 +22,12 @@ jobs:
         with:
           node-version: "22"
 
+      - name: Test paired desktop comparison and offline reports
+        working-directory: scripts/pair
+        run: |
+          npm ci --ignore-scripts
+          npm test
+
       - name: Install MoonBit CLI
         run: |
           curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash

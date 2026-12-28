@@ -1,0 +1,45 @@
+{
+  "schema": 1,
+  "name": "Field Notes · Nested scroll",
+  "windows": { "main": { "size": [800, 520] } },
+  "probes": {
+    "header": { "id": "header" },
+    "sidebar": { "id": "sidebar" },
+    "list": { "id": "@testid:station-list" },
+    "anchor": { "id": "anchor" }
+  },
+  "steps": [
+    {
+      "id": "initial", "title": "初期表示", "window": "main",
+      "observe": ["header", "sidebar", "list", "anchor"], "ready": ["list", "anchor"]
+    },
+    {
+      "id": "down", "title": "一覧を下へ 1 ノッチ",
+      "action": { "type": "wheel", "at": [460, 300], "direction": "down", "ticks": 1 },
+      "observe": ["header", "sidebar", "list", "anchor"],
+      "checks": [
+        { "probe": "anchor", "axis": "y", "range": [-200, -1] },
+        { "probe": "header", "axis": "y", "range": [0, 0] },
+        { "probe": "sidebar", "axis": "y", "range": [0, 0] },
+        { "probe": "$scroll", "axis": "y", "range": [0, 0] }
+      ]
+    },
+    {
+      "id": "up", "title": "上へ戻す",
+      "action": { "type": "wheel", "at": [460, 300], "direction": "up", "ticks": 1 },
+      "observe": ["header", "sidebar", "list", "anchor"],
+      "checks": [{ "probe": "anchor", "axis": "y", "from": "initial", "range": [0, 0] }]
+    },
+    {
+      "id": "boundary", "title": "上端でもう 1 ノッチ",
+      "action": { "type": "wheel", "at": [460, 300], "direction": "up", "ticks": 1 },
+      "observe": ["header", "sidebar", "list", "anchor"],
+      "checks": [{ "probe": "anchor", "axis": "y", "range": [0, 0] }]
+    },
+    {
+      "id": "narrow", "title": "幅を 640 px に変更",
+      "action": { "type": "resize", "size": [640, 520] },
+      "observe": ["header", "sidebar", "list", "anchor"]
+    }
+  ]
+}

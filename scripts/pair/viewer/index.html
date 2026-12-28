@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>emoon Pair · Electron 比較レポート</title>
+<style>/* STYLE */</style>
+</head>
+<body>
+<svg xmlns="http://www.w3.org/2000/svg" class="sprite" aria-hidden="true">
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 18V6c0-1 .8-2 2-2h5l2.5 3H19c1 0 2 1 2 2v1M3 18l3-7h16l-3 8H5q-2 0-2-1z"/></symbol>
+  <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v4q0 2 2 2h12q2 0 2-2v-4"/></symbol>
+  <symbol id="i-doc" viewBox="0 0 24 24"><path d="M5 3h10l4 4v14H5zM14 3v5h5M8 12h8m-8 4h6"/></symbol>
+  <symbol id="i-pair" viewBox="0 0 24 24"><rect x="2" y="4" width="8" height="16" rx="2"/><rect x="14" y="4" width="8" height="16" rx="2"/></symbol>
+  <symbol id="i-wipe" viewBox="0 0 24 24"><path d="M12 2v20M8 5H4q-2 0-2 2v10q0 2 2 2h4m8 0h4q2 0 2-2V7q0-2-2-2h-4"/></symbol>
+  <symbol id="i-diff" viewBox="0 0 24 24"><circle cx="9" cy="12" r="7"/><circle cx="15" cy="12" r="7"/><path d="M9 15l6-6m-5 8 5.7-5.7"/></symbol>
+  <symbol id="i-expand" viewBox="0 0 24 24"><path d="M9 4H4v5m11-5h5v5M4 15v5h5m6 0h5v-5"/></symbol>
+  <symbol id="i-wheel" viewBox="0 0 24 24"><rect x="5" y="2" width="14" height="20" rx="7"/><path d="M12 6v4"/></symbol>
+  <symbol id="i-box" viewBox="0 0 24 24"><path d="M3 8V3h5m8 0h5v5M3 16v5h5m8 0h5v-5"/><rect x="7" y="7" width="10" height="10" rx="1"/></symbol>
+  <symbol id="i-close" viewBox="0 0 24 24"><path d="m5 5 14 14M19 5 5 19"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5V3H4v13h1"/></symbol>
+  <symbol id="i-atom" viewBox="0 0 24 24"><ellipse cx="12" cy="12" rx="11" ry="4"/><ellipse cx="12" cy="12" rx="11" ry="4" transform="rotate(60 12 12)"/><ellipse cx="12" cy="12" rx="11" ry="4" transform="rotate(120 12 12)"/><circle cx="12" cy="12" r="1" fill="currentColor"/></symbol>
+  <symbol id="i-moon" viewBox="0 0 24 24"><path d="M21 15A10 10 0 0 1 9 3a10 10 0 1 0 12 12Z" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-caret" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24"><path d="M4 6v5h5M4.6 10A8 8 0 1 1 6 17M12 8v4l3 2"/></symbol>
+  <symbol id="i-pause" viewBox="0 0 24 24"><path d="M8 5v14m8-14v14" stroke-width="4"/></symbol>
+  <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7 .5l4-4a5 5 0 0 0-7-7l-2 2M14 11a5 5 0 0 0-7-.5l-4 4a5 5 0 1 0 7 7l2-2"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M6 4v16l13-8Z"/></symbol>
+</svg>
+<header class="top">
+  <div class="wrap headbar">
+    <div class="brand"><svg class="mark" width="35" height="35" aria-hidden="true" viewBox="0 0 36 36">
+      <rect width="36" height="36" fill="#3849e7" rx="10"/><rect x="7" y="8" width="13" height="17" rx="3" fill="none" stroke="white" stroke-width="2.5"/><rect x="16" y="11" width="13" height="17" rx="3" fill="#3849e7" stroke="#a6f5e9" stroke-width="2.5"/>
+    </svg><span>emoon <b>Pair</b></span></div>
+    <div class="actions">
+      <button id="open" class="quiet" title="ローカルの結果フォルダーを開く"><svg><use href="#i-folder"/></svg><span>結果を開く</span></button>
+      <input type="file" id="files" webkitdirectory multiple hidden>
+      <button class="quiet" id="guide" title="使い方"><svg><use href="#i-doc"/></svg><span>使い方</span></button>
+      <button id="downloads" class="primary"><svg><use href="#i-download"/></svg><span>ダウンロード</span></button>
+    </div>
+  </div>
+</header>
+<main class="wrap">
+  <div class="heading">
+    <div>
+      <div class="eyebrow">デスクトップ比較 <span>/</span> Linux · X11</div>
+      <div class="titleline">
+        <h1 id="title"></h1>
+        <div class="selector" id="caseSelect"><select aria-label="シナリオ" id="cases"></select><svg><use href="#i-caret"/></svg></div>
+      </div>
+    </div>
+    <div class="context">
+      <span id="repeat"></span>
+      <div class="selector" id="runSelect"><select aria-label="試行回" id="runs"></select><svg><use href="#i-caret"/></svg></div>
+      <button id="json" title="レポートを JSON で保存">JSON</button>
+      <button id="share" class="icon" title="この表示のリンクをコピー" aria-label="この表示のリンクをコピー" hidden><svg><use href="#i-link"/></svg></button>
+      <span id="copied" role="status" hidden></span>
+    </div>
+  </div>
+  <div id="notice" role="status" hidden></div>
+  <nav class="timeline" aria-label="操作ステップ">
+    <button id="play" class="icon" title="ステップを再生" aria-label="ステップを再生"><svg><use href="#i-play"/></svg></button>
+    <div id="steps"></div>
+  </nav>
+  <section id="stage" aria-label="画面比較">
+    <div class="tools">
+      <div class="action-line"><span id="result"></span><strong id="action"></strong><span id="coords" class="mono"></span></div>
+      <div class="controls">
+        <div class="group" id="modes" aria-label="表示方法" role="group">
+          <button data-mode="pair"><svg><use href="#i-pair"/></svg>並べる</button>
+          <button data-mode="wipe"><svg><use href="#i-wipe"/></svg>重ねる</button>
+          <button data-mode="diff"><svg><use href="#i-diff"/></svg>差分</button>
+        </div>
+        <button class="icon" id="boxes" title="要素枠と操作点の表示切替" aria-label="要素枠と操作点の表示切替"><svg><use href="#i-box"/></svg></button>
+        <button class="icon" id="maximize" title="表示を拡大" aria-label="表示を拡大"><svg><use href="#i-expand"/></svg></button>
+      </div>
+    </div>
+    <div id="screens"></div>
+    <div class="probe-bar">
+      <div class="probe-controls">
+        <label for="probes">注目する要素</label>
+        <div class="selector"><select id="probes"></select><svg><use href="#i-caret"/></svg></div>
+        <button id="before" title="操作前の画面と切り替え"><svg><use href="#i-clock"/></svg>操作前</button>
+      </div>
+      <div class="totals" id="totals"></div>
+    </div>
+  </section>
+  <section class="analysis">
+    <div class="panelbar">
+      <h2>要素ごとの比較</h2>
+      <div class="group" id="units" role="group" aria-label="比較対象">
+        <button data-unit="motion">移動量</button>
+        <button data-unit="layout">位置とサイズ</button>
+      </div>
+    </div>
+    <div class="tableclip"><table id="measurements"><thead></thead><tbody></tbody></table></div>
+    <div id="description"></div>
+    <div id="checks"></div>
+    <div id="problems" role="alert" hidden></div>
+  </section>
+  <section class="analysis" id="trend" hidden>
+    <div class="panelbar">
+      <div><h2 id="trendTitle"></h2><p id="trendBase"></p></div>
+      <div id="legend"></div>
+    </div>
+    <div id="chart"></div>
+  </section>
+  <details id="meta"><summary>実行環境と判定条件</summary><div id="metadata"></div></details>
+  <footer><span>emoon Pair</span><span id="foot"></span></footer>
+</main>
+<dialog id="sheet" aria-labelledby="sheetTitle">
+  <div class="panelbar"><h2 id="sheetTitle"></h2><button class="icon" id="close" aria-label="閉じる"><svg><use href="#i-close"/></svg></button></div>
+  <div id="sheetBody"></div>
+</dialog>
+<script type="application/json" id="data"><!-- DATA --></script>
+<script>/* VIEWER */</script>
+</body></html>

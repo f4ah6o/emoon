@@ -1,0 +1,47 @@
+{
+  "schema": 1,
+  "name": "Field Notes · Multi-axis wheel",
+  "windows": { "main": { "size": [800, 520] } },
+  "probes": {
+    "header": { "id": "header" },
+    "sidebar": { "id": "sidebar" },
+    "list": { "id": "@testid:station-list" },
+    "anchor": { "id": "anchor" }
+  },
+  "steps": [
+    {
+      "id": "initial", "title": "初期表示", "window": "main",
+      "observe": ["anchor", "header", "list", "sidebar"], "ready": ["anchor", "list"]
+    },
+    {
+      "id": "down", "title": "下へ 2 ノッチ",
+      "action": { "type": "wheel", "at": [460, 300], "direction": "down", "ticks": 2 },
+      "observe": ["anchor", "header", "list", "sidebar"],
+      "checks": [
+        { "probe": "anchor", "axis": "y", "range": [-300, -1] },
+        { "probe": "header", "axis": "y", "range": [0, 0] }
+      ]
+    },
+    {
+      "id": "up", "title": "上へ 2 ノッチ",
+      "action": { "type": "wheel", "at": [460, 300], "direction": "up", "ticks": 2 },
+      "observe": ["anchor", "header", "list", "sidebar"],
+      "checks": [{ "probe": "anchor", "axis": "y", "from": "initial", "range": [0, 0] }]
+    },
+    {
+      "id": "right", "title": "右へ 3 ノッチ",
+      "action": { "type": "wheel", "at": [460, 300], "direction": "right", "ticks": 3 },
+      "observe": ["anchor", "header", "list", "sidebar"],
+      "checks": [
+        { "probe": "anchor", "axis": "x", "range": [0, 0] },
+        { "probe": "$scroll", "axis": "x", "range": [0, 0] }
+      ]
+    },
+    {
+      "id": "left", "title": "左へ 3 ノッチ",
+      "action": { "type": "wheel", "at": [460, 300], "direction": "left", "ticks": 3 },
+      "observe": ["anchor", "header", "list", "sidebar"],
+      "checks": [{ "probe": "anchor", "axis": "x", "from": "initial", "range": [0, 0] }]
+    }
+  ]
+}

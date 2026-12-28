@@ -158,6 +158,19 @@ Running a packed executable currently requires:
 A dedicated GPU is not required for the automated test environment.
 Software rendering through Mesa is also used during verification.
 
+## Comparing desktop behavior on Linux
+
+[emoon Pair](scripts/pair/README.md) replays the same X11 input against an Electron app and its emoon build. It records paired screenshots, element bounds, movement and scroll offsets. Use the included nested-scroll example, the existing text-editing fixture, or a JSON scenario for your own app. The DeepSeek Harness example keeps its setup and selectors separate from the runner.
+
+The runner needs a real-libnode build of emoon. Its frame diagnostics are opt-in. Run the JavaScript tests with Node 22.18 or later.
+
+```sh
+cd scripts/pair
+npm ci
+npm test
+node cli.mjs check --scenario examples/scroll.json
+```
+
 ## Current Status
 
 The primary compatibility target is [DeepSeek Harness Desktop](https://github.com/deepseek-ai/deepseek-harness).

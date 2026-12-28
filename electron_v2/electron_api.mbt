@@ -439,6 +439,7 @@ pub struct ManagedWindow {
   mut closed : Bool
   mut visible : Bool
   mut redraw_pending : Bool
+  priv frame_trace : FrameTrace?
 }
 
 ///|
@@ -731,6 +732,7 @@ pub fn ElectronV2Runtime::create_window(
     current_url: "",
     closed: false,
     redraw_pending: false,
+    frame_trace: FrameTrace::from_env(),
     visible,
   })
   Ok(id)
@@ -827,6 +829,9 @@ fn ElectronV2Runtime::render_window_scene(
     win.redraw_pending = false
     win.last_capture_rgba = None
   }
+  if !capture && win.frame_trace is Some(trace) {
+    trace.prepare(win.layout)
+  }
   let dl = win.layout.ensure_layout()
   if target_w != win.surface_w || target_h != win.surface_h {
     match self.gpui_host.set_size(win.gpui_window, target_w, target_h) {
@@ -878,6 +883,11 @@ fn ElectronV2Runtime::render_window_scene(
         // X11 releases its frame fence only when the UI pump consumes
         // FrameCompleted. Retrying synchronously would block that same pump.
         win.redraw_pending = status is Deferred
+        if status is Presented && win.frame_trace is Some(trace) {
+          if trace.submitted(win.id, win.layout) is Some(line) {
+            println(line)
+          }
+        }
         Ok(dl.cmds.length())
       }
       Err(e) =>
@@ -1025,9 +1035,11 @@ pub fn ElectronV2Runtime::poll_event(self : ElectronV2Runtime) -> NativeEvent? {
               button: 0,
             })
           Input(Scroll(position~, delta~, ..)) => {
-            ignore(position)
             match self.windows.get(win_id) {
               Some(win) => {
+                if win.frame_trace is Some(trace) {
+                  trace.wheel(position.x(), position.y(), delta.x(), delta.y())
+                }
                 let next_x = win.dom_ime.scroll_x + delta.x()
                 let next_y = win.dom_ime.scroll_y + delta.y()
                 ignore(self.window_set_scroll(win_id, next_x, next_y))

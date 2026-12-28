@@ -1,0 +1,50 @@
+{
+  "schema": 1,
+  "name": "Text input · app-dir-edit",
+  "windows": { "main": { "size": [320, 200] } },
+  "probes": {
+    "title": { "id": "title" },
+    "field": { "id": "@tag:textarea" },
+    "status": { "id": "status" },
+    "empty": { "id": "status", "text": "Ready" },
+    "typed": { "id": "status", "text": "a/ab/abc" },
+    "deleted": { "id": "status", "text": "a/ab/abc/ab" },
+    "edited": { "id": "status", "text": "a/ab/abc/ab/abd" }
+  },
+  "steps": [
+    {
+      "id": "initial", "title": "初期表示", "window": "main",
+      "observe": ["title", "field", "status", "empty"], "ready": ["field", "empty"]
+    },
+    {
+      "id": "move", "title": "入力欄に移動",
+      "action": { "type": "move", "target": "field" },
+      "observe": ["field", "status"]
+    },
+    {
+      "id": "focus", "title": "入力欄を選択",
+      "action": { "type": "click", "target": "field" },
+      "masks": [[0, 36, 1, 16]], "observe": ["field", "status"]
+    },
+    {
+      "id": "type", "title": "abc を入力",
+      "action": { "type": "type", "text": "abc" },
+      "observe": ["field", "status", "typed"], "ready": ["typed"], "masks": [[24, 36, 1, 16]]
+    },
+    {
+      "id": "delete", "title": "末尾を削除",
+      "action": { "type": "key", "key": "BackSpace" },
+      "observe": ["field", "status", "deleted"], "ready": ["deleted"], "masks": [[16, 36, 1, 16]]
+    },
+    {
+      "id": "replace", "title": "d を追加",
+      "action": { "type": "type", "text": "d" },
+      "observe": ["field", "status", "edited"], "ready": ["edited"], "masks": [[24, 36, 1, 16]]
+    },
+    {
+      "id": "check", "title": "入力履歴を再確認",
+      "action": { "type": "observe" },
+      "observe": ["title", "field", "status", "edited"], "ready": ["edited"], "masks": [[24, 36, 1, 16]]
+    }
+  ]
+}
