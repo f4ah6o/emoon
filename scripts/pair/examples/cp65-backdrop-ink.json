@@ -1,0 +1,587 @@
+{
+  "schema": 1,
+  "name": "Long backdrop and text ink",
+  "windows": {
+    "main": {
+      "size": [
+        540,
+        280
+      ]
+    }
+  },
+  "probes": {
+    "direct": {
+      "id": "direct"
+    },
+    "nested": {
+      "id": "nested"
+    },
+    "inner": {
+      "id": "inner"
+    },
+    "canvas": {
+      "id": "canvas"
+    },
+    "colorTile": {
+      "id": "colorTile"
+    },
+    "colorText": {
+      "id": "colorText"
+    },
+    "toggle": {
+      "id": "toggle"
+    },
+    "status0": {
+      "id": "status",
+      "text": "Clear"
+    },
+    "status1": {
+      "id": "status",
+      "text": "Mixed"
+    },
+    "status2": {
+      "id": "status",
+      "text": "Closed"
+    },
+    "status3": {
+      "id": "status",
+      "text": "Restored"
+    },
+    "backing": {
+      "id": "backing"
+    }
+  },
+  "steps": [
+    {
+      "id": "open",
+      "observe": [
+        "direct",
+        "nested",
+        "inner",
+        "canvas",
+        "colorTile",
+        "colorText",
+        "toggle",
+        "status0",
+        "backing"
+      ],
+      "ready": [
+        "status0"
+      ],
+      "window": "main"
+    },
+    {
+      "id": "mixed",
+      "observe": [
+        "direct",
+        "nested",
+        "inner",
+        "canvas",
+        "colorTile",
+        "colorText",
+        "toggle",
+        "status1",
+        "backing"
+      ],
+      "ready": [
+        "status1"
+      ],
+      "window": "main",
+      "action": {
+        "type": "click",
+        "at": [
+          465,
+          40
+        ]
+      },
+      "checks": [
+        {
+          "probe": "direct",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "open"
+        },
+        {
+          "probe": "direct",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "open"
+        },
+        {
+          "probe": "nested",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "open"
+        },
+        {
+          "probe": "nested",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "open"
+        },
+        {
+          "probe": "inner",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "open"
+        },
+        {
+          "probe": "inner",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "open"
+        },
+        {
+          "probe": "canvas",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "open"
+        },
+        {
+          "probe": "canvas",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "open"
+        },
+        {
+          "probe": "colorTile",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "open"
+        },
+        {
+          "probe": "colorTile",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "open"
+        },
+        {
+          "probe": "colorText",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "open"
+        },
+        {
+          "probe": "colorText",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "open"
+        },
+        {
+          "probe": "toggle",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "open"
+        },
+        {
+          "probe": "toggle",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "open"
+        },
+        {
+          "probe": "backing",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "open"
+        },
+        {
+          "probe": "backing",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "open"
+        }
+      ]
+    },
+    {
+      "id": "closed",
+      "observe": [
+        "direct",
+        "nested",
+        "inner",
+        "canvas",
+        "colorTile",
+        "colorText",
+        "toggle",
+        "status2",
+        "backing"
+      ],
+      "ready": [
+        "status2"
+      ],
+      "window": "main",
+      "action": {
+        "type": "click",
+        "at": [
+          465,
+          40
+        ]
+      },
+      "checks": [
+        {
+          "probe": "direct",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "mixed"
+        },
+        {
+          "probe": "direct",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "mixed"
+        },
+        {
+          "probe": "nested",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "mixed"
+        },
+        {
+          "probe": "nested",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "mixed"
+        },
+        {
+          "probe": "inner",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "mixed"
+        },
+        {
+          "probe": "inner",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "mixed"
+        },
+        {
+          "probe": "canvas",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "mixed"
+        },
+        {
+          "probe": "canvas",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "mixed"
+        },
+        {
+          "probe": "colorTile",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "mixed"
+        },
+        {
+          "probe": "colorTile",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "mixed"
+        },
+        {
+          "probe": "colorText",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "mixed"
+        },
+        {
+          "probe": "colorText",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "mixed"
+        },
+        {
+          "probe": "toggle",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "mixed"
+        },
+        {
+          "probe": "toggle",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "mixed"
+        },
+        {
+          "probe": "backing",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "mixed"
+        },
+        {
+          "probe": "backing",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "mixed"
+        }
+      ]
+    },
+    {
+      "id": "restore",
+      "observe": [
+        "direct",
+        "nested",
+        "inner",
+        "canvas",
+        "colorTile",
+        "colorText",
+        "toggle",
+        "status3",
+        "backing"
+      ],
+      "ready": [
+        "status3"
+      ],
+      "window": "main",
+      "action": {
+        "type": "click",
+        "at": [
+          465,
+          40
+        ]
+      },
+      "checks": [
+        {
+          "probe": "direct",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "closed"
+        },
+        {
+          "probe": "direct",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "closed"
+        },
+        {
+          "probe": "nested",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "closed"
+        },
+        {
+          "probe": "nested",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "closed"
+        },
+        {
+          "probe": "inner",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "closed"
+        },
+        {
+          "probe": "inner",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "closed"
+        },
+        {
+          "probe": "canvas",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "closed"
+        },
+        {
+          "probe": "canvas",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "closed"
+        },
+        {
+          "probe": "colorTile",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "closed"
+        },
+        {
+          "probe": "colorTile",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "closed"
+        },
+        {
+          "probe": "colorText",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "closed"
+        },
+        {
+          "probe": "colorText",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "closed"
+        },
+        {
+          "probe": "toggle",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "closed"
+        },
+        {
+          "probe": "toggle",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "closed"
+        },
+        {
+          "probe": "backing",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "closed"
+        },
+        {
+          "probe": "backing",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "closed"
+        }
+      ]
+    }
+  ]
+}

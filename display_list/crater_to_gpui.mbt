@@ -969,7 +969,7 @@ fn display_list_from_paint(
     cmds.push({ ..fill, rgba:pack_rgba_with_opacity(root.paint.background_color,root.paint.opacity) })
     { ..root, paint:{ ..root.paint,background_color:@values.Color::transparent() } }
   } else { root }
-  collect_node(root, -scroll_x, -scroll_y, 1.0, cmds, boxes, text_bytes, hit_boxes, hit_corners, None, None, viewport, local_icon, source, text_spacing)
+  collect_node(root, -scroll_x, -scroll_y, 1.0, cmds, boxes, text_bytes, hit_boxes, hit_corners, None, None, viewport, local_icon, source, text_spacing, { runs: Map([]) })
   cmds.push({
     op: 4, // EMOON_DRAW_POP_CLIP
     x: 0.0,
@@ -1211,6 +1211,7 @@ fn collect_node(
   local_icon : (String) -> String,
   source : LayoutSource,
   text_spacing : Map[UInt, (Bool, Double)],
+  backdrop_index : BackdropIndex,
 ) -> Unit {
   if !node.paint.should_render() {
     return
@@ -1401,7 +1402,7 @@ fn collect_node(
   } else { node.children }
   for child in ordered {
     if image_painted && node.tag == "img" && child.tag == "#text" { continue }
-    collect_node(child, x, y, opacity, cmds, boxes, text_bytes, hit_boxes, hit_corners, child_corners, child_paint, child_clip, local_icon, source, text_spacing)
+    collect_node(child, x, y, opacity, cmds, boxes, text_bytes, hit_boxes, hit_corners, child_corners, child_paint, child_clip, local_icon, source, text_spacing, backdrop_index)
   }
   if clips {
     cmds.push({
@@ -1421,7 +1422,7 @@ fn collect_node(
   }
   if parent_opacity == 1.0 && opacity < 1.0 &&
      !node.children.is_empty() && !node.paint.background_color.is_transparent() {
-    flatten_opacity(cmds, group_start, clip, opacity)
+    flatten_opacity(cmds, group_start, clip, opacity, backdrop_index)
   }
   if has_inset { cmds.push(clip_cmd(clip,4)) }
 }
