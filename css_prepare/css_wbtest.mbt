@@ -53,3 +53,25 @@ test "normalize_css_colors converts space-separated rgb and 4-digit hex" {
   assert_true(out.contains("border-color: rgba(0, 0, 0, 0.533);"))
   assert_true(out.has_prefix("#box {"))
 }
+
+///|
+test "transparent color mixes keep all comma-separated RGB channels" {
+  for rgb in ["rgb(221,40,60)", "rgb(221, 40, 60)", "rgb(221 40 60)"] {
+    assert_eq(
+      resolve_color_mix("color-mix(in srgb, " + rgb + " 75%, transparent)"),
+      "rgba(221, 40, 60, 0.75)",
+    )
+    assert_eq(
+      resolve_color_mix("color-mix(in srgb, transparent, " + rgb + " 75%)"),
+      "rgba(221, 40, 60, 0.75)",
+    )
+  }
+}
+
+///|
+test "color mix triplet shortcut does not discard alpha or percentage units" {
+  for color in ["rgb(20,30,40,.5)", "rgb(20 30 40 / .5)", "rgb(10%, 20%, 30%)"] {
+    let value = "color-mix(in srgb, " + color + " 75%, transparent)"
+    assert_eq(resolve_color_mix(value), value)
+  }
+}

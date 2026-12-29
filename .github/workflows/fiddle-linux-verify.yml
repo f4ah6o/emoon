@@ -43,7 +43,14 @@ jobs:
             libegl1-mesa-dev libgles2-mesa-dev libxkbcommon-dev \
             libpango1.0-dev libfontconfig1-dev fontconfig \
             libuv1-dev libnghttp2-dev libbrotli-dev libicu-dev \
-            fonts-dejavu-core fonts-noto-cjk xvfb xauth xdotool x11-apps x11-utils mesa-utils
+            fonts-dejavu-core fonts-noto-cjk fonts-liberation xvfb xauth xdotool x11-apps x11-utils mesa-utils
+          # CP32 compares a stack ending in Liberation Mono with the direct
+          # face, then switches to Arial or its metric-compatible alias.
+          mono="$(fc-match -f '%{family[0]}' 'Liberation Mono')"
+          sans="$(fc-match -f '%{family[0]}' Arial)"
+          echo "Font fixture prerequisites: Liberation Mono=$mono, Arial=$sans"
+          test "$mono" = "Liberation Mono"
+          case "$sans" in Arial|"Liberation Sans") ;; *) exit 1 ;; esac
 
       - name: Setup Node.js 24
         uses: actions/setup-node@v4
@@ -126,7 +133,18 @@ jobs:
       - name: Verify real X11 CP21 grid scroll, root offsets and clipped SVG artwork
         run: |
           set -euo pipefail
-          EMOON_BIN="$PWD/_build/native/release/build/cmd/emoon/emoon.exe" node scripts/pair/test/x11-cp21.mjs
+          EMOON_CP21_FAILURE_DIR="$PWD/_work/cp21-fixture-failure" \
+            EMOON_BIN="$PWD/_build/native/release/build/cmd/emoon/emoon.exe" node scripts/pair/test/x11-cp21.mjs
+
+      - name: Upload authored X11 fixture failure evidence
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: authored-x11-fixture-failure
+          if-no-files-found: warn
+          path: |
+            _work/cp21-fixture-failure/*/failure.json
+            _work/cp21-fixture-failure/*/cp21-*.png
 
       - name: Verify real linked IPC invoke and notification lifecycle
         run: |

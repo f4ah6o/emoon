@@ -40,7 +40,13 @@ fn raster_text(
     c.font_size <= 128 &&
     c.text_len <= 8192U &&
     c.y == c.y.floor() &&
-    !family.contains("monospace") &&
+    // A monospace fallback must not change the ink of proportional
+    // labels. Keep the primary generic (also expanded by web_family)
+    // on the native path for terminal cells.
+    family != "monospace" &&
+    !family.has_prefix("monospace,") &&
+    family != "DejaVu Sans Mono,monospace" &&
+    !family.has_prefix("DejaVu Sans Mono,monospace,") &&
     !family.has_prefix("system-ui") &&
     !text.contains("\n") &&
     !text.contains("\r") &&

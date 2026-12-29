@@ -366,6 +366,42 @@ fn LiveDomLayout::render_layout(
 }
 
 ///|
+// The painter and the flex layout omit indentation. Retaining the
+// extra nodes would break the node/box pairing in the text pass.
+// Keep a whole flex text sequence when it includes real text, even
+// across display:contents. Grids discard each empty item separately.
+fn strip_container_whitespace(children : Array[@node.Node], flex : Bool) -> Unit {
+  if !children.any(fn(c) { c.id == "#text" }) { return }
+  let items = []
+  let mut i = 0
+  while i < children.length() {
+    let first = i
+    let child = children[i]
+    i += 1
+    if child.id != "#text" {
+      items.push(child)
+      continue
+    }
+    while flex && i < children.length() && children[i].id == "#text" {
+      i += 1
+    }
+    let run = children[first:i]
+    // A measure-only node, non-breaking space or other content
+    // still occupies a slot.
+    if !run.all(fn(c) {
+      c.text is Some(text) &&
+        text.iter().all(ch => ch is (' ' | '\t' | '\n' | '\r' | '\u{c}'))
+    }) {
+      for item in run { items.push(item) }
+    }
+  }
+  if items.length() != children.length() {
+    children.clear()
+    children.append(items)
+  }
+}
+
+///|
 // Preserve the DOM through selector matching and inheritance. Flex layout and
 // painting must then see the same child order, including out-of-flow siblings.
 fn expand_flex_contents(
@@ -375,6 +411,20 @@ fn expand_flex_contents(
   intrinsic_parent? : Bool = false,
 ) -> Unit {
   let s = node.style
+  let family = match node.dom_id {
+    Some(uid) => hints.families.get(uid)
+    None => None
+  }
+  if family is Some(f) { s.font_family = f }
+  if node.dom_id is Some(uid) && hints.borders.get(uid) is Some(colors) {
+    let base = s.border_color
+    s.border_color = {
+      top: colors.top.unwrap_or(base.top),
+      right: colors.right.unwrap_or(base.right),
+      bottom: colors.bottom.unwrap_or(base.bottom),
+      left: colors.left.unwrap_or(base.left),
+    }
+  }
   if s.display is (Grid | InlineGrid) && s.writing_mode == HorizontalTb &&
      s.direction == Ltr && (s.justify_content is (Center | End | FlexEnd) ||
      s.align_content is (Center | End | FlexEnd)) &&
@@ -425,6 +475,7 @@ fn expand_flex_contents(
          child.style.font_family == "serif" {
         child.style.font_family = "monospace"
       }
+      if family is Some(f) { child.style.font_family = f }
       let autospace = hints.spaces_text(node.dom_id)
       if node.dom_id is Some(uid) && hints.normal_text.contains(uid) &&
          child.text is Some(text) && child.style.writing_mode == HorizontalTb &&
@@ -508,6 +559,8 @@ fn expand_flex_contents(
       expand_flex_contents(child, hints, grids, intrinsic_parent=intrinsic && (s.display == Block || (column && c.flex_basis is Auto)))
     }
   }
+  // Count rendered items before display:contents changes their parent.
+  if !hints.markers.is_empty() { number_ordered_items(node, hints.markers) }
   match node.style.display {
     Flex | InlineFlex | Contents | Block | Grid | InlineGrid => {
       if node.children.any(fn(c) { c.style.display == Contents }) {
@@ -521,19 +574,8 @@ fn expand_flex_contents(
           }
         }
       }
-      // The painter skips whitespace-only text. A grid must skip it
-      // before allocating tracks, or the next item's paint, geometry
-      // and hit target will refer to different children. Keep NBSP and
-      // non-empty anonymous items, including text from display:contents.
-      if s.display is (Grid | InlineGrid) && node.children.any(fn(c) { c.id == "#text" }) {
-        let items = node.children.filter(fn(c) {
-          !(c.id == "#text" && c.text is Some(text) &&
-            text.to_array().all(fn(ch) { ch is (' ' | '\t' | '\n' | '\r' | '\u{c}') }))
-        })
-        if items.length() != node.children.length() {
-          node.children.clear()
-          node.children.append(items)
-        }
+      if s.display is (Grid | InlineGrid | Flex | InlineFlex) {
+        strip_container_whitespace(node.children, s.display is (Flex | InlineFlex))
       }
       // The block pass collapses the painted gap but the intrinsic height
       // still counts both positive adjoining margins. Keep the larger one.
@@ -781,8 +823,10 @@ fn layout_document(
   let gutters = Map([])
   let effects = Map([])
   let hints : TextLayoutHints = {
-    normal_text: Map([]), auto_inputs: Map([]), autospace: Map([]), clip_svg: Map([]),
+    families: Map([]), normal_text: Map([]), auto_inputs: Map([]), autospace: Map([]), clip_svg: Map([]),
     wrapped: Map([]),
+    markers: Map([]),
+    borders: Map([]),
   }
   resolve_display_vars(doc.root, prepared, ctx, masks, gutters, inert, effects, hints)
   resolve_pre_fonts(doc.root, prepared, ctx)
@@ -1013,7 +1057,8 @@ fn paint_box(
 
 ///|
 fn extract_dom_id(raw : String) -> String {
-  if raw is ("#text" | "#text-ellipsis" | "#text-spaced" | "#text-spaced-ellipsis") {
+  if raw is ("#text" | "#text-ellipsis" | "#text-spaced" | "#text-spaced-ellipsis" |
+    "#list-marker") {
     return ""
   }
   match raw.find("#") {
@@ -1117,6 +1162,7 @@ fn collect_node(
   let clip = clipped_to(clip,node.clip,x,y)
   let has_inset = node.clip is Rect(..)
   if has_inset { cmds.push(clip_cmd(clip,3)) }
+  let group_start = cmds.length()
   let clips = w > 0.0 && h > 0.0 && (node.overflow_x != Visible || node.overflow_y != Visible)
   let mut child_clip = clip
   let mut image_painted = false
@@ -1157,43 +1203,8 @@ fn collect_node(
       if (bc & 0xFFU) > 0U {
         paint_box(cmds, box, node.paint, bc, bt)
       }
-    } else {
-      if bt > 0.0 && !node.paint.border_top_color.is_transparent() {
-        let bc = pack_rgba_with_opacity(node.paint.border_top_color, opacity)
-        if (bc & 0xFFU) > 0U {
-          cmds.push({
-            op: 1, x, y, w, h: bt, rgba: bc,
-            radius: 0.0, border_width: 0.0, text_offset: 0U, text_len: 0U, font_size: 0.0, image_id: 0U,
-          })
-        }
-      }
-      if bb > 0.0 && !node.paint.border_bottom_color.is_transparent() {
-        let bc = pack_rgba_with_opacity(node.paint.border_bottom_color, opacity)
-        if (bc & 0xFFU) > 0U {
-          cmds.push({
-            op: 1, x, y: y + h - bb, w, h: bb, rgba: bc,
-            radius: 0.0, border_width: 0.0, text_offset: 0U, text_len: 0U, font_size: 0.0, image_id: 0U,
-          })
-        }
-      }
-      if bl > 0.0 && !node.paint.border_left_color.is_transparent() {
-        let bc = pack_rgba_with_opacity(node.paint.border_left_color, opacity)
-        if (bc & 0xFFU) > 0U {
-          cmds.push({
-            op: 1, x, y, w: bl, h, rgba: bc,
-            radius: 0.0, border_width: 0.0, text_offset: 0U, text_len: 0U, font_size: 0.0, image_id: 0U,
-          })
-        }
-      }
-      if br > 0.0 && !node.paint.border_right_color.is_transparent() {
-        let bc = pack_rgba_with_opacity(node.paint.border_right_color, opacity)
-        if (bc & 0xFFU) > 0U {
-          cmds.push({
-            op: 1, x: x + w - br, y, w: br, h, rgba: bc,
-            radius: 0.0, border_width: 0.0, text_offset: 0U, text_len: 0U, font_size: 0.0, image_id: 0U,
-          })
-        }
-      }
+    } else if bt > 0 || bb > 0 || bl > 0 || br > 0 {
+      paint_border_edges(cmds, box, node.paint, opacity)
     }
     if node.src is Some(src) {
       let before = cmds.length()
@@ -1309,6 +1320,10 @@ fn collect_node(
       font_size: 0.0,
       image_id: 0U,
     })
+  }
+  if parent_opacity == 1.0 && opacity < 1.0 &&
+     !node.children.is_empty() && !node.paint.background_color.is_transparent() {
+    flatten_opacity(cmds, group_start, clip, opacity)
   }
   if has_inset { cmds.push(clip_cmd(clip,4)) }
 }

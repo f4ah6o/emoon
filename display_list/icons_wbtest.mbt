@@ -392,3 +392,44 @@ test "mixed SVG artwork and non-whitespace content are not definitions-only" {
   assert_false(only_symbol_definitions([definition, Text("visible")]))
   assert_false(only_symbol_definitions([Text("\t")]))
 }
+
+///|
+test "unused sprite templates never publish interaction styles" {
+  let page = LiveDomLayout::new(200, 120)
+  let defs =
+    #|<svg width="0" height="0">
+    #|  <symbol id="unused"><rect id="unusedRect" width="9" height="9"/></symbol>
+    #|  <symbol id="tile" viewBox="0 0 10 10"><rect id="tileRect" width="8" height="8"/></symbol>
+    #|</svg>
+  let icon =
+    #|<svg width="20" height="20"><use href="#tile"/></svg>
+  let css = ["symbol{pointer-events:none}"]
+  for body in [defs, defs + icon, icon + defs, defs] {
+    page.set_document(body, css~)
+    let list = page.ensure_layout()
+    let inert = page.source.unwrap().inert
+    assert_false(inert.contains("unused"))
+    assert_false(inert.contains("unusedRect"))
+    assert_eq(inert.contains("tile"), body != defs)
+    assert_eq(inert.contains("tileRect"), body != defs)
+    assert_eq(list.cmds.any(fn(c) { c.op == 6 }), body != defs)
+  }
+}
+
+///|
+test "mixed and nested SVGs keep the cascade inside symbol elements" {
+  let page = LiveDomLayout::new(160, 120)
+  let html =
+    #|<svg width="24" height="24">
+    #|  <symbol id="mixed"><rect id="mixedRect" width="9" height="9"/></symbol>
+    #|  <rect id="visible" width="10" height="10"/>
+    #|  <svg><symbol id="nested"><circle id="dot" r="4"/></symbol></svg>
+    #|</svg>
+  page.set_document(html, css=["symbol{pointer-events:none}"])
+  ignore(page.ensure_layout())
+  let inert = page.source.unwrap().inert
+  for id in ["mixed", "mixedRect", "nested", "dot"] {
+    assert_true(inert.contains(id))
+  }
+  assert_false(inert.contains("visible"))
+}

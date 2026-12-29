@@ -689,3 +689,88 @@ test "wrapped inline leading belongs to the padded parent, never to a second scr
   assert_false(page.scroll.ports.contains(92))
   assert_false(page.scroll.by_id.contains("span#name"))
 }
+
+///|
+test "font stacks advance past missing names, respecting quotes and order" {
+  guard @linux_text.require_grayscale_raster() is Ok(_) else { return }
+  let availability = Map([
+    ("local one", "Local One"),
+    ("local two", "Local Two"),
+    ("missing", ""),
+    ("serif", "Local Serif"),
+    ("monospace", ""),
+  ])
+  for
+    (list, expected) in [
+      ("'Missing', 'Local One', Local Two", "Local One,Local Two"),
+      (
+        "'Missing, Local One', \"Local Two\", serif", "Local Two,Times New Roman,Liberation Serif",
+      ),
+      ("Missing, monospace, Local One", "DejaVu Sans Mono,monospace,Local One"),
+      ("Local One, serif", "Local One,Times New Roman,Liberation Serif"),
+      ("'monospace', Local Two", "Local Two"),
+      ("'serif', Local Two", "Local Serif,Local Two"),
+      ("Local   One, Local One", "Local One"),
+    ] {
+    assert_eq(web_family_stack(list, availability), Some(expected))
+  }
+  for
+    invalid in [
+      "'Missing, serif", "'Missing' suffix, serif", "var(--bad),serif", "Local One, ",
+      ", Local Two", "Local One,,Local Two",
+    ] {
+    assert_eq(web_family_stack(invalid, availability), None)
+  }
+  for pattern in ["15px", "bold 15px/22px", "italic 15px / 1.3"] {
+    assert_eq(
+      shorthand_families(pattern + " 'Missing', monospace"),
+      Some("'Missing', monospace"),
+    )
+  }
+}
+
+///|
+test "inline labels inherit fallback stacks through variables and control resets" {
+  guard @linux_text.require_grayscale_raster() is Ok(_) else { return }
+  let page = LiveDomLayout::new(420, 320)
+  let doc =
+    #|<main><div><span id="expected">iiiiiiiiiiii</span></div>
+    #|<div><span id="variable">iiiiiiiiiiii</span></div>
+    #|<div><span id="short">iiiiiiiiiiii</span></div>
+    #|<div><span id="inline" style="font-family:var(--list)">iiiiiiiiiiii</span></div>
+    #|<div id="wrap"><button><span id="nested">iiiiiiiiiiii</span></button></div>
+    #|<div><span id="important">iiiiiiiiiiii</span></div></main>
+  let css =
+    #|main{--list:"A missing face 2718",monospace;font:15px/22px sans-serif}span{display:inline-flex}
+    #|#expected{font-family:monospace}#variable,#wrap{font-family:var(--list)}
+    #|#short{font:15px/22px 'A missing face 2718',monospace}button{font:inherit}
+    #|#important{font-family:var(--list)!important;font-family:sans-serif}
+  page.set_document(doc, css=[css])
+  let w = scrolled_box(page, "expected").width
+  assert_true(w > 0)
+  for id in ["variable", "short", "inline", "nested", "important"] {
+    assert_eq(scrolled_box(page, id).width, w)
+  }
+}
+
+///|
+test "inline flex baseline uses the same fallback face as its parent" {
+  guard @linux_text.require_grayscale_raster() is Ok(_) else { return }
+  let page = LiveDomLayout::new(420, 220)
+  for face in ["monospace", "Arial", "'Liberation Mono'"] {
+    page.set_document(
+      "<div><span id='direct'>iiiiiiiiiiiiiiiiiiii</span></div>" +
+      "<div id='clip'><span id='stack'>iiiiiiiiiiiiiiiiiiii</span></div>",
+      css=[
+        "body{margin:0;font:16px/24px Arial}span{display:inline-flex}" +
+        "div{position:absolute;left:24px;top:12px;width:96px;height:32px;" +
+        "overflow:auto;white-space:nowrap;scrollbar-width:none;font-family:" +
+        face + "}#clip{top:92px;font-family:'Absent face for baseline'," + face + "}",
+      ],
+    )
+    let direct = scrolled_box(page, "direct")
+    let stack = scrolled_box(page, "stack")
+    assert_eq(stack.width, direct.width)
+    assert_eq(stack.y - direct.y, 80.0)
+  }
+}

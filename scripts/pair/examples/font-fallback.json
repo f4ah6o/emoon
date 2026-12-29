@@ -1,0 +1,61 @@
+{
+  "schema": 1,
+  "name": "Font fallback and synchronous horizontal scroll range",
+  "windows": {"main": {"size": [512, 296]}},
+  "probes": {
+    "clip": {"id": "clip"},
+    "label": {"id": "label"},
+    "sample": {"id": "sample"},
+    "pan": {"id": "pan"},
+    "plain": {"id": "plain"},
+    "code": {"id": "code"},
+    "initial": {"id": "phase", "text": "open"},
+    "moved": {"id": "phase", "text": "pan"},
+    "short": {"id": "phase", "text": "plain"},
+    "restored": {"id": "phase", "text": "code"},
+    "wide": {"id": "status", "text": "Equal wide at 0"},
+    "shifted": {"id": "status", "text": "Equal wide at 32"},
+    "clamped": {"id": "status", "text": "Equal fits at 0"}
+  },
+  "steps": [
+    {
+      "id": "open",
+      "window": "main",
+      "observe": ["clip", "label", "sample", "pan", "plain", "code", "initial", "wide"],
+      "ready": ["initial"]
+    },
+    {
+      "id": "pan",
+      "action": {"type": "click", "target": "pan"},
+      "observe": ["clip", "label", "sample", "pan", "plain", "code", "moved", "shifted"],
+      "ready": ["moved"],
+      "checks": [
+        {"probe": "label", "axis": "x", "range": [-32, -32]},
+        {"probe": "sample", "axis": "x", "range": [0, 0]},
+        {"probe": "$scroll", "axis": "x", "range": [0, 0]}
+      ]
+    },
+    {
+      "id": "plain",
+      "action": {"type": "click", "target": "plain"},
+      "observe": ["clip", "label", "sample", "pan", "plain", "code", "short", "clamped"],
+      "ready": ["short"],
+      "checks": [
+        {"probe": "label", "axis": "x", "range": [32, 32]},
+        {"probe": "sample", "axis": "x", "range": [0, 0]},
+        {"probe": "$scroll", "axis": "x", "range": [0, 0]}
+      ]
+    },
+    {
+      "id": "code",
+      "action": {"type": "click", "target": "code"},
+      "observe": ["clip", "label", "sample", "pan", "plain", "code", "restored", "wide"],
+      "ready": ["restored"],
+      "checks": [
+        {"probe": "label", "axis": "x", "range": [0, 0]},
+        {"probe": "sample", "axis": "x", "range": [0, 0]},
+        {"probe": "$scroll", "axis": "x", "range": [0, 0]}
+      ]
+    }
+  ]
+}
