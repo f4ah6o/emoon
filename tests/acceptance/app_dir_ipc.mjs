@@ -3,6 +3,7 @@
 // APIs through contextBridge, real Main handlers return promises, and the
 // renderer updates its DOM only after the preload Promise settles.
 import assert from 'node:assert/strict'
+import { chainEvidenceReady } from './ipc_chain_readiness.mjs'
 import { spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, rmSync, writeFileSync } from 'node:fs'
@@ -297,9 +298,14 @@ try {
   await clickOnce(window.id, 100, 290)
   const chain = await waitFor(() => {
     const shot = capture(window.id, 'chain-pass')
-    return checkBar(shot, 'chain-pass', [['result', 10, '35,134,54']]) ? shot : null
-  }, 20000, 50, 'input and timer during invoke chain')
-  const chainLog = combinedLog()
+    if (!checkBar(shot, 'chain-pass', [['result', 10, '35,134,54']])) return null
+    // X11 pixels can be visible before stdout/stderr data callbacks run.
+    // Wait for the actual terminal record without adding any timeout,
+    // then verify every exact chain stage against this same log snapshot.
+    const log = combinedLog()
+    return chainEvidenceReady(log, reloaded.newDoc) ? { shot, log } : null
+  }, 20000, 50, 'input and timer during invoke chain plus terminal diagnostics')
+  const chainLog = chain.log
   const reports = [...chainLog.matchAll(/CP42_CHAIN_RESULT (\{[^\n]*\})/g)]
   assert.equal(reports.length, 1, 'one exact chain report')
   const counts = JSON.parse(reports[0][1])
@@ -314,7 +320,7 @@ try {
   assert.deepEqual(stages.map(m => [m[1],m[2]]), settlements.map(m => [m[1],m[2]]), 'no lost, duplicated, reordered, or cross-document requests')
   assert.ok(stages.every(m => m[1] === reloaded.newDoc), 'chain belongs only to replacement document')
   assert.doesNotMatch(chainLog, /emoon: ipc (stage|main-handler-start|preload-settled) .* channel="ipc:stale-followup"/)
-  summary.chain = { ...counts, document: reloaded.newDoc, staged: stages.length, settled: settlements.length, running: running.pngPath, completed: chain.pngPath }
+  summary.chain = { ...counts, document: reloaded.newDoc, staged: stages.length, settled: settlements.length, running: running.pngPath, completed: chain.shot.pngPath }
   assert.deepEqual(snapshotDir(fixture), beforeHashes, 'fixture changed during run')
   assert.equal(exited, null, 'fixture exited before the test finished')
 } finally {
