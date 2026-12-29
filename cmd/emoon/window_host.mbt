@@ -1065,6 +1065,12 @@ fn run_renderer(
     Json::array(values).stringify()
   }
   fn measured(uid : Int) -> String {
+    // A viewport has scroll metrics but no element box. Never substitute
+    // the body's border bounds or an author-supplied document ID.
+    if uid == -1 {
+      guard scratch.committed_scroll(uid) is Some((w, h, x, y)) else { return "" }
+      return Json::array([w, h, x, y].map(fn(n) { Json::number(n) })).stringify()
+    }
     guard scratch.committed_geometry(uid) is Some(m) else {
       // A hidden clone must never borrow a duplicate author's box or port.
       return "[0,0,0,0,0,0,0,0,0,0,0,0,0,0]"

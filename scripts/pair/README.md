@@ -73,7 +73,7 @@ node cli.mjs run --scenario examples/scroll.json --app examples/scroll-app \
 
 ```sh
 node cli.mjs run --scenario examples/panes.json --app examples/panes-app \
-  --electron "$ELECTRON_BIN" --emoon "$EMOON_BIN" --repeat 3 --out nested
+  --electron "$ELECTRON_BIN" --emoon "$EMOON_BIN" --repeat 3 --out panes
 ```
 
 `examples/preferences.json` では、DOM から挿入した段落、単一行の入力欄とリセット操作、ウィンドウの幅に応じたラベルの省略を確認します。省略したラベルもテキストプローブでは全文を検証します。
@@ -83,6 +83,14 @@ node cli.mjs run --scenario examples/panes.json --app examples/panes-app \
 `examples/measure.json` では、同じ ID の要素が一時的に存在する複製と元の要素を `ResizeObserver` で個別に計測します。枠線と余白を含む外寸を保って余白だけを変え、内容領域の寸法と位置、表示領域の寸法を確認します。監視していない要素の枠線を除いた寸法、親の右端から張り出した複製による内容幅、非表示にした複製の幅 0 と再表示後の幅も比較します。
 
 `examples/nested.json` では、入れ子のスクロール領域を移動した直後と、次のクリックで位置を読み直したときの両方を比較します。同じ ID を持つ一時複製の内容寸法と移動後の座標、下端と右端を超える要求の補正、先頭に戻した後の通知回数も検査します。
+
+`examples/grid-labels.json` では、改行の有無が異なる二つのグリッドでボタンとラベルの位置、改行しない空白の配置を確認します。幅を狭めて高さ 80px の領域を縦にスクロールし、離散入力の通知量 120px、1 回目の移動量 80px と 2 回目の残り 8px、移動後のクリックと再拡大後の位置を検査します。
+
+`examples/page-offsets.json` では、ウィンドウを端より先へ移動した直後に `document.scrollingElement` と `window.scrollX/Y`、`pageXOffset/YOffset`、子要素と固定パネルの矩形を読み取ります。同じ処理中に `scrollBy` で引き返したときの位置と、確定後の document と window への通知回数も検査します。
+
+`examples/resize-scroll.json` では、ページと内部のパネルを同時に移動し、同じイベント処理中に内容の幅と高さを変更します。末尾の指定後に読み取りを挟む場合と挟まない場合、縮小後に位置を読み直してから再び拡大する場合を比べます。移動量と同期的に取得した矩形、内容の寸法、最終的な通知回数を検査します。
+
+`examples/color-wheels.json` では、インライン SVG の図形で切り抜いた円すいグラデーションと、負の原点を持つ図形を表示します。内部のパネルをスクロールし、幅を縮小して戻る方向へ移動したときの色、重なり、位置を比較します。
 
 `examples/orientation.json` は、回転した SVG の向きと、回転前後で異なる寸法を比較します。幅を縮めて戻すたびに、`getBoundingClientRect()` の外接矩形、`clientWidth`、`offsetWidth`、`ResizeObserver` の枠線と内容の寸法を確認します。
 
@@ -103,6 +111,14 @@ node cli.mjs run --scenario examples/measure.json --app examples/measure-app \
   --electron "$ELECTRON_BIN" --emoon "$EMOON_BIN" --repeat 3 --out measure
 node cli.mjs run --scenario examples/nested.json --app examples/nested-app \
   --electron "$ELECTRON_BIN" --emoon "$EMOON_BIN" --repeat 3 --out nested
+node cli.mjs run --scenario examples/grid-labels.json --app examples/grid-labels-app \
+  --electron "$ELECTRON_BIN" --emoon "$EMOON_BIN" --repeat 3 --out grid-labels
+node cli.mjs run --scenario examples/page-offsets.json --app examples/page-offsets-app \
+  --electron "$ELECTRON_BIN" --emoon "$EMOON_BIN" --repeat 3 --out page-offsets
+node cli.mjs run --scenario examples/resize-scroll.json --app examples/resize-scroll-app \
+  --electron "$ELECTRON_BIN" --emoon "$EMOON_BIN" --repeat 3 --out resize-scroll
+node cli.mjs run --scenario examples/color-wheels.json --app examples/color-wheels-app \
+  --electron "$ELECTRON_BIN" --emoon "$EMOON_BIN" --repeat 3 --out color-wheels
 node cli.mjs run --scenario examples/orientation.json --app examples/orientation-app \
   --electron "$ELECTRON_BIN" --emoon "$EMOON_BIN" --repeat 3 --out orientation
 node cli.mjs run --scenario examples/media-lines.json --app examples/media-lines-app \

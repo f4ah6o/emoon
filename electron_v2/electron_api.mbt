@@ -1136,7 +1136,8 @@ pub fn ElectronV2Runtime::poll_event(self : ElectronV2Runtime) -> NativeEvent? {
               Some(win) => {
                 // GPUI X11 represents a discrete button tick as 40. Chromium
                 // scrolls three such lines. Keep continuous backends in pixels.
-                let factor = if self.gpui_host is X11(_) { 3.0 } else { 1.0 }
+                let discrete = self.gpui_host is X11(_)
+                let factor = if discrete { 3.0 } else { 1.0 }
                 let dx = delta.x() * factor
                 let dy = delta.y() * factor
                 let x = position.x()
@@ -1145,7 +1146,9 @@ pub fn ElectronV2Runtime::poll_event(self : ElectronV2Runtime) -> NativeEvent? {
                 let target = win.layout.wheel_target(x,y)
                 let script = "typeof __emoonWheel === 'function' ? __emoonWheel(\{target},\{x},\{y},\{dx},\{dy}) : null"
                 let allow = win.renderer_ctx.eval_json(script, "<wheel>")
-                if allow != Some("false") { ignore(win.layout.wheel(x,y,dx,dy)) }
+                if allow != Some("false") {
+                  ignore(win.layout.wheel(x, y, dx, dy, discrete~))
+                }
                 if allow is Some("true"|"false") {
                   ignore(win.isolate.perform_microtask_checkpoint())
                   // The DOM host must flush scroll listeners before presenting

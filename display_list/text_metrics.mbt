@@ -436,7 +436,43 @@ fn normal_text_height(font : String, text : String, size : Double, weight : Doub
 // the primary font's bounds. A taller fallback glyph may paint outside
 // that box. Only refine a verified single-line run.
 fn shape_single_inline(node : @node.Node, box : @core_layout.Layout) -> Unit {
-  guard node.style.display == Block && node.children is [span] &&
+  // A button's ordinary flow content is centered in the available
+  // content height. Respect author flex/grid alignment and leave extra
+  // lines, positioned children and authored insets alone.
+  let button = (node.id == "button" || node.id.has_prefix("button#") ||
+    node.id.has_prefix("button.")) && node.style.display is (Block | InlineBlock | FlowRoot) &&
+    node.style.writing_mode == HorizontalTb
+  if button && node.children is [child] && box.children is [line] &&
+    child.id == line.id && child.style.position == Static &&
+    child.style.display == Inline && child.style.writing_mode == HorizontalTb &&
+    (child.id == "#text" || child.children is [{ id: "#text", .. }]) &&
+    line.margin.top == 0 && line.margin.bottom == 0 &&
+    line.height > 0 && line.height <= child.style.line_height {
+    let top = box.border.top + box.padding.top
+    let free = box.height - top - box.border.bottom - box.padding.bottom - line.height
+    if free > 0 && line.y == top {
+      box.children[0] = { ..line, y: top + free / 2 }
+    }
+  }
+  guard node.style.display == Block || button else { return }
+  let room = box.width - box.padding.left - box.padding.right - box.border.left - box.border.right
+  // The inline pass can align a multi-word anonymous line on the longest
+  // word even when the entire run fits. Preserve the aligned edge and
+  // use the same unwrapped advance as a single inline wrapper.
+  if node.children is [leaf] && leaf.id == "#text" && leaf.measure is Some(measure) &&
+    box.children is [line] && line.id == leaf.id && leaf.style.display == Inline &&
+    leaf.style.position == Static && leaf.style.writing_mode == HorizontalTb &&
+    leaf.style.direction == Ltr && node.style.text_align is (Center | End | Right) &&
+    line.height == leaf.style.line_height && leaf.text is Some(text) &&
+    !text.contains("\n") && @linux_text.require_grayscale_raster() is Ok(_) {
+    let w = (measure.func)(0.0, 0.0).max_width
+    if w > line.width && w <= room {
+      let dx = if node.style.text_align == Center { (line.width - w) / 2 } else { line.width - w }
+      box.children[0] = { ..line, x: line.x + dx, width: w }
+    }
+    return
+  }
+  guard node.children is [span] &&
     box.children is [item] && span.id == item.id && span.id != "#text" &&
     span.style.display == Inline && span.style.position == Static &&
     span.style.writing_mode == HorizontalTb && span.style.direction == Ltr &&
@@ -450,7 +486,6 @@ fn shape_single_inline(node : @node.Node, box : @core_layout.Layout) -> Unit {
     item.height == run.height else { return }
   let s = leaf.style
   let w = (measure.func)(0.0,0.0).max_width
-  let room = box.width - box.padding.left - box.padding.right - box.border.left - box.border.right
   guard w > 0 && w <= room && @linux_text.require_grayscale_raster() is Ok(_) &&
     ink_measure("Hg", web_family(s.font_family, text), s.font_size, s.font_weight)
     is Some(font) else { return }

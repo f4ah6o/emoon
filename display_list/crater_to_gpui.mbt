@@ -488,7 +488,7 @@ fn expand_flex_contents(
     }
   }
   match node.style.display {
-    Flex | InlineFlex | Contents | Block | Grid => {
+    Flex | InlineFlex | Contents | Block | Grid | InlineGrid => {
       if node.children.any(fn(c) { c.style.display == Contents }) {
         let children = node.children.copy()
         node.children.clear()
@@ -498,6 +498,20 @@ fn expand_flex_contents(
           } else {
             node.children.push(child)
           }
+        }
+      }
+      // The painter skips whitespace-only text. A grid must skip it
+      // before allocating tracks, or the next item's paint, geometry
+      // and hit target will refer to different children. Keep NBSP and
+      // non-empty anonymous items, including text from display:contents.
+      if s.display is (Grid | InlineGrid) && node.children.any(fn(c) { c.id == "#text" }) {
+        let items = node.children.filter(fn(c) {
+          !(c.id == "#text" && c.text is Some(text) &&
+            text.to_array().all(fn(ch) { ch is (' ' | '\t' | '\n' | '\r' | '\u{c}') }))
+        })
+        if items.length() != node.children.length() {
+          node.children.clear()
+          node.children.append(items)
         }
       }
       // The block pass collapses the painted gap but the intrinsic height
@@ -648,6 +662,44 @@ fn fix_capped_widths(node : @node.Node, box : @core_layout.Layout, hints : TextL
     for i in 0..<node.children.length() {
       if node.children[i].id != box.children[i].id { continue }
       let c = node.children[i].style
+      // The grid pass may give an auto-width block the full containing
+      // width despite also placing it after its leading margin. Restore
+      // the stretch width before sizing its tracks, respecting box sizing.
+      if s.display is (Block | FlowRoot | InlineBlock) && s.writing_mode == HorizontalTb &&
+        c.display == Grid && c.width is Auto && c.position is (Static | Relative) &&
+        c.writing_mode == HorizontalTb {
+        let item = box.children[i]
+        let content = box.width - box.padding.left - box.padding.right - box.border.left - box.border.right
+        let leading = scroll_length(c.margin.left, content).unwrap_or(0.0)
+        let trailing = scroll_length(c.margin.right, content).unwrap_or(0.0)
+        let margins = leading + trailing
+        if margins != 0 && content > 0 {
+          let edges = if c.box_sizing == BorderBox { 0.0 } else {
+            item.padding.left + item.padding.right + item.border.left + item.border.right
+          }
+          let low = scroll_length(c.min_width, content).unwrap_or(0.0)
+          let high = scroll_length(c.max_width, content)
+          fn constrain(value : Double) -> Double {
+            value.min(high.unwrap_or(value)).max(low)
+          }
+          let preferred = content - margins - edges
+          let width = constrain(preferred)
+          // A min/max constraint can already cap the border box while
+          // track sizes still reflect the entire first-pass width.
+          if item.width == constrain(content - edges) + edges {
+            // Grid percentages otherwise resolve again against the reduced
+            // track area instead of the containing block.
+            if c.margin.left is (Percent(_) | Calc(_, _)) {
+              c.margin = { ..c.margin, left: Length(leading) }
+            }
+            if c.margin.right is (Percent(_) | Calc(_, _)) {
+              c.margin = { ..c.margin, right: Length(trailing) }
+            }
+            c.width = if width == preferred { Calc(-margins - edges, 1.0) } else { Length(width) }
+            changed = true
+          }
+        }
+      }
       // A min() cap can size the outer flex item correctly but leave the
       // space distributed to its children at zero. Once the containing
       // block is known, keep only the active branch of the cap.
@@ -1110,7 +1162,7 @@ fn collect_node(
       } else {
         src
       }
-      source.icons.emit_svg(image, x, y, w, h, opacity, cmds, text_bytes, turns=image_turns(node))
+      source.icons.emit_svg(image, x, y, w, h, opacity, cmds, text_bytes, turns=image_turns(node), inline_svg=node.tag == "svg")
       image_painted = cmds.length() > before
     }
     match node.text {

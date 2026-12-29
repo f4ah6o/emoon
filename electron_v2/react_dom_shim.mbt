@@ -525,11 +525,14 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    }
     #|    // HTML/body have no typed UID layout entry. Keep the legacy fallback.
     #|    if (el === document.documentElement || el === document.body) return null;
+    #|    return scratchBox(el, temporary, el._uid);
+    #|  }
+    #|  function scratchBox(el, temporary, uid) {
     #|    // Newly connected nodes can be synchronously measured before their
     #|    // first committed frame. Reuse an unmodified scratch tree by UID,
     #|    // never an author ID or a clone-specific forced-visibility snapshot.
     #|    if (!temporary && scratchRevision === revision) {
-    #|      const result = syncRect(JSON.stringify({cachedUid:el._uid, scratchRevision:revision}));
+    #|      const result = syncRect(JSON.stringify({cachedUid:uid, scratchRevision:revision}));
     #|      if (result) return JSON.parse(result);
     #|    }
     #|    scratchRevision = -1;
@@ -559,31 +562,59 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    }
     #|    return false;
     #|  }
-    #|  function scrollOffset(el, index, requested) {
-    #|    if (!scrollRequests.has(el) || !el.isConnected) return requested;
-    #|    return nativeBox(el, temporaryBox(el), true)?.[index] ?? requested;
+    #|  // A private layout can shorten the range before an event is delivered.
+    #|  // Retain the resulting position, not the original out-of-range request:
+    #|  // later growth in the same JS task must not move the port a second time.
+    #|  function syncScroll(el) {
+    #|    if (typeof syncRect !== 'function') return null;
+    #|    const page = el === document.documentElement;
+    #|    const values = page ? scratchBox(el, false, -1) : nativeBox(el, temporaryBox(el), true);
+    #|    if (!values) return null;
+    #|    const [width, height, x, y] = page ? values
+    #|      : [values[10] ?? values[6], values[11] ?? values[7], values[12], values[13]];
+    #|    if (Number.isFinite(x) && Number.isFinite(y)) {
+    #|      if (el._scrollLeft !== x || el._scrollTop !== y) {
+    #|        el._scrollLeft = x;
+    #|        el._scrollTop = y;
+    #|        scrollRequests.add(el);
+    #|      }
+    #|      el._scrollRevision = revision;
+    #|    }
+    #|    return [width, height];
+    #|  }
+    #|  function scrollOffset(el, key) {
+    #|    if (!el.isConnected) return 0;
+    #|    if (el[key] && published !== revision && el._scrollRevision !== revision) syncScroll(el);
+    #|    return el[key];
     #|  }
     #|  function scrollSize(el, horizontal) {
     #|    if (!el.isConnected) return 0;
-    #|    const temporary = temporaryBox(el);
-    #|    if (temporary || layoutTargets.uids?.get(el._uid) !== el || scrollRequests.has(el)) {
-    #|      const box = nativeBox(el, temporary, true);
-    #|      const size = horizontal ? box?.[10] ?? box?.[6] : box?.[11] ?? box?.[7];
+    #|    const page = el === document.documentElement;
+    #|    const fresh = page ? !el._port : temporaryBox(el) || layoutTargets.uids?.get(el._uid) !== el;
+    #|    if (fresh || scrollRequests.has(el) || (el._port && published !== revision)) {
+    #|      const size = syncScroll(el)?.[horizontal ? 0 : 1];
     #|      if (size != null) return Math.round(size);
     #|    }
     #|    return horizontal ? el._port?.width ?? el.clientWidth : el._port?.height ?? el.clientHeight;
     #|  }
-    #|  function requestScroll(el, key, value) {
-    #|    const n = Number(value);
-    #|    const px = Number.isFinite(n) ? Math.max(0, n) : 0;
-    #|    if (el[key] === px) return;
-    #|    el[key] = px;
-    #|    if (el === document.documentElement) {
-    #|      g.scrollX = g.pageXOffset = el._scrollLeft;
-    #|      g.scrollY = g.pageYOffset = el._scrollTop;
-    #|    }
+    #|  function requestScroll(el, x, y) {
+    #|    if (!el.isConnected) return;
+    #|    const px = value => Number.isFinite(value) ? Math.max(0, value) : 0;
+    #|    const left = x === undefined ? el._scrollLeft : px(x);
+    #|    const top = y === undefined ? el._scrollTop : px(y);
+    #|    if (el._scrollLeft === left && el._scrollTop === top) return;
+    #|    el._scrollLeft = left;
+    #|    el._scrollTop = top;
     #|    scrollRequests.add(el);
     #|    markDirty();
+    #|    // Resolve both axes together, even when there is no immediate getter.
+    #|    if (left || top) syncScroll(el);
+    #|  }
+    #|  function moveScroll(el, x, y, relative) {
+    #|    if (x && typeof x === 'object') { y = x.top; x = x.left; }
+    #|    const left = typeof x !== 'number' ? undefined : relative ? el.scrollLeft + x : x;
+    #|    const top = typeof y !== 'number' ? undefined : relative ? el.scrollTop + y : y;
+    #|    requestScroll(el, left, top);
     #|  }
     #|  // Compile the selector once per query. Match from the subject up the
     #|  // tree: ".a .b" may match any descendant, while ".a > .b" may not.
@@ -900,30 +931,14 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    }
     #|    getAttributeNames() { return [...this.attributes.keys()]; }
     #|    getClientRects() { return [this.getBoundingClientRect()]; }
-    #|    get scrollTop() { return scrollOffset(this, 13, this._scrollTop); }
-    #|    set scrollTop(v) { requestScroll(this, '_scrollTop', v); }
-    #|    get scrollLeft() { return scrollOffset(this, 12, this._scrollLeft); }
-    #|    set scrollLeft(v) { requestScroll(this, '_scrollLeft', v); }
+    #|    get scrollTop() { return scrollOffset(this, '_scrollTop'); }
+    #|    set scrollTop(v) { requestScroll(this, undefined, Number(v)); }
+    #|    get scrollLeft() { return scrollOffset(this, '_scrollLeft'); }
+    #|    set scrollLeft(v) { requestScroll(this, Number(v), undefined); }
     #|    scroll(...args) { this.scrollTo(...args); }
     #|    scrollIntoView() {}
-    #|    scrollTo(x, y) {
-    #|      if (x && typeof x === 'object') {
-    #|        if (typeof x.left === 'number') this.scrollLeft = x.left;
-    #|        if (typeof x.top === 'number') this.scrollTop = x.top;
-    #|      } else {
-    #|        if (typeof x === 'number') this.scrollLeft = x;
-    #|        if (typeof y === 'number') this.scrollTop = y;
-    #|      }
-    #|    }
-    #|    scrollBy(x, y) {
-    #|      if (x && typeof x === 'object') {
-    #|        if (typeof x.left === 'number') this.scrollLeft += x.left;
-    #|        if (typeof x.top === 'number') this.scrollTop += x.top;
-    #|      } else {
-    #|        if (typeof x === 'number') this.scrollLeft += x;
-    #|        if (typeof y === 'number') this.scrollTop += y;
-    #|      }
-    #|    }
+    #|    scrollTo(x, y) { moveScroll(this, x, y, false); }
+    #|    scrollBy(x, y) { moveScroll(this, x, y, true); }
     #|    setPointerCapture() {}
     #|    releasePointerCapture() {}
     #|    hasPointerCapture() { return false; }
@@ -2589,7 +2604,7 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|  const VOID_TAGS = new Set(['area','base','br','col','embed','hr','img','input','link','meta','param','source','track','wbr']);
     #|  function decodeEntities(s) {
     #|    return String(s).replace(/&(amp|lt|gt|quot|#39|nbsp);/g, (_, e) => ({
-    #|      amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'", nbsp: ' ',
+    #|      amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'", nbsp: '\u00a0',
     #|    }[e] || ''));
     #|  }
     #|  function parseInto(parent, html) {
@@ -2746,10 +2761,14 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|  if (typeof g.innerHeight !== 'number') g.innerHeight = 800;
     #|  if (typeof g.outerWidth !== 'number') g.outerWidth = g.innerWidth;
     #|  if (typeof g.outerHeight !== 'number') g.outerHeight = g.innerHeight;
-    #|  g.scrollX = 0;
-    #|  g.scrollY = 0;
-    #|  g.pageXOffset = 0;
-    #|  g.pageYOffset = 0;
+    #|  // Window aliases and scrollingElement always read the same clamped
+    #|  // offset, including between an assignment and the next live frame.
+    #|  for (const [name, key] of [['scrollX', 'scrollLeft'], ['pageXOffset', 'scrollLeft'],
+    #|    ['scrollY', 'scrollTop'], ['pageYOffset', 'scrollTop']]) {
+    #|    Object.defineProperty(g, name, {
+    #|      configurable: true, enumerable: true, get: () => document.documentElement[key],
+    #|    });
+    #|  }
     #|  g.scroll = g.scrollTo = (...args) => document.documentElement.scrollTo(...args);
     #|  g.scrollBy = (...args) => document.documentElement.scrollBy(...args);
     #|  Object.defineProperty(document, 'scrollingElement', {get: () => document.documentElement});
@@ -3161,7 +3180,7 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    targets.watched = new Set();
     #|    targets.query = query;
     #|    targets.forceVisibility = forceVisibility;
-    #|    if (query) {
+    #|    if (query && query !== document.documentElement) {
     #|      targets.watched.add(query);
     #|      targets.chain = new Set();
     #|      for (let p = query; p; p = p.parentElement) targets.chain.add(p);
@@ -3186,6 +3205,7 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    for (const el of scrollRequests) {
     #|      if (el.isConnected) scrolls.push([el === document.documentElement ? -1 : el._uid, el._scrollLeft, el._scrollTop]);
     #|    }
+    #|    if (query === document.documentElement) return {html, styles, scrolls, queryUid: -1};
     #|    if (query) {
     #|      const key = query.id || measures.find(k => targets.get(k) === query);
     #|      return {html, styles, key, scrolls, queryUid: targets.uids.get(query._uid) === query ? query._uid : undefined};
@@ -3291,10 +3311,6 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|      if (!scrollRequests.has(el)) {
     #|        el._scrollLeft = x;
     #|        el._scrollTop = y;
-    #|        if (uid === -1) {
-    #|          g.scrollX = g.pageXOffset = x;
-    #|          g.scrollY = g.pageYOffset = y;
-    #|        }
     #|      }
     #|    }
     #|    for (const el of ports) if (!next.has(el)) {

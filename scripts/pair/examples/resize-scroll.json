@@ -1,0 +1,205 @@
+{
+  "schema": 1,
+  "name": "Changing scroll extents",
+  "windows": {"main": {"size": [632, 384]}},
+  "probes": {
+    "flag": {"id": "flag"},
+    "controls": {"id": "controls"},
+    "panel": {"id": "panel"},
+    "plate": {"id": "plate"},
+    "grow": {"id": "grow"},
+    "end": {"id": "end"},
+    "shrink": {"id": "shrink"},
+    "replace": {"id": "replace"},
+    "read": {"id": "read"},
+    "reset": {"id": "reset"},
+    "unread": {"id": "unread"},
+    "prior1": {"id": "prior", "text": "Prior 150, 114 / 150, 114"},
+    "offset1": {"id": "offset", "text": "Offsets 150, 114 / 150, 114"},
+    "size1": {"id": "size", "text": "Extents 410 x 266 / 872 x 568"},
+    "rect1": {"id": "rect", "text": "Rectangles -118, -12 / 112, 92"},
+    "events1": {"id": "events", "text": "Events 1 / 1"},
+    "prior1b": {"id": "prior", "text": "Prior -"},
+    "offset2": {"id": "offset", "text": "Offsets 240, 184 / 240, 184"},
+    "rect2": {"id": "rect", "text": "Rectangles -208, -82 / 22, 22"},
+    "events2": {"id": "events", "text": "Events 2 / 2"},
+    "size3": {"id": "size", "text": "Extents 320 x 196 / 782 x 498"},
+    "events3": {"id": "events", "text": "Events 3 / 3"},
+    "prior4": {"id": "prior", "text": "Prior 50, 34 / 50, 34"},
+    "offset4": {"id": "offset", "text": "Offsets 50, 34 / 50, 34"},
+    "rect4": {"id": "rect", "text": "Rectangles -18, 68 / 212, 172"},
+    "events4": {"id": "events", "text": "Events 4 / 4"},
+    "offset5": {"id": "offset", "text": "Offsets 0, 0 / 0, 0"},
+    "rect5": {"id": "rect", "text": "Rectangles 32, 102 / 262, 206"},
+    "events5": {"id": "events", "text": "Events 5 / 5"},
+    "events6": {"id": "events", "text": "Events 6 / 6"}
+  },
+  "steps": [
+    {
+      "id": "open",
+      "window": "main",
+      "observe": ["flag", "controls", "panel", "plate", "grow", "end", "shrink", "replace", "read", "reset", "unread"],
+      "ready": ["plate", "controls"]
+    },
+    {
+      "id": "grow",
+      "action": {"type": "click", "target": "grow"},
+      "observe": ["flag", "controls", "panel", "plate", "grow", "end", "shrink", "replace", "read", "reset", "unread", "prior1", "offset1", "size1", "rect1", "events1"],
+      "ready": ["plate", "controls"],
+      "checks": [
+        {"probe": "$scroll", "axis": "x", "range": [150, 150]},
+        {"probe": "flag", "axis": "x", "range": [-150, -150]},
+        {"probe": "plate", "axis": "x", "range": [-150, -150]},
+        {"probe": "panel", "axis": "x", "range": [0, 0]},
+        {"probe": "$scroll", "axis": "y", "range": [114, 114]},
+        {"probe": "flag", "axis": "y", "range": [-114, -114]},
+        {"probe": "plate", "axis": "y", "range": [-114, -114]},
+        {"probe": "panel", "axis": "y", "range": [0, 0]}
+      ]
+    },
+    {
+      "id": "read-grow",
+      "action": {"type": "click", "target": "read"},
+      "observe": ["flag", "controls", "panel", "plate", "grow", "end", "shrink", "replace", "read", "reset", "unread", "prior1b", "offset1", "size1", "rect1", "events1"],
+      "ready": ["plate", "controls"],
+      "checks": [
+        {"probe": "$scroll", "axis": "x", "range": [0, 0]},
+        {"probe": "flag", "axis": "x", "range": [0, 0]},
+        {"probe": "plate", "axis": "x", "range": [0, 0]},
+        {"probe": "panel", "axis": "x", "range": [0, 0]},
+        {"probe": "$scroll", "axis": "y", "range": [0, 0]},
+        {"probe": "flag", "axis": "y", "range": [0, 0]},
+        {"probe": "plate", "axis": "y", "range": [0, 0]},
+        {"probe": "panel", "axis": "y", "range": [0, 0]}
+      ]
+    },
+    {
+      "id": "end",
+      "action": {"type": "click", "target": "end"},
+      "observe": ["flag", "controls", "panel", "plate", "grow", "end", "shrink", "replace", "read", "reset", "unread", "prior1b", "offset2", "size1", "rect2", "events2"],
+      "ready": ["plate", "controls"],
+      "checks": [
+        {"probe": "$scroll", "axis": "x", "range": [90, 90]},
+        {"probe": "flag", "axis": "x", "range": [-90, -90]},
+        {"probe": "plate", "axis": "x", "range": [-90, -90]},
+        {"probe": "panel", "axis": "x", "range": [0, 0]},
+        {"probe": "$scroll", "axis": "y", "range": [70, 70]},
+        {"probe": "flag", "axis": "y", "range": [-70, -70]},
+        {"probe": "plate", "axis": "y", "range": [-70, -70]},
+        {"probe": "panel", "axis": "y", "range": [0, 0]}
+      ]
+    },
+    {
+      "id": "shrink",
+      "action": {"type": "click", "target": "shrink"},
+      "observe": ["flag", "controls", "panel", "plate", "grow", "end", "shrink", "replace", "read", "reset", "unread", "prior1b", "offset1", "size3", "rect1", "events3"],
+      "ready": ["plate", "controls"],
+      "checks": [
+        {"probe": "$scroll", "axis": "x", "range": [-90, -90]},
+        {"probe": "flag", "axis": "x", "range": [90, 90]},
+        {"probe": "plate", "axis": "x", "range": [90, 90]},
+        {"probe": "panel", "axis": "x", "range": [0, 0]},
+        {"probe": "$scroll", "axis": "y", "range": [-70, -70]},
+        {"probe": "flag", "axis": "y", "range": [70, 70]},
+        {"probe": "plate", "axis": "y", "range": [70, 70]},
+        {"probe": "panel", "axis": "y", "range": [0, 0]}
+      ]
+    },
+    {
+      "id": "read-shrink",
+      "action": {"type": "click", "target": "read"},
+      "observe": ["flag", "controls", "panel", "plate", "grow", "end", "shrink", "replace", "read", "reset", "unread", "prior1b", "offset1", "size3", "rect1", "events3"],
+      "ready": ["plate", "controls"],
+      "checks": [
+        {"probe": "$scroll", "axis": "x", "range": [0, 0]},
+        {"probe": "flag", "axis": "x", "range": [0, 0]},
+        {"probe": "plate", "axis": "x", "range": [0, 0]},
+        {"probe": "panel", "axis": "x", "range": [0, 0]},
+        {"probe": "$scroll", "axis": "y", "range": [0, 0]},
+        {"probe": "flag", "axis": "y", "range": [0, 0]},
+        {"probe": "plate", "axis": "y", "range": [0, 0]},
+        {"probe": "panel", "axis": "y", "range": [0, 0]}
+      ]
+    },
+    {
+      "id": "replace",
+      "action": {"type": "click", "target": "replace"},
+      "observe": ["flag", "controls", "panel", "plate", "grow", "end", "shrink", "replace", "read", "reset", "unread", "prior4", "offset4", "size1", "rect4", "events4"],
+      "ready": ["plate", "controls"],
+      "checks": [
+        {"probe": "$scroll", "axis": "x", "range": [-100, -100]},
+        {"probe": "flag", "axis": "x", "range": [100, 100]},
+        {"probe": "plate", "axis": "x", "range": [100, 100]},
+        {"probe": "panel", "axis": "x", "range": [0, 0]},
+        {"probe": "$scroll", "axis": "y", "range": [-80, -80]},
+        {"probe": "flag", "axis": "y", "range": [80, 80]},
+        {"probe": "plate", "axis": "y", "range": [80, 80]},
+        {"probe": "panel", "axis": "y", "range": [0, 0]}
+      ]
+    },
+    {
+      "id": "read-replace",
+      "action": {"type": "click", "target": "read"},
+      "observe": ["flag", "controls", "panel", "plate", "grow", "end", "shrink", "replace", "read", "reset", "unread", "prior1b", "offset4", "size1", "rect4", "events4"],
+      "ready": ["plate", "controls"],
+      "checks": [
+        {"probe": "$scroll", "axis": "x", "range": [0, 0]},
+        {"probe": "flag", "axis": "x", "range": [0, 0]},
+        {"probe": "plate", "axis": "x", "range": [0, 0]},
+        {"probe": "panel", "axis": "x", "range": [0, 0]},
+        {"probe": "$scroll", "axis": "y", "range": [0, 0]},
+        {"probe": "flag", "axis": "y", "range": [0, 0]},
+        {"probe": "plate", "axis": "y", "range": [0, 0]},
+        {"probe": "panel", "axis": "y", "range": [0, 0]}
+      ]
+    },
+    {
+      "id": "reset",
+      "action": {"type": "click", "target": "reset"},
+      "observe": ["flag", "controls", "panel", "plate", "grow", "end", "shrink", "replace", "read", "reset", "unread", "prior1b", "offset5", "size3", "rect5", "events5"],
+      "ready": ["plate", "controls"],
+      "checks": [
+        {"probe": "$scroll", "axis": "x", "range": [-50, -50]},
+        {"probe": "flag", "axis": "x", "range": [50, 50]},
+        {"probe": "plate", "axis": "x", "range": [50, 50]},
+        {"probe": "panel", "axis": "x", "range": [0, 0]},
+        {"probe": "$scroll", "axis": "y", "range": [-34, -34]},
+        {"probe": "flag", "axis": "y", "range": [34, 34]},
+        {"probe": "plate", "axis": "y", "range": [34, 34]},
+        {"probe": "panel", "axis": "y", "range": [0, 0]}
+      ]
+    },
+    {
+      "id": "unread",
+      "action": {"type": "click", "target": "unread"},
+      "observe": ["flag", "controls", "panel", "plate", "grow", "end", "shrink", "replace", "read", "reset", "unread", "prior1b", "offset1", "size1", "rect1", "events6"],
+      "ready": ["plate", "controls"],
+      "checks": [
+        {"probe": "$scroll", "axis": "x", "range": [150, 150]},
+        {"probe": "flag", "axis": "x", "range": [-150, -150]},
+        {"probe": "plate", "axis": "x", "range": [-150, -150]},
+        {"probe": "panel", "axis": "x", "range": [0, 0]},
+        {"probe": "$scroll", "axis": "y", "range": [114, 114]},
+        {"probe": "flag", "axis": "y", "range": [-114, -114]},
+        {"probe": "plate", "axis": "y", "range": [-114, -114]},
+        {"probe": "panel", "axis": "y", "range": [0, 0]}
+      ]
+    },
+    {
+      "id": "read-unread",
+      "action": {"type": "click", "target": "read"},
+      "observe": ["flag", "controls", "panel", "plate", "grow", "end", "shrink", "replace", "read", "reset", "unread", "prior1b", "offset1", "size1", "rect1", "events6"],
+      "ready": ["plate", "controls"],
+      "checks": [
+        {"probe": "$scroll", "axis": "x", "range": [0, 0]},
+        {"probe": "flag", "axis": "x", "range": [0, 0]},
+        {"probe": "plate", "axis": "x", "range": [0, 0]},
+        {"probe": "panel", "axis": "x", "range": [0, 0]},
+        {"probe": "$scroll", "axis": "y", "range": [0, 0]},
+        {"probe": "flag", "axis": "y", "range": [0, 0]},
+        {"probe": "plate", "axis": "y", "range": [0, 0]},
+        {"probe": "panel", "axis": "y", "range": [0, 0]}
+      ]
+    }
+  ]
+}

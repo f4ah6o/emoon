@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8">
+  <title>Page offsets</title>
+  <style>
+    html { scrollbar-width: none }
+    body { margin: 0; background: white; color: #143355; font: 14px/20px Arial, sans-serif }
+    main { width: 804px; height: 628px; background: #e8f4fc }
+    #flag { position: absolute; left: 288px; top: 290px; width: 56px; height: 26px; background: #27827a }
+    section { position: fixed; left: 20px; top: 62px; width: 548px; height: 202px; background: white }
+    nav { display: grid; grid-template-columns: repeat(6, 80px); gap: 8px; margin: 12px }
+    button { height: 32px; padding: 0; background: #d0e6fb; border: none; outline: none; color: #143355; font: 14px/20px Arial, sans-serif }
+    section div { margin-left: 12px; line-height: 22px }
+  </style>
+  <body>
+    <main id="sheet"><div id="flag"></div></main>
+    <section id="panel">
+      <nav id="tools">
+        <button id="end">End</button>
+        <button id="read">Read</button>
+        <button id="back">Back</button>
+        <button id="sweep">Sweep</button>
+        <button id="middle">Middle</button>
+        <button id="home">Home</button>
+      </nav>
+      <div id="root"></div>
+      <div id="aliases"></div>
+      <div id="dimensions"></div>
+      <div id="position"></div>
+      <div id="body"></div>
+      <div id="events">Events 0 / 0</div>
+    </section>
+    <script src="renderer.js"></script>
+  </body>
+</html>

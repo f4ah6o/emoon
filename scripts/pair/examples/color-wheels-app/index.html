@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8">
+  <title>Color wheels</title>
+  <style>
+    body { margin: 0; background: #f4f7fb }
+    section {
+      position: absolute; left: 20px; top: 20px;
+      width: 428px; height: 144px;
+      background: white; overflow: auto; scrollbar-width: none;
+    }
+    main { position: relative; height: 192px }
+    svg { position: absolute; top: 36px; width: 120px; height: 120px }
+    #ring { left: 10px }
+    #dial { left: 154px }
+    #swatch { left: 298px }
+    @media (max-width: 440px) {
+      section { width: 380px }
+      svg { width: 104px; height: 104px }
+      #dial { left: 138px }
+      #swatch { left: 266px }
+    }
+  </style>
+  <body>
+    <section id="panel">
+      <main id="canvas">
+        <svg id="ring" viewBox="0 0 40 40" fill="none">
+          <circle cx="20" cy="20" r="6" fill="#112244"/>
+          <g clip-path="url(#cut)">
+            <g transform="matrix(0.01 0.01 -0.01 0.01 20 20)">
+              <foreignObject x="-1600" y="-1600" width="3200" height="3200">
+                <div style="width:100%;height:100%;background:conic-gradient(from 45deg, rgb(0, 170, 140) 0deg, rgb(80, 32, 210) 150deg, rgb(0, 170, 140) 360deg)"></div>
+              </foreignObject>
+            </g>
+          </g>
+          <defs>
+            <clipPath id="cut">
+              <path d="M20 1L39 20L20 39L1 20Z M20 10L10 20L20 30L30 20Z"/>
+            </clipPath>
+          </defs>
+        </svg>
+        <svg id="dial" viewBox="0 0 100 100">
+          <g clip-path="url(#dial-face)">
+            <foreignObject x="0" y="0" width="100" height="100">
+              <div style="background-image:conic-gradient(#bf2261, #52d4e0, #ffc800, #bf2261);width:100%;height:100%"></div>
+            </foreignObject>
+          </g>
+          <path d="M50 50L72 22" stroke="#112244" stroke-width="4" fill="none"/>
+          <circle cx="50" cy="50" r="6" fill="#112244"/>
+          <defs><clipPath id="dial-face"><circle cx="50" cy="50" r="46"/></clipPath></defs>
+        </svg>
+        <svg id="swatch" viewBox="-60 -60 120 120">
+          <rect x="-58" y="-58" width="116" height="116" rx="12" fill="#112244"/>
+          <foreignObject x="-44" y="-44" width="88" height="88">
+            <div style="height:100%;background:conic-gradient(from 0.5turn, #f00 0%, #0f0 40%, #00f 80%, #f00 100%);width:100%"></div>
+          </foreignObject>
+        </svg>
+      </main>
+    </section>
+  </body>
+</html>

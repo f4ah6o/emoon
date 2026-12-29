@@ -989,8 +989,10 @@ test('a pending scroll clamps synchronous reads only along its own path', () => 
   win.__emoonScrollMetrics([[panel._uid, 0, 0, 236, 112, 312, 224]])
   panel.scrollTo(999, 999)
   assert.equal(tile.getBoundingClientRect().left, -2)
-  assert.deepEqual(requests.at(-1).scrolls, [[panel._uid, 999, 999]])
-  assert.deepEqual([panel.scrollLeft, panel.scrollTop], [76, 112])
+  assert.deepEqual(requests[0].scrolls, [[panel._uid, 999, 999]])
+  assert.equal(requests[0].queryUid, panel._uid)
+  assert.equal(requests.at(-1).cachedUid, tile._uid)
+  assert.deepEqual([panel.scrollLeft, panel.scrollTop, panel.scrollWidth], [76, 112, 312])
   assert.equal(requests.at(-1).cachedUid, panel._uid)
   assert.equal(requests.filter(r => r.html).length, 1)
   assert.doesNotMatch(requests[0].html, /visibility:visible!important/)
@@ -999,11 +1001,148 @@ test('a pending scroll clamps synchronous reads only along its own path', () => 
   assert.equal(panel.clientWidth, 236)
   assert.deepEqual(requests.at(-1), {uid: panel._uid})
   const pending = win.__emoonLayoutSnapshot()
-  assert.equal(JSON.stringify(pending.scrolls), JSON.stringify([[panel._uid, 999, 999]]))
+  assert.equal(JSON.stringify(pending.scrolls), JSON.stringify([[panel._uid, 76, 112]]))
   win.__emoonScrollMetrics([[panel._uid, 76, 112, 236, 112, 312, 224]])
   const n = requests.length
   assert.deepEqual([panel.scrollLeft, panel.scrollTop, panel.scrollWidth, panel.scrollHeight], [76, 112, 312, 224])
   assert.equal(requests.length, n)
   tile.getBoundingClientRect()
   assert.deepEqual(requests.at(-1), {uid: tile._uid})
+})
+
+test('non-breaking spaces survive HTML decoding and layout serialization', () => {
+  const win = renderer()
+  const el = win.document.createElement('div')
+  el.innerHTML = '<span>A</span>&nbsp;<span>B</span>'
+  win.document.body.appendChild(el)
+  assert.equal(el.textContent, 'A\u00a0B')
+  assert.match(win.__emoonLayoutSnapshot(320, 160).html, /<\/span>\u00a0<span/)
+  el.innerHTML = '&amp;nbsp;'
+  assert.equal(el.textContent, '&nbsp;')
+})
+
+test('viewport offsets share clamped synchronous reads and deliver a single live scroll', () => {
+  const requests = []
+  let snapshot
+  const win = renderer({__emoonMeasureSnapshot(input) {
+    const req = JSON.parse(input)
+    requests.push(req)
+    if (req.html) snapshot = req
+    const uid = req.cachedUid ?? req.queryUid
+    assert.equal(uid, -1)
+    const [_, x, y] = snapshot.scrolls.find(row => row[0] === -1) ?? [-1, 0, 0]
+    return JSON.stringify([804, 628, Math.min(x, 216), Math.min(y, 276)])
+  }})
+  const doc = win.document
+  const root = doc.scrollingElement
+  const events = []
+  doc.addEventListener('scroll', () => events.push(['document', win.scrollX, win.scrollY]))
+  win.addEventListener('scroll', () => events.push(['window', win.pageXOffset, win.pageYOffset]))
+  win.__emoonLayoutSnapshot(588, 352)
+  const rows = (x, y) => [[-1, x, y, 588, 352, 804, 628]]
+  win.__emoonScrollMetrics(rows(0, 0))
+  assert.deepEqual([win.scrollX, root.scrollHeight, root.scrollWidth], [0, 628, 804])
+  assert.equal(requests.length, 0)
+  win.scrollTo(999, 999)
+  assert.deepEqual([win.pageXOffset, win.scrollY, root.scrollLeft, root.scrollTop], [216, 276, 216, 276])
+  assert.equal(requests.filter(r => r.html).length, 1)
+  assert.doesNotMatch(snapshot.html, /<html[^>]*id="emoonMeasure/)
+  assert.equal(root.scrollHeight, 628)
+  assert.equal(requests.at(-1).cachedUid, -1)
+  assert.equal(doc.body.scrollTop, 0)
+  win.scrollBy({left: -60, top: -70})
+  assert.deepEqual([win.scrollX, win.pageYOffset, root.scrollLeft, root.scrollTop], [156, 206, 156, 206])
+  assert.deepEqual(events, [])
+  assert.equal(JSON.stringify(win.__emoonLayoutSnapshot().scrolls), '[[-1,156,206]]')
+  assert.equal(win.__emoonScrollMetrics(rows(156, 206)), true)
+  assert.equal(win.__emoonScrollMetrics(rows(156, 206)), false)
+  assert.deepEqual(events, [['document', 156, 206], ['window', 156, 206]])
+  const n = requests.length
+  assert.deepEqual([root.scrollWidth, root.scrollHeight, win.scrollY], [804, 628, 206])
+  assert.equal(requests.length, n)
+})
+
+test('window aliases still follow the document scroll when a host has no synchronous bridge', () => {
+  const win = renderer()
+  const root = win.document.documentElement
+  win.__emoonLayoutSnapshot(160, 120)
+  root.scrollTop = 200
+  root.scrollLeft = 33
+  assert.deepEqual([win.scrollX, win.pageYOffset], [33, 200])
+  win.__emoonLayoutSnapshot()
+  win.__emoonScrollMetrics([[-1, 12, 80, 160, 120, 172, 200]])
+  assert.deepEqual([win.pageXOffset, win.scrollY], [12, 80])
+  win.__emoonScrollMetrics([])
+  assert.deepEqual([win.scrollX, win.pageYOffset], [0, 0])
+})
+
+test('scroll writes clamp before growth even without an intervening getter', () => {
+  const requests = []
+  let extent = 196
+  let snapshot
+  const win = renderer({__emoonMeasureSnapshot(input) {
+    const q = JSON.parse(input)
+    requests.push(q)
+    if (q.html) snapshot = q
+    const uid = q.cachedUid ?? q.queryUid
+    const y = snapshot.scrolls.find(row => row[0] === uid)?.[2] ?? 0
+    const top = Math.min(y, extent - 82)
+    return JSON.stringify(uid === -1 ? [632, extent + 302, 0, top]
+      : [0, 0, 170, 82, 0, 0, 170, 82, 170, 82, 170, extent, 0, top])
+  }})
+  const doc = win.document
+  const panel = doc.createElement('section')
+  const plate = doc.createElement('main')
+  panel.appendChild(plate)
+  doc.body.appendChild(panel)
+  win.__emoonLayoutSnapshot(632, 384)
+  win.__emoonScrollMetrics([[panel._uid, 0, 0, 170, 82, 170, 196], [-1, 0, 0, 632, 384, 632, 498]])
+  panel.scrollTop = 999
+  win.scrollTo(0, 999)
+  extent = 266
+  plate.className = 'tall'
+  assert.deepEqual([panel.scrollTop, win.scrollY], [114, 114])
+  assert.deepEqual([panel.scrollHeight, doc.scrollingElement.scrollHeight], [266, 568])
+  assert.equal(JSON.stringify(win.__emoonLayoutSnapshot().scrolls),
+    JSON.stringify([[panel._uid, 0, 114], [-1, 0, 114]]))
+  assert.equal(requests.filter(q => q.html).length, 3)
+})
+
+test('reading a reduced scroll range fixes the position before the content grows again', () => {
+  let extent = 196
+  let snapshot
+  const win = renderer({__emoonMeasureSnapshot(input) {
+    const q = JSON.parse(input)
+    if (q.html) snapshot = q
+    const y = snapshot.scrolls[0]?.[2] ?? 114
+    return JSON.stringify([0, 0, 170, 82, 0, 0, 170, 82, 170, 82, 170, extent, 0, Math.min(y, extent - 82)])
+  }})
+  const panel = win.document.createElement('section')
+  win.document.body.appendChild(panel)
+  win.__emoonLayoutSnapshot(632, 384)
+  const rows = (y, h) => [[panel._uid, 0, y, 170, 82, 170, h]]
+  win.__emoonScrollMetrics(rows(114, 196))
+  const delivered = []
+  panel.addEventListener('scroll', () => delivered.push(panel.scrollTop))
+  extent = 116
+  panel.className = 'short'
+  assert.equal(panel.scrollHeight, 116)
+  assert.equal(panel.scrollTop, 34)
+  extent = 266
+  panel.className = 'tall'
+  assert.equal(panel.scrollTop, 34)
+  assert.deepEqual(delivered, [])
+  assert.equal(JSON.stringify(win.__emoonLayoutSnapshot().scrolls), JSON.stringify([[panel._uid, 0, 34]]))
+  win.__emoonScrollMetrics(rows(34, 266))
+  win.__emoonScrollMetrics(rows(34, 266))
+  assert.deepEqual(delivered, [34])
+})
+
+test('detached elements ignore scroll writes and do not reapply them when connected', () => {
+  const win = renderer()
+  const panel = win.document.createElement('section')
+  panel.scrollTo(20, 30)
+  assert.deepEqual([panel.scrollLeft, panel.scrollTop], [0, 0])
+  win.document.body.appendChild(panel)
+  assert.equal(win.__emoonLayoutSnapshot(632, 384).scrolls.length, 0)
 })

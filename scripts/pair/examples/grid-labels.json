@@ -1,0 +1,111 @@
+{
+  "schema": 1,
+  "name": "Grid labels and scroll bounds",
+  "windows": {"main": {"size": [560, 252]}},
+  "probes": {
+    "spaced": {"id": "spaced"},
+    "plain": {"id": "plain"},
+    "a": {"id": "a"},
+    "aa": {"id": "aa"},
+    "b": {"id": "b"},
+    "bb": {"id": "bb"},
+    "c": {"id": "c"},
+    "cc": {"id": "cc"},
+    "d": {"id": "d"},
+    "dd": {"id": "dd"},
+    "e": {"id": "e"},
+    "ee": {"id": "ee"},
+    "f": {"id": "f"},
+    "ff": {"id": "ff"},
+    "g": {"id": "g"},
+    "gg": {"id": "gg"},
+    "h": {"id": "h"},
+    "hh": {"id": "hh"},
+    "first": {"id": "first"},
+    "last": {"id": "last"},
+    "wheel": {"id": "wheel", "text": "Wheel 120 / 0"},
+    "empty": {"id": "picked", "text": "No selection"},
+    "notes": {"id": "picked", "text": "spaced / Notes"},
+    "tasks": {"id": "picked", "text": "plain / Tasks"}
+  },
+  "steps": [
+    {
+      "id": "wide",
+      "window": "main",
+      "observe": ["spaced", "plain", "a", "aa", "b", "bb", "c", "cc", "d", "dd", "e", "ee", "f", "ff", "g", "gg", "h", "hh", "first", "last", "empty"],
+      "ready": ["spaced", "plain", "last"]
+    },
+    {
+      "id": "narrow",
+      "action": {"type": "resize", "size": [496, 252]},
+      "observe": ["spaced", "plain", "a", "aa", "b", "bb", "c", "cc", "d", "dd", "e", "ee", "f", "ff", "g", "gg", "h", "hh", "first", "last", "empty"],
+      "ready": ["spaced", "plain", "last"],
+      "checks": [
+        {"probe": "dd", "axis": "y", "range": [88, 88]},
+        {"probe": "hh", "axis": "y", "range": [88, 88]},
+        {"probe": "$scroll", "axis": "y", "range": [0, 0]}
+      ]
+    },
+    {
+      "id": "left",
+      "action": {"type": "wheel", "at": [72, 40], "direction": "down", "ticks": 1},
+      "observe": ["spaced", "plain", "a", "aa", "b", "bb", "c", "cc", "d", "dd", "e", "ee", "f", "ff", "g", "gg", "h", "hh", "first", "last", "empty", "wheel"],
+      "ready": ["spaced", "plain", "last"],
+      "checks": [
+        {"probe": "aa", "axis": "y", "range": [-80, -80]},
+        {"probe": "dd", "axis": "y", "range": [-80, -80]},
+        {"probe": "hh", "axis": "y", "range": [0, 0]},
+        {"probe": "$scroll", "axis": "y", "range": [0, 0]}
+      ]
+    },
+    {
+      "id": "select",
+      "action": {"type": "click", "target": "d"},
+      "observe": ["spaced", "plain", "a", "aa", "b", "bb", "c", "cc", "d", "dd", "e", "ee", "f", "ff", "g", "gg", "h", "hh", "first", "last", "notes", "wheel"],
+      "ready": ["spaced", "plain", "last"]
+    },
+    {
+      "id": "limit",
+      "action": {"type": "wheel", "at": [72, 40], "direction": "down", "ticks": 1},
+      "observe": ["spaced", "plain", "a", "aa", "b", "bb", "c", "cc", "d", "dd", "e", "ee", "f", "ff", "g", "gg", "h", "hh", "first", "last", "notes", "wheel"],
+      "ready": ["spaced", "plain", "last"],
+      "checks": [
+        {"probe": "aa", "axis": "y", "range": [-8, -8]},
+        {"probe": "dd", "axis": "y", "range": [-8, -8]},
+        {"probe": "hh", "axis": "y", "range": [0, 0]},
+        {"probe": "$scroll", "axis": "y", "range": [0, 0]}
+      ]
+    },
+    {
+      "id": "right",
+      "action": {"type": "wheel", "at": [310, 40], "direction": "down", "ticks": 1},
+      "observe": ["spaced", "plain", "a", "aa", "b", "bb", "c", "cc", "d", "dd", "e", "ee", "f", "ff", "g", "gg", "h", "hh", "first", "last", "notes", "wheel"],
+      "ready": ["spaced", "plain", "last"],
+      "checks": [
+        {"probe": "dd", "axis": "y", "range": [0, 0]},
+        {"probe": "ee", "axis": "y", "range": [-80, -80]},
+        {"probe": "hh", "axis": "y", "range": [-80, -80]},
+        {"probe": "$scroll", "axis": "y", "range": [0, 0]}
+      ]
+    },
+    {
+      "id": "choose",
+      "action": {"type": "click", "target": "g"},
+      "observe": ["spaced", "plain", "a", "aa", "b", "bb", "c", "cc", "d", "dd", "e", "ee", "f", "ff", "g", "gg", "h", "hh", "first", "last", "tasks", "wheel"],
+      "ready": ["spaced", "plain", "last"]
+    },
+    {
+      "id": "restore",
+      "action": {"type": "resize", "size": [560, 252]},
+      "observe": ["spaced", "plain", "a", "aa", "b", "bb", "c", "cc", "d", "dd", "e", "ee", "f", "ff", "g", "gg", "h", "hh", "first", "last", "tasks", "wheel"],
+      "ready": ["spaced", "plain", "last"],
+      "checks": [
+        {"probe": "aa", "axis": "y", "range": [88, 88]},
+        {"probe": "ee", "axis": "y", "range": [80, 80]},
+        {"probe": "dd", "axis": "y", "range": [0, 0]},
+        {"probe": "hh", "axis": "y", "range": [-8, -8]},
+        {"probe": "$scroll", "axis": "y", "range": [0, 0]}
+      ]
+    }
+  ]
+}
