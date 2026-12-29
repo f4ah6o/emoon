@@ -694,3 +694,125 @@ test "grid images transfer one percentage through the ratio exactly once" {
   assert_eq((wide.width, wide.height), (60.0, 30.0))
   assert_eq((tall.width, tall.height), (40.0, 20.0))
 }
+
+///|
+test "inline SVG clips the logical viewport, img fits it into snapped edges" {
+  let data =
+    #|data:image/svg+xml,<svg viewBox="0 0 24 24"><rect width="24" height="24" fill="red"/></svg>
+  let cache = IconRasterCache::new()
+  let cmds = []
+  let pool = []
+  fn paint(inline_svg : Bool) -> (Byte, Byte, Byte) {
+    let start = pool.length()
+    cache.emit_svg(data, 16.25, 19.5, 23.5, 23.5, 1, cmds, pool, inline_svg~)
+    // Both viewports snap to 24 x 23. Only the inline shape ends
+    // half way through the last column. Its left edge stays opaque.
+    (pool[start + 3], pool[start + 4*23 + 3], pool[start + 4*24*23 - 1])
+  }
+  assert_eq(paint(true), (b'\xff', b'\x80', b'\x80'))
+  assert_eq(paint(false), (b'\xff', b'\xff', b'\xff'))
+  assert_eq(paint(true), (b'\xff', b'\x80', b'\x80'))
+  assert_eq(cache.images.length(), 2)
+  assert_eq(pool.length(), 3 * 4 * 24 * 23)
+}
+
+///|
+test "equal snapped sizes with different inline coverage do not share a raster" {
+  let data =
+    #|data:image/svg+xml,<svg viewBox="0 0 8 8"><rect width="8" height="8" fill="blue"/></svg>
+  let cache = IconRasterCache::new()
+  let pool = []
+  fn corner(size : Double, x : Double) -> Byte {
+    cache.emit_svg(data, x, 0, size, size, 1, [], pool, inline_svg=true)
+    pool[pool.length() - 1]
+  }
+  assert_eq(corner(8, 0), b'\xff')
+  assert_eq(corner(7.5, 0), b'\x40')
+  assert_eq(corner(7.5, -3), b'\x40')
+  assert_eq(corner(7.75, 0), b'\x8f')
+  assert_eq(cache.images.length(), 3)
+  assert_eq(pool.length(), 4 * 8 * 8 * 4)
+}
+
+///|
+test "fractional viewport coverage follows the source through a quarter turn" {
+  let data =
+    #|data:image/svg+xml,<svg viewBox="0 0 8 8"><rect width="8" height="8" fill="blue"/></svg>
+  let cache = IconRasterCache::new()
+  let pool = []
+  cache.emit_svg(data, 0, 0, 7.5, 7.5, 1, [], pool, turns=1, inline_svg=true)
+  assert_eq(pool.length(), 8*8*4)
+  assert_eq(pool[3], b'\x80')
+  assert_eq(pool[4*8-1], b'\xff')
+  assert_eq(pool[7*8*4+3], b'\x40')
+  assert_eq(pool[8*8*4-1], b'\x80')
+}
+
+///|
+test "the logical icon viewport stays within the supersample budget" {
+  // Fractional CSS values on the limit would round to 513 by 512 samples.
+  let large = icon_raster_size(256.25, 255.75, 256, 256, false, false)
+  assert_eq((large.viewport_w, large.viewport_h), (512, 512))
+  assert_false(large.fit)
+  let artwork = icon_raster_size(45.5, 33.25, 46, 33, true, true)
+  assert_eq((artwork.viewport_w, artwork.viewport_h), (184, 132))
+  let rounded = icon_raster_size(45.5, 33.25, 46, 33, false, false)
+  assert_eq((rounded.viewport_w, rounded.viewport_h), (182, 133))
+  assert_true(rounded.fit)
+}
+
+///|
+test "an inline SVG without a viewBox keeps one unit per CSS pixel" {
+  let data =
+    #|data:image/svg+xml,<svg width="8" height="8"><rect width="4" height="8" fill="red"/></svg>
+  let cache = IconRasterCache::new()
+  let pool = []
+  cache.emit_svg(data, 0, 0, 7.5, 7.5, 1, [], pool, inline_svg=true)
+  assert_eq(pool.length(), 8 * 8 * 4)
+  assert_eq(pool[4*3+3], b'\xff')
+  assert_eq(pool[4*4+3], b'\x00')
+  assert_eq(pool[4*7*8+3], b'\x80')
+}
+
+///|
+test "letterboxed SVG paths align masks and gradients with the viewport" {
+  let raw =
+    #|<svg viewBox="0 0 24 24" preserveAspectRatio="xMaxYMid meet"><defs>
+    #|<linearGradient id="g" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="20" y2="0"><stop stop-color="red"/><stop offset="1" stop-color="blue"/></linearGradient>
+    #|<mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="24" height="24"><rect width="24" height="24" fill="white"/><rect width="4" height="24" fill="black"/></mask>
+    #|</defs><g transform="translate(2 0)"><path d="M0 0H20V24H0Z" fill="url(#g)" mask="url(#m)"/></g></svg>
+  let img = render_icon(@svg.parse_svg_document(raw).unwrap(), 48, 24)
+  assert_eq(img.get_pixel(10, 12).a, 0)
+  assert_eq(img.get_pixel(28, 12).a, 0)
+  assert_eq(img.get_pixel(31, 12).a, 255)
+  assert_true(img.get_pixel(31, 12).r > 170)
+  assert_true(img.get_pixel(44, 12).b > 210)
+  assert_eq(img.get_pixel(47, 12).a, 0)
+}
+
+///|
+test "non-uniform SVG path gradients use both viewBox scales and offsets" {
+  let raw =
+    #|<svg viewBox="2 4 20 20" preserveAspectRatio="none"><defs>
+    #|<linearGradient id="g" gradientUnits="userSpaceOnUse" x1="0" y1="4" x2="0" y2="24"><stop stop-color="red"/><stop offset="1" stop-color="blue"/></linearGradient>
+    #|</defs><path d="M2 4H22V24H2Z" fill="url(#g)"/></svg>
+  let img = render_icon(@svg.parse_svg_document(raw).unwrap(), 40, 20)
+  assert_true(img.get_pixel(34, 2).r > 210)
+  assert_true(img.get_pixel(34, 17).b > 210)
+  assert_eq(img.get_pixel(3, 17).b, img.get_pixel(34, 17).b)
+}
+
+///|
+test "HTML casing preserves a bounded SVG user-space mask" {
+  let html =
+    #|<svg viewbox="0 0 24 24" width="24" height="24"><defs>
+    #|<mask id="m" maskunits="userSpaceOnUse" maskcontentunits="userSpaceOnUse" x="0" y="0" width="24" height="24">
+    #|<rect width="24" height="24" fill="white"></rect><rect x="8" y="4" width="8" height="16" fill="black"></rect>
+    #|</mask></defs><g><path d="M0 0H24V24H0Z" fill="red" mask="url(#m)"></path></g></svg>
+  let dl = render_html_to_display_list(html, [], 100, 60)
+  guard dl.cmds.filter(c => c.op == 6) is [image] else { fail("missing icon") }
+  assert_eq(image.text_len, 24U * 24U * 4U)
+  let start = image.text_offset.reinterpret_as_int()
+  assert_eq(dl.text_pool[start + (12 * 24 + 5) * 4 + 3], b'\xff')
+  assert_eq(dl.text_pool[start + (12 * 24 + 12) * 4 + 3], b'\x00')
+}

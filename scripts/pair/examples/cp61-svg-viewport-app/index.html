@@ -1,0 +1,38 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Logical SVG viewport coverage</title>
+<style>
+body{margin:0;background:white;color:#203342;font:16px/24px Arial}
+#inline,#replaced{position:absolute;display:block;top:20.5px;width:23.5px;height:23.5px}
+#inline{left:20.25px}
+#replaced{left:70.25px}
+.changed #inline,.changed #replaced{width:23.75px;height:23.75px}
+#turn{position:absolute;display:block;left:130px;top:20px;width:7.5px;height:7.5px;transform:rotate(90deg)}
+#maskbox,#gradbox{position:absolute;top:90px;height:24px;line-height:0}
+#maskbox{left:20px;width:48px}
+#gradbox{left:130px;width:40px}
+#toggle{position:absolute;left:240px;top:20px;width:60px;height:40px;background:#d8e5f7;line-height:40px;text-align:center}
+#status{position:absolute;left:20px;top:145px}
+</style>
+<body>
+<svg id="inline" viewBox="0 0 24 24"><rect width="24" height="24" fill="#25456b"/></svg>
+<img id="replaced" src="tile.svg" width="24" height="24">
+<svg id="turn" viewBox="0 0 8 8"><rect width="8" height="8" fill="#25456b"/></svg>
+<div id="maskbox"><svg id="masked" width="48" height="24" viewBox="0 0 24 24" preserveAspectRatio="xMaxYMid meet"><defs>
+<linearGradient id="g" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="20" y2="0"><stop stop-color="red"/><stop offset="1" stop-color="blue"/></linearGradient>
+<mask id="m" maskUnits="userSpaceOnUse" maskContentUnits="userSpaceOnUse" x="0" y="0" width="24" height="24"><rect width="24" height="24" fill="white"/><rect width="4" height="24" fill="black"/></mask>
+</defs><g transform="translate(2 0)"><path d="M0 0H20V24H0Z" fill="url(#g)" mask="url(#m)"/></g></svg></div>
+<div id="gradbox"><svg id="gradient" width="40" height="20" viewBox="2 4 20 20" preserveAspectRatio="none"><defs>
+<linearGradient id="g2" gradientUnits="userSpaceOnUse" x1="0" y1="4" x2="0" y2="24"><stop stop-color="red"/><stop offset="1" stop-color="blue"/></linearGradient>
+</defs><path d="M2 4H22V24H2Z" fill="url(#g2)"/></svg></div>
+<div id="toggle" role="button">Toggle</div><div id="status">Starting</div>
+<script>
+const get=id=>document.getElementById(id)
+let changed=false
+get('status').textContent='Half'
+get('toggle').addEventListener('click',()=>{
+  changed=!changed
+  document.body.className=changed?'changed':''
+  get('status').textContent=changed?'Three quarters':'Half'
+})
+</script>

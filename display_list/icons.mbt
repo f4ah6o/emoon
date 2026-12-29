@@ -23,6 +23,9 @@ fn prepare_inline_svg(el : @html.Element, no_fill : Bool) -> Unit {
   if el.tag == "svg" {
     restore_attribute("viewbox", "viewBox")
     restore_attribute("preserveaspectratio", "preserveAspectRatio")
+  } else if el.tag == "mask" {
+    restore_attribute("maskunits", "maskUnits")
+    restore_attribute("maskcontentunits", "maskContentUnits")
   } else if el.tag is ("linearGradient" | "lineargradient") {
     restore_attribute("gradientunits", "gradientUnits")
     restore_attribute("spreadmethod", "spreadMethod")
@@ -371,12 +374,43 @@ fn image_turns(n : @model.PaintNode) -> Int {
   }
 }
 
+///|
+/// The snapped destination is in device pixels. The SVG viewport is in
+/// supersamples, before clipping an inline drawing or fitting an image.
+#derive(Eq, Hash)
+priv struct IconRasterSize {
+  w : Int
+  h : Int
+  scale : Int
+  viewport_w : Int
+  viewport_h : Int
+  fit : Bool
+}
+
+///|
+fn icon_raster_size(
+  w : Double, h : Double, iw : Int, ih : Int, inline_svg : Bool, artwork : Bool,
+) -> IconRasterSize {
+  let scale = if (iw <= 64 && ih <= 64) || (artwork && iw <= 128 && ih <= 128) { 4 } else { 2 }
+  let vw = (w * scale.to_double() + 0.5).to_int()
+  let vh = (h * scale.to_double() + 0.5).to_int()
+  // Keep foreignObject's raster path. If rounding the logical viewport
+  // exceeds the 2x area limit, retain the existing destination allocation.
+  let (viewport_w, viewport_h) = if artwork || vw * vh > 262144 {
+    (iw * scale, ih * scale)
+  } else {
+    (vw, vh)
+  }
+  let fit = !inline_svg && (viewport_w != iw * scale || viewport_h != ih * scale)
+  { w: iw, h: ih, scale, viewport_w, viewport_h, fit }
+}
+
 ///| A new layout can borrow matching rasters during its first paint.
 /// Always re-read local assets and validate the XML before lookup. A path
 /// may name different content over time. Neither position nor display-list
 /// offsets belong to the reusable pixels.
 priv struct IconRasterCache {
-  images : Map[(String, (Int, Int), Int, UInt?, Double), Bytes]
+  images : Map[(String, IconRasterSize, Int, UInt?, Double), Bytes]
   mut bytes : Int
   mut previous : IconRasterCache?
 }
@@ -425,7 +459,8 @@ fn IconRasterCache::emit_svg(
   } else {
     (width.to_int(), height.to_int())
   }
-  let key = (xml, (iw, ih), turns, tint, opacity)
+  let size = icon_raster_size(w, h, iw, ih, inline_svg, artwork)
+  let key = (xml, size, turns, tint, opacity)
   let start = pool.length()
   if self.images.get(key) is Some(data) {
     for b in data { pool.push(b) }
@@ -434,7 +469,7 @@ fn IconRasterCache::emit_svg(
     if reused is Some(data) {
       for b in data { pool.push(b) }
     } else {
-      append_icon_pixels(xml, iw, ih, opacity, tint, pool, turns, artwork)
+      append_icon_pixels(xml, size, opacity, tint, pool, turns, artwork)
     }
     if pool.length() == start { return }
     // Include UTF-16 keys in the budget. A full cache only costs time.
@@ -453,18 +488,19 @@ fn IconRasterCache::emit_svg(
 ///|
 fn append_icon_pixels(
   xml : String,
-  iw : Int,
-  ih : Int,
+  size : IconRasterSize,
   opacity : Double,
   tint : UInt?,
   pool : Array[Byte],
   turns : Int,
   artwork : Bool,
 ) -> Unit {
-  let (sw, sh) = if turns is (1 | 3) { (ih, iw) } else { (iw, ih) }
-  // Additional subpixel coverage for clipped backgrounds fits within
-  // the same maximum raster budget as the regular 2x icon pass.
-  let scale = if (iw <= 64 && ih <= 64) || (artwork && iw <= 128 && ih <= 128) { 4 } else { 2 }
+  let (iw, ih, scale) = (size.w, size.h, size.scale)
+  let (sw, sh, vw, vh) = if turns is (1 | 3) {
+    (ih, iw, size.viewport_h, size.viewport_w)
+  } else {
+    (iw, ih, size.viewport_w, size.viewport_h)
+  }
   let samples = scale * scale
   let img = if artwork {
     guard render_inline_artwork(xml, sw * scale, sh * scale) is Some(img) else { return }
@@ -474,9 +510,12 @@ fn append_icon_pixels(
     if doc.root.view_box is Some(v) {
       if v.width < 1 || v.height < 1 { return }
     } else {
-      doc.root.view_box = Some({ min_x: 0, min_y: 0, width: sw.to_double(), height: sh.to_double() })
+      doc.root.view_box = Some({
+        min_x: 0, min_y: 0,
+        width: vw.to_double() / scale.to_double(), height: vh.to_double() / scale.to_double(),
+      })
     }
-    render_icon(doc, sw * scale, sh * scale)
+    render_icon(doc, vw, vh)
   }
   for row in 0..<ih {
     for col in 0..<iw {
@@ -494,7 +533,19 @@ fn append_icon_pixels(
       let mut alpha = 0
       for dy in 0..<scale {
         for dx in 0..<scale {
-          let c = img.get_pixel(sx * scale + dx, sy * scale + dy)
+          // An inline SVG is clipped at the snapped edge. Samples beyond
+          // its own viewport are transparent. A replaced image maps its
+          // entire viewport to the snapped destination instead.
+          let px = sx * scale + dx
+          let py = sy * scale + dy
+          let c = if size.fit {
+            img.get_pixel(
+              (2 * px + 1) * vw / (2 * sw * scale),
+              (2 * py + 1) * vh / (2 * sh * scale),
+            )
+          } else {
+            img.get_pixel(px, py)
+          }
           alpha += c.a
           r += c.r * c.a
           g += c.g * c.a
@@ -527,7 +578,7 @@ fn render_icon(doc : @svg.SVGDocument, width : Int, height : Int) -> @svg.Image 
   if shapes is [group] && group.shape is Group && group.children.length() <= 8 &&
      group.children.all(fn(n) { n.shape is Path(..) && n.children.is_empty() }) &&
      group.transform.is_invertible() && doc.root.view_box is Some(v) &&
-     v.width * height.to_double() == v.height * width.to_double() {
+     v.width > 0 && v.height > 0 {
     let mut result = @svg.Image::new(width, height)
     let inv = group.transform.inverse()
     fn layer(children : Array[@svg.SVGNode]) -> @svg.SVGDocument {
@@ -589,9 +640,20 @@ fn render_paths(doc : @svg.SVGDocument, shapes : Array[@svg.SVGNode], width : In
   guard server is Some(id) &&
     doc.gradients.get(id) is Some(Linear(grad)) && grad.units == UserSpaceOnUse &&
     !grad.stops.is_empty() && doc.root.view_box is Some(v) &&
-    v.width * height.to_double() == v.height * width.to_double() else {
+    v.width > 0 && v.height > 0 else {
     return @svg.render_svg_document_to_image(doc, width, height)
   }
+  // Use the same alignment, letterboxing and non-uniform scaling
+  // as the coverage pass. A fractional SVG can lose its exact ratio
+  // on the supersample grid even when the CSS box is proportional.
+  let viewport = v.get_transform(
+    width.to_double(), height.to_double(), doc.root.preserve_aspect_ratio,
+  )
+  let combined = viewport.multiply(doc.root.transform)
+  guard combined.is_invertible() else {
+    return @svg.render_svg_document_to_image(doc, width, height)
+  }
+  let device_to_user = inverse.multiply(combined.inverse())
   for path in shapes {
     if path.fill is PaintServerRef(_, _) { path.fill = SolidColor(@svg.Color::black()) }
     if path.stroke.paint is PaintServerRef(_, _) {
@@ -602,12 +664,11 @@ fn render_paths(doc : @svg.SVGDocument, shapes : Array[@svg.SVGNode], width : In
   let dx = grad.x2 - grad.x1
   let dy = grad.y2 - grad.y1
   let len2 = dx * dx + dy * dy
-  let step = v.width / width.to_double()
   for y in 0..<height {
     for x in 0..<width {
       let coverage = img.get_pixel(x, y).a
       if coverage == 0 { continue }
-      let (gx, gy) = inverse.apply(v.min_x + (x.to_double() + 0.5) * step, v.min_y + (y.to_double() + 0.5) * step)
+      let (gx, gy) = device_to_user.apply(x.to_double() + 0.5, y.to_double() + 0.5)
       let u = gx - grad.x1
       let z = gy - grad.y1
       let color = grad.color_at(if len2 == 0 { 1.0 } else { (u * dx + z * dy) / len2 })
