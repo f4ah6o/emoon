@@ -7,6 +7,7 @@ pub fn electron_virtual_module_js() -> String {
   let s =
     #|import { execFile } from 'node:child_process';
     #|import { EventEmitter } from 'node:events';
+    #|import { Readable } from 'node:stream';
     #|import { homedir, tmpdir } from 'node:os';
     #|import { dirname, isAbsolute, join, resolve } from 'node:path';
     #|import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -1958,56 +1959,109 @@ pub fn electron_virtual_module_js() -> String {
     #|    setUploadToServer(v) { crashUploadToServer = Boolean(v); },
     #|  });
     #|
+    #|  // This adapter uses Node's fetch and Readable, not Chromium's network stack.
     #|  class ClientRequest extends EventEmitter {
     #|    constructor(opts = {}) {
     #|      super();
     #|      const cfg = typeof opts === 'string' ? { url: opts } : (opts || {});
-    #|      this._url = cfg.url || `${cfg.protocol || 'https:'}//${cfg.hostname || cfg.host || ''}${cfg.port ? ':' + cfg.port : ''}${cfg.path || '/'}`;
+    #|      this._url = cfg.url || `${cfg.protocol || 'http:'}//${cfg.hostname || cfg.host || ''}${cfg.port ? ':' + cfg.port : ''}${cfg.path || '/'}`;
     #|      this._method = String(cfg.method || 'GET').toUpperCase();
     #|      this._headers = new Map();
+    #|      for (const [name, value] of Object.entries(cfg.headers || {})) this.setHeader(name, value);
     #|      this._chunks = [];
     #|      this._aborted = false;
+    #|      this._ended = false;
+    #|      this._closed = false;
+    #|      this._incoming = null;
+    #|      this._controller = new AbortController();
     #|    }
     #|    setHeader(name, value) { this._headers.set(String(name).toLowerCase(), String(value)); }
     #|    getHeader(name) { return this._headers.get(String(name).toLowerCase()); }
     #|    removeHeader(name) { this._headers.delete(String(name).toLowerCase()); }
-    #|    write(chunk) {
-    #|      if (chunk !== undefined && chunk !== null) {
-    #|        this._chunks.push(typeof chunk === 'string' ? new TextEncoder().encode(chunk) : new Uint8Array(chunk));
+    #|    write(chunk, encoding, callback) {
+    #|      if (typeof encoding === 'function') { callback = encoding; encoding = undefined; }
+    #|      if (this._ended || this._aborted || this._closed) {
+    #|        const error = new Error('write after end');
+    #|        queueMicrotask(() => { if (callback) callback(error); else if (!this._closed) this.emit('error', error); });
+    #|        return false;
     #|      }
+    #|      if (chunk !== undefined && chunk !== null) {
+    #|        this._chunks.push(typeof chunk === 'string' ? Buffer.from(chunk, encoding) : Buffer.from(chunk));
+    #|      }
+    #|      if (callback) queueMicrotask(() => callback());
     #|      return true;
     #|    }
-    #|    abort() { this._aborted = true; this.emit('abort'); }
-    #|    end(chunk) {
-    #|      if (chunk !== undefined) this.write(chunk);
-    #|      if (this._aborted) return;
+    #|    _close() {
+    #|      if (this._closed) return;
+    #|      this._closed = true;
+    #|      this._chunks = [];
+    #|      this.emit('close');
+    #|    }
+    #|    abort() {
+    #|      if (this._closed || this._aborted || this._incoming?.readableEnded) return;
+    #|      this._aborted = true;
+    #|      this._controller.abort();
+    #|      this.emit('abort');
+    #|      if (this._incoming) {
+    #|        this._incoming.emit('aborted');
+    #|        this._incoming.destroy();
+    #|      } else {
+    #|        this._close();
+    #|      }
+    #|    }
+    #|    end(chunk, encoding, callback) {
+    #|      if (typeof chunk === 'function') { callback = chunk; chunk = undefined; }
+    #|      if (typeof encoding === 'function') { callback = encoding; encoding = undefined; }
+    #|      if (this._aborted || this._ended || this._closed) return this;
+    #|      if (chunk !== undefined) this.write(chunk, encoding);
+    #|      this._ended = true;
+    #|      if (callback) this.once('finish', callback);
     #|      const headers = Object.fromEntries(this._headers);
-    #|      let body;
-    #|      if (this._chunks.length > 0 && this._method !== 'GET' && this._method !== 'HEAD') {
-    #|        const total = this._chunks.reduce((sum, c) => sum + c.byteLength, 0);
-    #|        body = new Uint8Array(total);
-    #|        let off = 0;
-    #|        for (const c of this._chunks) { body.set(c, off); off += c.byteLength; }
-    #|      }
-    #|      if (typeof globalThis.fetch !== 'function') {
-    #|        queueMicrotask(() => this.emit('error', new Error('emoon: fetch unavailable')));
-    #|        return;
-    #|      }
-    #|      globalThis.fetch(this._url, { method: this._method, headers, body }).then(async (res) => {
-    #|        if (this._aborted) return;
-    #|        const incoming = new EventEmitter();
-    #|        incoming.statusCode = res.status;
-    #|        incoming.statusMessage = res.statusText || '';
-    #|        incoming.headers = {};
-    #|        res.headers.forEach((v, k) => { incoming.headers[k.toLowerCase()] = v; });
-    #|        this.emit('response', incoming);
-    #|        const buf = new Uint8Array(await res.arrayBuffer());
-    #|        if (buf.byteLength > 0) incoming.emit('data', buf);
-    #|        incoming.emit('end');
-    #|        this.emit('close');
-    #|      }).catch((err) => {
-    #|        if (!this._aborted) this.emit('error', err);
+    #|      const body = this._chunks.length && this._method !== 'GET' && this._method !== 'HEAD'
+    #|        ? Buffer.concat(this._chunks) : undefined;
+    #|      this._chunks = [];
+    #|      const fail = error => {
+    #|        if (this._aborted || this._closed) return;
+    #|        try { this.emit('error', error); } finally { this._close(); }
+    #|      };
+    #|      queueMicrotask(() => {
+    #|        if (this._aborted || this._closed) return;
+    #|        this.emit('finish');
+    #|        if (this._aborted || this._closed) return;
+    #|        if (typeof globalThis.fetch !== 'function') {
+    #|          fail(new Error('emoon: fetch unavailable'));
+    #|          return;
+    #|        }
+    #|        globalThis.fetch(this._url, { method: this._method, headers, body, signal: this._controller.signal })
+    #|          .then(res => {
+    #|            if (this._aborted || this._closed) {
+    #|              res.body?.cancel().catch(() => {});
+    #|              return;
+    #|            }
+    #|            // Readable.fromWeb pulls on demand and supplies Buffer chunks. Do
+    #|            // not consume arrayBuffer() or emit data manually: pipe/pause and
+    #|            // ordinary Node Writable backpressure depend on stream machinery.
+    #|            const incoming = res.body ? Readable.fromWeb(res.body) : Readable.from([]);
+    #|            this._incoming = incoming;
+    #|            incoming.statusCode = res.status;
+    #|            incoming.statusMessage = res.statusText || '';
+    #|            incoming.headers = {};
+    #|            res.headers.forEach((v, k) => { incoming.headers[k.toLowerCase()] = v; });
+    #|            const cookies = res.headers.getSetCookie?.();
+    #|            if (cookies?.length) incoming.headers['set-cookie'] = cookies;
+    #|            incoming.once('close', () => {
+    #|              this._incoming = null;
+    #|              if (!incoming.readableEnded) this._controller.abort();
+    #|              this._close();
+    #|            });
+    #|            // Dispatch listener exceptions in the normal event turn rather
+    #|            // than reclassifying them as transport/network promise failures.
+    #|            queueMicrotask(() => {
+    #|              if (!this._aborted && !this._closed) this.emit('response', incoming);
+    #|            });
+    #|          }, error => queueMicrotask(() => fail(error)));
     #|      });
+    #|      return this;
     #|    }
     #|  }
     #|  const net = makeUnimplementedProxy('net', {

@@ -10,6 +10,7 @@
 
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
+import { Readable } from 'node:stream'
 import { readFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
@@ -31,6 +32,7 @@ let scriptJs = embeddedJs
 for (const importLine of [
   "import { execFile } from 'node:child_process';",
   "import { EventEmitter } from 'node:events';",
+  "import { Readable } from 'node:stream';",
   "import { homedir, tmpdir } from 'node:os';",
   "import { dirname, isAbsolute, join, resolve } from 'node:path';",
   "import { fileURLToPath, pathToFileURL } from 'node:url';",
@@ -65,6 +67,7 @@ function sandboxClearTimeout(id) {
 
 const sandbox = vm.createContext({
   EventEmitter,
+  Readable,
   URL,
   isAbsolute,
   fileURLToPath,

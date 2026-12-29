@@ -90,6 +90,7 @@ jobs:
           node tests/acceptance/preload_document.mjs
           node tests/acceptance/electron_virtual_module.mjs
           node tests/acceptance/web_request.mjs
+          node tests/acceptance/net_stream.mjs
           node tests/acceptance/react19_v8_vertical_slice.mjs
           node tests/acceptance/v8_crater_gpui_e2e.mjs
           node tests/acceptance/host_crash_recovery.mjs
