@@ -44,3 +44,6 @@ get('shift').addEventListener('click', () => move(16, 48, 8, 10))
 get('edge').addEventListener('click', () => move(999, 999, 999, 999))
 get('home').addEventListener('click', () => move(0, 0, 0, 0))
 get('read').addEventListener('click', measure)
+
+// Distinguish the running renderer from a pre-script initial frame.
+get('live').textContent = 'Ready'
