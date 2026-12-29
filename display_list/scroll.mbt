@@ -17,6 +17,7 @@ priv struct ScrollPort {
   uid : Int32
   parent : ScrollPort?
   rect : LayoutBox
+  sticky_view : LayoutBox
   max_x : Double
   max_y : Double
   wheel_x : Bool
@@ -46,10 +47,32 @@ pub struct BoxGeometry {
 }
 
 ///|
+/// Compare CSS inputs, not screen coordinates: normal page scrolling
+/// and a viewport resize also move an element's visible rectangle.
+#derive(Eq)
+priv struct AnchorBox {
+  inset : @values.Rect[@values.Dimension]
+  transform : @style.Transform
+  individual : @style.Transform
+  operation : String
+  position : @values.Position
+  margin : @values.Rect[@values.Dimension]
+  width : @values.Dimension
+  height : @values.Dimension
+  moved : Bool
+}
+
+///|
 priv struct ScrollState {
   mut ports : Map[Int32, ScrollPort]
   by_id : Map[String, ScrollPort]
   mut native_page : Bool
+  mut can_anchor : Bool
+  mut anchor_boxes : Map[Int, AnchorBox]
+  mut flow_anchor : Bool
+  // Overflowing width (when known), height and applied vertical offset
+  // before a temporary viewport clamp. Never retain a raw JS request.
+  mut resize_y : (Double?, Double, Double)?
   hits : Array[(LayoutBox, Int32, ScrollPort, CornerClip?)]
   bounds : Map[Int32, BoxGeometry]
   requested : Map[Int32, (Double, Double)]
@@ -64,6 +87,10 @@ fn ScrollState::new() -> ScrollState {
     bounds: Map([]),
     requested: Map([]),
     native_page: false,
+    can_anchor: false,
+    anchor_boxes: Map([]),
+    flow_anchor: true,
+    resize_y: None,
   }
 }
 
@@ -123,7 +150,13 @@ pub fn LiveDomLayout::copy_scroll_from(
   self : LiveDomLayout,
   live : LiveDomLayout,
 ) -> Unit {
+  if self.scroll.resize_y != live.scroll.resize_y { self.dirty = true }
   self.set_scroll(live.scroll_x, live.scroll_y)
+  self.scroll.resize_y = live.scroll.resize_y
+  // Each placement replaces this map. A private layout may read the
+  // last frame but must not publish a style change to the live page.
+  self.scroll.anchor_boxes = live.scroll.anchor_boxes
+  self.scroll.flow_anchor = live.scroll.flow_anchor
   // A native page offset must also clamp when a temporary document
   // shrinks. Preserve explicitly supplied render-only offsets otherwise.
   self.scroll.native_page = live.scroll.native_page
@@ -434,6 +467,14 @@ fn flow_end(
 }
 
 ///|
+// At scale one Chromium exposes pixel scroll ranges. A fractional
+// difference can cross a rounding boundary, or both edges can round
+// to the same pixel. Keep the underlying client and paint boxes intact.
+fn scroll_range(client : Double, extent : Double) -> Double {
+  ((extent + 0.5).floor() - (client + 0.5).floor()).max(0.0)
+}
+
+///|
 /// Padding contributes at the end of in-flow content. Descendant visual
 /// overflow (e.g. a full-bleed positioned child) is already in border-box
 /// coordinates and must not receive a second copy of the padding.
@@ -452,8 +493,8 @@ fn scroll_limit(
   } else {
     flow + b.padding.bottom + b.border.bottom - b.height
   }
-  let visible = overflow_end(src, b, horizontal, cache?) - origin - client
-  padded.max(visible).max(0.0)
+  let visible = overflow_end(src, b, horizontal, cache?) - origin
+  scroll_range(client, (client + padded).max(visible))
 }
 
 ///|
@@ -462,18 +503,82 @@ fn place_sticky(
   size : Double,
   lower : Double,
   client : Double,
+  begin : Double,
   end : Double,
   before : @values.Dimension,
   after : @values.Dimension,
 ) -> Double {
+  // A constraint can only move the box toward the requested edge.
+  // If the containing block is smaller than the sticky box, keep its
+  // normal position rather than snapping past the other edge.
   let mut out = start
   if scroll_length(after, client) is Some(px) {
-    out = out.min(lower + client - size - px)
+    out = out.min((lower + client - size - px).max(begin))
   }
   if scroll_length(before, client) is Some(px) {
-    out = out.max(lower + px).min(end - size)
+    out = out.max((lower + px).min(end - size))
   }
   out
+}
+
+///|
+// Each positioned subtree is painted as a unit. Auto-positioned
+// ancestors keep their normal children but let deeper levels join
+// the surrounding context. Do not move the underlying DOM or layout.
+priv struct PaintLevel {
+  z : Int
+  order : Int
+  mut node : @model.PaintNode
+  ox : Double
+  oy : Double
+  clip : LayoutBox
+  corners : CornerClip?
+  paint_corners : CornerClip?
+  focus : Bool
+  levels : Array[PaintLevel]
+  mut next : Int
+  mut first : Bool
+  hits : Array[(LayoutBox, Int32, ScrollPort, CornerClip?)]
+}
+
+///|
+fn PaintLevel::new(
+  node : @model.PaintNode,
+  ox : Double,
+  oy : Double,
+  clip : LayoutBox,
+  corners : CornerClip?,
+  paint_corners : CornerClip?,
+  z : Int,
+  order : Int,
+  focus : Bool,
+) -> PaintLevel {
+  { node, ox, oy, clip, corners, paint_corners, z, order, focus,
+    levels: [], next: 0, first: false, hits: [] }
+}
+
+///|
+// The owner's own background is behind negative levels. In-flow
+// descendants lie between those and auto, zero and positive levels.
+// Draw and click traversal consume exactly this same ordered list.
+fn PaintLevel::order_hits(self : PaintLevel, scroll : ScrollState) -> Unit {
+  if self.levels.length() > 1 {
+    self.levels.sort_by(fn(a, b) {
+      if a.z == b.z { a.order.compare(b.order) } else { a.z.compare(b.z) }
+    })
+  }
+  if self.first { scroll.hits.push(self.hits[0]) }
+  for child in self.levels {
+    if child.z >= 0 { break }
+    child.order_hits(scroll)
+  }
+  for i, hit in self.hits {
+    if i != 0 || !self.first { scroll.hits.push(hit) }
+  }
+  for child in self.levels {
+    if child.z >= 0 { child.order_hits(scroll) }
+  }
+  self.hits.clear()
 }
 
 ///|
@@ -492,10 +597,13 @@ fn ScrollState::place(
   effects : Map[Int32, ScrollStyle],
   gutters : Map[Int32, ScrollbarGutter],
   hints : TextLayoutHints,
+  reveal : ScrollReveal?,
 ) -> @model.PaintNode {
   hints.placed_corners.clear()
   hints.placed_text.clear()
   let old = self.ports
+  let previous = self.anchor_boxes
+  self.anchor_boxes = Map([])
   self.ports = Map([])
   self.by_id.clear()
   self.hits.clear()
@@ -510,7 +618,11 @@ fn ScrollState::place(
   }
   let mut root_x = root.style.overflow_x
   let mut root_y = root.style.overflow_y
-  if root_x == Visible && root_y == Visible {
+  // If both axes of html are visible, body overflow applies to the
+  // viewport. Clipping the body again hides its overflowing descendants
+  // and incorrectly shortens the document's scroll range.
+  let body_overflow = paint.tag == "html" && root_x == Visible && root_y == Visible
+  if body_overflow {
     for child in root.children {
       if child.id == "body" ||
         child.id.has_prefix("body.") ||
@@ -520,11 +632,16 @@ fn ScrollState::place(
       }
     }
   }
+  let layout = if body_overflow && layout.children is [b] &&
+    paint.children is [child] && child.tag == "body" &&
+    (b.overflow_x != Visible || b.overflow_y != Visible) {
+    { ..layout, children: [{ ..b, overflow_x: Visible, overflow_y: Visible }] }
+  } else { layout }
   let ends_x : Map[Int32, Double] = Map([])
   let ends_y : Map[Int32, Double] = Map([])
-  let max_x = (layout.x +
-  layout.width.max(flow_end(root, layout, true)).max(overflow_end(root, layout, true, cache=ends_x)) -
-  viewport_w).max(0.0)
+  let end_x = layout.width.max(flow_end(root, layout, true))
+    .max(overflow_end(root, layout, true, cache=ends_x))
+  let max_x = scroll_range(viewport_w, layout.x + end_x)
   // Crater expands a viewport-height body to cover *all* descendants,
   // even the ones in clipped flex panes. Start at the declared minimum
   // instead, then add only overflow which reaches the viewport.
@@ -532,17 +649,35 @@ fn ScrollState::place(
   let declared = scroll_length(root.style.height, viewport_h)
     .unwrap_or(0.0)
     .max(body_min)
-  let end_y = flow_end(root, layout, false).max(overflow_end(root, layout, false, cache=ends_y)) +
-    layout.padding.bottom +
-    layout.border.bottom
-  let max_y = (layout.y +
-  declared.max(end_y) +
-  layout.margin.bottom -
-  viewport_h).max(0.0)
+  // A descendant that overflows a shorter document contributes its
+  // border edge. Trailing root padding and margin follow normal flow
+  // only, not the furthest overflowing descendant.
+  let overflow_y = layout.y + overflow_end(root, layout, false, cache=ends_y)
+  let height = if root.style.height is Auto || paint.tag == "html" {
+    layout.height.max(body_min)
+  } else { declared }
+  let flow_y = layout.y.max(layout.margin.top) + height + layout.margin.bottom.max(0.0)
+  let max_y = scroll_range(viewport_h, flow_y.max(overflow_y))
   let (scroll_x, scroll_y) = if self.requested.contains(-1) || self.native_page {
     self.native_page = true
     let (sx, sy) = self.requested.get(-1).unwrap_or((scroll_x, scroll_y))
-    (sx.max(0.0).min(max_x), sy.max(0.0).min(max_y))
+    let x = sx.max(0.0).min(max_x)
+    let mut y = sy.max(0.0).min(max_y)
+    if self.resize_y is Some((width, height, previous)) {
+      // A synchronous resize listener may publish the clamped scratch
+      // result. Keep the anchor for that result only. Compare widths
+      // only when overflow exposes the content extent on both layouts.
+      let restored = previous.min(max_y)
+      let same_width = width is None || max_x == 0 || width == Some(viewport_w + max_x)
+      if hints.page_anchor && max_y > 0 && viewport_h + max_y == height && same_width &&
+        (!self.requested.contains(-1) || (x == scroll_x.min(max_x) && y == restored)) {
+        y = restored
+        if y == previous { self.resize_y = None }
+      } else {
+        self.resize_y = None
+      }
+    }
+    (x, y)
   } else {
     (scroll_x, scroll_y)
   }
@@ -550,6 +685,7 @@ fn ScrollState::place(
     uid: -1,
     parent: None,
     rect: viewport,
+    sticky_view: viewport,
     max_x,
     max_y,
     wheel_x: root_x != Hidden && root_x != Clip,
@@ -560,7 +696,22 @@ fn ScrollState::place(
     y: scroll_y,
   }
   self.ports[-1] = page
+  // Crater normally starts the paint tree at the body. The missing HTML
+  // border box spans the viewport width and the body's flow, not all of
+  // the overflowing content that contributes to scrollWidth/scrollHeight.
+  if reveal is Some(query) && query.uid == -1 && paint.tag == "body" {
+    let document = {
+      ..viewport,
+      x: -scroll_x,
+      y: -scroll_y,
+      height: hints.document_height.unwrap_or(
+        layout.y + layout.height + layout.margin.bottom,
+      ),
+    }
+    query.place(document, page, false, hints)
+  }
   let mut serial = -2
+  let base = PaintLevel::new(paint, -scroll_x, -scroll_y, viewport, None, None, 0, 0, false)
   fn visit(
     src : @node.Node,
     b : @core_layout.Layout,
@@ -571,17 +722,46 @@ fn ScrollState::place(
     delta_y : Double,
     port : ScrollPort,
     clip : LayoutBox,
+    fixed_clip : LayoutBox,
     ancestors : CornerClip?,
-    right : Double,
-    bottom : Double,
+    limits : LayoutBox,
     no_marker : Bool,
     active : Bool,
+    in_fixed : Bool,
+    paint_corners : CornerClip?,
+    group : PaintLevel,
+    scope : PaintLevel,
+    item : Bool,
   ) -> @model.PaintNode {
     let s = src.style
+    let n = if src.uid == root.uid || (body_overflow && n.tag == "body") {
+      { ..n, overflow_x: Visible, overflow_y: Visible }
+    } else { n }
     let uid = src.dom_id.unwrap_or(serial)
     serial -= 1
     let info = effects.get(uid)
     let fixed = s.position == Fixed
+    let inset = if info is Some({ sticky: true, .. }) {
+      hints.sticky_insets.get(uid).unwrap_or(s.inset)
+    } else { s.inset }
+    if hints.live_anchors.get(uid) is Some(operation) &&
+      !(s.display is (None | Contents)) {
+      // An inset or transform edit on an existing positioned box
+      // suppresses restoration. Keep it across paint-only changes.
+      // A fresh box, a size change or removal starts a new history.
+      let moved = if previous.get(uid) is Some(last) &&
+        last.position == s.position && last.margin == s.margin &&
+        last.width == s.width && last.height == s.height &&
+        last.operation.is_empty() == operation.is_empty() {
+        last.moved || last.inset != inset || last.transform != s.transform ||
+          last.individual != s.individual_transform || last.operation != operation
+      } else { false }
+      self.anchor_boxes[uid] = {
+        inset, transform: s.transform, individual: s.individual_transform,
+        operation, position: s.position, margin: s.margin,
+        width: s.width, height: s.height, moved,
+      }
+    }
     let mut x = ox + n.x - delta_x
     let mut y = oy + n.y - delta_y
     if fixed {
@@ -593,20 +773,22 @@ fn ScrollState::place(
         x = place_sticky(
           x,
           n.width,
-          port.rect.x,
-          port.rect.width,
-          right,
-          s.inset.left,
-          s.inset.right,
+          port.sticky_view.x,
+          port.sticky_view.width,
+          limits.x + b.margin.left,
+          limits.x + limits.width - b.margin.right,
+          inset.left,
+          inset.right,
         )
         y = place_sticky(
           y,
           n.height,
-          port.rect.y,
-          port.rect.height,
-          bottom,
-          s.inset.top,
-          s.inset.bottom,
+          port.sticky_view.y,
+          port.sticky_view.height,
+          limits.y + b.margin.top,
+          limits.y + limits.height - b.margin.bottom,
+          inset.top,
+          inset.bottom,
         )
       }
       if effect.translate != "" {
@@ -635,6 +817,10 @@ fn ScrollState::place(
       y,
       width: n.width,
       height: n.height,
+    }
+    if reveal is Some(query) && query.targets(uid, n.tag) && n.tag != "#text" &&
+      !fixed && !(s.display is (None | Contents)) {
+      query.place(outer, port, in_fixed, hints)
     }
     let bar = gutters.get(uid)
     let gutter = if bar is Some(g) && g.vertical { g.width } else { 0.0 }
@@ -669,18 +855,51 @@ fn ScrollState::place(
       Some(e) => inset_rect(e.clip, n.width, n.height).unwrap_or(n.clip)
       None => n.clip
     }
-    let input_clip = clipped_to(if fixed { viewport } else { clip }, rect, x, y)
+    // A fixed descendant escapes ordinary overflow but inherits the clip
+    // that was in effect where an ancestor established its clip-path.
+    let parent_clip = if fixed { fixed_clip } else { clip }
+    let input_clip = clipped_to(parent_clip, rect, x, y)
+    let fixed_clip = if rect is Rect(..) { input_clip } else { fixed_clip }
     let layer = ancestors is Some({ shaped: true, .. }) &&
       (s.position != Static || n.paint.opacity < 1 || !s.transform.is_none())
     let inherited = if fixed { None } else if layer { layer_hit_clip(ancestors) } else { ancestors }
     let visible = intersect_clip(outer, input_clip)
     let drawn = active && n.paint.should_render() && n.paint.opacity > 0.001
+    // A positioned element with z-index:auto moves in front of later
+    // normal flow but does not trap its own positioned descendants.
+    // Layout, scroll chaining, clip ancestry and probe order stay local.
+    let positioned = s.position != Static || info is Some({ sticky: true, .. })
+    let indexed = (positioned || item) && n.paint.z_index is Value(_)
+    let isolated = indexed || fixed || info is Some({ sticky: true, .. }) ||
+      rect is Rect(..) || n.paint.opacity < 1 ||
+      establishes_fixed_box(src, hints) || hints.stacking_contexts.contains(uid)
+    let raised = drawn && src.uid != root.uid && n.tag != "#text" &&
+      (positioned || isolated)
+    let group = if raised {
+      let level = PaintLevel::new(
+        n, ox, oy, parent_clip, if fixed { None } else { ancestors },
+        if fixed { None } else { paint_corners },
+        if indexed { n.paint.z_index_value() } else { 0 },
+        scope.levels.length(), info is Some({ focus: true, .. }),
+      )
+      scope.levels.push(level)
+      level
+    } else { group }
+    let scope = if raised && isolated { group } else { scope }
     let mut nested = if fixed { page } else { port }
     let mut dx = 0.0
     let mut dy = 0.0
     let mut child_clip = input_clip
-    let mut limit_x = x + n.width
-    let mut limit_y = y + n.height
+    // A sticky child is bounded by the content edges of its containing
+    // block. The scrollport itself remains fixed as its content moves.
+    let content : LayoutBox = {
+      ..outer,
+      x: x + b.border.left + b.padding.left,
+      y: y + b.border.top + b.padding.top,
+      width: (inner_w - b.padding.left - b.padding.right).max(0.0),
+      height: (inner_h - b.padding.top - b.padding.bottom).max(0.0),
+    }
+    let mut child_limits = content
     if n.clips_content() {
       let client : LayoutBox = {
         ..outer,
@@ -720,6 +939,7 @@ fn ScrollState::place(
           uid,
           parent: Some(nested),
           rect: client,
+          sticky_view: content,
           max_x: mx,
           max_y: my,
           x: dx,
@@ -733,8 +953,11 @@ fn ScrollState::place(
         if n.id.contains("#") {
           self.by_id[n.id] = nested
         }
-        limit_x = client.x + client.width + mx - dx
-        limit_y = client.y + client.height + my - dy
+        child_limits = {
+          ..content,
+          x: content.x - dx, y: content.y - dy,
+          width: content.width + mx, height: content.height + my,
+        }
       }
     }
     let wrapped = if hints.wrapped.is_empty() { None } else { hints.wrapped.get(src.uid) }
@@ -753,6 +976,7 @@ fn ScrollState::place(
         (h + 0.5).floor() > (client_height + 0.5).floor() {
         let passive : ScrollPort = {
           uid,
+          sticky_view: content,
           parent: None,
           rect: {
             ..outer,
@@ -785,18 +1009,24 @@ fn ScrollState::place(
       s.pointer_events != None &&
       visible.width > 0 &&
       visible.height > 0 {
-      self.hits.push((visible, uid, nested, rounded_clip(inherited, outer, n.paint, power)))
+      if raised || src.uid == root.uid { group.first = true }
+      group.hits.push((visible, uid, nested, rounded_clip(inherited, outer, n.paint, power)))
     }
     let child_corners = if n.clips_content() && !n.children.is_empty() {
       rounded_clip(inherited, outer, n.paint, power, padding=true)
     } else {
       inherited
     }
+    let paint_corners = if fixed { None } else { paint_corners }
+    let child_paint = if physical_equal(inherited, paint_corners) {
+      child_corners
+    } else if n.clips_content() && !n.children.is_empty() {
+      rounded_clip(paint_corners, outer, n.paint, power, padding=true)
+    } else { paint_corners }
     let children = n.children.copy()
     let mut j = 0
     let eliminate = no_marker || info is Some({ no_marker: true, .. })
-    // Keep children in DOM order for probe indices. Record wheel hits in
-    // the same stacking order used by the display list and pointer clicks.
+    // Visit in document order, including equal-level tie breakers.
     fn place_child(i : Int32, source : @node.Node) -> Unit {
       children[i] = visit(
         source,
@@ -808,20 +1038,24 @@ fn ScrollState::place(
         dy,
         nested,
         child_clip,
+        fixed_clip,
         child_corners,
-        limit_x,
-        limit_y,
+        child_limits,
         eliminate,
         drawn,
+        in_fixed || fixed,
+        child_paint,
+        group,
+        scope,
+        s.display is (Flex | InlineFlex | Grid | InlineGrid),
       )
       if drawn &&
         source.dom_id is Some(k) &&
-        effects.get(k) is Some({ focus: true, .. }) {
+        effects.get(k) is Some({ focus: true, .. }) &&
+        !hints.placed_corner(children[i]).3 {
         append_focus_ring(children, children[i])
       }
     }
-    let sort = needs_stacking(n.children)
-    let positions : Array[(Int32, @node.Node)] = []
     for i, child in n.children {
       // The painter appends a synthetic text leaf containing a copy of
       // the entire item style. It has no layout slot or DOM identity.
@@ -858,24 +1092,7 @@ fn ScrollState::place(
       }
       let source = src.children[j]
       j += 1
-      if sort {
-        positions.push((i, source))
-      } else {
-        place_child(i, source)
-      }
-    }
-    if sort {
-      positions.sort_by(fn(a, b) {
-        let order = compare_layers(n.children[a.0], n.children[b.0])
-        if order == 0 {
-          a.0.compare(b.0)
-        } else {
-          order
-        }
-      })
-      for (index, source) in positions {
-        place_child(index, source)
-      }
+      place_child(i, source)
     }
     // Split the private paint leaf only after walking the original DOM
     // children. Do not create more scroll targets or duplicate text.
@@ -972,11 +1189,12 @@ fn ScrollState::place(
     } else {
       placed
     }
-    if power != 2 || layer {
+    if raised { group.node = result }
+    if power != 2 || layer || fixed || raised {
       let key = (result.id, result.x, result.y)
       match hints.placed_corners.get(key) {
-        Some(items) => items.push((result, power, layer))
-        None => hints.placed_corners[key] = [(result, power, layer)]
+        Some(items) => items.push((result, power, layer, fixed, raised))
+        None => hints.placed_corners[key] = [(result, power, layer, fixed, raised)]
       }
     }
     result
@@ -991,12 +1209,44 @@ fn ScrollState::place(
     0,
     page,
     viewport,
+    viewport,
     None,
-    viewport_w + max_x - scroll_x,
-    viewport_h + max_y - scroll_y,
+    { ..viewport, x: -scroll_x, y: -scroll_y,
+      width: viewport_w + max_x, height: viewport_h + max_y },
     false,
     true,
+    false,
+    None,
+    base,
+    base,
+    false,
   )
+  base.order_hits(self)
+  hints.paint_order = Some(base)
+  // Choose on the original viewport. A clamp can expose other boxes,
+  // but they must not take over an active restoration. An edit to the
+  // anchor configuration while clamped invalidates that restoration.
+  let mut eligible = hints.flow_anchor
+  if self.resize_y is Some(_) {
+    eligible = self.flow_anchor == hints.flow_anchor && previous == self.anchor_boxes
+  } else {
+    let mut end = hints.anchor_order.length()
+    for i, (id, limit) in hints.anchor_order {
+      if i >= end { break }
+      guard self.bounds.get(id) is Some(b) else { continue }
+      let box = intersect_clip(b.border, viewport)
+      if box.width <= 0 || box.height <= 0 { continue }
+      eligible = !(self.anchor_boxes.get(id) is Some({ moved: true, .. }))
+      if !eligible || (box.width == b.border.width && box.height == b.border.height) {
+        break
+      }
+      // A partially visible ancestor may have a better anchor inside it.
+      end = limit
+    }
+  }
+  self.flow_anchor = hints.flow_anchor
+  self.can_anchor = hints.page_anchor && eligible
+  if !self.can_anchor { self.resize_y = None }
   self.requested.clear()
   result
 }

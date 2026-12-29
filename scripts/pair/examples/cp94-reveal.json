@@ -1,0 +1,214 @@
+{
+  "schema": 1,
+  "name": "cp94-reveal",
+  "windows": {
+    "main": {
+      "size": [
+        660,
+        400
+      ]
+    }
+  },
+  "probes": {
+    "tools": {
+      "id": "tools"
+    },
+    "outer": {
+      "id": "outer"
+    },
+    "inner": {
+      "id": "inner"
+    },
+    "goal": {
+      "id": "goal"
+    },
+    "status0": {
+      "id": "status",
+      "text": "Ready"
+    },
+    "status1": {
+      "id": "status",
+      "text": "Near 162,246,0,0,0,0"
+    },
+    "status2": {
+      "id": "status",
+      "text": "All 260,246,313,293,744,524"
+    },
+    "status3": {
+      "id": "status",
+      "text": "Reset 0,0,0,0,0,0"
+    },
+    "status4": {
+      "id": "status",
+      "text": "Clip 0,0,395,500,0,0"
+    }
+  },
+  "steps": [
+    {
+      "id": "open",
+      "window": "main",
+      "observe": [
+        "tools",
+        "status0"
+      ],
+      "ready": [
+        "status0"
+      ]
+    },
+    {
+      "id": "near",
+      "window": "main",
+      "observe": [
+        "tools",
+        "status1"
+      ],
+      "ready": [
+        "status1"
+      ],
+      "action": {
+        "type": "click",
+        "at": [
+          60,
+          24
+        ]
+      },
+      "checks": [
+        {
+          "probe": "$scroll",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "open"
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "open"
+        }
+      ]
+    },
+    {
+      "id": "all",
+      "window": "main",
+      "observe": [
+        "tools",
+        "outer",
+        "inner",
+        "goal",
+        "status2"
+      ],
+      "ready": [
+        "status2"
+      ],
+      "action": {
+        "type": "click",
+        "at": [
+          165,
+          24
+        ]
+      },
+      "checks": [
+        {
+          "probe": "$scroll",
+          "axis": "x",
+          "range": [
+            744,
+            744
+          ],
+          "from": "near"
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "range": [
+            524,
+            524
+          ],
+          "from": "near"
+        }
+      ]
+    },
+    {
+      "id": "reset",
+      "window": "main",
+      "observe": [
+        "tools",
+        "status3"
+      ],
+      "ready": [
+        "status3"
+      ],
+      "action": {
+        "type": "click",
+        "at": [
+          270,
+          24
+        ]
+      },
+      "checks": [
+        {
+          "probe": "$scroll",
+          "axis": "x",
+          "range": [
+            -744,
+            -744
+          ],
+          "from": "all"
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "range": [
+            -524,
+            -524
+          ],
+          "from": "all"
+        }
+      ]
+    },
+    {
+      "id": "clip",
+      "window": "main",
+      "observe": [
+        "tools",
+        "status4"
+      ],
+      "ready": [
+        "status4"
+      ],
+      "action": {
+        "type": "click",
+        "at": [
+          375,
+          24
+        ]
+      },
+      "checks": [
+        {
+          "probe": "$scroll",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "reset"
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "reset"
+        }
+      ]
+    }
+  ]
+}

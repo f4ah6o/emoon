@@ -11,6 +11,7 @@ import {
   "mizchi/crater-painter/paint/render_bridge" @paint_render,
   "mizchi/crater-painter/paint/model",
   "mizchi/css/values",
+  "mizchi/css/style",
   "mizchi/css",
   "mizchi/css/computed",
   "mizchi/svg",

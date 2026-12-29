@@ -86,6 +86,8 @@ node cli.mjs run --scenario examples/panes.json --app examples/panes-app \
 
 `examples/grid-labels.json` では、改行の有無が異なる二つのグリッドでボタンとラベルの位置、改行しない空白の配置を確認します。幅を狭めて高さ 80px の領域を縦にスクロールし、離散入力の通知量 120px、1 回目の移動量 80px と 2 回目の残り 8px、移動後のクリックと再拡大後の位置を検査します。
 
+`examples/resize-page.json` は `page-offsets-app` を使い、ウィンドウ拡大で一時的に短くなったページの移動範囲が元に戻る場合を検査します。縦位置の復元、横位置と内側パネルの独立性、拡大中に別の位置へ移動した場合の座標を確認します。
+
 `examples/page-offsets.json` では、ウィンドウを端より先へ移動した直後に `document.scrollingElement` と `window.scrollX/Y`、`pageXOffset/YOffset`、子要素と固定パネルの矩形を読み取ります。同じ処理中に `scrollBy` で引き返したときの位置と、確定後の document と window への通知回数も検査します。
 
 `examples/resize-scroll.json` では、ページと内部のパネルを同時に移動し、同じイベント処理中に内容の幅と高さを変更します。末尾の指定後に読み取りを挟む場合と挟まない場合、縮小後に位置を読み直してから再び拡大する場合を比べます。移動量と同期的に取得した矩形、内容の寸法、最終的な通知回数を検査します。
@@ -133,6 +135,8 @@ node cli.mjs run --scenario examples/grid-labels.json --app examples/grid-labels
   --electron "$ELECTRON_BIN" --emoon "$EMOON_BIN" --repeat 3 --out grid-labels
 node cli.mjs run --scenario examples/page-offsets.json --app examples/page-offsets-app \
   --electron "$ELECTRON_BIN" --emoon "$EMOON_BIN" --repeat 3 --out page-offsets
+node cli.mjs run --scenario examples/resize-page.json --app examples/page-offsets-app \
+  --electron "$ELECTRON_BIN" --emoon "$EMOON_BIN" --repeat 3 --out resize-page
 node cli.mjs run --scenario examples/resize-scroll.json --app examples/resize-scroll-app \
   --electron "$ELECTRON_BIN" --emoon "$EMOON_BIN" --repeat 3 --out resize-scroll
 node cli.mjs run --scenario examples/live-size.json --app examples/live-size-app \

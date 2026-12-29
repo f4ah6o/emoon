@@ -132,6 +132,7 @@ pub fn LiveDomLayout::set_scroll(
   scroll_y : Double,
 ) -> Unit {
   self.scroll.native_page = false
+  self.scroll.resize_y = None
   let sx = if scroll_x < 0.0 { 0.0 } else { scroll_x }
   let sy = if scroll_y < 0.0 { 0.0 } else { scroll_y }
   if self.scroll_x != sx || self.scroll_y != sy {
@@ -148,6 +149,14 @@ pub fn LiveDomLayout::set_viewport(
   height : Double,
 ) -> Unit {
   if self.viewport_w != width || self.viewport_h != height {
+    // Only a real page scroll can be restored. Horizontal offsets, nested
+    // ports and explicit render-only offsets retain ordinary clamp behavior.
+    if height > self.viewport_h && self.scroll.native_page && self.scroll.can_anchor &&
+      self.scroll.resize_y is None &&
+      self.scroll.ports.get(-1) is Some(page) && page.y > 0 {
+      let width = if page.max_x > 0 { Some(page.rect.width + page.max_x) } else { None }
+      self.scroll.resize_y = Some((width, page.rect.height + page.max_y, page.y))
+    }
     self.source = None
     self.viewport_w = width
     self.viewport_h = height
@@ -308,8 +317,13 @@ fn LiveDomLayout::prepare_styles(
 /// Skip the display list and all icon I/O. A later paint can still reuse
 /// the layout, but never an old list from before this measurement.
 pub fn LiveDomLayout::ensure_geometry(self : LiveDomLayout) -> Unit {
-  if !self.dirty && self.source is Some(source) && source.probes is None { return }
-  ignore(self.place_layout(None))
+  self.measure_geometry(None)
+}
+
+///|
+fn LiveDomLayout::measure_geometry(self : LiveDomLayout, reveal : ScrollReveal?) -> Unit {
+  if reveal is None && !self.dirty && self.source is Some(source) && source.probes is None { return }
+  ignore(self.place_layout(None, reveal~))
   self.layout_count += 1
   self.cached = None
   self.dirty = false
@@ -319,6 +333,7 @@ pub fn LiveDomLayout::ensure_geometry(self : LiveDomLayout) -> Unit {
 fn LiveDomLayout::place_layout(
   self : LiveDomLayout,
   probes : (Bool,Array[String],Map[String,Bool]?)?,
+  reveal? : ScrollReveal? = None,
 ) -> (@model.PaintNode,LayoutSource) {
   let source = match self.source {
     Some(source) if source.probes == probes => source
@@ -346,7 +361,7 @@ fn LiveDomLayout::place_layout(
     }
   }
   let root = self.scroll.place(source.root, source.layout, source.paint,
-    self.viewport_w,self.viewport_h,self.scroll_x,self.scroll_y,source.effects,source.gutters,source.hints)
+    self.viewport_w,self.viewport_h,self.scroll_x,self.scroll_y,source.effects,source.gutters,source.hints,reveal)
   self.sync_page_offset()
   (root,source)
 }
@@ -752,6 +767,32 @@ fn fix_capped_widths(node : @node.Node, box : @core_layout.Layout, hints : TextL
       if s.display is (Grid | InlineGrid) && fix_grid_image_size(node.children[i], box.children[i]) {
         changed = true
       }
+      // A single auto track cannot shrink its item below the minimum
+      // imposed by in-flow fixed-width blocks. Honor explicit zero minima,
+      // scrollable items and minmax(0, ...) tracks.
+      if s.display == Grid && s.writing_mode == HorizontalTb &&
+        s.grid_template_columns is ([] | [Auto]) && s.grid_auto_columns is ([] | [Auto]) &&
+        node.children.length() == 1 && c.display == Block && c.overflow_x == Visible &&
+        c.width is Auto && c.min_width is Auto && c.max_width is Auto &&
+        c.position is (Static | Relative) && c.writing_mode == HorizontalTb {
+        let item = box.children[i]
+        let children = node.children[i].children
+        if children.length() == item.children.length() {
+          for j, block in children {
+            let b = item.children[j]
+            if block.id == b.id && block.style.position is (Static | Relative) &&
+              block.style.display == Block && block.style.width is Length(_) &&
+              block.style.max_width is Auto {
+              let floor = b.width + b.margin.left + b.margin.right +
+                item.padding.left + item.padding.right + item.border.left + item.border.right
+              if floor > item.width && floor > scroll_length(c.min_width, item.width).unwrap_or(0.0) {
+                c.min_width = Length(floor)
+                changed = true
+              }
+            }
+          }
+        }
+      }
       // The grid pass may give an auto-width block the full containing
       // width despite also placing it after its leading margin. Restore
       // the stretch width before sizing its tracks, respecting box sizing.
@@ -832,6 +873,298 @@ fn fix_capped_widths(node : @node.Node, box : @core_layout.Layout, hints : TextL
 }
 
 ///|
+// Usually the body can be laid out directly against the viewport. Preserve
+// the html box when its edges affect the body's origin or available width,
+// or a relative offset needs an in-flow parent to position the body.
+fn document_box(
+  body : @node.Node,
+  prepared : @renderer.PreparedRenderDocument,
+  doc : @html.Document,
+  ctx : @renderer.RenderContext,
+) -> @node.Node {
+  let root = doc.root
+  guard prepared.body_uses_document_root_style else { return body }
+  let width = ctx.viewport_width
+  let style = prepared.doc_root_style
+  fn has_edges(edges : @values.Rect[@values.Dimension]) -> Bool {
+    for d in [edges.top, edges.right, edges.bottom, edges.left] {
+      if scroll_length(d, width) is Some(px) && px != 0 { return true }
+    }
+    false
+  }
+  let explicit_height = scroll_length(style.height, ctx.viewport_height)
+  fn cascade(el : @html.Element, selector : @css.Element) {
+    let inline = if el.style is Some(css) &&
+      @css.parse_stylesheet("*{" + css + "}").rules is [rule] {
+      rule.declarations
+    } else { [] }
+    let media = @css.MediaEnvironment::with_color_scheme(
+      width, ctx.viewport_height, ctx.color_scheme,
+    )
+    @css.cascade_element_indexed(
+      selector, prepared.indexed_stylesheets, inline, Some(media),
+    )
+  }
+  // For an in-flow percentage height the containing block must have
+  // a definite height. A legacy quirks fragment can use the viewport.
+  let body = if !doc.quirks_mode && explicit_height is None &&
+    body.style.height is Percent(_) && !(body.style.position is (Fixed | Absolute)) {
+    let copy = @node.Node::with_uid_and_measure(
+      body.id, body.uid, { ..body.style, height: Auto }, body.children,
+      body.measure, body.text, src=body.src,
+    )
+    copy.set_dom_id(body.dom_id)
+    copy
+  } else { body }
+  // Crater has already included the edges in length dimensions. For
+  // content-box percentages keep the percentage live and add just the
+  // fixed edges. Only consult the authored box sizing when necessary.
+  let bs = body.style
+  let body = if (bs.width is (Percent(_) | Calc(_, _)) ||
+    bs.height is (Percent(_) | Calc(_, _))) &&
+    (has_edges(bs.padding) || has_edges(bs.border)) {
+    let el = prepared.render_root
+    let mut selector = @css.Element::with_classes(el.tag, el.classes)
+      .set_parent(prepared.doc_root_selector)
+    if el.id is Some(id) { selector = selector.set_id(id) }
+    el.attributes.each(fn(k,v) {
+      if k != @renderer.crater_dom_id_attr { selector = selector.set_attribute(k,v) }
+    })
+    let rules = cascade(el, selector)
+    if rules.get_value("box-sizing") == Some("border-box") { body } else {
+      fn expand(value : @values.Dimension, edges : Array[@values.Dimension]) -> @values.Dimension {
+        let mut extra = 0.0
+        for edge in edges {
+          guard edge is Length(px) else { return value }
+          extra += px
+        }
+        if extra == 0 { return value }
+        match value {
+          Percent(p) => Calc(extra, p)
+          Calc(px, p) => Calc(px + extra, p)
+          _ => value
+        }
+      }
+      let b = bs.border
+      let p = bs.padding
+      let copy = @node.Node::with_uid_and_measure(
+        body.id, body.uid, { ..bs,
+          width: expand(bs.width, [p.left, p.right, b.left, b.right]),
+          height: expand(bs.height, [p.top, p.bottom, b.top, b.bottom]),
+        }, body.children, body.measure, body.text, src=body.src,
+      )
+      copy.set_dom_id(body.dom_id)
+      copy
+    }
+  } else { body }
+  if has_edges(style.margin) || has_edges(style.padding) || has_edges(style.border) ||
+    style.margin.left is Auto || style.margin.right is Auto ||
+    style.position == Relative || body.style.position is (Absolute | Fixed) ||
+    !body.style.transform.is_none() || !style.transform.is_none() ||
+    style.display is (Grid | Flex | InlineGrid | InlineFlex) ||
+    scroll_length(style.min_height, ctx.viewport_height).unwrap_or(0.0) > 0 ||
+    scroll_length(style.max_height, ctx.viewport_height) is Some(_) ||
+    (body.style.height is (Percent(_) | Calc(_, _)) && explicit_height is Some(_)) ||
+    scroll_length(style.width, width).unwrap_or(width) != width ||
+    scroll_length(style.min_width, width).unwrap_or(0.0) > width ||
+    (body.style.position == Relative && has_edges(body.style.inset)) {
+    // The document style normally has an auto width substituted with
+    // the viewport before root selection. As a real box, auto must leave
+    // space for both margins, borders and padding; an explicit width must not.
+    let rules = cascade(root, prepared.doc_root_selector)
+    let box = match rules.get_value("width") {
+      None | Some("auto" | "initial" | "unset") => { ..style, width: Auto }
+      _ => { ..style, width: style.width }
+    }
+    // A percentage on the root resolves against the initial containing
+    // block. Resolve it once, before intrinsic layout can expand it to fit
+    // overflowing children. The engine expects border-box dimensions.
+    let content = rules.get_value("box-sizing") != Some("border-box")
+    fn outer(
+      property : String,
+      value : @values.Dimension,
+      basis : Double,
+      a : @values.Dimension, b : @values.Dimension,
+      c : @values.Dimension, d : @values.Dimension,
+    ) -> @values.Dimension {
+      let size = if value is (Percent(_) | Calc(_, _)) {
+        scroll_length(value, basis).unwrap_or(0.0)
+      } else if value is Length(_) && content &&
+        (a is (Percent(_) | Calc(_, _)) || b is (Percent(_) | Calc(_, _))) &&
+        rules.get_value(property) is Some(raw) &&
+        @computed.parse_dimension(raw) is Length(px) {
+        // The early border-box conversion used the element's width as
+        // the padding basis. Return to the declared content dimension.
+        px
+      } else { return value }
+      let extra = if content {
+        scroll_length(a, width).unwrap_or(0.0) + scroll_length(b, width).unwrap_or(0.0) +
+        scroll_length(c, width).unwrap_or(0.0) + scroll_length(d, width).unwrap_or(0.0)
+      } else { 0.0 }
+      Length(size.max(0.0) + extra)
+    }
+    let p = box.padding
+    let b = box.border
+    fn horizontal(property, value) {
+      outer(property, value, width, p.left, p.right, b.left, b.right)
+    }
+    fn vertical(property, value) {
+      outer(property, value, ctx.viewport_height, p.top, p.bottom, b.top, b.bottom)
+    }
+    box.width = horizontal("width", box.width)
+    box.min_width = horizontal("min-width", box.min_width)
+    box.max_width = horizontal("max-width", box.max_width)
+    box.height = vertical("height", box.height)
+    box.min_height = vertical("min-height", box.min_height)
+    box.max_height = vertical("max-height", box.max_height)
+    @node.Node::new("html", box, [body])
+  } else {
+    body
+  }
+}
+
+///|
+fn positioned_with_style(node : @node.Node, style : @style.Style) -> @node.Node {
+  let copy = @node.Node::with_uid_and_measure(
+    node.id, node.uid, style, node.children, node.measure, node.text, src=node.src,
+  )
+  copy.set_dom_id(node.dom_id)
+  copy
+}
+
+///|
+// Chromium stores a resolved percentage in 1/64 CSS pixel layout units.
+// Quantize insets and dimensions separately, before subtracting the two
+// from a trailing edge. Rounding the final position would lose that carry.
+fn fixed_dimensions(node : @node.Node, port : LayoutBox) -> @node.Node {
+  fn unit(d : @values.Dimension, size : Double) -> @values.Dimension {
+    if d is Percent(p) {
+      let n = size * p * 64.0
+      Length((if n < 0 { n.ceil() } else { n.floor() }) / 64.0)
+    } else { d }
+  }
+  let s = node.style
+  let edges = s.inset
+  positioned_with_style(node, {
+    ..s,
+    inset: {
+      left: unit(edges.left, port.width), right: unit(edges.right, port.width),
+      top: unit(edges.top, port.height), bottom: unit(edges.bottom, port.height),
+    },
+    width: unit(s.width, port.width), height: unit(s.height, port.height),
+  })
+}
+
+///|
+fn establishes_fixed_box(node : @node.Node, hints : TextLayoutHints) -> Bool {
+  let s = node.style
+  s.display != Contents && (s.contain.layout || s.contain.paint ||
+    s.has_filter || !s.transform.is_none() ||
+    (node.dom_id is Some(id) && hints.fixed_containers.contains(id)))
+}
+
+///|
+// A descendant fixed to a transformed or containing box moves and
+// scrolls like an absolute child. Use a private style so viewport-fixed
+// peers with the same declarations keep their original positioning.
+fn prepare_positioned_boxes(
+  root : @node.Node,
+  hints : TextLayoutHints,
+  effects : Map[Int, ScrollStyle],
+) -> Map[Int, Bool] {
+  let boxes = Map([])
+  fn walk(parent : @node.Node, contained : Bool) -> Unit {
+    if parent.style.display == None { return }
+    let contained = contained || establishes_fixed_box(parent, hints)
+    for i, node in parent.children {
+      if contained && node.style.position == Fixed {
+        let copy = positioned_with_style(node, { ..node.style, position: Absolute })
+        boxes[node.uid] = true
+        parent.children[i] = copy
+      } else if node.dom_id is Some(id) && effects.get(id) is Some({ sticky: true, .. }) {
+        // Crater otherwise applies sticky insets as relative offsets
+        // during layout. Measure the normal-flow box, then constrain its
+        // placement once the scrollport and containing box are known.
+        hints.sticky_insets[id] = node.style.inset
+        parent.children[i] = positioned_with_style(node, {
+          ..node.style,
+          inset: { left: Auto, right: Auto, top: Auto, bottom: Auto },
+        })
+      }
+      if !node.children.is_empty() { walk(parent.children[i], contained) }
+    }
+  }
+  if hints.has_fixed || hints.has_sticky { walk(root, false) }
+  boxes
+}
+
+///|
+/// Some block and grid passes use the immediate parent for fixed boxes.
+/// Measure against the viewport or the nearest fixed containing block
+/// instead. The latter's padding box is tracked in parent coordinates
+/// even across positioned intermediaries. Keep node identity and DOM
+/// order intact for overflow, geometry queries, event targets and paint.
+fn place_fixed_boxes(
+  root : @node.Node,
+  layout : @core_layout.Layout,
+  prepared : @renderer.PreparedRenderDocument,
+  ctx : @renderer.RenderContext,
+  hints : TextLayoutHints,
+  local_boxes : Map[Int, Bool],
+) -> Unit {
+  fn walk(
+    parent : @node.Node,
+    box : @core_layout.Layout,
+    nested : Bool,
+    containing : LayoutBox?,
+  ) -> Unit {
+    let s = parent.style
+    if s.display == None { return }
+    let containing = if !local_boxes.is_empty() && establishes_fixed_box(parent, hints) {
+      Some({
+        id: "", tag: "", x: box.border.left, y: box.border.top,
+        width: (box.width - box.border.left - box.border.right).max(0.0),
+        height: (box.height - box.border.top - box.border.bottom).max(0.0),
+      })
+    } else { containing }
+    let rebase = nested || s.position is (Absolute | Fixed) ||
+      s.display is (Grid | InlineGrid)
+    let mut j = 0
+    for i, child in box.children {
+      j = matching_child(parent, j)
+      if j >= parent.children.length() { break }
+      let node = parent.children[j]
+      j += 1
+      if node.id != child.id { continue }
+      if containing is Some(port) && local_boxes.contains(node.uid) &&
+        node.style.display != None {
+        let style = @style.Style::default()
+        style.position = Relative
+        style.width = Length(port.width)
+        style.height = Length(port.height)
+        let wrapper = @node.Node::new("", style, [fixed_dimensions(node, port)])
+        let measured = @renderer.compute_layout_from_render_root(wrapper, prepared, ctx)
+        if measured.children is [placed] && placed.id == child.id {
+          box.children[i] = { ..placed, x: placed.x + port.x, y: placed.y + port.y }
+        }
+      } else if rebase && node.style.position == Fixed && node.style.display != None {
+        let viewport = @node.Node::new("", @style.Style::default(), [node])
+        let measured = @renderer.compute_layout_from_render_root(viewport, prepared, ctx)
+        if measured.children is [placed] && placed.id == child.id {
+          box.children[i] = placed
+        }
+      }
+      if !node.children.is_empty() {
+        let actual = box.children[i]
+        let next = containing.map(p => { ..p, x: p.x - actual.x, y: p.y - actual.y })
+        walk(node, actual, rebase, next)
+      }
+    }
+  }
+  walk(root, layout, false, None)
+}
+
+///|
 fn layout_document(
   doc : @html.Document, ctx : @renderer.RenderContext, prepared : @renderer.PreparedRenderDocument,
   probes : (Bool,Array[String],Map[String,Bool]?)?,
@@ -857,6 +1190,14 @@ fn layout_document(
   let gutters = Map([])
   let effects = Map([])
   let hints : TextLayoutHints = {
+    scroll_margins: Map([]), scroll_padding: Map([]),
+    document_height: scroll_length(prepared.doc_root_style.height, ctx.viewport_height),
+    has_fixed: false, has_sticky: false, sticky_insets: Map([]), fixed_containers: Map([]),
+    paint_order: None, stacking_contexts: Map([]),
+    page_anchor: true,
+    flow_anchor: true,
+    anchor_order: [],
+    live_anchors: Map([]),
     families: Map([]), normal_text: Map([]), normal_lines: Map([]), placed_text: Map([]),
     auto_inputs: Map([]), autospace: Map([]), clip_svg: Map([]),
     wrapped: Map([]),
@@ -870,10 +1211,24 @@ fn layout_document(
   narrow_style_candidates(
     doc.root, prepared.indexed_stylesheets, sources=prepared.stylesheets,
   )
-  let node = @renderer.build_render_root_node(doc, ctx, prepared)
+  // Crater may copy the body to propagate document styles without
+  // retaining its DOM id. Restore that identity for per-element effects.
+  fn identify(node : @node.Node, element : @html.Element) -> Unit {
+    if node.dom_id is None &&
+      element.attributes.get(@renderer.crater_dom_id_attr) is Some(value) {
+      let uid = @string.parse_int(value) catch { _ => -1 }
+      if uid >= 0 { node.set_dom_id(Some(uid)) }
+    }
+  }
+  let body = @renderer.build_render_root_node(doc, ctx, prepared)
+  identify(body, prepared.render_root)
+  let node = document_box(body, prepared, doc, ctx)
+  let wrapped = body.uid != node.uid
+  if wrapped { identify(node, doc.root) }
   if !gutters.is_empty() { apply_scrollbar_gutters(node, gutters) }
   let grids = []
   expand_flex_contents(node, hints, grids)
+  let local_boxes = prepare_positioned_boxes(node, hints, effects)
   fn compute(root : @node.Node) -> @core_layout.Layout {
     // Crater first aligns the tracks, then applies alignment again to the
     // union of the items of a scroll container. Suppress only the second
@@ -887,7 +1242,58 @@ fn layout_document(
         style.overflow_y = Clip
       }
     }
+    // When the HTML box is in the tree, the layout engine resolves its
+    // own width. Do not also constrain its containing block to that width.
+    let doc_style = prepared.doc_root_style
+    let width = doc_style.width
+    let limit = doc_style.max_width
+    if wrapped {
+      doc_style.width = Auto
+      doc_style.max_width = Auto
+    }
     let box = @renderer.compute_layout_from_render_root(root, prepared, ctx)
+    if hints.has_fixed { place_fixed_boxes(root, box, prepared, ctx, hints, local_boxes) }
+    if wrapped {
+      doc_style.width = width
+      doc_style.max_width = limit
+    }
+    // An explicit root height cannot grow when its child's margins or
+    // descendants overflow. Keep that overflow in the scroll calculation.
+    let box = if wrapped && root.style.height is Length(h) {
+      let top = box.padding.top + box.border.top
+      let bottom = box.padding.bottom + box.border.bottom
+      let min = scroll_length(root.style.min_height, ctx.viewport_height).unwrap_or(0.0)
+      let max = scroll_length(root.style.max_height, ctx.viewport_height).unwrap_or(h)
+      { ..box, height: h.min(max).max(min).max(top + bottom) }
+    } else { box }
+    // A static HTML element is not a containing block for an absolutely
+    // positioned body. Resolve that body's origin against the viewport.
+    let box = if wrapped && root.style.position == Static && box.children is [child] &&
+      body.style.position == Absolute && root.style.transform.is_none() {
+      let inset = body.style.inset
+      fn place(before, after, viewport, size, lead, tail, fallback) {
+        if scroll_length(before, viewport) is Some(start) {
+          start + lead
+        } else if scroll_length(after, viewport) is Some(end) {
+          viewport - end - size - tail
+        } else { fallback }
+      }
+      let x = place(inset.left, inset.right, ctx.viewport_width, child.width,
+        child.margin.left, child.margin.right, child.x + box.x)
+      let y = place(inset.top, inset.bottom, ctx.viewport_height, child.height,
+        child.margin.top, child.margin.bottom, child.y + box.y)
+      { ..box, children: [{ ..child, x: x - box.x, y: y - box.y }] }
+    } else { box }
+    let box = if wrapped && root.style.position == Relative {
+      let inset = root.style.inset
+      fn delta(a, b, size) {
+        scroll_length(a, size).unwrap_or(-scroll_length(b, size).unwrap_or(0.0))
+      }
+      { ..box,
+        x: box.x + delta(inset.left, inset.right, ctx.viewport_width),
+        y: box.y + delta(inset.top, inset.bottom, ctx.viewport_height),
+      }
+    } else { box }
     for (grid, x, y) in grids {
       grid.style.overflow_x = x
       grid.style.overflow_y = y
@@ -969,7 +1375,7 @@ fn display_list_from_paint(
     cmds.push({ ..fill, rgba:pack_rgba_with_opacity(root.paint.background_color,root.paint.opacity) })
     { ..root, paint:{ ..root.paint,background_color:@values.Color::transparent() } }
   } else { root }
-  collect_node(root, -scroll_x, -scroll_y, 1.0, cmds, boxes, text_bytes, hit_boxes, hit_corners, None, None, viewport, local_icon, source, text_spacing, { runs: Map([]) })
+  collect_node(root, -scroll_x, -scroll_y, 1.0, cmds, boxes, text_bytes, hit_boxes, hit_corners, None, None, viewport, viewport, [], local_icon, source, text_spacing, { runs: Map([]) }, source.hints.paint_order)
   cmds.push({
     op: 4, // EMOON_DRAW_POP_CLIP
     x: 0.0,
@@ -1145,16 +1551,6 @@ fn intersect_clip(box : LayoutBox, clip : LayoutBox) -> LayoutBox {
 }
 
 ///|
-fn needs_stacking(nodes : Array[@model.PaintNode]) -> Bool {
-  nodes.length() > 1 && nodes.any(fn(n) { n.paint.z_index_value() != 0 })
-}
-
-///|
-fn compare_layers(a : @model.PaintNode,b : @model.PaintNode) -> Int {
-  a.paint.z_index_value().compare(b.paint.z_index_value())
-}
-
-///|
 // A zero-offset, zero-blur inset shadow with positive spread is a ring on
 // the padding edge. It sits above the background, below borders and content,
 // and does not participate in layout, scrolling or pointer hit testing.
@@ -1195,6 +1591,19 @@ fn paint_inset_rings(
 }
 
 ///|
+// A viewport-fixed subtree escapes overflow clips but still obeys
+// authored clips. Replay each clip-path as it was established, including
+// overflow inherited by its owner, before that owner's own overflow.
+fn swap_clips(
+  cmds : Array[DrawCmd],
+  before : Array[(LayoutBox, Bool)],
+  after : Array[(LayoutBox, Bool)],
+) -> Unit {
+  for (box, _) in before { cmds.push(clip_cmd(box, 4)) }
+  for (box, _) in after { cmds.push(clip_cmd(box, 3)) }
+}
+
+///|
 fn collect_node(
   node : @model.PaintNode,
   ox : Double,
@@ -1208,10 +1617,14 @@ fn collect_node(
   ancestors : CornerClip?,
   paint_corners : CornerClip?,
   clip : LayoutBox,
+  viewport : LayoutBox,
+  stack : Array[(LayoutBox, Bool)],
   local_icon : (String) -> String,
   source : LayoutSource,
   text_spacing : Map[UInt, (Bool, Double)],
   backdrop_index : BackdropIndex,
+  level : PaintLevel?,
+  tail? : PaintLevel? = None,
 ) -> Unit {
   if !node.paint.should_render() {
     return
@@ -1224,13 +1637,32 @@ fn collect_node(
   let y = oy + node.y
   let w = node.width
   let h = node.height
+  let (power, layer, fixed, raised) = source.hints.placed_corner(node)
+  // The layout and diagnostic tree retains these children. Only paint
+  // them on their scheduled visit in the enclosing stacking context.
+  if raised && level is None { return }
+  let outside = fixed && stack.any(fn(item) { item.1 })
+  let active = if outside {
+    let keep = stack.filter(fn(item) { !item.1 })
+    swap_clips(cmds, stack, keep)
+    keep
+  } else { stack }
+  let clip = if outside {
+    let mut visible = viewport
+    for (area, _) in active { visible = intersect_clip(visible, area) }
+    visible
+  } else { clip }
+  let ancestors = if outside { None } else { ancestors }
+  let paint_corners = if outside { None } else { paint_corners }
   let clip = clipped_to(clip,node.clip,x,y)
   let has_inset = node.clip is Rect(..)
-  if has_inset { cmds.push(clip_cmd(clip,3)) }
+  if has_inset {
+    active.push((clip, node.tag == "#scroll-clip"))
+    cmds.push(clip_cmd(clip, 3))
+  }
   let group_start = cmds.length()
   let clips = w > 0.0 && h > 0.0 && (node.overflow_x != Visible || node.overflow_y != Visible)
   let mut child_clip = clip
-  let (power, layer) = source.hints.placed_corner(node)
   let inherited = if layer { layer_hit_clip(ancestors) } else { ancestors }
   let mut child_corners = inherited
   // Positioned layers can have different input and paint clipping.
@@ -1378,53 +1810,82 @@ fn collect_node(
       width: if iw > 0 { iw } else { 0.0 },
       height: if ih > 0 { ih } else { 0.0 } }
     child_clip = intersect_clip(inner, clip)
-    cmds.push({
-      op: 3, // EMOON_DRAW_PUSH_CLIP
-      x: inner.x,
-      y: inner.y,
-      w: inner.width,
-      h: inner.height,
-      rgba: 0U,
-      radius: 0.0,
-      border_width: 0.0,
-      text_offset: 0U,
-      text_len: 0U,
-      font_size: 0.0,
-      image_id: 0U,
-    })
+    active.push((inner, true))
+    cmds.push(clip_cmd(inner, 3))
   }
-  // Positive stacking contexts such as sticky headers paint over
-  // ordinary scrolling siblings. Keep document order for measurements.
-  let ordered = if needs_stacking(node.children) {
-    let items = node.children.copy()
-    items.sort_by(compare_layers)
-    items
-  } else { node.children }
-  for child in ordered {
+  let pending = if level is Some(_) { level } else { tail }
+  fn paint_levels(negative : Bool) -> Unit {
+    guard pending is Some(owner) else { return }
+    if level is None && (negative || node.tag != "#scroll-clip") { return }
+    while owner.next < owner.levels.length() {
+      let item = owner.levels[owner.next]
+      if (item.z < 0) != negative { break }
+      // Replay any intervening overflow as a single intersection in
+      // viewport coordinates. A clip-path has its own context, so the
+      // stack still contains every authored clip a fixed box must obey.
+      let area = item.clip
+      let extra = area.x != child_clip.x || area.y != child_clip.y ||
+        area.width != child_clip.width || area.height != child_clip.height
+      // At the end of normal flow we can finish consecutive levels
+      // under the existing scrollport clip, before its native bars.
+      // Never skip over a level that needs a different clip.
+      if level is None && extra { break }
+      owner.next += 1
+      if extra {
+        active.push((area, true))
+        cmds.push(clip_cmd(area, 3))
+      }
+      collect_node(
+        item.node, item.ox, item.oy, opacity, cmds, boxes, text_bytes,
+        hit_boxes, hit_corners, item.corners, item.paint_corners, area,
+        viewport, active, local_icon, source, text_spacing, backdrop_index,
+        Some(item),
+      )
+      if item.focus {
+        let rings = []
+        append_focus_ring(rings, item.node)
+        for ring in rings {
+          collect_node(
+            ring, item.ox, item.oy, opacity, cmds, boxes, text_bytes,
+            hit_boxes, hit_corners, item.corners, item.paint_corners, area,
+            viewport, active, local_icon, source, text_spacing, backdrop_index,
+            None,
+          )
+        }
+      }
+      if extra {
+        ignore(active.pop())
+        cmds.push(clip_cmd(area, 4))
+      }
+    }
+  }
+  paint_levels(true)
+  for i, child in node.children {
     if image_painted && node.tag == "img" && child.tag == "#text" { continue }
-    collect_node(child, x, y, opacity, cmds, boxes, text_bytes, hit_boxes, hit_corners, child_corners, child_paint, child_clip, local_icon, source, text_spacing, backdrop_index)
+    // The synthetic scroll clip is followed only by its own scrollbars.
+    let tail = if i + 1 == node.children.length() || child.tag == "#scroll-clip" {
+      pending
+    } else { None }
+    collect_node(
+      child, x, y, opacity, cmds, boxes, text_bytes, hit_boxes, hit_corners,
+      child_corners, child_paint, child_clip, viewport, active, local_icon,
+      source, text_spacing, backdrop_index, None, tail~,
+    )
   }
+  paint_levels(false)
   if clips {
-    cmds.push({
-      op: 4, // EMOON_DRAW_POP_CLIP
-      x: 0.0,
-      y: 0.0,
-      w: 0.0,
-      h: 0.0,
-      rgba: 0U,
-      radius: 0.0,
-      border_width: 0.0,
-      text_offset: 0U,
-      text_len: 0U,
-      font_size: 0.0,
-      image_id: 0U,
-    })
+    ignore(active.pop())
+    cmds.push(clip_cmd(child_clip, 4))
   }
   if parent_opacity == 1.0 && opacity < 1.0 &&
      !node.children.is_empty() && !node.paint.background_color.is_transparent() {
     flatten_opacity(cmds, group_start, clip, opacity, backdrop_index)
   }
-  if has_inset { cmds.push(clip_cmd(clip,4)) }
+  if has_inset {
+    ignore(active.pop())
+    cmds.push(clip_cmd(clip, 4))
+  }
+  if outside { swap_clips(cmds, active, stack) }
 }
 
 ///|

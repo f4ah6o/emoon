@@ -1,0 +1,31 @@
+<!doctype html><html><head><meta charset="utf-8"><style>
+html,*{scrollbar-width:none}body{margin:0;background:white;color:#203342;font:16px/24px Arial}
+#wrap{position:absolute;left:60px;top:100px;width:230px;height:150px;overflow:hidden;border-radius:30px}
+#port{width:190px;height:100px;overflow:auto}
+#wide{width:520px;height:400px;background:#765410}
+#pin{position:fixed;left:10px;top:8px;width:112px;height:36px;background:#238472}
+#scope{position:absolute;left:320px;top:80px;width:70px;height:60px;overflow:hidden}
+#chip{width:120px;height:68px;position:absolute;left:0;top:0;z-index:2;background:#422360}
+#cover{position:absolute;left:320px;top:80px;width:125px;height:83px;background:#854525;z-index:1}
+#stickPort{position:absolute;left:320px;top:180px;width:240px;height:140px;overflow:auto}
+#stickHeader{height:34px}#stickSection{width:340px;height:240px;margin-left:42px}#sticky{position:sticky;left:13px;top:8px;width:46px;height:26px;background:#123456}
+#stickFoot{width:700px;height:510px}
+#tools{position:absolute;left:150px;top:10px;width:490px;height:60px}
+button{width:80px;height:28px}
+#status{display:block}
+#text{position:absolute;left:20px;top:330px;background:#e0e0e0;font:20px/28px Arial}
+</style><style id="live">#text{width:120px}</style></head><body>
+<div id="wrap"><div id="port"><div id="pin"></div><div id="wide"></div></div></div>
+<div id="scope"><div id="chip"></div></div><div id="cover"></div>
+<div id="stickPort"><div id="stickHeader"></div><div id="stickSection"><div id="sticky"></div></div><div id="stickFoot"></div></div>
+<div id="text">Alpha</div><div id="tools"><button id="change">Change</button><button id="move">Move</button><button id="restore">Restore</button><span id="status">Ready</span></div>
+<script>
+const g=id=>document.getElementById(id),s=g('status'),txt=g('text'),sheet=g('live'),scope=g('scope'),wrap=g('wrap'),port=g('port'),sp=g('stickPort')
+let hits=[]
+g('pin').onclick=()=>{hits.push('pin');s.textContent='Hit pin'}
+g('chip').onclick=()=>{hits.push('chip');s.textContent='Hit chip'}
+g('cover').onclick=()=>{hits.push('cover');s.textContent='Hit cover'}
+g('change').onclick=()=>{scope.style.zIndex='0';wrap.style.transform='translate(0,0)';sheet.textContent='#text{width:180px}';const rect=txt.getBoundingClientRect();txt.firstChild.data='Beta';s.textContent='Changed '+rect.width+' '+txt.textContent}
+g('move').onclick=()=>{port.scrollTo(0,70);sp.scrollTo(90,70);s.textContent='Moved '+sp.scrollLeft+','+sp.scrollTop}
+g('restore').onclick=()=>{scope.style.zIndex='auto';wrap.style.transform='none';port.scrollTo(0,0);sp.scrollTo(0,0);sheet.textContent='#text{width:120px}';txt.firstChild.textContent='Alpha';s.textContent='Restored '+txt.getBoundingClientRect().width+' '+hits.join(',')}
+</script></body></html>

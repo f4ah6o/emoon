@@ -330,3 +330,54 @@ test "a monospace fallback preserves primary ink without changing terminal cells
   let primary = render("DejaVu Sans")
   assert_true(primary == render("DejaVu Sans,DejaVu Sans Mono,monospace"))
 }
+
+///|
+fn edge_alpha(color : UInt32) -> Bytes raise {
+  let label = make_cmd(5, 6.25, 10, 130, 28, color, font_size=20, text_len=5U)
+  guard raster_text(label, "Frame", "DejaVu Sans", 400, 65536)
+    is Some((_, _, _, pixels)) else {
+    fail("missing proportional grayscale run")
+  }
+  Bytes::makei(pixels.length() / 4, i => pixels[4 * i + 3])
+}
+
+///|
+test "grayscale text contrast changes partial coverage and preserves solid ink and holes" {
+  if @linux_text.require_grayscale_raster() is Err(_) {
+    return
+  }
+  let dark = edge_alpha(0x000000ffU)
+  let light = edge_alpha(0xffffffffU)
+  let translucent = edge_alpha(0xffffff80U)
+  let mut adjusted = 0
+  let mut solid = 0
+  for i in 0..<dark.length() {
+    let a = dark[i].to_int()
+    let b = light[i].to_int()
+    if a == 0 || a == 255 {
+      assert_eq(a, b)
+      if a == 255 { solid += 1 }
+    }
+    if b > a { adjusted += 1 }
+    assert_true(b >= a)
+    assert_true(b - a <= 18)
+    assert_eq(translucent[i].to_int(), (b * 128 + 127) / 255)
+  }
+  assert_true(solid > 0)
+  assert_true(adjusted > 0)
+}
+
+///|
+test "coverage uses the luminance of the foreground, independent of the previous run" {
+  if @linux_text.require_grayscale_raster() is Err(_) {
+    return
+  }
+  let red = edge_alpha(0xff0000ffU)
+  let green = edge_alpha(0x00ff00ffU)
+  let blue = edge_alpha(0x0000ffffU)
+  assert_true(red != green && blue != red)
+  assert_true(blue == edge_alpha(0x000000ffU))
+  assert_true(red == edge_alpha(0x242424ffU))
+  assert_true(green == edge_alpha(0xb6b6b6ffU))
+  assert_true(red == edge_alpha(0xff0000ffU))
+}

@@ -109,14 +109,14 @@ fn apply_auto_gutters(
     if !g.vertical &&
       g.width > 0 &&
       s.overflow_y == Auto &&
-      scroll_limit(node, box, false, vh, box.border.top) >= 0.5 {
+      scroll_limit(node, box, false, vh, box.border.top) > 0 {
       reserve_scrollbar(node, g, true)
       changed = true
     }
     if !g.horizontal &&
       g.height > 0 &&
       s.overflow_x == Auto &&
-      scroll_limit(node, box, true, vw, left) >= 0.5 {
+      scroll_limit(node, box, true, vw, left) > 0 {
       reserve_scrollbar(node, g, false)
       changed = true
     }

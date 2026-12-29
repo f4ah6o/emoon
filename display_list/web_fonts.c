@@ -22,6 +22,7 @@ typedef struct {
   PangoFontMap *map;
   FT_Library library;
   WebFace faces[FACE_LIMIT];
+  uint8_t coverage[8][256];
   unsigned next;
 } WebFonts;
 
@@ -620,10 +621,43 @@ static FT_Face run_face(WebFonts *fonts, PangoFont *font, double size) {
   return face;
 }
 
+/* Linux Chromium uses text gamma 1.2 and contrast 0.2 (skia/BUILD.gn).
+ * The grayscale mask has one curve per three-bit luminance. Quantize
+ * channels before applying the fixed-point BT.709 weights. */
+static unsigned ink_level(unsigned channel) {
+  return ((channel >> 5) * 255 + 3) / 7;
+}
+
+static const uint8_t *ink_curve(WebFonts *fonts, uint32_t color) {
+  unsigned r = ink_level(color >> 24);
+  unsigned g = ink_level((color >> 16) & 255);
+  unsigned b = ink_level((color >> 8) & 255);
+  unsigned index = (54 * r + 183 * g + 19 * b) >> 13;
+  uint8_t *curve = fonts->coverage[index];
+  if (curve[255]) return curve;
+  /* Invert ordinary source-over so that a partial edge looks like a
+   * linear-light blend against the complementary shade. Gamma is stored
+   * with six fractional bits. None of the eight shades is exactly 1/2. */
+  const double gamma = floor(1.2 * 64) / 64;
+  const double ink = ink_level(index << 5) / 255.0;
+  const double paper = 1.0 - ink;
+  const double background = pow(paper, gamma);
+  const double span = pow(ink, gamma) - background;
+  for (int i = 1; i < 255; ++i) {
+    double a = i / 255.0;
+    a += 0.2 * background * a * (1.0 - a);
+    double shade = pow(background + a * span, 1.0 / gamma);
+    curve[i] = (uint8_t)lround(255 * (shade - paper) / (ink - paper));
+  }
+  curve[255] = 255;
+  return curve;
+}
+
 /* Match a grayscale subpixel rasterizer's four horizontal phases. Keep
  * full precision in the advance, then choose a phase at each glyph. */
 static int draw_glyph(FT_Face face, PangoGlyph glyph, double x, int y,
-                      int w, int h, uint32_t color, uint8_t *dest) {
+                      int w, int h, uint32_t color, const uint8_t *curve,
+                      uint8_t *dest) {
   if ((glyph & PANGO_GLYPH_UNKNOWN_FLAG) || x < -512 || x > w + 512) return 0;
   int q = (int)lround(x * 4);
   int left = (int)floor(q * 0.25);
@@ -648,7 +682,7 @@ static int draw_glyph(FT_Face face, PangoGlyph glyph, double x, int y,
       p[0] = color >> 24;
       p[1] = color >> 16;
       p[2] = color >> 8;
-      p[3] += ((alpha - p[3]) * src[col] + 127u) / 255u;
+      p[3] += ((alpha - p[3]) * curve[src[col]] + 127u) / 255u;
     }
   }
   return 1;
@@ -686,6 +720,7 @@ int32_t emoon_web_raster(const uint8_t *text, int32_t len,
   int baseline = origin_y + PANGO_PIXELS(pango_layout_get_baseline(layout));
   PangoLayoutLine *line = pango_layout_get_line_readonly(layout, 0);
   if (!line || !line->runs) goto done;
+  const uint8_t *curve = ink_curve(fonts, color);
   int count = 0;
   int64_t advance = 0;
   for (GSList *p = line->runs; p; p = p->next) {
@@ -709,7 +744,7 @@ int32_t emoon_web_raster(const uint8_t *text, int32_t len,
       }
       double x = origin_x + (advance + g->geometry.x_offset) / (double)PANGO_SCALE;
       int y = baseline + (int)lround(g->geometry.y_offset / (double)PANGO_SCALE);
-      if (!draw_glyph(face, g->glyph, x, y, width, height, color, dest)) {
+      if (!draw_glyph(face, g->glyph, x, y, width, height, color, curve, dest)) {
         goto done;
       }
       advance += g->geometry.width;

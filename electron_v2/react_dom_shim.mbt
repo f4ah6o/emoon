@@ -295,6 +295,28 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|
     #|  let nextUid = 1;
     #|  const importedOwners = new WeakMap();
+    #|  // A detached subtree may bring a sheet into the document, or take one
+    #|  // away. Count nested styles so ordinary edits never scan all descendants.
+    #|  const nestedStyles = new WeakMap();
+    #|  function adjustStyles(node, delta) {
+    #|    if (!delta) return false;
+    #|    for (let p = node; p; p = p.parentNode) {
+    #|      const count = (nestedStyles.get(p) || 0) + delta;
+    #|      if (count) nestedStyles.set(p, count);
+    #|      else nestedStyles.delete(p);
+    #|    }
+    #|    return true;
+    #|  }
+    #|  const isSheetNode = el => el?.localName === 'style' || el?.localName === 'link';
+    #|  function moveStyles(parent, child, direction) {
+    #|    const count = (nestedStyles.get(child) || 0) + (isSheetNode(child) ? 1 : 0);
+    #|    return adjustStyles(parent, count * direction);
+    #|  }
+    #|  function clearChildren(node) {
+    #|    for (const c of node.childNodes) c.parentNode = null;
+    #|    node.childNodes = [];
+    #|    return adjustStyles(node, -(nestedStyles.get(node) || 0));
+    #|  }
     #|  class Node extends EventTarget {
     #|    constructor(nodeType, nodeName) {
     #|      super();
@@ -359,7 +381,7 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|      if (idx < 0) return this.appendChild(child);
     #|      child.parentNode = this;
     #|      this.childNodes.splice(idx, 0, child);
-    #|      markDirty(this);
+    #|      markDirty(this, moveStyles(this, child, 1));
     #|      return child;
     #|    }
     #|    _collectNodes(nodes) {
@@ -386,13 +408,13 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|      if (child.parentNode) child.parentNode.removeChild(child);
     #|      child.parentNode = this;
     #|      this.childNodes.push(child);
-    #|      markDirty(this);
+    #|      markDirty(this, moveStyles(this, child, 1));
     #|      return child;
     #|    }
     #|    removeChild(child) {
     #|      const i = this.childNodes.indexOf(child);
     #|      if (i >= 0) { this.childNodes.splice(i, 1); child.parentNode = null; }
-    #|      markDirty(this);
+    #|      markDirty(this, i >= 0 && moveStyles(this, child, -1));
     #|      return child;
     #|    }
     #|    get textContent() {
@@ -400,10 +422,10 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|      return this.childNodes.map(c => c.textContent).join('');
     #|    }
     #|    set textContent(v) {
-    #|      for (const c of this.childNodes) c.parentNode = null;
-    #|      this.childNodes = [];
+    #|      if (this.nodeType === 3) { this.nodeValue = v; return; }
+    #|      const removedStyle = clearChildren(this);
     #|      if (v !== '' && v != null) this.appendChild(new Text(String(v)));
-    #|      markDirty(this);
+    #|      markDirty(this, removedStyle);
     #|    }
     #|  }
     #|  Node.ELEMENT_NODE = 1;
@@ -412,9 +434,20 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|  Node.DOCUMENT_NODE = 9;
     #|  Node.DOCUMENT_FRAGMENT_NODE = 11;
     #|  class Text extends Node {
-    #|    constructor(data) { super(3, '#text'); this.data = String(data); }
+    #|    #data;
+    #|    constructor(data = '') { super(3, '#text'); this.#data = String(data); }
+    #|    get data() { return this.#data; }
+    #|    set data(v) {
+    #|      const value = v === null ? '' : String(v);
+    #|      if (this.#data === value) return;
+    #|      this.#data = value;
+    #|      // Direct character edits can change both line wrapping and the
+    #|      // scroll range, including in a copy measured before its first frame.
+    #|      markDirty(this);
+    #|    }
+    #|    get length() { return this.#data.length; }
     #|    get nodeValue() { return this.data; }
-    #|    set nodeValue(v) { this.data = String(v); markDirty(this); }
+    #|    set nodeValue(v) { this.data = v ?? ''; }
     #|    cloneNode() { return new Text(this.data); }
     #|  }
     #|  class Comment extends Node {
@@ -504,6 +537,7 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|  }
     #|  // Keep DOM identity independent of ids, classes, probe aliases and sibling order.
     #|  const scrollRequests = new Set();
+    #|  let pageMoved = false;
     #|  // Read the padding box of ordinary elements, including those no
     #|  // ResizeObserver watches. A committed query must not run layout.
     #|  function temporaryBox(el) {
@@ -555,6 +589,10 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|  }
     #|  function clientMetric(el, index) {
     #|    if (!el.isConnected) return 0;
+    #|    // The root measures the viewport. Its previous scroll port can
+    #|    // still carry a valid offset while its dimensions are out of date.
+    #|    if (el === document.documentElement && (!el._port || viewportPending))
+    #|      return Math.round(index === 6 ? g.innerWidth : g.innerHeight);
     #|    const temporary = temporaryBox(el);
     #|    const values = nativeBox(el, temporary);
     #|    if (values?.[index] != null) return Math.round(values[index]);
@@ -609,9 +647,19 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    }
     #|    return horizontal ? el._port?.width ?? el.clientWidth : el._port?.height ?? el.clientHeight;
     #|  }
+    #|  // Blink uses a finite float for each coordinate. Normalize deltas
+    #|  // before adding the current offset; round only the destination.
+    #|  function scrollNumber(value) {
+    #|    const n = Math.fround(+value);
+    #|    return Number.isFinite(n) ? n : 0;
+    #|  }
     #|  function requestScroll(el, x, y) {
     #|    if (!el.isConnected) return;
-    #|    const px = value => Number.isFinite(value) ? Math.max(0, value) : 0;
+    #|    const page = el === document.documentElement;
+    #|    if (page && viewportPending && (el._scrollLeft || el._scrollTop) && el._scrollRevision !== revision)
+    #|      syncScroll(el);
+    #|    const priorX = el._scrollLeft, priorY = el._scrollTop;
+    #|    const px = value => Math.max(0, Math.round(Math.fround(value)));
     #|    const left = x === undefined ? el._scrollLeft : px(x);
     #|    const top = y === undefined ? el._scrollTop : px(y);
     #|    if (el._scrollLeft === left && el._scrollTop === top) return;
@@ -621,12 +669,93 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    markDirty();
     #|    // Resolve both axes together, even when there is no immediate getter.
     #|    if (left || top) syncScroll(el);
+    #|    // Retain real movement across coalesced writes, including a trip
+    #|    // back to the same offset. Overshooting a stationary edge is inert.
+    #|    if (page && (priorX !== el._scrollLeft || priorY !== el._scrollTop)) pageMoved = true;
     #|  }
-    #|  function moveScroll(el, x, y, relative) {
-    #|    if (x && typeof x === 'object') { y = x.top; x = x.left; }
-    #|    const left = typeof x !== 'number' ? undefined : relative ? el.scrollLeft + x : x;
-    #|    const top = typeof y !== 'number' ? undefined : relative ? el.scrollTop + y : y;
-    #|    requestScroll(el, left, top);
+    #|  function scrollBehavior(value) {
+    #|    const behavior = value === undefined ? 'auto' : String(value);
+    #|    if (behavior !== 'auto' && behavior !== 'instant' && behavior !== 'smooth')
+    #|      throw new TypeError('Invalid scroll behavior');
+    #|    return behavior;
+    #|  }
+    #|  // The two-number overload converts both values, including explicit
+    #|  // undefined. In a dictionary a missing member preserves that axis.
+    #|  // Convert in Web IDL order before touching layout or moving a port.
+    #|  async function moveScroll(el, args, relative) {
+    #|    let left, top;
+    #|    if (args.length >= 2) {
+    #|      left = scrollNumber(args[0]);
+    #|      top = scrollNumber(args[1]);
+    #|    } else if (args[0] != null) {
+    #|      const options = args[0];
+    #|      if (typeof options !== 'object' && typeof options !== 'function')
+    #|        throw new TypeError('Expected scroll options or two coordinates');
+    #|      scrollBehavior(options.behavior);
+    #|      const x = options.left;
+    #|      if (x !== undefined) left = scrollNumber(x);
+    #|      const y = options.top;
+    #|      if (y !== undefined) top = scrollNumber(y);
+    #|    }
+    #|    if (relative) {
+    #|      if (left !== undefined) left += el.scrollLeft;
+    #|      if (top !== undefined) top += el.scrollTop;
+    #|    }
+    #|    // The host applies scrolls synchronously, without an animation.
+    #|    if (left !== undefined || top !== undefined) requestScroll(el, left, top);
+    #|    return {interrupted: false};
+    #|  }
+    #|  function scrollAlignment(value, fallback) {
+    #|    const align = value === undefined ? fallback : String(value);
+    #|    if (align !== 'start' && align !== 'center' && align !== 'end' && align !== 'nearest')
+    #|      throw new TypeError('Invalid scroll alignment');
+    #|    return align;
+    #|  }
+    #|  async function revealElement(el, value) {
+    #|    let block = 'start', inline = 'nearest', container = 'all';
+    #|    if (value != null && (typeof value === 'object' || typeof value === 'function')) {
+    #|      scrollBehavior(value.behavior);
+    #|      block = scrollAlignment(value.block, 'start');
+    #|      const scope = value.container;
+    #|      if (scope !== undefined) container = String(scope);
+    #|      if (container !== 'all' && container !== 'nearest') throw new TypeError('Invalid scroll container');
+    #|      inline = scrollAlignment(value.inline, 'nearest');
+    #|    } else if (value != null && !value) {
+    #|      block = 'end';
+    #|    }
+    #|    const done = {interrupted:false};
+    #|    if (!el.isConnected || typeof syncRect !== 'function') return done;
+    #|    // A single private pass computes all ancestor positions from the
+    #|    // same snapshot. It must not force a hidden clone into layout.
+    #|    const query = layoutSnapshot(el, false);
+    #|    if (query.queryUid == null) return done;
+    #|    query.reveal = {block, inline, container};
+    #|    scratchRevision = -1;
+    #|    const result = syncRect(JSON.stringify(query));
+    #|    if (!result) return done;
+    #|    const offsets = JSON.parse(result);
+    #|    if (!Array.isArray(offsets) || !offsets.length) return done;
+    #|    const ancestors = new Map();
+    #|    if (el === document.documentElement) ancestors.set(-1, el);
+    #|    for (let p = el.parentElement; p; p = p.parentElement)
+    #|      ancestors.set(p === document.documentElement ? -1 : p._uid, p);
+    #|    let moved = false;
+    #|    for (const row of offsets) {
+    #|      if (!Array.isArray(row) || row.length !== 3) continue;
+    #|      const [uid,x,y] = row;
+    #|      const port = ancestors.get(uid);
+    #|      if (!port || !Number.isFinite(x) || !Number.isFinite(y)) continue;
+    #|      if (port._scrollLeft === x && port._scrollTop === y) continue;
+    #|      port._scrollLeft = x;
+    #|      port._scrollTop = y;
+    #|      scrollRequests.add(port);
+    #|      if (uid === -1) pageMoved = true;
+    #|      moved = true;
+    #|    }
+    #|    // Leave _port untouched until the live frame has committed. That
+    #|    // frame compares the final coordinates and delivers scroll once.
+    #|    if (moved) markDirty();
+    #|    return done;
     #|  }
     #|  // Compile the selector once per query. Match from the subject up the
     #|  // tree: ".a .b" may match any descendant, while ".a > .b" may not.
@@ -902,10 +1031,9 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    }
     #|    get innerHTML() { return this.childNodes.map(c => serializeNode(c, null)).join(''); }
     #|    set innerHTML(v) {
-    #|      for (const c of this.childNodes) c.parentNode = null;
-    #|      this.childNodes = [];
+    #|      const removedStyle = clearChildren(this);
     #|      if (v != null && v !== '') parseInto(this, String(v));
-    #|      markDirty(this);
+    #|      markDirty(this, removedStyle);
     #|    }
     #|    get outerHTML() { return serializeNode(this, null); }
     #|    before(...nodes) {
@@ -944,13 +1072,13 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    getAttributeNames() { return [...this.attributes.keys()]; }
     #|    getClientRects() { return [this.getBoundingClientRect()]; }
     #|    get scrollTop() { return scrollOffset(this, '_scrollTop'); }
-    #|    set scrollTop(v) { requestScroll(this, undefined, Number(v)); }
+    #|    set scrollTop(v) { requestScroll(this, undefined, scrollNumber(v)); }
     #|    get scrollLeft() { return scrollOffset(this, '_scrollLeft'); }
-    #|    set scrollLeft(v) { requestScroll(this, Number(v), undefined); }
-    #|    scroll(...args) { this.scrollTo(...args); }
-    #|    scrollIntoView() {}
-    #|    scrollTo(x, y) { moveScroll(this, x, y, false); }
-    #|    scrollBy(x, y) { moveScroll(this, x, y, true); }
+    #|    set scrollLeft(v) { requestScroll(this, scrollNumber(v), undefined); }
+    #|    scroll(...args) { return moveScroll(this, args, false); }
+    #|    scrollIntoView(...args) { return revealElement(this, args[0]); }
+    #|    scrollTo(...args) { return moveScroll(this, args, false); }
+    #|    scrollBy(...args) { return moveScroll(this, args, true); }
     #|    setPointerCapture() {}
     #|    releasePointerCapture() {}
     #|    hasPointerCapture() { return false; }
@@ -1229,27 +1357,34 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    constructor() {
     #|      this.cssRules = [];
     #|      this.rules = this.cssRules;
-    #|      this.disabled = false;
+    #|      this._disabled = false;
     #|      this.href = null;
     #|      this.ownerNode = null;
+    #|    }
+    #|    get disabled() { return this._disabled; }
+    #|    set disabled(value) {
+    #|      const next = Boolean(value);
+    #|      if (this._disabled === next) return;
+    #|      this._disabled = next;
+    #|      markDirty(this.ownerNode);
     #|    }
     #|    insertRule(rule, index = 0) {
     #|      const pos = Math.max(0, Math.min(Number(index) || 0, this.cssRules.length));
     #|      this.cssRules.splice(pos, 0, { cssText: String(rule), parentStyleSheet: this });
-    #|      markDirty();
+    #|      markDirty(this.ownerNode);
     #|      return pos;
     #|    }
     #|    deleteRule(index) {
     #|      const pos = Number(index);
     #|      if (pos >= 0 && pos < this.cssRules.length) {
     #|        this.cssRules.splice(pos, 1);
-    #|        markDirty();
+    #|        markDirty(this.ownerNode);
     #|      }
     #|    }
     #|    replaceSync(text) {
     #|      this.cssRules.length = 0;
     #|      if (text) this.cssRules.push({ cssText: String(text), parentStyleSheet: this });
-    #|      markDirty();
+    #|      markDirty(this.ownerNode);
     #|    }
     #|    replace(text) {
     #|      this.replaceSync(text);
@@ -1263,8 +1398,12 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|      this._sheet.ownerNode = this;
     #|    }
     #|    get sheet() { return this._sheet; }
+    #|    get disabled() { return this._sheet.disabled; }
+    #|    set disabled(value) { this._sheet.disabled = value; }
     #|  }
     #|  class HTMLLinkElement extends HTMLElement {
+    #|    get disabled() { return this.hasAttribute('disabled'); }
+    #|    set disabled(value) { this.toggleAttribute('disabled', Boolean(value)); }
     #|    get href() { return this.getAttribute('href') || ''; }
     #|    set href(v) { this.setAttribute('href', String(v ?? '')); }
     #|    get rel() { return this.getAttribute('rel') || ''; }
@@ -1421,9 +1560,11 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    }
     #|    return false;
     #|  }
-    #|  function markDirty(node) {
+    #|  function markDirty(node, sheetsChanged = false) {
     #|    if (published >= 0 && node?.isConnected) {
-    #|      const root = node.nodeType === 1 ? node : node.parentElement;
+    #|      let root = node.nodeType === 1 ? node : node.parentElement;
+    #|      // Rule edits and sheet insertions/removals affect other branches too.
+    #|      if (sheetsChanged || isSheetNode(root)) root = document.documentElement;
     #|      if (root) {
     #|        changedRoots.add(root);
     #|        for (let p = root; p && !changedPaths.has(p); p = p.parentElement)
@@ -2538,17 +2679,25 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    if (typeof fn !== 'function') throw new TypeError('queueMicrotask callback must be a function');
     #|    Promise.resolve().then(fn);
     #|  };
-    #|  g.__emoonRunTimers = () => {
+    #|  g.__emoonRunTimers = (frame = null) => {
     #|    const now = Date.now();
-    #|    let ran = pendingMove !== null && pendingMove !== domRevision;
-    #|    pendingMove = null;
+    #|    let ran = false;
+    #|    if (!frame) {
+    #|      ran = pendingMove !== null && pendingMove !== domRevision;
+    #|      pendingMove = null;
+    #|    }
     #|    // Several deadlines can expire while a frame is being laid out.
     #|    // Take a stable snapshot in deadline order. An earlier callback may
     #|    // still cancel another due timer or queue work for the next turn.
     #|    const due = [];
     #|    for (const entry of __timerState.timers) {
-    #|      if (entry[1].due <= now) due.push(entry);
+    #|      if (entry[1].due <= now && (!frame || entry[0] <= frame[1])) due.push(entry);
     #|    }
+    #|    // A normal pump owns already-due work. At a frame boundary,
+    #|    // catch up only if a deadline actually passed during layout.
+    #|    // Keep older due callbacks in order and leave tasks registered
+    #|    // by observers on this pass for a later turn.
+    #|    if (frame && !due.some(([, timer]) => timer.due > frame[0])) return false;
     #|    due.sort((a, b) => a[1].due - b[1].due);
     #|    for (const [id, timer] of due) {
     #|      if (!__timerState.timers.has(id)) continue;
@@ -2557,7 +2706,7 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|      ran = true;
     #|      timer.fn(...timer.args);
     #|    }
-    #|    return ran || needsInitialSize();
+    #|    return ran || (!frame && needsInitialSize());
     #|  };
     #|  function escapeAttr(s) { return String(s).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;'); }
     #|  function escapeHtml(s) { return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
@@ -2591,7 +2740,7 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    if (n.nodeType !== 1) return '';
     #|    if (targets && targets.styles) {
     #|      if (n === document.head) return '<head></head>';
-    #|      if (n.localName === 'style' || n.localName === 'script') return '';
+    #|      if (isSheetNode(n) || n.localName === 'script') return '';
     #|    }
     #|    let attrs = '';
     #|    const observed = targets?.watched?.has(n) || (targets?.query && cloned.has(n));
@@ -2726,6 +2875,13 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|          const endRe = new RegExp('</' + tag + '\\s*>', 'i');
     #|          const rest = src.slice(i);
     #|          const endMatch = endRe.exec(rest);
+    #|          if (tag === 'style') {
+    #|            const el = document.createElement(tag);
+    #|            for (const [ak, av] of Object.entries(attrs)) el.setAttribute(ak.toLowerCase(), av);
+    #|            const text = endMatch ? rest.slice(0, endMatch.index) : rest;
+    #|            if (text) el.appendChild(new Text(text));
+    #|            top().appendChild(el);
+    #|          }
     #|          i = endMatch ? i + endMatch.index + endMatch[0].length : src.length;
     #|        }
     #|        continue;
@@ -2737,7 +2893,7 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|        }
     #|        continue;
     #|      }
-    #|      if (tag === 'head' || tag === 'meta' || tag === 'link') continue;
+    #|      if (tag === 'head' || tag === 'meta') continue;
     #|      const el = document.createElement(tag);
     #|      for (const [ak, av] of Object.entries(attrs)) el.setAttribute(ak, av);
     #|      top().appendChild(el);
@@ -2754,11 +2910,11 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    };
     #|    walk(root);
     #|  }
-    #|  g.__emoonSetBodyHtml = (html) => {
-    #|    for (const child of document.head.childNodes) child.parentNode = null;
-    #|    document.head.childNodes = [];
-    #|    for (const child of document.body.childNodes) child.parentNode = null;
-    #|    document.body.childNodes = [];
+    #|  let navigationSheets = new WeakMap();
+    #|  let orderedStyles = false;
+    #|  g.__emoonSetBodyHtml = (html, slots) => {
+    #|    clearChildren(document.head);
+    #|    clearChildren(document.body);
     #|    if (!document.contains(document.activeElement)) document.activeElement = document.body;
     #|    if (selectionSingleton) selectionSingleton.removeAllRanges();
     #|    const src = String(html || '');
@@ -2766,20 +2922,20 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    if (headMatch) {
     #|      // Module scripts are evaluated by the host with currentScript=null.
     #|      // Their inert DOM nodes still belong to document.scripts.
-    #|      const headTags = /<!--[\s\S]*?-->|<(style|script)\b([^>]*)>([\s\S]*?)<\/\1\s*>/gi;
+    #|      const headTags = /<!--[\s\S]*?-->|<(style|script)\b([^>]*)>([\s\S]*?)<\/\1\s*>|<(link)\b([^>]*)>/gi;
     #|      let sm;
     #|      while ((sm = headTags.exec(headMatch[1])) !== null) {
-    #|        if (!sm[1]) continue;
-    #|        const el = document.createElement(sm[1]);
+    #|        if (!sm[1] && !sm[4]) continue;
+    #|        const el = document.createElement(sm[1] || sm[4]);
     #|        const attrRe = /([^\s=\/]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g;
     #|        let am;
-    #|        while ((am = attrRe.exec(sm[2])) !== null) {
+    #|        while ((am = attrRe.exec(sm[2] ?? sm[5])) !== null) {
     #|          el.setAttribute(am[1].toLowerCase(), decodeEntities(am[2] ?? am[3] ?? am[4] ?? ''));
     #|        }
     #|        if (el.localName === 'script') {
     #|          if (el.getAttribute('type')?.trim().toLowerCase() !== 'module') continue;
     #|          el._emoonEvaluated = true;
-    #|        } else el._initialHostSheet = true;
+    #|        }
     #|        if (sm[3]) el.appendChild(new Text(sm[3]));
     #|        document.head.appendChild(el);
     #|      }
@@ -2787,8 +2943,18 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    const bodyMatch = /<body\b[^>]*>[\s\S]*?<\/body>/i.exec(src);
     #|    const root = /^\s*(?:<!doctype[^>]*>\s*)?(<html\b[^>]*>)/i.exec(src);
     #|    initializingDocument = true;
-    #|    try { parseInto(document.body, bodyMatch ? (root?.[1] || '') + bodyMatch[0] : src); }
+    #|    const body = bodyMatch ? (root?.[1] || '') + bodyMatch[0] : (headMatch ? src.replace(headMatch[0], '') : src);
+    #|    try { parseInto(document.body, body); }
     #|    finally { initializingDocument = false; }
+    #|    // Bind by identity once. Moving a node moves its source, while a
+    #|    // clone owns its text. Keep the original baseline on parser mismatch.
+    #|    const nodes = document.querySelectorAll('style,link');
+    #|    orderedStyles = Array.isArray(slots) && nodes.length > 0 && nodes.length === slots.length &&
+    #|      nodes.every((el,i) => slots[i]?.[0] === el.localName && Number.isInteger(slots[i][1]));
+    #|    navigationSheets = new WeakMap();
+    #|    nodes.forEach((el,i) => navigationSheets.set(el, {
+    #|      slot: orderedStyles ? slots[i][1] : -1, text: el.textContent, media: el.media, href: el.href,
+    #|    }));
     #|    initializeParsedControlValues(document.body);
     #|    const titleMatch = /<title\b[^>]*>([\s\S]*?)<\/title>/i.exec(src);
     #|    if (titleMatch) document.title = decodeEntities(titleMatch[1]);
@@ -3227,15 +3393,24 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|  g.__emoonSerializeDocument = () => serializeBody(null);
     #|  // Initial sheets are already collected by the host. Only live style
     #|  // nodes are present here. Rebuild in tree order, including removals.
-    #|  let measuredViewport = false;
+    #|  let measuredViewport = false, viewportPending = false;
     #|  g.__emoonLayoutSnapshot = (width, height) => {
+    #|    const started = Date.now();
     #|    if (Number.isFinite(width) && Number.isFinite(height)) {
     #|      const changed = measuredViewport && (width !== g.innerWidth || height !== g.innerHeight);
     #|      g.innerWidth = width; g.innerHeight = height;
     #|      measuredViewport = true;
-    #|      if (changed) { markDirty(); g.dispatchEvent(new Event('resize')); }
+    #|      // A resize can reflow any descendant, even without a DOM change.
+    #|      // Listeners run before the new frame and must not read the old boxes.
+    #|      if (changed) {
+    #|        viewportPending = true;
+    #|        markDirty(document.documentElement);
+    #|        g.dispatchEvent(new Event('resize'));
+    #|      }
     #|    }
-    #|    return layoutSnapshot(null);
+    #|    const snapshot = layoutSnapshot(null);
+    #|    if (__timerState.timers.size) snapshot.timerFrame = [started, __timerState.nextId - 1];
+    #|    return snapshot;
     #|  };
     #|  function layoutSnapshot(query, forceVisibility = true) {
     #|    const targets = new Map();
@@ -3248,23 +3423,35 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    targets.query = query;
     #|    targets.forceVisibility = forceVisibility;
     #|    if (query && query !== document.documentElement) {
-    #|      targets.watched.add(query);
+    #|      // A body reveal uses its element type, without inserting an id
+    #|      // that could change the cascade of body[id] in the private tree.
+    #|      if (query !== document.body || forceVisibility) targets.watched.add(query);
     #|      targets.chain = new Set();
     #|      for (let p = query; p; p = p.parentElement) targets.chain.add(p);
     #|    }
     #|    for (const observer of observers) for (const el of observer._targets.keys()) targets.watched.add(el);
-    #|    for (const el of document.querySelectorAll('style')) {
-    #|      if (el.disabled || (el.type && el.type.trim().toLowerCase() !== 'text/css')) continue;
-    #|      if (el.media.trim() && !matchesMedia(el.media)) continue;
-    #|      if (!el._initialHostSheet) {
-    #|        const text = el.textContent;
-    #|        if (text) styles.push(text);
+    #|    // Existing slots avoid serializing large CSS strings on every read.
+    #|    // Only the navigation loader resolves URLs. Never fetch a new href here.
+    #|    for (const el of document.querySelectorAll(orderedStyles ? 'style,link' : 'style')) {
+    #|      const source = navigationSheets.get(el);
+    #|      if (el.disabled || (el.type.trim() && el.type.trim().toLowerCase() !== 'text/css')) continue;
+    #|      if (el.localName === 'link') {
+    #|        if (source?.slot >= 0 && el.href === source.href && el.rel.toLowerCase().split(/\s+/).includes('stylesheet') &&
+    #|            (el.media === source.media || !el.media.trim() || matchesMedia(el.media))) styles.push(source.slot);
+    #|        continue;
     #|      }
+    #|      const text = el.textContent;
+    #|      const loaded = source?.slot >= 0 && source.text === text && source.media === el.media;
+    #|      if (loaded) styles.push(source.slot);
+    #|      if (el.media.trim() && !matchesMedia(el.media)) continue;
+    #|      if (!loaded && (orderedStyles || !source) && text) styles.push(text);
     #|      if (el._sheet && el._sheet.cssRules.length > 0) {
     #|        styles.push(el._sheet.cssRules.map(r => r.cssText).join('\n'));
     #|      }
     #|    }
-    #|    const html = serializeNode(document.documentElement, targets);
+    #|    const sheets = orderedStyles ? { styles, orderedStyles } : { styles };
+    #|    // Snapshots use the same standards mode as document.compatMode.
+    #|    const html = '<!doctype html>' + serializeNode(document.documentElement, targets);
     #|    // Read raw assignments here. Calling the public getters during a
     #|    // measurement would recursively request another layout. Private reads
     #|    // copy the requests without consuming the next live notification.
@@ -3272,10 +3459,13 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    for (const el of scrollRequests) {
     #|      if (el.isConnected) scrolls.push([el === document.documentElement ? -1 : el._uid, el._scrollLeft, el._scrollTop]);
     #|    }
-    #|    if (query === document.documentElement) return {html, styles, scrolls, queryUid: -1};
+    #|    if (query === document.documentElement) return {html, ...sheets, scrolls, pageMoved, queryUid: -1};
+    #|    // These two elements intentionally have no regular layout UID.
+    #|    if (query === document.body && !forceVisibility)
+    #|      return {html, ...sheets, scrolls, pageMoved, queryUid: -2};
     #|    if (query) {
     #|      const key = query.id || measures.find(k => targets.get(k) === query);
-    #|      return {html, styles, key, scrolls, queryUid: targets.uids.get(query._uid) === query ? query._uid : undefined};
+    #|      return {html, ...sheets, key, scrolls, pageMoved, queryUid: targets.uids.get(query._uid) === query ? query._uid : undefined};
     #|    }
     #|    targets.authorIds = null;
     #|    layoutTargets = targets;
@@ -3289,7 +3479,9 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    scratchRevision = -1;
     #|    scrollRequests.clear();
     #|    pendingMove = null;
-    #|    return {html, styles, measures, measureUids, scrolls, pointer};
+    #|    const snapshot = {html, ...sheets, measures, measureUids, scrolls, pageMoved, pointer};
+    #|    pageMoved = false;
+    #|    return snapshot;
     #|  };
     #|  // Keep layout identities and the hovered ancestor chain private. A resize
     #|  // or scroll can change the target even when the mouse has not moved.
@@ -3393,6 +3585,7 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|      el._scrollLeft = el._scrollTop = 0;
     #|    }
     #|    ports = next;
+    #|    viewportPending = false;
     #|    for (const target of notify) target.dispatchEvent(new Event('scroll', {bubbles: target === document}));
     #|    return notify.length > 0;
     #|  };

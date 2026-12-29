@@ -53,6 +53,22 @@ priv struct TextPaintHint {
 ///|
 // Hints lost when Crater resolves CSS to lengths and intrinsic control sizes.
 priv struct TextLayoutHints {
+  scroll_margins : Map[Int, @values.Rect[@values.Dimension]]
+  scroll_padding : Map[Int, @values.Rect[@values.Dimension]]
+  document_height : Double?
+  mut has_fixed : Bool
+  mut has_sticky : Bool
+  sticky_insets : Map[Int, @values.Rect[@values.Dimension]]
+  fixed_containers : Map[Int, Bool]
+  stacking_contexts : Map[Int, Bool]
+  mut paint_order : PaintLevel?
+  mut page_anchor : Bool
+  // Root opt-out excludes ordinary flow. A viewport-positioned absolute
+  // box can still be selected, in document order, before that fallback.
+  mut flow_anchor : Bool
+  // Each entry records the exclusive end of its descendant range.
+  anchor_order : Array[(Int, Int)]
+  live_anchors : Map[Int, String]
   families : Map[Int, String]
   normal_text : Map[Int, Bool]
   normal_lines : Map[Int, (Double, Double)]
@@ -63,7 +79,7 @@ priv struct TextLayoutHints {
   wrapped : Map[Int, WrappedText]
   markers : Map[Int, DecimalMarker]
   corner_shapes : Map[Int, Double]
-  placed_corners : Map[(String, Double, Double), Array[(@model.PaintNode, Double, Bool)]]
+  placed_corners : Map[(String, Double, Double), Array[(@model.PaintNode, Double, Bool, Bool, Bool)]]
   borders : Map[Int, @values.Rect[@values.Color?]]
 }
 
@@ -90,6 +106,7 @@ fn resolve_display_vars(
   let names : Map[String,Bool] = Map([])
   let mut scrollbar = false
   let mut effects_found = false
+  let mut anchors = false
   let mut display_rules = false
   let mut pointer = false
   let mut typography = false
@@ -102,8 +119,11 @@ fn resolve_display_vars(
   fn gutter_prop(key : String) -> Bool {
     key is ("scrollbar-gutter" | "scrollbar-width" | "overflow" | "overflow-y" | "overflow-x")
   }
+  let mut insets = false
   fn effect_prop(key : String) -> Bool {
-    key is ("outline" | "outline-style" | "outline-width" | "position" | "translate" | "overscroll-behavior" | "overscroll-behavior-x" | "overscroll-behavior-y" | "clip-path" | "list-style" | "list-style-type")
+    (insets && (key.has_prefix("scroll-margin") || key.has_prefix("scroll-padding"))) ||
+    key is ("outline" | "outline-style" | "outline-width" | "position" | "translate" | "overflow-anchor" | "overscroll-behavior" | "overscroll-behavior-x" | "overscroll-behavior-y" | "clip-path" | "list-style" | "list-style-type") ||
+    (anchors && key is ("transform" | "rotate" | "scale" | "perspective" | "will-change" | "isolation"))
   }
   fn collect(value : String) -> Unit {
     let mut start = 0
@@ -139,6 +159,12 @@ fn resolve_display_vars(
           collect(v)
         }
         if gutter_prop(decl.property) { scrollbar = true }
+        if decl.property is ("overflow-anchor" | "position" | "transform" | "translate" | "rotate" | "scale" | "perspective" | "will-change" | "isolation") {
+          anchors = true
+        }
+        if decl.property.has_prefix("scroll-margin") || decl.property.has_prefix("scroll-padding") {
+          insets = true
+        }
         if effect_prop(decl.property) { effects_found = true }
         if decl.property == "display" && !bar { display_rules = true }
         if ((bar && decl.property is ("width" | "height")) || gutter_prop(decl.property) || effect_prop(decl.property) ||
@@ -158,6 +184,7 @@ fn resolve_display_vars(
   // PaintNode retains tag#id only. Reserve existing IDs before temporarily
   // tagging anonymous masks; these keys must not enter the hit-test map.
   let reserved : Map[String,Bool] = Map([])
+  let synthetic : Map[Int, Bool] = Map([])
   let ordered : Array[@html.Element] = []
   // A local use can precede or follow its template. Reserve every ID as
   // usual, even in templates which will not need a display cascade.
@@ -201,6 +228,19 @@ fn resolve_display_vars(
         collect(style)
       }
       if style.contains("overflow") || style.contains("scrollbar-") { scrollbar = true }
+      if style.contains("scroll-margin") || style.contains("scroll-padding") {
+        insets = true
+        effects_found = true
+        collect(style)
+      }
+      if style.contains("overflow-anchor") || style.contains("position") ||
+        style.contains("transform") || style.contains("translate") ||
+        style.contains("rotate") || style.contains("scale") ||
+        style.contains("perspective") || style.contains("will-change") || style.contains("isolation") {
+        anchors = true
+        effects_found = true
+        collect(style)
+      }
       if style.contains("position") || style.contains("translate") || style.contains("overscroll") || style.contains("clip-path") || style.contains("list-style") { effects_found = true }
     }
     if el.id is Some(id) { reserved[id] = true }
@@ -220,6 +260,7 @@ fn resolve_display_vars(
     while reserved.contains(serial.to_string()) { serial += 1 }
     let uid = serial
     serial += 1
+    synthetic[uid] = true
     el.attributes[@renderer.crater_dom_id_attr] = uid.to_string()
     uid
   }
@@ -265,7 +306,7 @@ fn resolve_display_vars(
   let sheets = [@css.IndexedStylesheet::new(index)]
   narrow_style_candidates(root, sheets, scrollbars=scrollbar)
   let media = Some(@css.MediaEnvironment::with_color_scheme(ctx.viewport_width, ctx.viewport_height, ctx.color_scheme))
-  fn visit(el : @html.Element, parent : @css.Element?, inherited : Map[String,String], parent_leading : WebLeading?, centered : Bool, weight : String?, blocked : Bool, inherited_spacing : Bool, inherited_family : String?, in_svg : Bool) -> @html.Element {
+  fn visit(el : @html.Element, parent : @css.Element?, inherited : Map[String,String], parent_leading : WebLeading?, centered : Bool, weight : String?, blocked : Bool, inherited_spacing : Bool, inherited_family : String?, in_svg : Bool, viewport_container : Bool, flow : Bool) -> @html.Element {
     let mut sel = @css.Element::with_classes(el.tag, el.classes)
     if el.id is Some(id) { sel = sel.set_id(id) }
     if parent is Some(p) { sel = sel.set_parent(p) }
@@ -337,6 +378,20 @@ fn resolve_display_vars(
         None => fallback
       }
     }
+    if insets {
+      if properties.any(fn(k) { k.has_prefix("scroll-margin") }) {
+        let target = match el.tag {
+          "html" => -1
+          "body" => -2
+          _ => layout_id(el)
+        }
+        hints.scroll_margins[target] = reveal_insets(rules, vars, "scroll-margin", ctx)
+      }
+      if properties.any(fn(k) { k.has_prefix("scroll-padding") }) {
+        let port = if el.tag == "html" { -1 } else { layout_id(el) }
+        hints.scroll_padding[port] = reveal_insets(rules, vars, "scroll-padding", ctx)
+      }
+    }
     if curves && rules.has("corner-shape") {
       let power = corner_power(resolved("corner-shape", "round"))
       if power != 2 { hints.corner_shapes[layout_id(el)] = power }
@@ -348,11 +403,68 @@ fn resolve_display_vars(
       !rules.has("overflow") && !rules.has("overflow-x") && !rules.has("overflow-y") {
       hints.clip_svg[layout_id(el)] = true
     }
+    let mut child_viewport = viewport_container
+    let mut child_flow = flow
+    let anchor_start = hints.anchor_order.length()
+    let position = if effects_found { resolved("position", "").to_lower() } else { "" }
+    if anchors {
+      let transform = resolved("transform", "none").to_lower()
+      let transformed = transform != "none" ||
+        resolved("translate", "none").to_lower() != "none" ||
+        resolved("rotate", "none").to_lower() != "none" ||
+        resolved("scale", "none").to_lower() != "none"
+      // A resolved identity transform still creates a containing block.
+      // It cannot be distinguished from "none" in the final numeric matrix.
+      if transformed ||
+        resolved("perspective", "none").to_lower() != "none" ||
+        (rules.has("will-change") && resolved("will-change", "").to_lower()
+          .split(",").any(fn(key) {
+            key.trim().to_owned() is ("transform" | "translate" | "rotate" | "scale" |
+              "perspective" | "filter" | "backdrop-filter")
+          })) {
+        hints.fixed_containers[layout_id(el)] = true
+      }
+      // These create a stacking context without changing the containing
+      // block. A locally fixed element may be laid out as absolute.
+      if position == "fixed" || resolved("isolation", "auto").to_lower() == "isolate" ||
+        (rules.has("will-change") && resolved("will-change", "").to_lower()
+          .split(",").any(fn(key) {
+            key.trim().to_owned() is ("opacity" | "clip-path" | "isolation")
+          })) {
+        hints.stacking_contexts[layout_id(el)] = true
+      }
+      if flow || viewport_container {
+        let off = resolved("overflow-anchor", "auto").to_lower() == "none"
+        if el.tag == "body" && off { hints.page_anchor = false }
+        if el.tag == "html" && off { hints.flow_anchor = false }
+        let positioned = position is ("relative" | "absolute" | "sticky" | "fixed")
+        // A positioned or transformed ancestor establishes the containing
+        // block even for an identity transform. Overflow alone does not.
+        if positioned || transformed { child_viewport = false }
+        child_flow = flow && !off && position != "fixed"
+        let independent = viewport_container && position == "absolute" && !off
+        if independent || (child_flow && (positioned || transformed)) {
+          let id = layout_id(el)
+          hints.anchor_order.push((id, anchor_start + 1))
+          // Layout-only IDs may be reused on the next snapshot. Keep
+          // motion history only for nodes identified by the renderer.
+          if !synthetic.contains(id) {
+            // An identity operation still establishes a transform context.
+            hints.live_anchors[id] = if !transformed { "" } else if transform.find("(") is Some(i) {
+              transform[:i].to_owned()
+            } else { "individual" }
+          }
+        }
+      }
+    }
+    let is_anchor = hints.anchor_order.length() > anchor_start
     if effects_found {
       let focus = el.tag is ("textarea"|"input") && el.attributes.contains("data-emoon-focus") &&
         resolved("outline","auto") == "auto" && resolved("outline-style","auto") == "auto" &&
         !(resolved("outline-width","") is ("0"|"0px"))
-      let sticky = resolved("position","") == "sticky"
+      if position == "fixed" { hints.has_fixed = true }
+      let sticky = position == "sticky"
+      if sticky { hints.has_sticky = true }
       let translate = resolved("translate","")
       let clip = resolved("clip-path","")
       let none = resolved("list-style-type",resolved("list-style","")) == "none"
@@ -608,12 +720,16 @@ fn resolve_display_vars(
           continue
         }
         el.children[i] = Element(visit(e, Some(sel), vars, leading, center,
-          inherited_weight, disabled, spacing, family, nested))
+          inherited_weight, disabled, spacing, family, nested, child_viewport, child_flow))
       }
+    }
+    if is_anchor {
+      let order = hints.anchor_order
+      order[anchor_start] = (order[anchor_start].0, order.length())
     }
     if style == inline { element } else { { ..element, style: Some(style) } }
   }
-  ignore(visit(root, None, Map([]), Some(DefaultNormal), false, None, false, false, None, false))
+  ignore(visit(root, None, Map([]), Some(DefaultNormal), false, None, false, false, None, false, true, true))
 }
 
 ///|

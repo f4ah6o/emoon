@@ -39,21 +39,21 @@ fn effective_corner_power(power : Double, radius : Double) -> Double {
 
 ///|
 // Crater's paint nodes do not retain a DOM uid. Track only the placed
-// instances with an alternate curve or clip, even if adjacent nodes share
+// instances with a curve, clip or paint level, even if adjacent nodes share
 // an id, position, or anonymous tag. Sorting retains the same objects.
 fn TextLayoutHints::placed_corner(
   self : TextLayoutHints,
   n : @model.PaintNode,
-) -> (Double, Bool) {
+) -> (Double, Bool, Bool, Bool) {
   if !self.placed_corners.is_empty() &&
     self.placed_corners.get((n.id, n.x, n.y)) is Some(items) {
-    for (node, power, layer) in items {
+    for (node, power, layer, fixed, raised) in items {
       if physical_equal(node, n) {
-        return (power, layer)
+        return (power, layer, fixed, raised)
       }
     }
   }
-  (2.0, false)
+  (2.0, false, false, false)
 }
 
 ///|
