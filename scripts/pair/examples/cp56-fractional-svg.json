@@ -1,0 +1,488 @@
+{
+  "schema": 1,
+  "name": "Fractional SVG raster edges",
+  "windows": {
+    "main": {
+      "size": [
+        320,
+        230
+      ]
+    }
+  },
+  "probes": {
+    "pane": {
+      "id": "pane"
+    },
+    "glyph": {
+      "id": "glyph"
+    },
+    "ghost": {
+      "id": "ghost"
+    },
+    "toggle": {
+      "id": "toggle"
+    },
+    "status0": {
+      "id": "status",
+      "text": "Original"
+    },
+    "status1": {
+      "id": "status",
+      "text": "Original"
+    },
+    "status2": {
+      "id": "status",
+      "text": "Shifted"
+    },
+    "status3": {
+      "id": "status",
+      "text": "Shifted"
+    },
+    "status4": {
+      "id": "status",
+      "text": "Shifted"
+    },
+    "status5": {
+      "id": "status",
+      "text": "Original"
+    },
+    "status6": {
+      "id": "status",
+      "text": "Original"
+    }
+  },
+  "steps": [
+    {
+      "id": "open",
+      "observe": [
+        "pane",
+        "glyph",
+        "ghost",
+        "toggle",
+        "status0"
+      ],
+      "ready": [
+        "status0"
+      ],
+      "window": "main"
+    },
+    {
+      "id": "down",
+      "observe": [
+        "pane",
+        "glyph",
+        "ghost",
+        "toggle",
+        "status1"
+      ],
+      "ready": [
+        "status1"
+      ],
+      "action": {
+        "type": "wheel",
+        "at": [
+          80,
+          80
+        ],
+        "direction": "down",
+        "ticks": 1
+      },
+      "checks": [
+        {
+          "probe": "glyph",
+          "axis": "x",
+          "range": [
+            0.0,
+            0.0
+          ]
+        },
+        {
+          "probe": "glyph",
+          "axis": "y",
+          "range": [
+            -40.0,
+            -40.0
+          ]
+        },
+        {
+          "probe": "ghost",
+          "axis": "y",
+          "range": [
+            -40,
+            -40
+          ]
+        },
+        {
+          "probe": "pane",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "toggle",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "id": "shift",
+      "observe": [
+        "pane",
+        "glyph",
+        "ghost",
+        "toggle",
+        "status2"
+      ],
+      "ready": [
+        "status2"
+      ],
+      "action": {
+        "type": "click",
+        "target": "toggle"
+      },
+      "checks": [
+        {
+          "probe": "glyph",
+          "axis": "x",
+          "range": [
+            -0.5,
+            -0.5
+          ]
+        },
+        {
+          "probe": "glyph",
+          "axis": "y",
+          "range": [
+            -0.5,
+            -0.5
+          ]
+        },
+        {
+          "probe": "ghost",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "pane",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "toggle",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "id": "wide",
+      "observe": [
+        "pane",
+        "glyph",
+        "ghost",
+        "toggle",
+        "status3"
+      ],
+      "ready": [
+        "status3"
+      ],
+      "action": {
+        "type": "resize",
+        "size": [
+          440,
+          230
+        ]
+      },
+      "checks": [
+        {
+          "probe": "glyph",
+          "axis": "x",
+          "range": [
+            0.25,
+            0.25
+          ]
+        },
+        {
+          "probe": "glyph",
+          "axis": "y",
+          "range": [
+            0.25,
+            0.25
+          ]
+        },
+        {
+          "probe": "ghost",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "pane",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "toggle",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "id": "up",
+      "observe": [
+        "pane",
+        "glyph",
+        "ghost",
+        "toggle",
+        "status4"
+      ],
+      "ready": [
+        "status4"
+      ],
+      "action": {
+        "type": "wheel",
+        "at": [
+          80,
+          80
+        ],
+        "direction": "up",
+        "ticks": 1
+      },
+      "checks": [
+        {
+          "probe": "glyph",
+          "axis": "x",
+          "range": [
+            0.0,
+            0.0
+          ]
+        },
+        {
+          "probe": "glyph",
+          "axis": "y",
+          "range": [
+            40.0,
+            40.0
+          ]
+        },
+        {
+          "probe": "ghost",
+          "axis": "y",
+          "range": [
+            40,
+            40
+          ]
+        },
+        {
+          "probe": "pane",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "toggle",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "id": "restore",
+      "observe": [
+        "pane",
+        "glyph",
+        "ghost",
+        "toggle",
+        "status5"
+      ],
+      "ready": [
+        "status5"
+      ],
+      "action": {
+        "type": "click",
+        "target": "toggle"
+      },
+      "checks": [
+        {
+          "probe": "glyph",
+          "axis": "x",
+          "range": [
+            0.25,
+            0.25
+          ]
+        },
+        {
+          "probe": "glyph",
+          "axis": "y",
+          "range": [
+            0.25,
+            0.25
+          ]
+        },
+        {
+          "probe": "ghost",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "pane",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "toggle",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "id": "narrow",
+      "observe": [
+        "pane",
+        "glyph",
+        "ghost",
+        "toggle",
+        "status6"
+      ],
+      "ready": [
+        "status6"
+      ],
+      "action": {
+        "type": "resize",
+        "size": [
+          320,
+          230
+        ]
+      },
+      "checks": [
+        {
+          "probe": "glyph",
+          "axis": "x",
+          "range": [
+            0.0,
+            0.0
+          ]
+        },
+        {
+          "probe": "glyph",
+          "axis": "y",
+          "range": [
+            0.0,
+            0.0
+          ]
+        },
+        {
+          "probe": "ghost",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "pane",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "toggle",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        }
+      ]
+    }
+  ]
+}

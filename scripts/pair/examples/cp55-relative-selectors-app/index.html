@@ -1,0 +1,58 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Direct and adjacent relative selectors</title>
+<style>
+body{margin:0;background:white;color:#203342;font:16px/24px Arial}
+#pane{position:absolute;left:20px;top:20px;width:200px;height:70px;overflow:auto;scrollbar-width:none;background:#e6f3f8}
+#part{width:80px;height:88px;background:#e5b06b}
+#part:has(> .expanded){height:170px;background:#76ba96}
+#part:has(+ [data-alert]){width:121px}
+#pane aside,#mixGroup aside{display:none}
+#mixGroup{position:absolute;left:20px;top:130px;width:200px}
+#mix{width:180px;height:24px;background:#dce4e9}
+#mix:has(> .a,+ .b,.c,~ [data-slot] > *){height:55px;background:#376c98}
+#next{position:absolute;left:240px;top:20px;width:60px;height:40px;background:#d8e5f7;line-height:40px;text-align:center}
+#status{position:absolute;left:20px;top:100px}
+#part i,#mix i{display:block;height:5px}
+</style>
+<body>
+<main id="pane"><section id="part"><i class="expanded"></i></section><!--gap--><aside id="first" data-alert></aside><aside id="later"></aside></main>
+<div id="mixGroup"><section id="mix"><i class="a"></i></section><aside id="mixFirst"></aside><aside id="mixLater"></aside></div>
+<div id="next" role="button">Next</div><div id="status">Starting</div>
+<script>
+const get=id=>document.getElementById(id)
+const part=get('part'),first=get('first'),later=get('later'),mix=get('mix'),mf=get('mixFirst'),ml=get('mixLater'),status=get('status')
+let step=0
+status.textContent='Direct and adjacent'
+const reset=()=>{
+  part.innerHTML='';first.removeAttribute('data-alert');later.removeAttribute('data-alert')
+  mix.innerHTML='';mf.className='';ml.className='';ml.removeAttribute('data-slot');ml.innerHTML=''
+  for(const el of [part,mix]) for(let n=0;n<3;n++)el.removeAttribute('data-emoon-has-'+n)
+}
+get('next').addEventListener('click',()=>{
+  ++step;reset()
+  if(step===1){
+    part.innerHTML='<div><i class="expanded"></i></div>';later.setAttribute('data-alert','')
+    mix.innerHTML='<div><i class="a"></i></div>';ml.className='b'
+    status.textContent='Nested and nonadjacent miss'
+  }else if(step===2){
+    part.innerHTML='<i class="expanded"></i>';mf.className='b'
+    status.textContent='Direct and adjacent arm'
+  }else if(step===3){
+    first.setAttribute('data-alert','');mix.innerHTML='<div><i class="c"></i></div>'
+    status.textContent='Adjacent and descendant arm'
+  }else if(step===4){
+    ml.setAttribute('data-slot','');ml.innerHTML='<i></i>'
+    status.textContent='Following element arm'
+  }else if(step===5){
+    ml.setAttribute('data-slot','');ml.textContent='text only'
+    status.textContent='Text-only miss'
+  }else if(step===6){
+    for(const el of [part,mix])for(let n=0;n<3;n++)el.setAttribute('data-emoon-has-'+n,'')
+    status.textContent='Stale markers miss'
+  }else if(step===7){
+    part.innerHTML='<i class="expanded"></i>';first.setAttribute('data-alert','');mix.innerHTML='<i class="a"></i>'
+    status.textContent='Restored'
+  }
+})
+</script>

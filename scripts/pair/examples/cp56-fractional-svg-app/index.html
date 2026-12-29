@@ -1,0 +1,31 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Fractional SVG raster edges</title>
+<style>
+body{margin:0;background:white;color:#203342;font:16px/24px Arial}
+#pane{position:absolute;left:20px;top:20px;width:160px;height:100px;overflow:auto;scrollbar-width:none;background:white}
+#content{position:relative;width:160px;height:140px}
+#glyph,#ghost{display:block;position:absolute;width:23.5px;height:23.5px}
+#glyph{left:16.5px;top:50.5px}
+#ghost{left:100.5px;top:10.5px}
+.shift #glyph{left:16px;top:50px}
+@media (min-width:400px){.shift #glyph{left:16.25px;top:50.25px;width:24.75px;height:24.75px}}
+#toggle{position:absolute;left:240px;top:20px;width:60px;height:40px;background:#d8e5f7;line-height:40px;text-align:center}
+#status{position:absolute;left:20px;top:145px}
+</style>
+<body>
+<main id="pane"><div id="content">
+<svg id="glyph" viewBox="0 0 24 24"><rect width="24" height="24" fill="#25456b"/></svg>
+<svg id="ghost" viewBox="0 0 24 24"><rect width="24" height="24" fill="#9d572e"/></svg>
+</div></main>
+<div id="toggle" role="button">Toggle</div><div id="status">Starting</div>
+<script>
+const get=id=>document.getElementById(id)
+let shifted=false
+get('status').textContent='Original'
+get('toggle').addEventListener('click',()=>{
+  shifted=!shifted
+  document.body.className=shifted?'shift':''
+  get('status').textContent=shifted?'Shifted':'Original'
+})
+</script>

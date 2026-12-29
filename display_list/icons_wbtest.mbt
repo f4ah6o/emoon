@@ -558,3 +558,64 @@ test "large and zero-width outlines stay within the raster and respect paint ord
   let skipped = render_icon(@svg.parse_svg_document(empty).unwrap(), 32, 32)
   assert_eq(skipped.get_pixel(16, 16).a, 0)
 }
+
+///|
+test "SVG paint snaps both viewport edges and caches by the resulting raster" {
+  let data =
+    #|data:image/svg+xml,<svg viewBox="0 0 24 24"><rect width="24" height="24" fill="#25456b"/></svg>
+  let cache = IconRasterCache::new()
+  let cmds = []
+  let pool = []
+  fn paint(x : Double, y : Double) -> (Double, Double, Double, Double) {
+    cache.emit_svg(data, x, y, 23.5, 23.5, 1, cmds, pool)
+    let image = cmds[cmds.length() - 1]
+    (image.x, image.y, image.w, image.h)
+  }
+  assert_eq(paint(16.5, 19.75), (17.0, 20.0, 23.0, 23.0))
+  assert_eq(paint(16.0, 19.25), (16.0, 19.0, 24.0, 24.0))
+  assert_eq(paint(16.25, 19.5), (16.0, 20.0, 24.0, 23.0))
+  assert_eq(paint(-2.5, -1.25), (-2.0, -1.0, 23.0, 23.0))
+  assert_eq(cache.images.length(), 3)
+  assert_eq(cmds[0].text_len, 2116U)
+  assert_eq(cmds[2].text_len, 2208U)
+  assert_eq(pool.length(), 4 * (23*23 + 24*24 + 24*23 + 23*23))
+}
+
+///|
+test "SVGs retain fractional geometry while a scroll moves their painted viewport" {
+  let page = LiveDomLayout::new(200, 140)
+  let html =
+    #|<main data-crater-domid="47"><div style="height:180px;position:relative">
+    #|<svg id="glyph" style="position:absolute;display:block;left:16.5px;top:19.25px;width:23.5px;height:23.5px" viewBox="0 0 24 24">
+    #|<rect width="24" height="24" fill="#25456b"/></svg></div></main>
+  page.set_document(html, css=["body{margin:0}main{overflow:auto;height:96px}"])
+  let first = page.ensure_layout()
+  guard first.cmds.filter(c => c.op == 6) is [a] else { fail("first frame") }
+  let box = scrolled_box(page, "glyph")
+  assert_eq((box.x, box.y, box.width, box.height), (16.5, 19.25, 23.5, 23.5))
+  assert_eq((a.x, a.y, a.w, a.h), (17.0, 19.0, 23.0, 24.0))
+  assert_eq(page.wheel(24, 36, 0, 22), Some(47))
+  let second = page.ensure_layout()
+  guard second.cmds.filter(c => c.op == 6) is [b] else { fail("second frame") }
+  assert_eq(scrolled_box(page, "glyph").y, -2.75)
+  assert_eq((b.x, b.y, b.w, b.h), (17.0, -3.0, 23.0, 24.0))
+  assert_eq(page.reflow_count(), 1)
+  assert_true(first.text_pool == second.text_pool)
+}
+
+///|
+test "a fractional SVG origin cannot grow an image beyond the raster budget" {
+  let data =
+    #|data:image/svg+xml,<svg viewBox="0 0 256 256"><rect width="256" height="256" fill="#25456b"/></svg>
+  let cache = IconRasterCache::new()
+  let cmds = []
+  let pool = []
+  // The CSS area fits but snapping the edges would request 257 x 256.
+  cache.emit_svg(data, 0.25, 0, 256.25, 255.75, 1, cmds, pool)
+  guard cmds is [a] else { fail("missing large viewport") }
+  assert_eq((a.x, a.y, a.w, a.h), (0.0, 0.0, 256.0, 256.0))
+  assert_eq(pool.length(), 256 * 256 * 4)
+  cache.emit_svg(data, 0.25, 0, 256.25, 256, 1, cmds, pool)
+  assert_eq(cmds.length(), 1)
+  assert_eq(cache.images.length(), 1)
+}

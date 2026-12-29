@@ -409,8 +409,21 @@ fn IconRasterCache::emit_svg(
     guard icon_source(src) is Some(xml) else { return }
     xml
   }
-  let iw = (w + 0.5).to_int()
-  let ih = (h + 0.5).to_int()
+  // Replaced content snaps the viewport edges, not the width in isolation.
+  // Keep the DOM and hit boxes fractional. Give the texture sampler an
+  // integral origin as well as the exact number of painted pixels.
+  let left = (x + 0.5).floor()
+  let top = (y + 0.5).floor()
+  let width = (x + w + 0.5).floor() - left
+  let height = (y + h + 0.5).floor() - top
+  guard width >= 1 && height >= 1 && width <= 1024 && height <= 1024 else { return }
+  // At the raster limit, retain the old allocation instead of growing
+  // it by an extra row or column for a fractional origin.
+  let (iw, ih) = if width * height > 65536 {
+    ((w + 0.5).to_int(), (h + 0.5).to_int())
+  } else {
+    (width.to_int(), height.to_int())
+  }
   let key = (xml, (iw, ih), turns, tint, opacity)
   let start = pool.length()
   if self.images.get(key) is Some(data) {
@@ -433,7 +446,7 @@ fn IconRasterCache::emit_svg(
       self.bytes += cost
     }
   }
-  cmds.push({ op: 6, x, y, w: iw.to_double(), h: ih.to_double(), rgba: 0U, radius: 0, border_width: 0, text_offset: start.reinterpret_as_uint(), text_len: (pool.length() - start).reinterpret_as_uint(), font_size: 0, image_id: 0U })
+  cmds.push({ op: 6, x: left, y: top, w: iw.to_double(), h: ih.to_double(), rgba: 0U, radius: 0, border_width: 0, text_offset: start.reinterpret_as_uint(), text_len: (pool.length() - start).reinterpret_as_uint(), font_size: 0, image_id: 0U })
 }
 
 ///|

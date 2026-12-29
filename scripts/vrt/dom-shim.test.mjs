@@ -1346,3 +1346,58 @@ test('relative selector fixture starts and publishes one live sheet across all a
     assert.deepEqual([...win.__emoonLayoutSnapshot(320,230).styles],[css],label+' only current live sheet')
   }
 })
+
+test('CP55 relative fixture publishes direct/adjacent and negative DOM transitions', () => {
+  const win=renderer(), doc=win.document
+  const html=readFileSync(new URL('../pair/examples/cp55-relative-selectors-app/index.html',import.meta.url),'utf8')
+  win.__emoonSetBodyHtml(html)
+  assert.equal(doc.getElementById('status').textContent,'Starting')
+  runInNewContext(/<script>([\s\S]*?)<\/script>/.exec(html)[1],win)
+  const part=doc.getElementById('part'),mix=doc.getElementById('mix')
+  const first=doc.getElementById('first'),later=doc.getElementById('later')
+  const mf=doc.getElementById('mixFirst'),ml=doc.getElementById('mixLater')
+  const next=doc.getElementById('next')
+  const labels=['Direct and adjacent','Nested and nonadjacent miss','Direct and adjacent arm','Adjacent and descendant arm','Following element arm','Text-only miss','Stale markers miss','Restored']
+  for(const [i,label] of labels.entries()){
+    if(i)next.dispatchEvent(new win.MouseEvent('click',{bubbles:true}))
+    assert.equal(doc.getElementById('status').textContent,label)
+    assert.equal(part.children[0]?.className==='expanded',[0,2,7].includes(i),label+' direct child')
+    assert.equal(Boolean(part.querySelector('.expanded')),[0,1,2,7].includes(i),label+' descendant')
+    assert.equal(first.hasAttribute('data-alert'),[0,3,7].includes(i),label+' adjacent')
+    assert.equal(later.hasAttribute('data-alert'),i===1,label+' nonadjacent')
+    assert.equal(mix.children[0]?.className==='a',[0,7].includes(i),label+' mixed direct')
+    assert.equal(Boolean(mix.querySelector('.a')),[0,1,7].includes(i),label+' mixed descendant negative')
+    assert.equal(mf.className==='b',i===2,label+' mixed adjacent')
+    assert.equal(ml.className==='b',i===1,label+' mixed nonadjacent')
+    assert.equal(Boolean(mix.querySelector('.c')),i===3,label+' mixed descendant')
+    assert.equal(ml.hasAttribute('data-slot'),[4,5].includes(i),label+' mixed following')
+    assert.equal(ml.children.length,i===4?1:0,label+' wildcard element vs text')
+    const snap=win.__emoonLayoutSnapshot(320,230)
+    for(let n=0;n<3;n++){
+      const marker='data-emoon-has-'+n
+      assert.equal(part.hasAttribute(marker),i===6,label+' collision input')
+      assert.equal(mix.hasAttribute(marker),i===6,label+' collision input')
+      assert.equal(snap.html.includes(marker),i===6,label+' collision reaches native parser')
+    }
+  }
+})
+
+test('CP56 fractional SVG fixture keeps author SVG nodes through class mutation', () => {
+  const win=renderer(),doc=win.document
+  const html=readFileSync(new URL('../pair/examples/cp56-fractional-svg-app/index.html',import.meta.url),'utf8')
+  win.__emoonSetBodyHtml(html)
+  assert.equal(doc.getElementById('status').textContent,'Starting')
+  runInNewContext(/<script>([\s\S]*?)<\/script>/.exec(html)[1],win)
+  const glyph=doc.getElementById('glyph'),ghost=doc.getElementById('ghost')
+  for(const [i,width] of [320,320,440,440,320].entries()){
+    if(i===1||i===3)doc.getElementById('toggle').dispatchEvent(new win.MouseEvent('click',{bubbles:true}))
+    const shifted=i===1||i===2
+    assert.equal(doc.body.className,shifted?'shift':'')
+    assert.equal(doc.getElementById('status').textContent,shifted?'Shifted':'Original')
+    assert.equal(doc.getElementById('glyph'),glyph)
+    assert.equal(doc.getElementById('ghost'),ghost)
+    const snap=win.__emoonLayoutSnapshot(width,230)
+    assert.match(snap.html,/<svg[^>]*id="glyph"[^>]*>/i)
+    assert.match(snap.html,/<svg[^>]*id="ghost"[^>]*>/i)
+  }
+})

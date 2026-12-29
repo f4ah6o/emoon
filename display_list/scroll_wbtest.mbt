@@ -1712,3 +1712,136 @@ test "a reused has predicate clamps the old scroll offset when content shrinks" 
   assert_eq(scrolled_box(page, "part").y, 0.0)
   assert_false(physical_equal(probes, page.sheets.unwrap().has_probes))
 }
+
+///|
+test "direct children and adjacent elements control a scrolling section" {
+  let page = LiveDomLayout::new(320, 220)
+  let css = [
+    "body{margin:0}main{width:180px;height:70px;overflow:auto;scrollbar-width:none}" +
+    "section{width:80px;height:88px}section:has(> .expanded){height:170px}" +
+    "section:has(+ [data-alert]){width:121px}aside{display:none}",
+  ]
+  fn show(inner : String, next : String) -> (Double, Double, Double) raise {
+    page.set_document(
+      "<main data-crater-domid='6'><section id='part'>\{inner}</section> \n<!--gap-->\{next}</main>",
+      css~,
+    )
+    let box = scrolled_box(page, "part")
+    guard page.scroll.ports.get(6) is Some(port) else { fail("missing port") }
+    (box.width, box.height, port.max_y)
+  }
+  let marker = "<i class='expanded'></i>"
+  let alert = "<aside data-alert></aside>"
+  assert_eq(show(marker, alert), (121.0, 170.0, 100.0))
+  assert_eq(page.wheel(35, 30, 0, 120), Some(6))
+  assert_eq(scrolled_box(page, "part").y, -100.0)
+  assert_eq(show("<div>\{marker}</div>", "<aside></aside>\{alert}"), (80.0, 88.0, 18.0))
+  assert_eq(scrolled_box(page, "part").y, -18.0)
+  assert_eq(show(marker, ""), (80.0, 170.0, 100.0))
+  assert_eq(show("", alert), (121.0, 88.0, 18.0))
+}
+
+///|
+test "mixed relative selectors distinguish children, descendants and following siblings" {
+  let page = LiveDomLayout::new(320, 220)
+  let css = [
+    "section{height:12px}section:has(> .a, + .b, .c, ~ [data-slot] > *){height:55px}",
+  ]
+  fn show(content : String, following : String) -> Double raise {
+    page.set_document("<section id='row'>\{content}</section>\{following}", css~)
+    scrolled_box(page, "row").height
+  }
+  assert_eq(show("<i class='a'></i>", ""), 55.0)
+  assert_eq(show("", "<p class='b'></p>"), 55.0)
+  assert_eq(show("<div><i class='c'></i></div>", ""), 55.0)
+  assert_eq(show("", "<p></p><b data-slot><i></i></b>"), 55.0)
+  assert_eq(show("<div><i class='a'></i></div>", "<p></p><p class='b'></p>"), 12.0)
+  assert_eq(show("", "<b data-slot>text</b>"), 12.0)
+  assert_eq(show("", ""), 12.0)
+}
+
+///|
+test "relative selector alternatives stay local and unsupported branches stay intact" {
+  let css = [
+    "main:has(> .active,+ [data-ready]){width:80px}",
+    "section:has(> .active,+ [data-ready]){height:50px}",
+    "section:has(> .active,+ .next .nested){height:70px}",
+    "section:has(> .active,>){height:80px}",
+    "section:has(+ .next > .nested){height:90px}",
+  ]
+  let (rewritten, probes) = prepare_descendant_lists(css)
+  assert_eq(probes.length(), 1)
+  assert_eq(rewritten[0], "main[data-emoon-has-0]{width:80px}")
+  assert_eq(rewritten[1], "section[data-emoon-has-0]{height:50px}")
+  for i in 2..<5 { assert_eq(rewritten[i], css[i]) }
+  let page = LiveDomLayout::new(400, 200)
+  let doc =
+    #|<main id="outer"><section id="left"></section>
+    #|  <section id="middle"></section><section id="right" data-ready></section></main>
+    #|<main id="other"><section id="only"><span class="active"></span></section></main>
+  page.set_document(doc, css=[
+    "main{width:150px}section{height:12px}", css[0], css[1],
+  ])
+  assert_eq(scrolled_box(page, "middle").height, 50.0)
+  for id in ["left", "right"] {
+    assert_eq(scrolled_box(page, id).height, 12.0)
+  }
+  assert_eq(scrolled_box(page, "only").height, 50.0)
+  for id in ["outer", "other"] {
+    assert_eq(scrolled_box(page, id).width, 150.0)
+  }
+}
+
+///|
+test "relative alternatives exclude only required names in the current document" {
+  let root = @html.parse_document(
+    "<main class='on'><span data-count='1'></span><i class='live'></i></main>",
+  ).root
+  let names = SelectorNames::new(root)
+  fn possible(args : String) -> Bool raise {
+    guard RelativeProbe::parse(args, "data-match") is Some(probe) else {
+      fail("invalid relative selector: \{args}")
+    }
+    probe.possible(names)
+  }
+  assert_false(possible(".off, > .on[missing], + [absent], ~ .lost > *"))
+  assert_true(possible(".on, > .off"))
+  assert_true(possible(".off, > [data-count]"))
+  assert_true(possible(".off, + .live"))
+  assert_true(possible(".off, ~ [data-count] > *"))
+  // The cheap name check cannot rule out mismatched values or names
+  // that appear on different elements. Leave those to the matcher.
+  assert_true(possible(".on[data-count=two]"))
+  assert_true(RelativeProbe::parse("[data-count=2]", "data-match") is None)
+  assert_true(possible(".live:not([data-emoon-css-empty])"))
+  assert_false(possible("[data-count][missing]"))
+}
+
+///|
+test "absent relative tests clear colliding markers and reactivate on a DOM change" {
+  let page = LiveDomLayout::new(320, 200)
+  let css = [
+    "main{width:90px;height:24px}" +
+    "main:has(> .open, + [data-next], [data-size=big]){width:130px}" +
+    "main:has(~ .after > *){height:60px}",
+  ]
+  fn load(inner : String, tail : String, attrs : String) -> (Double, Double) raise {
+    page.set_document(
+      "<main id='panel' \{attrs}>\{inner}</main><!--gap-->\{tail}",
+      css~,
+    )
+    let box = scrolled_box(page, "panel")
+    (box.width, box.height)
+  }
+  assert_eq(load("", "", ""), (90.0, 24.0))
+  let parsed = page.sheets.unwrap().has_probes
+  assert_eq(parsed.length(), 2)
+  assert_eq(load("", "", "data-emoon-has-0 data-emoon-has-1"), (90.0, 24.0))
+  assert_eq(load("<i class='open'></i>", "", ""), (130.0, 24.0))
+  assert_eq(load("<b data-size='small'></b>", "", ""), (90.0, 24.0))
+  let next = "<aside data-next></aside><div class='after'><i></i></div>"
+  assert_eq(load("", next, ""), (130.0, 60.0))
+  assert_eq(load("<b><i data-size='big'></i></b>", "", ""), (130.0, 24.0))
+  assert_eq(load("", "", ""), (90.0, 24.0))
+  assert_true(physical_equal(parsed, page.sheets.unwrap().has_probes))
+}
