@@ -111,14 +111,14 @@ const cleanError = (e) =>
     .replace(/(?:https?|file|[a-z0-9-]+-app):\/\/\S+/gi, '[url]')
     .slice(0, 240)
 
-export async function capture({ s, app, engine, bin, dir, side, setup, libraryDir, reference, onStep }) {
+export async function capture({ s, app, engine, bin, dir, side, setup, libraryDir, reference, onStep, onStderr }) {
   const trace = { engine, steps: [] }
   let active
   try {
     await withDisplay(s, libraryDir, async (d) => {
       if (setup) trace.build = await setup({ app, env: d.env, home: d.home })
       const launch = engine === 'electron' ? withElectron : withEmoon
-      await launch({ s, app, bin, d }, async (adapter) => {
+      await launch({ s, app, bin, d, onStderr }, async (adapter) => {
         let prior, handle
         for (const [i, step] of s.steps.entries()) {
           active = step.id

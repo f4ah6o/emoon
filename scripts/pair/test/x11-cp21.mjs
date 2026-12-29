@@ -26,10 +26,15 @@ for(const name of names){
   }
   const s=validate(raw)
   const dir=mkdtempSync(join(tmpdir(),'emoon-cp21-'))
-  let trace
+  let trace, startupStderr=""
   try{
     const app=name==='ipc-primary'?resolve(root,'../../../tests/fixtures/app-dir-ipc'):join(root,name+'-app')
-    trace=await capture({s,app,engine:'emoon',bin,dir,side:'cp21'})
+    // Only the authored CP52 app needs bounded startup diagnostics when it
+    // exits before the first native frame; preserve no arbitrary app logs.
+    const onStderr=name==='cp52-has-cache'?chunk=>{
+      startupStderr=(startupStderr+chunk).slice(-8192)
+    }:undefined
+    trace=await capture({s,app,engine:'emoon',bin,dir,side:'cp21',onStderr})
     assert.equal(trace.error,undefined,JSON.stringify(trace.error))
     assert.equal(trace.steps.length,s.steps.length)
     let markerOpen, titlePrefix
@@ -429,6 +434,8 @@ for(const name of names){
         const out=join(resolve(process.env.EMOON_CP21_FAILURE_DIR),name)
         mkdirSync(out,{recursive:true})
         writeFileSync(join(out,'failure.json'),JSON.stringify({name,message:String(error.message),trace},null,2))
+        if(name==='cp52-has-cache'&&startupStderr)
+          writeFileSync(join(out,'startup-stderr.txt'),startupStderr.replace(/[^\x09\x0a\x0d\x20-\x7e\u0080-\uffff]/g,''))
         for(const frame of trace?.steps??[]){
           if(!/^cp21-[a-zA-Z0-9_-]+\.png$/.test(frame.file))throw Error('unexpected frame filename')
           copyFileSync(join(dir,frame.file),join(out,frame.file))

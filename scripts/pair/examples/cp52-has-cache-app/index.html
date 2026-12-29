@@ -10,20 +10,21 @@ aside{display:none}
 #next{position:absolute;left:240px;top:20px;width:60px;height:40px;background:#d8e5f7;line-height:40px;text-align:center}
 #status{position:absolute;left:20px;top:120px}
 </style>
-<style id="rules">#part:has(.expanded,[data-notice]){height:170px;background:#76ba96}#part:has(~[data-alert],~[data-row]>*){width:180px}</style>
 <body>
-<main id="pane"><section id="part"><p><i class="expanded"></i></p></section><aside id="row" data-row><i></i></aside></main>
+<main id="pane"><section id="part"><div><i class="expanded"></i></div></section><aside id="row" data-row><i></i></aside></main>
 <div id="next" role="button">Next</div><div id="status">Starting</div>
 <script>
 const get=id=>document.getElementById(id)
-const part=get('part'),row=get('row'),rules=get('rules'),status=get('status')
-const initial=rules.textContent
+const part=get('part'),row=get('row'),status=get('status')
+const initial='#part:has(.expanded,[data-notice]){height:170px;background:#76ba96}#part:has(~[data-alert],~[data-row]>*){width:180px}'
+const rules=document.createElement('style')
+rules.id='rules';rules.textContent=initial;document.head.appendChild(rules)
 let step=0
 status.textContent='Expanded'
 get('next').addEventListener('click',()=>{
   ++step
   if(step===1){
-    part.innerHTML='<p><i class="folded"></i></p>';row.textContent='text only'
+    part.innerHTML='<div><i class="folded"></i></div>';row.textContent='text only'
     status.textContent='Folded'
   }else if(step===2){
     part.innerHTML='<i data-notice></i>';row.setAttribute('data-alert','')
@@ -35,7 +36,7 @@ get('next').addEventListener('click',()=>{
     part.innerHTML='<i class="other"></i>'
     status.textContent='Other'
   }else if(step===5){
-    rules.textContent=initial;part.innerHTML='<p><i class="expanded"></i></p>'
+    rules.textContent=initial;part.innerHTML='<div><i class="expanded"></i></div>'
     row.removeAttribute('data-alert');row.innerHTML='<i></i>'
     status.textContent='Restored'
   }

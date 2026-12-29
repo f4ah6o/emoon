@@ -164,6 +164,7 @@ jobs:
           path: |
             _work/cp21-fixture-failure/*/failure.json
             _work/cp21-fixture-failure/*/cp21-*.png
+            _work/cp21-fixture-failure/cp52-has-cache/startup-stderr.txt
 
       - name: Verify real linked IPC invoke and notification lifecycle
         run: |

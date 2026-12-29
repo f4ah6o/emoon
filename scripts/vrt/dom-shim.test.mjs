@@ -1311,3 +1311,38 @@ test('anonymous layout IDs avoid author collisions with a single document scan',
   assert.match(win.__emoonSerializeLayout(), /<button id="emoonHit1"/)
   assert.equal(win.__emoonHitTarget('emoonHit1'), buttons[0])
 })
+
+test('relative selector fixture starts and publishes one live sheet across all actual DOM transitions', () => {
+  const win=renderer(), doc=win.document
+  const html=readFileSync(new URL('../pair/examples/cp52-has-cache-app/index.html',import.meta.url),'utf8')
+  const initial='#part:has(.expanded,[data-notice]){height:170px;background:#76ba96}#part:has(~[data-alert],~[data-row]>*){width:180px}'
+  const rewritten=initial.replace('.expanded,[data-notice]','.other,[data-missing]')
+  win.__emoonSetBodyHtml(html)
+  assert.equal(doc.getElementById('status').textContent,'Starting')
+  const script=/<script>([\s\S]*?)<\/script>/.exec(html)[1]
+  runInNewContext(script,win)
+  // The stylesheet must be live rather than an initial host sheet; a
+  // duplicate static relative rule would mask removal of its predicate.
+  assert.ok(!/<style\b[^>]*>[\s\S]*?:has\(/i.test(html.split('<script>')[0]))
+  const rules=doc.getElementById('rules')
+  assert.ok(rules)
+  assert.equal(rules.parentNode,doc.head)
+  const part=doc.getElementById('part'),row=doc.getElementById('row'),next=doc.getElementById('next')
+  const states=[
+    ['Expanded',initial,'.expanded',false,1],
+    ['Folded',initial,'.folded',false,0],
+    ['Notice',initial,'[data-notice]',true,0],
+    ['Rules changed',rewritten,'[data-notice]',true,0],
+    ['Other',rewritten,'.other',true,0],
+    ['Restored',initial,'.expanded',false,1],
+  ]
+  for (const [i,[label,css,selector,alert,children]] of states.entries()) {
+    if (i) next.dispatchEvent(new win.MouseEvent('click',{bubbles:true}))
+    assert.equal(doc.getElementById('status').textContent,label)
+    assert.ok(part.querySelector(selector),label+' current descendant')
+    assert.equal(row.hasAttribute('data-alert'),alert,label+' current sibling attr')
+    assert.equal(row.children.length,children,label+' current sibling wildcard child')
+    assert.equal(doc.getElementById('rules'),rules,'same connected stylesheet')
+    assert.deepEqual([...win.__emoonLayoutSnapshot(320,230).styles],[css],label+' only current live sheet')
+  }
+})
