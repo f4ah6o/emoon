@@ -123,6 +123,9 @@ pub fn LiveDomLayout::copy_scroll_from(
   live : LiveDomLayout,
 ) -> Unit {
   self.set_scroll(live.scroll_x, live.scroll_y)
+  // A native page offset must also clamp when a temporary document
+  // shrinks. Preserve explicitly supplied render-only offsets otherwise.
+  self.scroll.native_page = live.scroll.native_page
   self.scroll.requested.clear()
   for uid, p in self.scroll.ports {
     if uid >= 0 && (p.x != 0 || p.y != 0) && !live.scroll.ports.contains(uid) {
@@ -159,14 +162,20 @@ pub fn LiveDomLayout::wheel(
   y : Double,
   dx : Double,
   dy : Double,
+  discrete? : Bool = false,
 ) -> Int32? {
   ignore(self.ensure_layout())
   let mut next = self.scroll.hit(x, y).1
   let mut delta_x = dx
   let mut delta_y = dy
   while next is Some(p) {
-    let sx = if p.wheel_x { (p.x + delta_x).max(0.0).min(p.max_x) } else { p.x }
-    let sy = if p.wheel_y { (p.y + delta_y).max(0.0).min(p.max_y) } else { p.y }
+    // Chromium limits one discrete notch to one client dimension.
+    // Apply this after hit testing, separately for every receiving port:
+    // a small child at its edge must not shorten the parent's movement.
+    let step_x = if discrete { delta_x.max(-p.rect.width).min(p.rect.width) } else { delta_x }
+    let step_y = if discrete { delta_y.max(-p.rect.height).min(p.rect.height) } else { delta_y }
+    let sx = if p.wheel_x { (p.x + step_x).max(0.0).min(p.max_x) } else { p.x }
+    let sy = if p.wheel_y { (p.y + step_y).max(0.0).min(p.max_y) } else { p.y }
     if sx != p.x || sy != p.y {
       p.x = sx
       p.y = sy

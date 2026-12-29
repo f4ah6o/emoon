@@ -104,6 +104,7 @@ fn resolve_display_vars(
       el.children.push(Text("\u{200b}"))
     }
     if el.tag == "input" { inputs = true }
+    if el.tag == "button" { typography = true }
     if el.tag == "svg" { scrollbar = true }
     el.attributes.remove("data-emoon-scrollbar")
     if el.attributes.get(@renderer.crater_dom_id_attr) is Some(id) { reserved[id] = true }
@@ -321,13 +322,17 @@ fn resolve_display_vars(
       }
       if resolved("width", "auto") == "auto" { hints.auto_inputs[dom_id()] = true }
     }
-    // Preserve inherited centering unless the child specifies its own alignment.
+    // Chromium centers a button's label by default. An author declaration
+    // (including start, inherit or initial) takes precedence over this UA rule.
+    let button_center = el.tag == "button" && !rules.has("text-align") && !inline.contains("text-align")
     let center = !inline.contains("text-align") && (match rules.get_value("text-align") {
       Some("center") => true
-      None | Some("inherit" | "unset") => centered
+      None => button_center || centered
+      Some("inherit" | "unset") => centered
       _ => false
     })
-    if center && centered && rules.get_value("text-align") != Some("center") && !(el.tag is ("input" | "textarea" | "select")) {
+    if button_center || (center && centered && rules.get_value("text-align") != Some("center") &&
+      !(el.tag is ("input" | "textarea" | "select"))) {
       style += ";text-align:center"
     }
     // Crater can drop a weight at an intermediate wrapper or when the

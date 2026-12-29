@@ -829,3 +829,201 @@ test "a temporary port absent from the live tree cannot retain a previous offset
   assert_eq(scratch.committed_scroll(320), Some((100.0, 90.0, 0.0, 0.0)))
   assert_eq(scratch.committed_bounds(321).map(b => (b.x, b.y)), Some((0.0, 0.0)))
 }
+
+///|
+test "grid indentation does not allocate tracks or displace painted labels" {
+  let page = LiveDomLayout::new(400, 300)
+  let html =
+    #|<section data-crater-domid="350"><nav id="row">
+    #|  <button id="first">A</button>
+    #|  <button id="second">BB</button>
+    #|  <button id="third">CCC</button>
+    #|  <button id="fourth">DDDD</button>
+    #|</nav></section>
+  for kind in ["grid", "inline-grid"] {
+    page.set_document(html, css=[
+      "body{margin:0}section{width:240px;height:84px;overflow:auto;scrollbar-width:none}" +
+      "nav{display:" + kind + ";grid-template-columns:100px 100px;gap:8px;width:208px}" +
+      "button{width:100px;height:36px;border:none;padding:0;font:14px/20px Arial}",
+    ])
+    let dl = page.ensure_layout()
+    let row = scrolled_box(page, "row")
+    assert_eq(row.height, 80.0)
+    assert_eq(scrolled_box(page, "second").x, 108.0)
+    assert_eq(scrolled_box(page, "fourth").y, 44.0)
+    let text = dl.cmds.filter(fn(cmd) { cmd.op == 5 })
+    assert_eq(text.map(cmd => cmd.text_len), [1U, 2U, 3U, 4U])
+    assert_true(text[1].x >= 108.0 && text[2].x < 100.0 && text[2].y >= 44.0)
+    guard page.scroll.ports.get(350) is Some(port) else { fail("port") }
+    assert_eq(port.max_y, 0.0)
+    assert_eq(page.wheel(54, 28, 0, 120), None)
+  }
+}
+
+///|
+test "grid gaps exclude only whitespace, retaining real anonymous items" {
+  let page = LiveDomLayout::new(360, 200)
+  for (text, expected) in [(" \n\t ", 62.0), ("X", 124.0), ("\u{a0}", 124.0)] {
+    page.set_document("<div><span>A</span>" + text + "<span id='end'>B</span></div>",
+      css=["body{margin:0}div{display:grid;grid-template-columns:repeat(3,54px);gap:8px}"])
+    assert_eq(scrolled_box(page, "end").x, expected)
+  }
+}
+
+///|
+test "button labels center in the content area without overriding explicit flex layout" {
+  guard @linux_text.require_grayscale_raster() is Ok(_) else { return }
+  let page = LiveDomLayout::new(420, 200)
+  let html =
+    #|<section><button id="one">A</button><button><span id="two">B</span></button><button id="three">C</button></section>
+  page.set_document(html, css=[
+    "body{margin:0}section{display:grid;grid-template-columns:repeat(3,110px)}" +
+    "button{width:104px;height:36px;border:none;padding:0;font:14px/20px Arial}" +
+    "#three{display:flex;align-items:flex-start}",
+  ])
+  let dl = page.ensure_layout()
+  let label = scrolled_box(page, "two")
+  assert_eq((label.y, label.height), (10.0, 16.0))
+  let text = dl.cmds.filter(fn(cmd) { cmd.op == 5 })
+  assert_eq(text.length(), 3)
+  assert_eq(text[0].y, text[1].y)
+  assert_eq(text[0].y - text[2].y, 8.0)
+}
+
+///|
+test "discrete wheel displacement is bounded separately by each client axis" {
+  let page = LiveDomLayout::new(400, 300)
+  let html =
+    #|<section data-crater-domid="80"><div id="plane"></div></section>
+  page.set_document(html, css=[
+    "body{margin:0}section{width:60px;height:80px;border:3px solid;overflow:auto;scrollbar-width:none}div{width:500px;height:500px}",
+  ])
+  assert_eq(page.wheel(25, 25, 120, 120, discrete=true), Some(80))
+  let first = scrolled_box(page, "plane")
+  assert_eq((first.x, first.y), (-57.0, -77.0))
+  assert_eq(page.wheel(25, 25, 120, 120), Some(80))
+  let pixels = scrolled_box(page, "plane")
+  assert_eq((pixels.x, pixels.y), (-177.0, -197.0))
+  assert_eq(page.wheel(25, 25, -120, -120, discrete=true), Some(80))
+  let reverse = scrolled_box(page, "plane")
+  assert_eq((reverse.x, reverse.y), (-117.0, -117.0))
+}
+
+///|
+test "a discrete notch chains at the edge with the receiving port's limit" {
+  let page = LiveDomLayout::new(300, 240)
+  let html =
+    #|<main data-crater-domid="90"><section data-crater-domid="91"><div id="line"></div></section><footer></footer></main>
+  page.set_document(html, css=[
+    "body{margin:0}main,section{overflow:auto;scrollbar-width:none}main{height:96px}section{height:40px}div{height:84px}footer{height:300px}",
+  ])
+  assert_eq(page.wheel(10, 10, 0, 120, discrete=true), Some(91))
+  assert_eq(scrolled_box(page, "line").y, -40.0)
+  assert_eq(page.wheel(10, 10, 0, 120, discrete=true), Some(91))
+  assert_eq(scrolled_box(page, "line").y, -44.0)
+  assert_eq(page.wheel(10, 10, 0, 120, discrete=true), Some(90))
+  assert_eq(scrolled_box(page, "line").y, -140.0)
+  assert_eq(page.scroll_y, 0.0)
+}
+
+///|
+test "an unwrapped two-word label aligns the same with and without an inline wrapper" {
+  guard @linux_text.require_grayscale_raster() is Ok(_) else { return }
+  let page = LiveDomLayout::new(420, 310)
+  for align in ["center", "right", "left"] {
+    for tag in ["button", "div"] {
+      let html = "<" + tag + " id='first'>Far corner</" + tag + "><" + tag +
+        " id='second'><span id='label'>Far corner</span></" + tag + ">"
+      page.set_document(html, css=[
+        "body{margin:0;width:200px}" + tag +
+        "{width:176px;height:40px;padding:0 4px 0 8px;border:0;font:16px/20px Arial;text-align:" +
+        align + "}",
+      ])
+      let text = page.ensure_layout().cmds.filter(fn(cmd) { cmd.op == 5 })
+      assert_eq(text.length(), 2)
+      let first = text[0].x - scrolled_box(page, "first").x
+      let second = text[1].x - scrolled_box(page, "second").x
+      assert_true((first - second).abs() < 1)
+      let space = scrolled_box(page, "first").width - 12 - text[0].w
+      let offset = if align == "left" { 0.0 } else if align == "right" { space } else { space / 2 }
+      assert_true((first - 8 - offset).abs() < 1)
+    }
+  }
+}
+
+///|
+test "auto grid width fills the block after both margins and preserves authored constraints" {
+  let page = LiveDomLayout::new(440, 200)
+  let html =
+    #|<section data-crater-domid="351"><nav id="row"><div id="cell"></div></nav></section>
+  for (css, x, w, inner) in [
+    ("margin:0 12px", 12.0, 312.0, 312.0),
+    ("margin:0 20px 0 14px", 14.0, 302.0, 302.0),
+    ("margin:0 12px;border:2px solid;padding:0 6px", 12.0, 312.0, 296.0),
+    ("margin:0 12px;border:2px solid;padding:0 6px;box-sizing:border-box", 12.0, 312.0, 296.0),
+    ("margin:0 10px 0 -6px", -6.0, 332.0, 332.0),
+    ("margin:0 8px;width:232px", 8.0, 232.0, 232.0),
+    ("margin:0 12px;min-width:316px", 12.0, 316.0, 316.0),
+    ("margin:0 12px;max-width:280px", 12.0, 280.0, 280.0),
+    ("margin:0 12px;max-width:320px", 12.0, 312.0, 312.0),
+    ("margin:0 12.5%", 42.0, 252.0, 252.0),
+  ] {
+    page.set_document(html, css=[
+      "body{margin:0}section{width:336px;height:80px;overflow:auto;scrollbar-width:none}" +
+      "nav{display:grid;grid-template-columns:1fr;" + css + "}div{height:32px}",
+    ])
+    let row = scrolled_box(page, "row")
+    assert_eq((row.x, row.width), (x, w))
+    assert_eq(scrolled_box(page, "cell").width, inner)
+    // With min-width:316px the two margins extend to 340px. The
+    // remaining four pixels are real, even though the cell itself fits.
+    let moved = page.wheel(28, 24, 120, 0, discrete=true)
+    if w == 316 {
+      assert_eq(moved, Some(351))
+      assert_eq(scrolled_box(page, "row").x, x - 4)
+    } else {
+      assert_eq(moved, None)
+    }
+  }
+}
+
+///|
+test "button default text alignment yields to an author's start or end alignment" {
+  guard @linux_text.require_grayscale_raster() is Ok(_) else { return }
+  let page = LiveDomLayout::new(440, 200)
+  let html =
+    #|<button><span id="one">Line</span></button><button style="text-align:start"><span id="two">Line</span></button><button id="last"><span id="three">Line</span></button>
+  page.set_document(html, css=[
+    "body{margin:0}button{display:block;width:168px;height:36px;padding:0;border:none;font:14px/20px Arial}#last{text-align:right}",
+  ])
+  let first = scrolled_box(page, "one")
+  assert_true((first.x * 2 + first.width - 168).abs() < 0.01)
+  assert_eq(scrolled_box(page, "two").x, 0.0)
+  let last = scrolled_box(page, "three")
+  assert_true((last.x + last.width - 168).abs() < 0.01)
+}
+
+///|
+test "a private page reflow clamps native scroll without changing the live viewport" {
+  let live = LiveDomLayout::new(320, 200)
+  let scratch = LiveDomLayout::new(320, 200)
+  let html =
+    #|<main id="canvas"></main>
+  live.set_document(html, css=["body{margin:0}main{width:520px;height:400px}"])
+  live.request_scroll(-1, 999, 999)
+  ignore(live.ensure_layout())
+  let passes = live.layout_pass_count()
+  assert_eq((live.scroll_x, live.scroll_y), (200.0, 200.0))
+  scratch.set_document(html, css=["body{margin:0}main{width:370px;height:234px}"])
+  scratch.copy_scroll_from(live)
+  let rect = scrolled_box(scratch, "canvas")
+  assert_eq((rect.x, rect.y), (-50.0, -34.0))
+  assert_eq(scratch.committed_scroll(-1), Some((370.0, 234.0, 50.0, 34.0)))
+  assert_eq(live.layout_pass_count(), passes)
+  assert_eq((live.scroll_x, live.scroll_y), (200.0, 200.0))
+  // The rendering API also accepts deliberate offsets outside a page.
+  live.set_scroll(20, 80)
+  scratch.copy_scroll_from(live)
+  ignore(scratch.ensure_layout())
+  assert_eq((scratch.scroll_x, scratch.scroll_y), (20.0, 80.0))
+}

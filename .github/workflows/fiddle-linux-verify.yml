@@ -123,6 +123,11 @@ jobs:
           set -euo pipefail
           EMOON_BIN="$PWD/_build/native/release/build/cmd/emoon/emoon.exe" node scripts/pair/test/x11-cp17.mjs
 
+      - name: Verify real X11 CP21 grid scroll, root offsets and clipped SVG artwork
+        run: |
+          set -euo pipefail
+          EMOON_BIN="$PWD/_build/native/release/build/cmd/emoon/emoon.exe" node scripts/pair/test/x11-cp21.mjs
+
       - name: Verify real X11 opt-in E2E transport and two-window runtime
         run: |
           set -euo pipefail

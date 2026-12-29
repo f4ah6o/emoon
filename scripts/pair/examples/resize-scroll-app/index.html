@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8">
+  <title>Changing content</title>
+  <style>
+    html { scrollbar-width: none }
+    body { margin: 0; background: white; color: #143355; font: 14px/22px Arial, sans-serif }
+    main { width: 782px; height: 498px; background: #e8f4fc }
+    main.large { width: 872px; height: 568px }
+    main.small { width: 682px; height: 418px }
+    #flag { position: absolute; left: 262px; top: 206px; width: 14px; height: 12px; background: #27827a }
+    section { position: fixed; left: 20px; top: 46px; width: 592px; height: 304px; background: white }
+    nav { position: absolute; top: 12px; left: 12px; display: grid; width: 568px; grid-template-columns: repeat(7, 74px); gap: 8px }
+    button { height: 32px; padding: 0; background: #d0e6fb; border: none; outline: none; color: #143355; font: 14px/20px Arial, sans-serif; text-align: center }
+    #panel { position: absolute; left: 12px; top: 56px; width: 170px; height: 82px; overflow: auto; scrollbar-width: none }
+    #plate { width: 320px; height: 196px; background: #c4e1ea }
+    #plate.large { width: 410px; height: 266px }
+    #plate.small { width: 220px; height: 116px }
+    #status { position: absolute; top: 150px; left: 12px; width: 560px }
+  </style>
+  <body>
+    <main id="sheet"><div id="flag"></div></main>
+    <section id="controls">
+      <nav>
+        <button id="grow">Grow</button>
+        <button id="end">End</button>
+        <button id="shrink">Shrink</button>
+        <button id="replace">Replace</button>
+        <button id="read">Read</button>
+        <button id="reset">Home</button>
+        <button id="unread">Unread</button>
+      </nav>
+      <div id="panel"><div id="plate"></div></div>
+      <div id="status">
+        <div id="prior"></div>
+        <div id="offset"></div>
+        <div id="size"></div>
+        <div id="rect"></div>
+        <div id="events">Starting</div>
+      </div>
+    </section>
+    <script src="renderer.js"></script>
+  </body>
+</html>

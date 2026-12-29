@@ -375,8 +375,17 @@ fn IconRasterCache::emit_svg(
   pool : Array[Byte],
   tint? : UInt? = None,
   turns? : Int = 0,
+  inline_svg? : Bool = false,
 ) -> Unit {
-  guard w >= 1 && h >= 1 && w <= 1024 && h <= 1024 && w*h <= 65536 && pool.length() < 8388608 && icon_source(src) is Some(xml) else { return }
+  guard w >= 1 && h >= 1 && w <= 1024 && h <= 1024 && w*h <= 65536 && pool.length() < 8388608 else { return }
+  let artwork = inline_svg && src.length() <= 32787 && src.has_prefix("data:image/svg+xml,<svg ") &&
+    (src.contains("<foreignobject ") || src.contains("<foreignObject "))
+  let xml = if artwork {
+    src[19:].to_owned()
+  } else {
+    guard icon_source(src) is Some(xml) else { return }
+    xml
+  }
   let iw = (w + 0.5).to_int()
   let ih = (h + 0.5).to_int()
   let key = (xml, (iw, ih), turns, tint, opacity)
@@ -388,7 +397,7 @@ fn IconRasterCache::emit_svg(
     if reused is Some(data) {
       for b in data { pool.push(b) }
     } else {
-      append_icon_pixels(xml, iw, ih, opacity, tint, pool, turns)
+      append_icon_pixels(xml, iw, ih, opacity, tint, pool, turns, artwork)
     }
     if pool.length() == start { return }
     // Include UTF-16 keys in the budget. A full cache only costs time.
@@ -413,17 +422,25 @@ fn append_icon_pixels(
   tint : UInt?,
   pool : Array[Byte],
   turns : Int,
+  artwork : Bool,
 ) -> Unit {
-  guard @svg.parse_svg_document(xml) is Some(doc) else { return }
   let (sw, sh) = if turns is (1 | 3) { (ih, iw) } else { (iw, ih) }
-  if doc.root.view_box is Some(v) {
-    if v.width < 1 || v.height < 1 { return }
-  } else {
-    doc.root.view_box = Some({ min_x: 0, min_y: 0, width: sw.to_double(), height: sh.to_double() })
-  }
-  let scale = if iw <= 64 && ih <= 64 { 4 } else { 2 }
+  // Additional subpixel coverage for clipped backgrounds fits within
+  // the same maximum raster budget as the regular 2x icon pass.
+  let scale = if (iw <= 64 && ih <= 64) || (artwork && iw <= 128 && ih <= 128) { 4 } else { 2 }
   let samples = scale * scale
-  let img = render_icon(doc, sw * scale, sh * scale)
+  let img = if artwork {
+    guard render_inline_artwork(xml, sw * scale, sh * scale) is Some(img) else { return }
+    img
+  } else {
+    guard @svg.parse_svg_document(xml) is Some(doc) else { return }
+    if doc.root.view_box is Some(v) {
+      if v.width < 1 || v.height < 1 { return }
+    } else {
+      doc.root.view_box = Some({ min_x: 0, min_y: 0, width: sw.to_double(), height: sh.to_double() })
+    }
+    render_icon(doc, sw * scale, sh * scale)
+  }
   for row in 0..<ih {
     for col in 0..<iw {
       // Invert once per destination pixel. Quarter turns preserve the

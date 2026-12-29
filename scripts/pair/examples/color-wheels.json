@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "name": "Static angular backgrounds in inline SVG",
+  "windows": {"main": {"size": [468, 208]}},
+  "probes": {
+    "panel": {"id": "panel"},
+    "canvas": {"id": "canvas"},
+    "ring": {"id": "ring"},
+    "dial": {"id": "dial"},
+    "swatch": {"id": "swatch"}
+  },
+  "steps": [
+    {
+      "id": "open",
+      "window": "main",
+      "observe": ["panel", "canvas", "ring", "dial", "swatch"],
+      "ready": ["panel", "swatch"]
+    },
+    {
+      "id": "down",
+      "action": {"type": "wheel", "at": [216, 108], "direction": "down", "ticks": 1},
+      "observe": ["panel", "canvas", "ring", "dial", "swatch"],
+      "ready": ["panel", "swatch"],
+      "checks": [
+        {"probe": "ring", "axis": "y", "range": [-48, -48]},
+        {"probe": "dial", "axis": "y", "range": [-48, -48]},
+        {"probe": "swatch", "axis": "y", "range": [-48, -48]},
+        {"probe": "$scroll", "axis": "y", "range": [0, 0]}
+      ]
+    },
+    {
+      "id": "small",
+      "action": {"type": "resize", "size": [420, 208]},
+      "observe": ["panel", "canvas", "ring", "dial", "swatch"],
+      "ready": ["panel", "swatch"],
+      "checks": [
+        {"probe": "ring", "axis": "y", "range": [0, 0]},
+        {"probe": "dial", "axis": "x", "range": [-16, -16]},
+        {"probe": "swatch", "axis": "x", "range": [-32, -32]},
+        {"probe": "$scroll", "axis": "y", "range": [0, 0]}
+      ]
+    },
+    {
+      "id": "home",
+      "action": {"type": "wheel", "at": [216, 108], "direction": "up", "ticks": 1},
+      "observe": ["panel", "canvas", "ring", "dial", "swatch"],
+      "ready": ["panel", "swatch"],
+      "checks": [
+        {"probe": "ring", "axis": "y", "range": [48, 48]},
+        {"probe": "dial", "axis": "y", "range": [48, 48]},
+        {"probe": "swatch", "axis": "y", "range": [48, 48]},
+        {"probe": "$scroll", "axis": "y", "range": [0, 0]}
+      ]
+    }
+  ]
+}

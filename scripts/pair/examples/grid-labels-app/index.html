@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8">
+  <title>Grid labels</title>
+  <style>
+    body { margin: 0; background: white; font: 14px/20px Arial, sans-serif; color: #183250 }
+    section {
+      position: absolute; left: 20px; top: 18px;
+      width: 216px; height: 80px; overflow: auto; scrollbar-width: none;
+      display: grid; grid-template-columns: 104px 104px; gap: 8px;
+      background: #f0f6fc;
+    }
+    #plain { left: 260px }
+    button {
+      width: 104px; height: 36px; margin: 0; padding: 0;
+      border: 0; outline: none; border-radius: 6px;
+      background: #c3e8e2; color: #183250; font: 14px/20px Arial, sans-serif; text-align: center;
+    }
+    #picked { position: absolute; top: 118px; left: 20px; width: 360px }
+    #wheel { position: absolute; top: 204px; left: 20px }
+    #keys { position: absolute; top: 158px; left: 20px; display: grid; grid-template-columns: 56px 56px 56px; gap: 8px }
+    #keys div { text-align: center; background: #deebfa }
+    @media (max-width: 510px) { section { grid-template-columns: 104px } }
+  </style>
+  <body>
+    <section id="spaced">
+      <button id="a"><span id="aa">Mail</span></button>
+      <button id="b"><span id="bb">Files</span></button>
+      <button id="c"><span id="cc">Tasks</span></button>
+      <button id="d"><span id="dd">Notes</span></button>
+    </section>
+    <section id="plain"><button id="e"><span id="ee">Mail</span></button><button id="f"><span id="ff">Files</span></button><button id="g"><span id="gg">Tasks</span></button><button id="h"><span id="hh">Notes</span></button></section>
+    <div id="picked">Starting</div>
+    <div id="keys"><div id="first">First</div>&nbsp;<div id="last">Last</div></div>
+    <div id="wheel">Wheel not yet used</div>
+    <script src="renderer.js"></script>
+  </body>
+</html>
