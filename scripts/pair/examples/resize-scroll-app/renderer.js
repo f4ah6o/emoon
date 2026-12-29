@@ -52,3 +52,5 @@ get('replace').addEventListener('click', () => {
 get('read').addEventListener('click', () => read('-'))
 get('reset').addEventListener('click', () => { resize(''); move(0); read('-') })
 get('unread').addEventListener('click', () => { move(999); resize('large'); read('-') })
+
+document.getElementById('events').textContent = 'Events 0 / 0'

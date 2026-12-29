@@ -7,3 +7,5 @@ for (const key of document.querySelectorAll('button')) {
 document.addEventListener('wheel', event => {
   document.getElementById('wheel').textContent = 'Wheel ' + event.deltaY + ' / ' + event.deltaMode
 })
+
+document.getElementById('picked').textContent = 'No selection'

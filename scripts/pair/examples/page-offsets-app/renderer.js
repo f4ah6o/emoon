@@ -33,3 +33,5 @@ get('sweep').addEventListener('click', () => {
 })
 get('middle').addEventListener('click', () => { root.scroll(50, 100); measure() })
 get('home').addEventListener('click', () => { window.scrollTo(-300, -700); measure() })
+
+document.getElementById('events').textContent = 'Events 0 / 0'
