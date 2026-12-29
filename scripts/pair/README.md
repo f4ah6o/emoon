@@ -96,6 +96,12 @@ node cli.mjs run --scenario examples/panes.json --app examples/panes-app \
 
 `examples/wrapped-text.json` では、ボタン内の折り返しラベルをクリックし、幅を変えて元に戻します。行ごとの中央揃えと右揃え、flex と grid 内の複数行の高さ、後続要素の移動、最終行までのスクロールを確認します。
 
+`examples/ipc-layout.json` では、メインプロセスからの通知で行を16回拡大、12回縮小し、最後に1回拡大します。通知とマイクロタスクの順序、応答を確認し、縮小のたびに直後の `offsetHeight` と `scrollTop` を読み取ります。各操作の完了時には `ResizeObserver` が受け取った高さ、末尾までの移動、周囲の固定位置も照合します。
+
+`examples/ipc-primary.json` は既存の `tests/fixtures/app-dir-ipc` をそのまま起動します。短時間で閉じる副ウィンドウがあるため `urlIncludes` で主ウィンドウを選び、初期応答、加算、完了順の異なる要求、再読み込み後の表示を比較します。既存の IPC 受け入れテストは別途実行します。
+
+`examples/svg-definitions.json` では、SVG の定義を参照する2つのアイコンを表示します。左だけ参照を切り替えて戻し、定義とその子の矩形は 0×0 のまま、右のアイコンとボタンは移動しないことを調べます。
+
 `examples/color-wheels.json` では、インライン SVG の図形で切り抜いた円すいグラデーションと、負の原点を持つ図形を表示します。内部のパネルをスクロールし、幅を縮小して戻る方向へ移動したときの色、重なり、位置を比較します。
 
 `examples/orientation.json` は、回転した SVG の向きと、回転前後で異なる寸法を比較します。幅を縮めて戻すたびに、`getBoundingClientRect()` の外接矩形、`clientWidth`、`offsetWidth`、`ResizeObserver` の枠線と内容の寸法を確認します。
@@ -129,6 +135,12 @@ node cli.mjs run --scenario examples/aligned-items.json --app examples/aligned-i
   --electron "$ELECTRON_BIN" --emoon "$EMOON_BIN" --repeat 3 --out aligned-items
 node cli.mjs run --scenario examples/wrapped-text.json --app examples/wrapped-text-app \
   --electron "$ELECTRON_BIN" --emoon "$EMOON_BIN" --repeat 3 --out wrapped-text
+node cli.mjs run --scenario examples/ipc-layout.json --app examples/ipc-layout-app \
+  --electron "$ELECTRON_BIN" --emoon "$EMOON_BIN" --repeat 3 --out ipc-layout
+node cli.mjs run --scenario examples/ipc-primary.json --app ../../tests/fixtures/app-dir-ipc \
+  --electron "$ELECTRON_BIN" --emoon "$EMOON_BIN" --repeat 3 --out ipc-primary
+node cli.mjs run --scenario examples/svg-definitions.json --app examples/svg-definitions-app \
+  --electron "$ELECTRON_BIN" --emoon "$EMOON_BIN" --repeat 3 --out svg-definitions
 node cli.mjs run --scenario examples/color-wheels.json --app examples/color-wheels-app \
   --electron "$ELECTRON_BIN" --emoon "$EMOON_BIN" --repeat 3 --out color-wheels
 node cli.mjs run --scenario examples/orientation.json --app examples/orientation-app \

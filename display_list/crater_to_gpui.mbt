@@ -787,7 +787,9 @@ fn layout_document(
   resolve_display_vars(doc.root, prepared, ctx, masks, gutters, inert, effects, hints)
   resolve_pre_fonts(doc.root, prepared, ctx)
   resolve_sprite_icons(doc.root)
-  narrow_style_candidates(doc.root, prepared.indexed_stylesheets)
+  narrow_style_candidates(
+    doc.root, prepared.indexed_stylesheets, sources=prepared.stylesheets,
+  )
   let node = @renderer.build_render_root_node(doc, ctx, prepared)
   if !gutters.is_empty() { apply_scrollbar_gutters(node, gutters) }
   let grids = []

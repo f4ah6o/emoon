@@ -310,8 +310,8 @@ fn renderer_resource_settle(
     Json::string(payload).stringify() +
     ")"
   ignore(win.renderer_ctx.eval_script(code, "<renderer-resource-settle>"))
+  // The IPC owner publishes after consecutive settlements for this document.
   renderer_resource_checkpoint(win)
-  ignore(sync_renderer_dom(rt, id))
 }
 
 ///|

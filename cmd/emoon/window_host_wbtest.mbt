@@ -470,3 +470,46 @@ test "window_host asymmetric button hit-test, overlap, scroll, resize, and 2-win
   })
 }
 
+///|
+test "a continuous IPC burst keeps each callback and publishes bounded snapshots" {
+  let deliveries = []
+  let frames = []
+  let batch = IpcLayouts::new(fn(window, document) {
+    frames.push((window, document, deliveries.length()))
+  })
+  for i in 0..<17 {
+    batch.deliver(2, 30UL, fn() {
+      deliveries.push(i)
+      true
+    })
+  }
+  assert_eq(deliveries, Array::makei(17, i => i))
+  assert_eq(frames, [(2UL, 30UL, 8), (2UL, 30UL, 16)])
+  batch.flush()
+  batch.flush()
+  assert_eq(frames, [(2UL, 30UL, 8), (2UL, 30UL, 16), (2UL, 30UL, 17)])
+}
+
+///|
+test "IPC publication precedes a different target and a dropped delivery creates no work" {
+  let sequence = []
+  let batch = IpcLayouts::new(fn(window, document) {
+    sequence.push("frame \{window}/\{document}")
+  })
+  fn receive(window : Int, doc : UInt64, valid : Bool) -> Unit {
+    batch.deliver(window, doc, fn() {
+      sequence.push("event \{window}/\{doc}")
+      valid
+    })
+  }
+  receive(1, 3UL, true)
+  receive(2, 5UL, true)
+  receive(2, 6UL, true)
+  receive(2, 6UL, false)
+  receive(1, 3UL, false)
+  batch.flush()
+  assert_eq(sequence, [
+    "event 1/3", "frame 1/3", "event 2/5", "frame 2/5", "event 2/6",
+    "event 2/6", "frame 2/6", "event 1/3",
+  ])
+}

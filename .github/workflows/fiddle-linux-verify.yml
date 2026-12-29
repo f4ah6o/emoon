@@ -128,6 +128,37 @@ jobs:
           set -euo pipefail
           EMOON_BIN="$PWD/_build/native/release/build/cmd/emoon/emoon.exe" node scripts/pair/test/x11-cp21.mjs
 
+      - name: Verify real linked IPC invoke and notification lifecycle
+        run: |
+          set -euo pipefail
+          BIN="$PWD/_build/native/release/build/cmd/emoon/emoon.exe"
+          ipc_status=0
+          notify_status=0
+          xvfb-run -a -s "-screen 0 1024x768x24 -nolisten tcp" node tests/acceptance/app_dir_ipc.mjs --binary "$BIN" || ipc_status=$?
+          xvfb-run -a -s "-screen 0 1024x768x24 -nolisten tcp" node tests/acceptance/app_dir_notify.mjs --binary "$BIN" || notify_status=$?
+          echo "IPC invoke exit=$ipc_status notification exit=$notify_status"
+          test "$ipc_status" -eq 0 && test "$notify_status" -eq 0
+
+      - name: Upload linked IPC lifecycle evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: linked-ipc-lifecycle-evidence
+          if-no-files-found: warn
+          path: |
+            _work/ipc-fixture-verify/run-*/*.png
+            _work/ipc-fixture-verify/run-*/*.xwd
+            _work/ipc-fixture-verify/run-*/*-sample.json
+            _work/ipc-fixture-verify/run-*/stdout.log
+            _work/ipc-fixture-verify/run-*/stderr.log
+            _work/ipc-fixture-verify/run-*/summary.json
+            _work/notify-fixture-verify/run-*/*.png
+            _work/notify-fixture-verify/run-*/*.xwd
+            _work/notify-fixture-verify/run-*/*-sample.json
+            _work/notify-fixture-verify/run-*/stdout.log
+            _work/notify-fixture-verify/run-*/stderr.log
+            _work/notify-fixture-verify/results.json
+
       - name: Verify real X11 opt-in E2E transport and two-window runtime
         run: |
           set -euo pipefail

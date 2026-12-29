@@ -1,0 +1,47 @@
+{
+  "schema": 1,
+  "name": "Local icon definitions",
+  "windows": {"main": {"size": [560, 280]}},
+  "probes": {
+    "rail": {"id": "rail"},
+    "one": {"id": "one"},
+    "two": {"id": "two"},
+    "frame": {"id": "frame"},
+    "note": {"id": "note"},
+    "inert": {"id": "note", "text": "Boxes 0/0 and 0/0"},
+    "changed": {"id": "status", "text": "Changed"},
+    "ready": {"id": "status", "text": "Ready"}
+  },
+  "steps": [
+    {
+      "id": "open",
+      "window": "main",
+      "observe": ["rail", "one", "two", "frame", "note", "inert", "ready"],
+      "ready": ["ready"]
+    },
+    {
+      "id": "change",
+      "action": {"type": "click", "target": "frame"},
+      "observe": ["rail", "one", "two", "frame", "note", "inert", "changed"],
+      "ready": ["changed"],
+      "checks": [
+        {"probe": "one", "axis": "x", "range": [0, 0]},
+        {"probe": "two", "axis": "x", "range": [0, 0]},
+        {"probe": "frame", "axis": "x", "range": [0, 0]},
+        {"probe": "$scroll", "axis": "y", "range": [0, 0]}
+      ]
+    },
+    {
+      "id": "restore",
+      "action": {"type": "click", "target": "frame"},
+      "observe": ["rail", "one", "two", "frame", "note", "inert", "ready"],
+      "ready": ["ready"],
+      "checks": [
+        {"probe": "one", "axis": "x", "range": [0, 0]},
+        {"probe": "two", "axis": "x", "range": [0, 0]},
+        {"probe": "frame", "axis": "x", "range": [0, 0]},
+        {"probe": "$scroll", "axis": "y", "range": [0, 0]}
+      ]
+    }
+  ]
+}

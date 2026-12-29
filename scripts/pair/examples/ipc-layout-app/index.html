@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8">
+  <title>Layout between messages</title>
+  <style>
+    body { margin: 0; color: #123450; background: white; font: 16px/20px Arial, sans-serif }
+    button {
+      position: absolute; top: 12px; width: 124px; height: 36px;
+      outline: none; color: #123450; background: #d7ebfa;
+      text-align: center; border: 0; padding: 0; font: 16px/20px Arial, sans-serif;
+    }
+    #grow { left: 16px }
+    #shrink { left: 162px }
+    #single { left: 308px }
+    #panel { position: absolute; left: 16px; top: 64px; width: 416px; height: 100px; overflow: hidden }
+    #row { height: 110px; background: #e7f4f4 }
+    #tail { height: 20px; background: #176474 }
+    #result { position: absolute; left: 16px; top: 188px; width: 420px }
+    #observed { position: absolute; left: 16px; top: 220px; width: 420px }
+    #position { position: absolute; left: 16px; top: 252px; width: 420px }
+  </style>
+  <body>
+    <button id="grow">Grow</button>
+    <button id="shrink">Shrink</button>
+    <button id="single">One change</button>
+    <div id="panel"><div id="row"></div><div id="tail"></div></div>
+    <div id="result">Starting</div>
+    <div id="observed">Waiting</div>
+    <div id="position">Top 0</div>
+    <script src="renderer.js"></script>
+  </body>
+</html>

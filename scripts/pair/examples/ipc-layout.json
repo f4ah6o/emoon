@@ -1,0 +1,69 @@
+{
+  "schema": 1,
+  "name": "Layout between main process events",
+  "windows": {"main": {"size": [460, 310]}},
+  "probes": {
+    "grow": {"id": "grow"},
+    "shrink": {"id": "shrink"},
+    "single": {"id": "single"},
+    "panel": {"id": "panel"},
+    "row": {"id": "row"},
+    "tail": {"id": "tail"},
+    "result0": {"id": "result", "text": "Ready"},
+    "observed0": {"id": "observed", "text": "Height 110"},
+    "position0": {"id": "position", "text": "Top 0"},
+    "result1": {"id": "result", "text": "Received 16"},
+    "observed1": {"id": "observed", "text": "Height 174"},
+    "position1": {"id": "position", "text": "Top 94"},
+    "result2": {"id": "result", "text": "Received 12"},
+    "observed2": {"id": "observed", "text": "Height 114"},
+    "position2": {"id": "position", "text": "Top 34"},
+    "result3": {"id": "result", "text": "Received 1"},
+    "observed3": {"id": "observed", "text": "Height 122"},
+    "position3": {"id": "position", "text": "Top 42"}
+  },
+  "steps": [
+    {
+      "id": "open",
+      "window": "main",
+      "observe": ["grow", "shrink", "single", "panel", "row", "tail", "result0", "observed0", "position0"],
+      "ready": ["result0", "observed0", "position0"]
+    },
+    {
+      "id": "grow",
+      "action": {"type": "click", "target": "grow"},
+      "observe": ["grow", "shrink", "single", "panel", "row", "tail", "result1", "observed1", "position1"],
+      "ready": ["result1", "observed1", "position1"],
+      "checks": [
+        {"probe": "row", "axis": "y", "range": [-94, -94]},
+        {"probe": "panel", "axis": "y", "range": [0, 0]},
+        {"probe": "grow", "axis": "y", "range": [0, 0]},
+        {"probe": "$scroll", "axis": "y", "range": [0, 0]}
+      ]
+    },
+    {
+      "id": "shrink",
+      "action": {"type": "click", "target": "shrink"},
+      "observe": ["grow", "shrink", "single", "panel", "row", "tail", "result2", "observed2", "position2"],
+      "ready": ["result2", "observed2", "position2"],
+      "checks": [
+        {"probe": "row", "axis": "y", "range": [60, 60]},
+        {"probe": "panel", "axis": "y", "range": [0, 0]},
+        {"probe": "grow", "axis": "y", "range": [0, 0]},
+        {"probe": "$scroll", "axis": "y", "range": [0, 0]}
+      ]
+    },
+    {
+      "id": "single",
+      "action": {"type": "click", "target": "single"},
+      "observe": ["grow", "shrink", "single", "panel", "row", "tail", "result3", "observed3", "position3"],
+      "ready": ["result3", "observed3", "position3"],
+      "checks": [
+        {"probe": "row", "axis": "y", "range": [-8, -8]},
+        {"probe": "panel", "axis": "y", "range": [0, 0]},
+        {"probe": "grow", "axis": "y", "range": [0, 0]},
+        {"probe": "$scroll", "axis": "y", "range": [0, 0]}
+      ]
+    }
+  ]
+}
