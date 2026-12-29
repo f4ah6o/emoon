@@ -40,7 +40,7 @@ for (const base of [import.meta.url, '/tmp/main.js', 'file:///emoon-app/absent.j
   'file:///emoon-app/../main.js', 'emoon:electron', './main.js'])
   assert.throws(() => api.createRequire(base), /embedded module/)
 for (const id of ['node:fs', 'fs', 'module', 'node:child_process', 'node:net',
-  'node:crypto', 'semver', 'emoon:module', '/tmp/file.js', import.meta.url,
+  'node:crypto', 'node:stream', 'semver', 'emoon:module', '/tmp/file.js', import.meta.url,
   '../../emoon-internal/module.mjs', '../../outside.js', './missing.js', './child.js?secret', 'data:text/javascript,secret']) {
   assert.throws(() => load(id), /Unsupported or missing embedded import/)
   await assert.rejects(attempt(id), /Unsupported or missing embedded import/)

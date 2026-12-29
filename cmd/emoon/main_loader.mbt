@@ -115,7 +115,7 @@ fn main_bootstrap(
     #|    return id === 'node:path' || id === 'node:events' || id === 'node:os';
     #|  }
     #|  function allowedElectronBuiltin(id) {
-    #|    return allowedBuiltin(id) || id === 'node:child_process' || id === 'node:url';
+    #|    return allowedBuiltin(id) || id === 'node:child_process' || id === 'node:url' || id === 'node:stream';
     #|  }
     #|  function resolveEmbedded(id, parent) {
     #|    if (id === 'electron') return electronURL;

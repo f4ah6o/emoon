@@ -11,6 +11,8 @@ on:
       - "script/x11_pointer_leave.h"
       - "scripts/link_with_libnode.mbtx"
       - "scripts/pair/**"
+      - "tests/acceptance/net_stream.mjs"
+      - "tests/fixtures/app-dir-net-stream/**"
       - "tests/fixtures/app-dir-pointer-leave/**"
       - "tests/fixtures/x11-pointer-leave/**"
       - "integration.lock.json"
@@ -81,6 +83,11 @@ jobs:
           moon update
           EMOON_LINK_ENABLE_GC_SECTIONS=1 moon run scripts/link_with_libnode.mbtx --target native -- "$LIBNODE_STAGE_DIR"
           ls -lh _build/native/release/build/cmd/emoon/emoon.exe
+
+      - name: Verify real linked Electron net streaming on loopback
+        run: |
+          set -euo pipefail
+          EMOON_BIN="$PWD/_build/native/release/build/cmd/emoon/emoon.exe" xvfb-run -a -s "-screen 0 1024x768x24 -nolisten tcp" node tests/acceptance/net_stream.mjs
 
       - name: Verify real X11 pointer-leave routing on emoon
         run: |
@@ -163,6 +170,12 @@ jobs:
           # 0 means clean exit. Any crash signal or non-zero failure fails CI.
           if [ "$RC" -ne 0 ] && [ "$RC" -ne 124 ] && [ "$RC" -ne 143 ]; then
             echo "ERROR: emoon crashed with exit code $RC" >&2
+            exit 1
+          fi
+
+          # The previously observed missing Readable method is no longer acceptable.
+          if grep -Fq "pipe is not a function" /tmp/fiddle-emoon.log; then
+            echo "ERROR: Electron response stream API is missing" >&2
             exit 1
           fi
 
