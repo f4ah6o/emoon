@@ -17,5 +17,8 @@ contextBridge.exposeInMainWorld('fixtureIpc', {
   nothing: () => ipcRenderer.invoke('ipc:nothing'),
   slow: () => ipcRenderer.invoke('ipc:slow'),
   reload: () => ipcRenderer.invoke('ipc:reload'),
+  chain: (seq) => ipcRenderer.invoke('ipc:chain', seq),
+  chainReport: (count, inputAt, timerAt) => ipcRenderer.invoke('ipc:chain-report', count, inputAt, timerAt),
+  staleFollowup: () => ipcRenderer.invoke('ipc:stale-followup'),
   destroySlow: () => ipcRenderer.invoke('ipc:destroy-slow'),
 })

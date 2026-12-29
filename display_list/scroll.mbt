@@ -50,7 +50,7 @@ priv struct ScrollState {
   mut ports : Map[Int32, ScrollPort]
   by_id : Map[String, ScrollPort]
   mut native_page : Bool
-  hits : Array[(LayoutBox, Int32, ScrollPort)]
+  hits : Array[(LayoutBox, Int32, ScrollPort, CornerClip?)]
   bounds : Map[Int32, BoxGeometry]
   requested : Map[Int32, (Double, Double)]
 }
@@ -74,8 +74,9 @@ fn ScrollState::hit(
   y : Double,
 ) -> (Int32, ScrollPort?) {
   for i = self.hits.length() - 1; i >= 0; i = i - 1 {
-    let (b, uid, port) = self.hits[i]
-    if x >= b.x && y >= b.y && x < b.x + b.width && y < b.y + b.height {
+    let (b, uid, port, corners) = self.hits[i]
+    if x >= b.x && y >= b.y && x < b.x + b.width && y < b.y + b.height &&
+      inside_corners(corners, x, y) {
       return (uid, Some(port))
     }
   }
@@ -568,6 +569,7 @@ fn ScrollState::place(
     delta_y : Double,
     port : ScrollPort,
     clip : LayoutBox,
+    ancestors : CornerClip?,
     right : Double,
     bottom : Double,
     no_marker : Bool,
@@ -666,6 +668,7 @@ fn ScrollState::place(
       None => n.clip
     }
     let input_clip = clipped_to(if fixed { viewport } else { clip }, rect, x, y)
+    let inherited = if fixed { None } else { ancestors }
     let visible = intersect_clip(outer, input_clip)
     let drawn = active && n.paint.should_render() && n.paint.opacity > 0.001
     let mut nested = if fixed { page } else { port }
@@ -774,7 +777,12 @@ fn ScrollState::place(
       s.pointer_events != None &&
       visible.width > 0 &&
       visible.height > 0 {
-      self.hits.push((visible, uid, nested))
+      self.hits.push((visible, uid, nested, rounded_hit_clip(inherited, outer, n.paint)))
+    }
+    let child_corners = if n.clips_content() && !n.children.is_empty() {
+      rounded_hit_clip(inherited, outer, n.paint, padding=true)
+    } else {
+      inherited
     }
     let children = n.children.copy()
     let mut j = 0
@@ -792,6 +800,7 @@ fn ScrollState::place(
         dy,
         nested,
         child_clip,
+        child_corners,
         limit_x,
         limit_y,
         eliminate,
@@ -956,6 +965,7 @@ fn ScrollState::place(
     0,
     page,
     viewport,
+    None,
     viewport_w + max_x - scroll_x,
     viewport_h + max_y - scroll_y,
     false,

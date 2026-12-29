@@ -686,7 +686,11 @@ test "zero blur inset rings paint inside borders back to front without changing 
   }
   assert_eq(shapes[1].border_width, 5.0)
   assert_eq(shapes[2].border_width, 2.0)
-  assert_eq(dl.hit_test_id(79, 31), Some("pill"))
+  // Inset rings leave the outer arc unchanged. Its right and bottom
+  // edges take input, but the transparent corner belongs to the layer below.
+  assert_eq(dl.hit_test_id(79, 16), Some("pill"))
+  assert_eq(dl.hit_test_id(67, 31), Some("pill"))
+  assert_eq(dl.hit_test_id(79, 31), None)
   assert_eq(dl.hit_test_id(81, 31), None)
 }
 

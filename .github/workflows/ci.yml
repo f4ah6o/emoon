@@ -17,6 +17,16 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y cmake ninja-build pkg-config libx11-dev libzstd-dev libssl-dev libegl1-mesa-dev libgles2-mesa-dev libxkbcommon-dev libpango1.0-dev libfontconfig1-dev fontconfig fonts-dejavu-core fonts-noto-cjk
 
+      - name: Verify real Noto CJK mixed-kana metrics and raster
+        run: |
+          set -euo pipefail
+          font="$(fc-match -f '%{family[0]}' 'Noto Sans CJK JP')"
+          test "$font" = "Noto Sans CJK JP"
+          cc -std=c11 -O2 -Wall -Wextra -Werror $(pkg-config --cflags pangoft2) \
+            display_list/web_fonts.c tests/fixtures/cp42-kana/metrics.c \
+            $(pkg-config --libs pangoft2) -lm -o /tmp/emoon-cp42-kana
+          /tmp/emoon-cp42-kana
+
       - name: Setup Node.js 22
         uses: actions/setup-node@v4
         with:

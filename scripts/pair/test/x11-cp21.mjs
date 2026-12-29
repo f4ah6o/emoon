@@ -9,7 +9,7 @@ import { capture } from '../capture.mjs'
 import { validate } from '../scenario.mjs'
 const bin=resolve(process.env.EMOON_BIN)
 const point=(f,k)=>k==='$scroll'?f.scroll:f.boxes[k]&&[f.boxes[k].x,f.boxes[k].y]
-const names=['grid-labels','page-offsets','resize-scroll','color-wheels','live-size','aligned-items','wrapped-text','ipc-layout','ipc-primary','svg-definitions','font-fallback','list-markers','cp37-edges','cp39-corners','cp40-opacity']
+const names=['grid-labels','page-offsets','resize-scroll','color-wheels','live-size','aligned-items','wrapped-text','ipc-layout','ipc-primary','svg-definitions','font-fallback','list-markers','cp37-edges','cp39-corners','cp40-opacity','round-targets']
 for(const name of names){
   const root=resolve(import.meta.dirname,'../examples')
   const raw=JSON.parse(readFileSync(join(root,name+'.json'),'utf8'))
@@ -261,7 +261,38 @@ for(const name of names){
         glyph('whiteText',[255,255,255],panel)
         glyph('colorText',[132,103,148],ct)
       }
-      const checkpoint=name==='live-size'?'CP24':name==='aligned-items'||name==='wrapped-text'?'CP28b':name==='ipc-layout'||name==='ipc-primary'||name==='svg-definitions'?'CP31':name==='font-fallback'?'CP34':name==='list-markers'?'CP35':name==='cp37-edges'?'CP37':name==='cp39-corners'?'CP39':name==='cp40-opacity'?'CP40':'CP21'
+      if(name==='round-targets'){
+        const markerX=[20,36,36,136,136,36,196,256,256,256][i]
+        const rearOffset=i>=2&&i<9?88:0
+        const frontOffset=i>=4&&i<8?88:0
+        for(const key of ['rear','front']){
+          const box=f.boxes[key]
+          assert.deepEqual([box.x,box.y,box.width,box.height],[20,20,220,150],key+' fixed rounded pane')
+        }
+        assert.deepEqual(f.scrollers?.rear,{offset:[0,rearOffset],client:[220,150],extent:[220,238]},'rear exact independent scrollport')
+        assert.deepEqual(f.scrollers?.front,{offset:[0,frontOffset],client:[220,150],extent:[220,238]},'front exact independent scrollport')
+        for(const [key,offset] of [['backline',rearOffset],['topline',frontOffset]]){
+          const box=f.boxes[key]
+          assert.deepEqual([box.x,box.y,box.width,box.height],[90,119-offset,80,12],key+' exact scrolled band')
+        }
+        const mark=f.boxes.mark
+        assert.deepEqual([mark.x,mark.y,mark.width,mark.height],[markerX,204,32,22],'exact click target marker')
+        const png=PNG.sync.read(readFileSync(join(dir,f.file)))
+        const at=(x,y)=>{
+          assert.ok(x>=0&&y>=0&&x<png.width&&y<png.height,'rounded target sample outside viewport')
+          const j=(y*png.width+x)*4
+          return [...png.data.subarray(j,j+3)]
+        }
+        // Interior samples well away from antialiased diagonals: paint
+        // must match the pointer target, not merely move the marker.
+        assert.deepEqual(at(markerX+16,215),[145,54,114],'actual click target marker paint')
+        assert.deepEqual(at(24,24),[141,205,214],'top-left rounded cutout reveals rear')
+        assert.deepEqual(at(234,26),[24,56,76],'top-right square front')
+        assert.deepEqual(at(236,166),[141,205,214],'bottom-right rounded cutout reveals rear')
+        assert.deepEqual(at(283,67),[69,138,149],'small rounded overlay cutout')
+        assert.deepEqual(at(300,84),[23,66,87],'small rounded overlay interior')
+      }
+      const checkpoint=name==='live-size'?'CP24':name==='aligned-items'||name==='wrapped-text'?'CP28b':name==='ipc-layout'||name==='ipc-primary'||name==='svg-definitions'?'CP31':name==='font-fallback'?'CP34':name==='list-markers'?'CP35':name==='cp37-edges'?'CP37':name==='cp39-corners'?'CP39':name==='cp40-opacity'?'CP40':name==='round-targets'?'CP43':'CP21'
       console.log('PASS native '+checkpoint+' '+JSON.stringify({name,step:st.id,checks:st.checks.length,scroll:f.scroll,clicks:f.clicks,wheels:f.wheels}))
     }
   }catch(error){

@@ -33,6 +33,7 @@ pub struct DisplayList {
   cmds : Array[DrawCmd]
   boxes : Array[LayoutBox]
   priv hit_boxes : Array[LayoutBox]
+  priv hit_corners : Map[Int, CornerClip]
   priv client_insets : Map[String,Double]
   priv text_spacing : Map[UInt, (Bool, Double)]
   text_pool : Bytes
@@ -350,15 +351,11 @@ fn LiveDomLayout::render_layout(
   probes : (Bool,Array[String],Map[String,Bool]?)?,
 ) -> (@model.PaintNode,DisplayList,LayoutSource) {
   let (root,source) = self.place_layout(probes)
-  let list = display_list_from_paint(root,self.viewport_w,self.viewport_h,self.scroll_x,
+  let dl = display_list_from_paint(root,self.viewport_w,self.viewport_h,self.scroll_x,
     self.scroll_y,self.icon_reader,source)
   // Keep only the rasters used by the current layout after its first paint.
   source.icons.previous = None
   self.recent_icons = Some(source.icons)
-  // A synthetic probe must never intercept a native click on an ancestor.
-  let dl = if probes is Some((true,_,_)) {
-    { ..list, hit_boxes: list.hit_boxes.filter(fn(b) { !b.id.has_prefix(source.prefix) }) }
-  } else { list }
   self.layout_count += 1
   self.dirty = false
   self.cached = Some(dl)
@@ -911,6 +908,7 @@ fn display_list_from_paint(
     image_id: 0U,
   })
   let hit_boxes = []
+  let hit_corners = Map([])
   let text_spacing = Map([])
   let viewport : LayoutBox = { id: "", tag: "", x: 0, y: 0, width: viewport_width, height: viewport_height }
   let cache : Map[String, String] = Map([])
@@ -932,7 +930,7 @@ fn display_list_from_paint(
     cmds.push({ ..fill, rgba:pack_rgba_with_opacity(root.paint.background_color,root.paint.opacity) })
     { ..root, paint:{ ..root.paint,background_color:@values.Color::transparent() } }
   } else { root }
-  collect_node(root, -scroll_x, -scroll_y, 1.0, cmds, boxes, text_bytes, hit_boxes, viewport, local_icon, source, text_spacing)
+  collect_node(root, -scroll_x, -scroll_y, 1.0, cmds, boxes, text_bytes, hit_boxes, hit_corners, None, viewport, local_icon, source, text_spacing)
   cmds.push({
     op: 4, // EMOON_DRAW_POP_CLIP
     x: 0.0,
@@ -947,7 +945,7 @@ fn display_list_from_paint(
     font_size: 0.0,
     image_id: 0U,
   })
-  { cmds, boxes, hit_boxes: hit_boxes.filter(fn(b) { !source.inert.contains(b.id) }), client_insets:source.insets, text_spacing, text_pool: Bytes::from_array(text_bytes) }
+  { cmds, boxes, hit_boxes, hit_corners, client_insets:source.insets, text_spacing, text_pool: Bytes::from_array(text_bytes) }
 }
 
 ///|
@@ -1143,6 +1141,8 @@ fn collect_node(
   boxes : Array[LayoutBox],
   text_bytes : Array[Byte],
   hit_boxes : Array[LayoutBox],
+  hit_corners : Map[Int, CornerClip],
+  ancestors : CornerClip?,
   clip : LayoutBox,
   local_icon : (String) -> String,
   source : LayoutSource,
@@ -1165,6 +1165,7 @@ fn collect_node(
   let group_start = cmds.length()
   let clips = w > 0.0 && h > 0.0 && (node.overflow_x != Visible || node.overflow_y != Visible)
   let mut child_clip = clip
+  let mut child_corners = ancestors
   let mut image_painted = false
   if w > 0.0 && h > 0.0 {
     let mask = source.masks.get(node.id)
@@ -1179,8 +1180,22 @@ fn collect_node(
     boxes.push(box)
     if clips || box.id != "" {
       let visible = intersect_clip(box, clip)
-      if clips { child_clip = visible }
-      if box.id != "" && visible.width > 0 && visible.height > 0 { hit_boxes.push(visible) }
+      if clips {
+        child_clip = visible
+        if !node.children.is_empty() {
+          child_corners = rounded_hit_clip(ancestors, box, node.paint, padding=true)
+        }
+      }
+      // Filter before recording the index. Multiple nodes can share an
+      // author ID and a synthetic probe must not intercept an ancestor.
+      if box.id != "" && visible.width > 0 && visible.height > 0 &&
+        !source.inert.contains(box.id) &&
+        !(source.probes is Some((true,_,_)) && box.id.has_prefix(source.prefix)) {
+        if rounded_hit_clip(ancestors, box, node.paint) is Some(corners) {
+          hit_corners[hit_boxes.length()] = corners
+        }
+        hit_boxes.push(visible)
+      }
     }
     if !node.paint.background_color.is_transparent() {
       let bg = pack_rgba_with_opacity(node.paint.background_color, opacity)
@@ -1303,7 +1318,7 @@ fn collect_node(
   } else { node.children }
   for child in ordered {
     if image_painted && node.tag == "img" && child.tag == "#text" { continue }
-    collect_node(child, x, y, opacity, cmds, boxes, text_bytes, hit_boxes, child_clip, local_icon, source, text_spacing)
+    collect_node(child, x, y, opacity, cmds, boxes, text_bytes, hit_boxes, hit_corners, child_corners, child_clip, local_icon, source, text_spacing)
   }
   if clips {
     cmds.push({
@@ -1342,7 +1357,8 @@ pub fn DisplayList::hit_test_id(
       x >= b.x &&
       x < b.x + b.width &&
       y >= b.y &&
-      y < b.y + b.height {
+      y < b.y + b.height &&
+      inside_corners(self.hit_corners.get(i), x, y) {
       return Some(b.id)
     }
     i = i - 1
