@@ -223,8 +223,13 @@ fn text_ink(
   // Blink rounds the line origin independently of the integral leading
   // before the text. Combining those fractions moves half-pixel lines up
   // or down when consecutive rows have fractional heights.
-  let top = (y + 0.5).floor() + origin - (m.baseline + 0.5).floor()
-  (x, top, w.max(m.logical_width + 1.0), h.max(m.logical_height + 1.0))
+  let leading = origin - (m.baseline + 0.5).floor()
+  let top = (y + 0.5).floor() + leading
+  // Moving the ink origin down consumes part of the line box. Counting
+  // that space again below the run can make an opacity group appear to
+  // cross a different backdrop. Always keep the full measured glyph run.
+  let remaining = if m.line_count == 1 { h - leading.max(0.0) } else { h }
+  (x, top, w.max(m.logical_width + 1.0), remaining.max(m.logical_height + 1.0))
 }
 
 ///|

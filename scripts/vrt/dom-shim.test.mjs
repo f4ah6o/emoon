@@ -1446,3 +1446,24 @@ test('CP61 logical SVG fixture preserves inline/replaced identity and mask attri
     assert.match(snap.html,/<svg[^>]*id="masked"[^>]*preserveaspectratio="xMaxYMid meet"/i)
   }
 })
+
+test('CP65 backdrop fixture retains all 640 marks and toggles mixed/closed backing', () => {
+  const win=renderer(),doc=win.document
+  const html=readFileSync(new URL('../pair/examples/cp65-backdrop-ink-app/index.html',import.meta.url),'utf8')
+  win.__emoonSetBodyHtml(html)
+  assert.equal(doc.getElementById('status').textContent,'Starting')
+  runInNewContext(/<script>([\s\S]*?)<\/script>/.exec(html)[1],win)
+  const direct=doc.getElementById('direct'),nested=doc.getElementById('nested'),backing=doc.getElementById('backing')
+  for(let i=0;i<4;i++){
+    if(i)doc.getElementById('toggle').dispatchEvent(new win.MouseEvent('click',{bubbles:true}))
+    assert.equal(doc.body.className,['','mixed','closed',''][i])
+    assert.equal(doc.getElementById('status').textContent,['Clear','Mixed','Closed','Restored'][i])
+    assert.equal(doc.getElementById('direct'),direct)
+    assert.equal(doc.getElementById('nested'),nested)
+    assert.equal(doc.getElementById('backing'),backing)
+    assert.equal(doc.querySelectorAll('i').length,640)
+    const snap=win.__emoonLayoutSnapshot(540,280)
+    assert.equal((snap.html.match(/<i(?:\s|>)/g)||[]).length,640)
+    assert.match(snap.html,/<div[^>]*id="closedChild"[^>]*>/i)
+  }
+})

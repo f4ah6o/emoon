@@ -37,6 +37,51 @@ fn paint_extent(c : DrawCmd) -> (Double, Double, Double, Double) {
 }
 
 ///|
+// A single rounded edge can produce hundreds of small quads. Count
+// disjoint runs as one look-back step so they cannot hide the backdrop
+// of a later opacity group. Bounds are valid only for this paint pass.
+// Never skip clip commands; a popped layer is not a usable backdrop.
+priv struct BackdropIndex {
+  runs : Map[Int, (Double, Double, Double, Double)?]
+}
+
+///|
+const BACKDROP_RUN : Int = 16
+
+///|
+const BACKDROP_STEPS : Int = 512
+
+///|
+fn BackdropIndex::bounds(
+  self : BackdropIndex,
+  cmds : Array[DrawCmd],
+  end : Int,
+) -> (Double, Double, Double, Double)? {
+  if self.runs.get(end) is Some(bounds) { return bounds }
+  let start = end - BACKDROP_RUN
+  let (x, y, right, bottom) = paint_extent(cmds[start])
+  let mut l = x
+  let mut t = y
+  let mut r = right
+  let mut b = bottom
+  for i in start..<end {
+    if cmds[i].op is (3 | 4) {
+      self.runs[end] = None
+      return None
+    }
+    if i == start { continue }
+    let (x, y, right, bottom) = paint_extent(cmds[i])
+    l = l.min(x)
+    t = t.min(y)
+    r = r.max(right)
+    b = b.max(bottom)
+  }
+  let bounds = Some((l, t, r, b))
+  self.runs[end] = bounds
+  bounds
+}
+
+///|
 // Prove that the first overlapping paint below this group is an opaque
 // fill covering its entire visible extent. Fallback for images, mixed
 // backdrops, rounded corners or previously popped clips. Bound the
@@ -46,6 +91,7 @@ fn flatten_opacity(
   start : Int32,
   clip : LayoutBox,
   opacity : Double,
+  index : BackdropIndex,
 ) -> Unit {
   if cmds.length() - start < 2 {
     return
@@ -81,7 +127,17 @@ fn flatten_opacity(
     return
   }
   let mut closed = 0
-  for i = start - 1; i >= 0 && i >= start - 512; i = i - 1 {
+  let mut end = start
+  for _ in 0..<BACKDROP_STEPS {
+    if end == 0 { return }
+    if start > BACKDROP_STEPS && end % BACKDROP_RUN == 0 &&
+      index.bounds(cmds, end) is Some((x, y, right, bottom)) &&
+      (right <= l || x >= r || bottom <= t || y >= b) {
+      end -= BACKDROP_RUN
+      continue
+    }
+    end -= 1
+    let i = end
     let c = cmds[i]
     if c.op == 4 {
       closed += 1

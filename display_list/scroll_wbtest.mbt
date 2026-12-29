@@ -1845,3 +1845,123 @@ test "absent relative tests clear colliding markers and reactivate on a DOM chan
   assert_eq(load("", "", ""), (90.0, 24.0))
   assert_true(physical_equal(parsed, page.sheets.unwrap().has_probes))
 }
+
+///|
+test "unrelated quads do not separate a fading label from its backdrop" {
+  let marks = StringBuilder()
+  for i in 0..<640 {
+    marks.write_string("<i style='left:\{i % 4}px;top:\{i / 4}px'></i>")
+  }
+  let dots = marks.to_string()
+  let page = LiveDomLayout::new(320, 210)
+  let css =
+    #|body { margin:0; background:white }
+    #|i { position:absolute; width:1px; height:1px; background:#123456 }
+    #|button { position:absolute; left:50px; top:26px; width:114px; height:36px;
+    #|  border:0; border-radius:7px; background:#102030; color:white; opacity:.4 }
+    #|.strip { position:absolute; left:70px; top:12px; width:48px; height:60px; background:#37c288 }
+  for (under, expected) in [
+    ("", 0xffffffffU),
+    ("<div class='strip'></div>", 0xffffff66U),
+    ("", 0xffffffffU),
+  ] {
+    page.set_document(
+      under + dots + "<button>Apply</button>", css=[css],
+    )
+    let dl = page.ensure_layout()
+    assert_true(dl.cmds.length() > 640)
+    guard dl.cmds.filter(c => c.op == 5) is [label] else { fail("label") }
+    assert_eq(label.rgba, expected)
+  }
+}
+
+///|
+test "a long painted list preserves partially transparent ink on a colored canvas" {
+  let marks = StringBuilder()
+  for _ in 0..<544 {
+    marks.write_string("<i></i>")
+  }
+  let css =
+    #|body { margin:0; background:#204060 }
+    #|i { position:absolute; left:20px; top:10px; width:1px; height:2px; background:#458 }
+    #|div { position:absolute; left:40px; top:26px; width:160px; height:54px;
+    #|  background:#f0def0; opacity:.5 }
+    #|strong { line-height:38px; color:rgba(224,64,160,.5) }
+  let dl = render_html_to_display_list(
+    marks.to_string() + "<div><strong>Label</strong></div>", [css], 248, 142,
+  )
+  guard dl.cmds.filter(c => c.op == 5) is [text] else { fail("label") }
+  assert_eq(text.rgba, 0x80408080U)
+}
+
+///|
+test "backdrop runs keep clip boundaries and a single overlapping primitive" {
+  let canvas : LayoutBox = {
+    id: "base", tag: "main", x: 0, y: 0, width: 220, height: 160,
+  }
+  let fill = { ..clip_cmd(canvas, 1), rgba: 0xffffffffU }
+  let small = { ..fill, w: 3, h: 3, rgba: 0x00aa00ffU }
+  for mode in ["clear", "paint", "clip"] {
+    let cmds = [fill]
+    if mode == "clip" {
+      // A full-size child outside its closed parent clip cannot serve
+      // as proof of a constant backdrop under the later label.
+      cmds.push({ ..small, op: 3 })
+      cmds.push({ ..fill, rgba: 0x3366aaffU })
+      cmds.push({ ..small, op: 4 })
+    }
+    for i in 0..<768 {
+      if mode == "paint" && i == 92 {
+        cmds.push({ ..small, x: 78, y: 72 })
+      } else {
+        cmds.push(small)
+      }
+    }
+    let index : BackdropIndex = { runs: Map([]) }
+    for y in [62.0, 106.0] {
+      let start = cmds.length()
+      cmds.push({ ..fill, x: 40, y, w: 130, h: 32, rgba: 0x10203066U })
+      cmds.push({ ..fill, x: 70, y: y + 5, w: 50, h: 18, op: 5, font_size: 14, rgba: 0xffffff66U })
+      flatten_opacity(cmds, start, canvas, 0.4, index)
+      let blocked = mode == "clip" || (mode == "paint" && y == 62.0)
+      assert_eq(cmds[start + 1].rgba, if blocked { 0xffffff66U } else { 0xffffffffU })
+    }
+  }
+}
+
+///|
+test "baseline leading is not counted again below a single line of ink" {
+  let family = web_family("Arial", "Sample")
+  guard ink_measure("Sample", family, 22, 700) is Some(m) else {
+    fail("missing test font")
+  }
+  let baseline = (m.baseline + 0.5).floor()
+  let (x, y, w, h) = text_ink(3.25, 20, 140, 52, 52, family, "Sample", 22, 700, baseline=baseline + 12)
+  assert_eq((x, y, w), (3.25, 32.0, 140.0))
+  assert_true(h >= m.logical_height + 1.0)
+  assert_true(y + h <= 72)
+  // A line that is too small must retain the entire measured run.
+  let (_, y, _, h) = text_ink(3.25, 20, 140, 10, 10, family, "Sample", 22, 700, baseline=baseline - 5)
+  assert_eq(y, 15.0)
+  assert_true(h >= m.logical_height + 1.0)
+}
+
+///|
+test "centered controls with generous line height stay inside their opaque backing" {
+  let css =
+    #|body { margin:0; background:#243 }
+    #|section { position:absolute; left:28px; top:32px; width:166px; height:64px; background:white }
+    #|div, button { position:absolute; left:12px; top:12px; box-sizing:border-box; width:142px; height:40px;
+    #|  display:block; appearance:none; padding:0; border:0; border-radius:7px; text-align:center;
+    #|  font:bold 22px/40px Arial; color:white; background:#102030; opacity:.4 }
+  for tag in ["button", "div"] {
+    for text in ["Apply", "<span>Apply</span>"] {
+      let html = "<section><\{tag}>\{text}</\{tag}></section>"
+      let dl = render_html_to_display_list(html, [css], 300, 128)
+      guard dl.cmds.filter(c => c.op == 5) is [label] else { fail("label") }
+      assert_eq(label.rgba, 0xffffffffU)
+      let (_, _, _, bottom) = paint_extent(label)
+      assert_true(bottom <= 96)
+    }
+  }
+}
