@@ -1146,3 +1146,168 @@ test('detached elements ignore scroll writes and do not reapply them when connec
   win.document.body.appendChild(panel)
   assert.equal(win.__emoonLayoutSnapshot(632, 384).scrolls.length, 0)
 })
+
+test('a pending clone reuses one complete measurement until its inputs change', () => {
+  const requests = []
+  let top = 28
+  const win = renderer({__emoonMeasureSnapshot(input) {
+    const req = JSON.parse(input)
+    requests.push(req)
+    const visible = req.html?.includes('visibility:visible!important')
+    if (!visible) return JSON.stringify([4,6,40,24,1,1,38,22,40,24])
+    const w = req.html.includes('width:80px') ? 80 : 64
+    return JSON.stringify([7,top,w,36,2,2,w-4,32,w,36,96,52,0,0])
+  }})
+  const {body} = win.document
+  const card = win.document.createElement('section')
+  card.id = 'same'
+  body.appendChild(card)
+  win.__emoonLayoutSnapshot(400, 200)
+  const copy = card.cloneNode(true)
+  copy.style.visibility = 'hidden'
+  body.appendChild(copy)
+  const read = el => [
+    el.getBoundingClientRect().top, el.offsetWidth, el.offsetHeight, el.clientLeft,
+    el.clientTop, el.clientWidth, el.clientHeight, el.scrollWidth, el.scrollHeight,
+  ]
+  assert.deepEqual(read(copy), [28,64,36,2,2,60,32,96,52])
+  assert.equal(requests.length, 1)
+  assert.equal(requests[0].queryUid, copy._uid)
+  assert.ok(!('scratchRevision' in requests[0]))
+  copy.style.width = '80px'
+  assert.deepEqual(read(copy), [28,80,36,2,2,76,32,96,52])
+  assert.equal(requests.length, 2)
+  // A native scroll can change the visible rectangle without a JS mutation.
+  top = 8
+  win.__emoonScrollMetrics([[-1, 0, 20, 400, 200, 400, 340]])
+  assert.deepEqual(read(copy), [8,80,36,2,2,76,32,96,52])
+  assert.equal(requests.length, 3)
+  assert.equal(card.offsetHeight, 36)
+  assert.equal(requests.at(-1).queryUid, card._uid)
+  top = 6
+  win.__emoonLayoutSnapshot()
+  assert.equal(copy.getBoundingClientRect().top, 6)
+  assert.deepEqual(requests.at(-1), {uid: copy._uid})
+  copy.remove()
+  assert.deepEqual(read(copy), [0,0,0,0,0,0,0,0,0])
+})
+
+test('changing a child measures the new content extent before its first scroll range is published', () => {
+  const requests = []
+  const win = renderer({__emoonMeasureSnapshot(input) {
+    const q = JSON.parse(input)
+    requests.push(q)
+    const uid = q.cachedUid ?? q.queryUid
+    if (uid === panel._uid) return JSON.stringify([0, 0, 124, 72, 2, 2, 120, 68, 124, 72, 198, 130, 0, 0])
+    const w = uid === child._uid ? 198 : 92
+    return JSON.stringify([2, 2, w, 32, 0, 0, w, 32, w, 32, w, 32, 0, 0])
+  }})
+  const doc = win.document
+  const panel = doc.createElement('section')
+  const child = doc.createElement('article')
+  const other = doc.createElement('footer')
+  panel.appendChild(child)
+  doc.body.append(panel, other)
+  win.__emoonLayoutSnapshot(604, 382)
+  win.__emoonScrollMetrics([])
+  child.style.width = '198px'
+  assert.deepEqual([panel.scrollWidth, panel.scrollHeight], [198, 130])
+  assert.equal(child.getBoundingClientRect().width, 198)
+  assert.equal(child.offsetWidth, 198)
+  assert.equal(child.clientWidth, 198)
+  assert.equal(requests.filter(q => q.html).length, 1)
+  assert.doesNotMatch(requests[0].html, /visibility:visible!important/)
+  assert.equal(requests.at(-1).cachedUid, child._uid)
+  assert.equal(other.getBoundingClientRect().width, 92)
+  assert.deepEqual(requests.at(-1), {uid: other._uid})
+  assert.equal(win.__emoonNeedsLayout(), true)
+  assert.equal(win.__emoonLayoutSnapshot().scrolls.length, 0)
+  assert.equal(win.__emoonNeedsLayout(), false)
+  child.getBoundingClientRect()
+  assert.deepEqual(requests.at(-1), {uid: child._uid})
+})
+
+test('changes to a connected container invalidate its descendants and reuse each new measurement', () => {
+  const requests = []
+  const win = renderer({__emoonMeasureSnapshot(input) {
+    const q = JSON.parse(input)
+    requests.push(q)
+    const w = q.html || q.cachedUid != null ? 96 : 120
+    return JSON.stringify([0, 0, w, 48, 0, 0, w, 48, w, 48, w, 48, 0, 0])
+  }})
+  const doc = win.document
+  const panel = doc.createElement('section')
+  const child = doc.createElement('article')
+  const aside = doc.createElement('aside')
+  panel.appendChild(child)
+  doc.body.appendChild(panel)
+  for (const mutate of [
+    () => panel.style.setProperty('width', '96px'),
+    () => panel.style.removeProperty('width'),
+    () => { panel.style.cssText = 'height:48px' },
+    () => { panel.className = 'small' },
+    () => panel.removeAttribute('class'),
+    () => panel.toggleAttribute('data-expanded'),
+    () => panel.removeAttribute('data-expanded'),
+    () => panel.appendChild(aside),
+    () => aside.remove(),
+    () => panel.insertBefore(aside, child),
+    () => { child.textContent = 'wide' },
+    () => { child.firstChild.nodeValue = 'narrow' },
+    () => { child.innerHTML = '' },
+  ]) {
+    win.__emoonLayoutSnapshot(604, 382)
+    win.__emoonScrollMetrics([])
+    requests.length = 0
+    mutate()
+    assert.equal(child.getBoundingClientRect().width, 96, String(mutate))
+    assert.equal(panel.offsetWidth, 96)
+    assert.equal(panel.clientWidth, 96)
+    assert.equal(panel.scrollWidth, 96)
+    assert.equal(requests.filter(q => q.html).length, 1)
+    assert.equal(requests.at(-1).cachedUid, panel._uid)
+  }
+})
+
+test('anonymous layout IDs avoid author collisions with a single document scan', () => {
+  const win = renderer()
+  const doc = win.document
+  const meta = doc.createElement('meta')
+  meta.id = 'emoonHit1'
+  doc.head.appendChild(meta)
+  let reads = 0
+  Object.defineProperty(meta, 'id', {get() { reads++; return this.getAttribute('id') }})
+  const observed = doc.createElement('article')
+  doc.body.appendChild(observed)
+  const prefix = 'emoonMeasure' + observed._uid
+  new win.ResizeObserver(() => {}).observe(observed)
+  const buttons = Array.from({length: 64}, () => doc.createElement('button'))
+  doc.body.append(...buttons)
+  const reserve = id => {
+    const el = doc.createElement('div')
+    el.id = id
+    doc.body.appendChild(el)
+    return el
+  }
+  reserve(prefix)
+  reserve(prefix + '_')
+  const later = reserve('emoonHit3')
+  const first = win.__emoonLayoutSnapshot(320, 180)
+  assert.equal(reads, 1)
+  assert.deepEqual([...first.measures], [prefix + '__'])
+  assert.equal(win.__emoonHitTarget(prefix + '__'), observed)
+  assert.equal(win.__emoonHitTarget('emoonHit2'), buttons[0])
+  assert.equal(win.__emoonHitTarget('emoonHit4'), buttons[1])
+  assert.equal(win.__emoonHitTarget('emoonHit3'), later)
+  assert.ok(buttons.every(b => b.id === ''))
+  assert.equal(observed.id, '')
+  later.remove()
+  reads = 0
+  const next = win.__emoonLayoutSnapshot()
+  assert.equal(reads, 1)
+  assert.match(next.html, /<button id="emoonHit3"/)
+  assert.equal(win.__emoonHitTarget('emoonHit3'), buttons[1])
+  meta.remove()
+  assert.match(win.__emoonSerializeLayout(), /<button id="emoonHit1"/)
+  assert.equal(win.__emoonHitTarget('emoonHit1'), buttons[0])
+})

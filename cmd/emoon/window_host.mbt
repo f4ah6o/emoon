@@ -1103,7 +1103,7 @@ fn run_renderer(
     scratch.copy_scroll_from(live)
     apply_scroll_requests(scratch, snapshot)
     if snapshot is { "queryUid": Number(uid,..), .. } {
-      ignore(scratch.ensure_layout())
+      scratch.ensure_geometry()
       if snapshot is { "scratchRevision": Number(epoch,..), .. } && epoch >= 0.0 {
         scratch_revision = epoch
       }

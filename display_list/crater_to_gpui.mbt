@@ -297,10 +297,22 @@ fn LiveDomLayout::prepare_styles(
 }
 
 ///|
-fn LiveDomLayout::render_layout(
+/// A synchronous DOM query needs placement and computed scroll ranges.
+/// Skip the display list and all icon I/O. A later paint can still reuse
+/// the layout, but never an old list from before this measurement.
+pub fn LiveDomLayout::ensure_geometry(self : LiveDomLayout) -> Unit {
+  if !self.dirty && self.source is Some(source) && source.probes is None { return }
+  ignore(self.place_layout(None))
+  self.layout_count += 1
+  self.cached = None
+  self.dirty = false
+}
+
+///|
+fn LiveDomLayout::place_layout(
   self : LiveDomLayout,
   probes : (Bool,Array[String],Map[String,Bool]?)?,
-) -> (@model.PaintNode,DisplayList,LayoutSource) {
+) -> (@model.PaintNode,LayoutSource) {
   let source = match self.source {
     Some(source) if source.probes == probes => source
     _ => {
@@ -329,6 +341,15 @@ fn LiveDomLayout::render_layout(
   let root = self.scroll.place(source.root, source.layout, source.paint,
     self.viewport_w,self.viewport_h,self.scroll_x,self.scroll_y,source.effects,source.gutters,source.hints)
   self.sync_page_offset()
+  (root,source)
+}
+
+///|
+fn LiveDomLayout::render_layout(
+  self : LiveDomLayout,
+  probes : (Bool,Array[String],Map[String,Bool]?)?,
+) -> (@model.PaintNode,DisplayList,LayoutSource) {
+  let (root,source) = self.place_layout(probes)
   let list = display_list_from_paint(root,self.viewport_w,self.viewport_h,self.scroll_x,
     self.scroll_y,self.icon_reader,source)
   // Keep only the rasters used by the current layout after its first paint.
