@@ -90,6 +90,8 @@ node cli.mjs run --scenario examples/panes.json --app examples/panes-app \
 
 `examples/resize-scroll.json` では、ページと内部のパネルを同時に移動し、同じイベント処理中に内容の幅と高さを変更します。末尾の指定後に読み取りを挟む場合と挟まない場合、縮小後に位置を読み直してから再び拡大する場合を比べます。移動量と同期的に取得した矩形、内容の寸法、最終的な通知回数を検査します。
 
+`examples/live-size.json` では、子要素の拡大・縮小、追加・削除、親の幅や高さの変更を行います。`overflow: visible` と `overflow: auto` を並べて、各変更の直後と次のクリックで読み取った外寸、内寸、内容の幅と高さ、子要素の矩形、スクロール位置を比較します。
+
 `examples/color-wheels.json` では、インライン SVG の図形で切り抜いた円すいグラデーションと、負の原点を持つ図形を表示します。内部のパネルをスクロールし、幅を縮小して戻る方向へ移動したときの色、重なり、位置を比較します。
 
 `examples/orientation.json` は、回転した SVG の向きと、回転前後で異なる寸法を比較します。幅を縮めて戻すたびに、`getBoundingClientRect()` の外接矩形、`clientWidth`、`offsetWidth`、`ResizeObserver` の枠線と内容の寸法を確認します。
@@ -117,6 +119,8 @@ node cli.mjs run --scenario examples/page-offsets.json --app examples/page-offse
   --electron "$ELECTRON_BIN" --emoon "$EMOON_BIN" --repeat 3 --out page-offsets
 node cli.mjs run --scenario examples/resize-scroll.json --app examples/resize-scroll-app \
   --electron "$ELECTRON_BIN" --emoon "$EMOON_BIN" --repeat 3 --out resize-scroll
+node cli.mjs run --scenario examples/live-size.json --app examples/live-size-app \
+  --electron "$ELECTRON_BIN" --emoon "$EMOON_BIN" --repeat 3 --out live-size
 node cli.mjs run --scenario examples/color-wheels.json --app examples/color-wheels-app \
   --electron "$ELECTRON_BIN" --emoon "$EMOON_BIN" --repeat 3 --out color-wheels
 node cli.mjs run --scenario examples/orientation.json --app examples/orientation-app \

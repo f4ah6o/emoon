@@ -359,7 +359,7 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|      if (idx < 0) return this.appendChild(child);
     #|      child.parentNode = this;
     #|      this.childNodes.splice(idx, 0, child);
-    #|      markDirty();
+    #|      markDirty(this);
     #|      return child;
     #|    }
     #|    _collectNodes(nodes) {
@@ -386,13 +386,13 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|      if (child.parentNode) child.parentNode.removeChild(child);
     #|      child.parentNode = this;
     #|      this.childNodes.push(child);
-    #|      markDirty();
+    #|      markDirty(this);
     #|      return child;
     #|    }
     #|    removeChild(child) {
     #|      const i = this.childNodes.indexOf(child);
     #|      if (i >= 0) { this.childNodes.splice(i, 1); child.parentNode = null; }
-    #|      markDirty();
+    #|      markDirty(this);
     #|      return child;
     #|    }
     #|    get textContent() {
@@ -403,7 +403,7 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|      for (const c of this.childNodes) c.parentNode = null;
     #|      this.childNodes = [];
     #|      if (v !== '' && v != null) this.appendChild(new Text(String(v)));
-    #|      markDirty();
+    #|      markDirty(this);
     #|    }
     #|  }
     #|  Node.ELEMENT_NODE = 1;
@@ -414,7 +414,7 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|  class Text extends Node {
     #|    constructor(data) { super(3, '#text'); this.data = String(data); }
     #|    get nodeValue() { return this.data; }
-    #|    set nodeValue(v) { this.data = String(v); markDirty(); }
+    #|    set nodeValue(v) { this.data = String(v); markDirty(this); }
     #|    cloneNode() { return new Text(this.data); }
     #|  }
     #|  class Comment extends Node {
@@ -456,9 +456,9 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|        const key = toKebab(k), p = String(priority ?? '').toLowerCase();
     #|        if (p && p !== 'important') return;
     #|        if (p) important.add(key); else important.delete(key);
-    #|        map.set(key, String(v)); markDirty(); },
+    #|        map.set(key, String(v)); markDirty(el); },
     #|      getPropertyValue(k) { return map.get(toKebab(k)) || ''; },
-    #|      removeProperty(k) { const key = toKebab(k); const prev = map.get(key) || ''; important.delete(key); map.delete(key); markDirty(); return prev; },
+    #|      removeProperty(k) { const key = toKebab(k); const prev = map.get(key) || ''; important.delete(key); map.delete(key); markDirty(el); return prev; },
     #|      get cssText() { return [...map.entries()].map(([k, v]) => `${k}:${v}${important.has(k) ? ' !important' : ''}`).join(';'); },
     #|      set cssText(v) {
     #|        map.clear(); important.clear();
@@ -470,7 +470,7 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|          if (suffix.test(value)) important.add(key); else important.delete(key);
     #|          map.set(key, value.replace(suffix, '').trim());
     #|        }
-    #|        markDirty();
+    #|        markDirty(el);
     #|      },
     #|    };
     #|    return new Proxy(target, {
@@ -480,7 +480,7 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|        important.delete(toKebab(prop));
     #|        if (val === '' || val == null) map.delete(toKebab(prop));
     #|        else map.set(toKebab(prop), String(val));
-    #|        markDirty();
+    #|        markDirty(el);
     #|        return true;
     #|      },
     #|    });
@@ -519,7 +519,7 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    // The normal path reads a committed box by DOM identity. Neither
     #|    // synchronous path should advance the live layout or observers.
     #|    if (typeof syncRect !== 'function') return null;
-    #|    if (!temporary && !pending && layoutTargets.uids?.get(el._uid) === el) {
+    #|    if (!temporary && !pending && !pendingBox(el) && layoutTargets.uids?.get(el._uid) === el) {
     #|      const result = syncRect(JSON.stringify({uid: el._uid}));
     #|      return result ? JSON.parse(result) : null;
     #|    }
@@ -527,7 +527,13 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    if (el === document.documentElement || el === document.body) return null;
     #|    return scratchBox(el, temporary, el._uid);
     #|  }
+    #|  // Visibility overrides belong to the queried node alone. Reuse the
+    #|  // complete numeric answer across adjacent getters, never the forced
+    #|  // layout tree for a different node or a normal measurement.
+    #|  let privateBox = null;
     #|  function scratchBox(el, temporary, uid) {
+    #|    if (temporary && privateBox && privateBox.uid === uid && privateBox.revision === revision)
+    #|      return privateBox.values;
     #|    // Newly connected nodes can be synchronously measured before their
     #|    // first committed frame. Reuse an unmodified scratch tree by UID,
     #|    // never an author ID or a clone-specific forced-visibility snapshot.
@@ -540,7 +546,12 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    if (!temporary && request.queryUid != null) request.scratchRevision = revision;
     #|    const result = syncRect(JSON.stringify(request));
     #|    if (result && request.scratchRevision != null) scratchRevision = revision;
-    #|    return result ? JSON.parse(result) : null;
+    #|    const values = result ? JSON.parse(result) : null;
+    #|    // Older hosts return a rectangle or a partial geometry record.
+    #|    // Do not retain those answers as complete scroll measurements.
+    #|    if (temporary && request.queryUid === uid && Array.isArray(values) && values.length === 14)
+    #|      privateBox = {uid, revision, values};
+    #|    return values;
     #|  }
     #|  function clientMetric(el, index) {
     #|    if (!el.isConnected) return 0;
@@ -590,7 +601,8 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|  function scrollSize(el, horizontal) {
     #|    if (!el.isConnected) return 0;
     #|    const page = el === document.documentElement;
-    #|    const fresh = page ? !el._port : temporaryBox(el) || layoutTargets.uids?.get(el._uid) !== el;
+    #|    const fresh = page ? !el._port : temporaryBox(el) || pendingBox(el) ||
+    #|      layoutTargets.uids?.get(el._uid) !== el;
     #|    if (fresh || scrollRequests.has(el) || (el._port && published !== revision)) {
     #|      const size = syncScroll(el)?.[horizontal ? 0 : 1];
     #|      if (size != null) return Math.round(size);
@@ -893,7 +905,7 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|      for (const c of this.childNodes) c.parentNode = null;
     #|      this.childNodes = [];
     #|      if (v != null && v !== '') parseInto(this, String(v));
-    #|      markDirty();
+    #|      markDirty(this);
     #|    }
     #|    get outerHTML() { return serializeNode(this, null); }
     #|    before(...nodes) {
@@ -1073,7 +1085,7 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|      if (key === 'style') this.style.cssText = val;
     #|      this.attributes.set(key, val);
     #|      if (this.localName === 'input' && key === 'value' && !this._valueDirty) this._value = val;
-    #|      markDirty();
+    #|      markDirty(this);
     #|    }
     #|    getAttribute(k) { return this.attributes.get(this._attributeKey(k)) ?? null; }
     #|    removeAttribute(k) {
@@ -1083,7 +1095,7 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|      this._attributeNamespaces?.delete(key);
     #|      if (key === 'style') this.style.cssText = '';
     #|      if (this.localName === 'input' && key === 'value' && !this._valueDirty) this._value = '';
-    #|      markDirty();
+    #|      markDirty(this);
     #|    }
     #|    toggleAttribute(k, force) {
     #|      const key = this._attributeKey(k);
@@ -1091,7 +1103,7 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|      const next = force === undefined ? !has : Boolean(force);
     #|      if (next) this.attributes.set(key, '');
     #|      else this.attributes.delete(key);
-    #|      markDirty();
+    #|      markDirty(this);
     #|      return next;
     #|    }
     #|    matches(sel) { return selectorTest(sel)(this, this); }
@@ -1397,7 +1409,27 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|  const NON_TEXT_INPUT_TYPES = new Set([
     #|    'button', 'checkbox', 'color', 'file', 'hidden', 'image', 'radio', 'range', 'reset', 'submit',
     #|  ]);
-    #|  function markDirty() {
+    #|  // A mutation can resize an ancestor that had no scroll port, or
+    #|  // reflow a descendant. Track the two directions separately so a
+    #|  // change in one panel does not force layout for the entire page.
+    #|  let changedRoots = new WeakSet(), changedPaths = new WeakSet();
+    #|  function pendingBox(el) {
+    #|    if (published === revision) return false;
+    #|    if (changedPaths.has(el)) return true;
+    #|    for (let p = el.parentElement; p; p = p.parentElement) {
+    #|      if (changedRoots.has(p)) return true;
+    #|    }
+    #|    return false;
+    #|  }
+    #|  function markDirty(node) {
+    #|    if (published >= 0 && node?.isConnected) {
+    #|      const root = node.nodeType === 1 ? node : node.parentElement;
+    #|      if (root) {
+    #|        changedRoots.add(root);
+    #|        for (let p = root; p && !changedPaths.has(p); p = p.parentElement)
+    #|          changedPaths.add(p);
+    #|      }
+    #|    }
     #|    domRevision++;
     #|    if (typeof g.__emoonMarkDirty === 'function') g.__emoonMarkDirty();
     #|  }
@@ -2520,6 +2552,23 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|  const syncRect = g.__emoonMeasureSnapshot;
     #|  delete g.__emoonMeasureSnapshot;
     #|  delete g.__emoonSyncRect;
+    #|  // Authors can use the same names as generated click and measurement
+    #|  // targets, including later in the document or in an omitted head.
+    #|  // Gather their IDs lazily once per serialization, not once per key.
+    #|  function layoutAuthorIds(targets) {
+    #|    if (targets.authorIds) return targets.authorIds;
+    #|    const ids = new Set();
+    #|    function visit(node) {
+    #|      if (node.nodeType === 1) {
+    #|        const id = node.id;
+    #|        if (id) ids.add(id);
+    #|      }
+    #|      for (const child of node.childNodes) visit(child);
+    #|    }
+    #|    visit(document.documentElement);
+    #|    targets.authorIds = ids;
+    #|    return ids;
+    #|  }
     #|  function serializeNode(n, targets) {
     #|    if (n.nodeType === 3) return escapeHtml(n.data);
     #|    if (n.nodeType !== 1) return '';
@@ -2536,12 +2585,13 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|      (n.localName === 'a' && n.hasAttribute('href')) || n.getAttribute('role') === 'button' ||
     #|      (n.hasAttribute('contenteditable') && n.isContentEditable));
     #|    if (anonymous) {
+    #|      const ids = layoutAuthorIds(targets);
     #|      let key;
     #|      if (observed) {
     #|        key = 'emoonMeasure' + n._uid;
-    #|        while (document.getElementById(key)) key += '_';
+    #|        while (ids.has(key)) key += '_';
     #|        targets.measures.push(key);
-    #|      } else do { key = 'emoonHit' + (++targets.serial); } while (document.getElementById(key));
+    #|      } else do { key = 'emoonHit' + (++targets.serial); } while (ids.has(key));
     #|      targets.set(key, n);
     #|      attrs += ` id="${key}"`;
     #|    }
@@ -3210,8 +3260,12 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|      const key = query.id || measures.find(k => targets.get(k) === query);
     #|      return {html, styles, key, scrolls, queryUid: targets.uids.get(query._uid) === query ? query._uid : undefined};
     #|    }
+    #|    targets.authorIds = null;
     #|    layoutTargets = targets;
     #|    published = revision;
+    #|    changedRoots = new WeakSet();
+    #|    changedPaths = new WeakSet();
+    #|    privateBox = null;
     #|    scratchRevision = -1;
     #|    scrollRequests.clear();
     #|    pendingMove = null;
@@ -3299,6 +3353,7 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|  // layout pass has clamped them, and a frame may change several ports.
     #|  g.__emoonScrollMetrics = rows => {
     #|    // Wheel input can move a committed port without a DOM mutation.
+    #|    privateBox = null;
     #|    scratchRevision = -1;
     #|    const next = new Set();
     #|    const notify = [];
@@ -3325,6 +3380,7 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    const targets = new Map();
     #|    targets.serial = 0;
     #|    const html = serializeBody(targets);
+    #|    targets.authorIds = null;
     #|    layoutTargets = targets;
     #|    return html;
     #|  };

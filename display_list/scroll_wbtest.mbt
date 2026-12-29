@@ -1027,3 +1027,55 @@ test "a private page reflow clamps native scroll without changing the live viewp
   ignore(scratch.ensure_layout())
   assert_eq((scratch.scroll_x, scratch.scroll_y), (20.0, 80.0))
 }
+
+///|
+test "synchronous measurements place scrollports without rasterizing or reading image files" {
+  let view = LiveDomLayout::new(360, 210)
+  let mut reads = 0
+  view.set_icon_reader(_ => {
+    reads += 1
+    Some("<svg viewBox=\"0 0 8 8\"><rect width=\"8\" height=\"8\" fill=\"#4080ff\"/></svg>")
+  })
+  let html =
+    #|<main data-crater-domid="801"><article data-crater-domid="802"></article></main>
+    #|<img width="24" height="24" src="badge.svg">
+  let css = [
+    "body{margin:0}main{width:108px;height:80px;overflow:auto;scrollbar-width:none}" +
+    "article{width:182px;height:139px}img{display:block;width:24px;height:24px}",
+  ]
+  view.set_document(html, css~)
+  view.request_scroll(801, 999, 999)
+  view.ensure_geometry()
+  assert_eq(view.committed_scroll(801), Some((182.0, 139.0, 74.0, 59.0)))
+  assert_eq(view.committed_bounds(802).map(b => (b.x, b.y)), Some((-74.0, -59.0)))
+  assert_eq(reads, 0)
+  assert_true(view.cached is None)
+  assert_eq(view.reflow_count(), 1)
+  let passes = view.layout_pass_count()
+  view.ensure_geometry()
+  assert_eq(view.layout_pass_count(), passes)
+  // A later paint still needs a real list, without a second reflow.
+  let list = view.ensure_layout()
+  assert_true(list.cmds.any(cmd => cmd.op == 6))
+  assert_eq(reads, 1)
+  assert_eq(view.reflow_count(), 1)
+  assert_eq(view.committed_bounds(802).map(b => (b.x, b.y)), Some((-74.0, -59.0)))
+  view.ensure_geometry()
+  ignore(view.ensure_layout())
+  assert_eq(reads, 1)
+  view.request_scroll(801, 18, 22)
+  view.ensure_geometry()
+  assert_true(view.cached is None)
+  assert_eq(view.reflow_count(), 1)
+  assert_eq(view.committed_bounds(802).map(b => (b.x, b.y)), Some((-18.0, -22.0)))
+  assert_eq(reads, 1)
+  view.set_document(html, css=css + ["article{width:114px;height:88px}"])
+  view.ensure_geometry()
+  assert_eq(view.committed_scroll(801), Some((114.0, 88.0, 6.0, 8.0)))
+  assert_eq(view.committed_bounds(802).map(b => (b.x, b.y)), Some((-6.0, -8.0)))
+  assert_eq(reads, 1)
+  assert_eq(view.reflow_count(), 2)
+  assert_true(view.ensure_layout().cmds.any(cmd => cmd.op == 6))
+  assert_eq(reads, 2)
+  assert_eq(view.reflow_count(), 2)
+}

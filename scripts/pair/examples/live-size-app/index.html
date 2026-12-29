@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8">
+  <title>Live sizes</title>
+  <style>
+    body { margin: 0; background: white; color: #143355; font: 14px/22px Arial, sans-serif }
+    nav { position: absolute; top: 12px; left: 16px; display: grid; width: 572px; grid-template-columns: repeat(7, 74px); gap: 8px }
+    button {
+      height: 32px; padding: 0; background: #d0e6fb; border: none;
+      color: #143355; font: 14px/20px Arial, sans-serif;
+    }
+    section { position: absolute; top: 66px; width: 120px; height: 68px; border: 2px solid #114466; background: #d3f0eb }
+    article { width: 92px; height: 32px; background: #247c74 }
+    #plain { left: 16px; overflow: visible }
+    #clip { left: 290px; overflow: auto; scrollbar-width: none }
+    #clip article { background: #275994 }
+    aside { width: 184px; height: 82px; background: #6e5ca8 }
+    #status { position: absolute; top: 216px; left: 16px; width: 570px }
+  </style>
+  <body>
+    <nav>
+      <button id="grow">Grow</button>
+      <button id="tight">Tight</button>
+      <button id="shrink">Shrink</button>
+      <button id="reset">Reset</button>
+      <button id="add">Add</button>
+      <button id="remove">Remove</button>
+      <button id="read">Read</button>
+    </nav>
+    <section id="plain"><article id="a"></article></section>
+    <section id="clip"><article id="b"></article></section>
+    <div id="status">
+      <div id="phase">Loading</div>
+      <div id="outer"></div>
+      <div id="inner"></div>
+      <div id="extent"></div>
+      <div id="child"></div>
+      <div id="offsets"></div>
+    </div>
+    <script src="renderer.js"></script>
+  </body>
+</html>

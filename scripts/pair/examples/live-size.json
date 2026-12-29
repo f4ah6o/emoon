@@ -1,0 +1,192 @@
+{
+  "schema": 1,
+  "name": "Synchronous sizing before and after a scroll range appears",
+  "windows": {"main": {"size": [604, 382]}},
+  "probes": {
+    "plain": {"id": "plain"},
+    "clip": {"id": "clip"},
+    "a": {"id": "a"},
+    "b": {"id": "b"},
+    "grow": {"id": "grow"},
+    "tight": {"id": "tight"},
+    "shrink": {"id": "shrink"},
+    "reset": {"id": "reset"},
+    "add": {"id": "add"},
+    "remove": {"id": "remove"},
+    "read": {"id": "read"},
+    "outer0": {"id": "outer", "text": "Border 124x72 / 124x72"},
+    "inner0": {"id": "inner", "text": "Client 120x68 / 120x68"},
+    "extent0": {"id": "extent", "text": "Content 120x68 / 120x68"},
+    "child0": {"id": "child", "text": "Child 92x32 at 18,68 / 92x32 at 292,68"},
+    "offsets0": {"id": "offsets", "text": "Scroll 0,0 / 0,0"},
+    "afterStart": {"id": "phase", "text": "Action start"},
+    "extent1": {"id": "extent", "text": "Content 198x130 / 198x130"},
+    "child1": {"id": "child", "text": "Child 198x130 at 18,68 / 198x130 at 292,68"},
+    "afterGrow": {"id": "phase", "text": "Action grow"},
+    "afterRead": {"id": "phase", "text": "Action read"},
+    "outer2": {"id": "outer", "text": "Border 100x52 / 100x52"},
+    "inner2": {"id": "inner", "text": "Client 96x48 / 96x48"},
+    "child2": {"id": "child", "text": "Child 198x130 at 18,68 / 198x130 at 244,22"},
+    "offsets2": {"id": "offsets", "text": "Scroll 0,0 / 48,46"},
+    "afterTight": {"id": "phase", "text": "Action tight"},
+    "extent3": {"id": "extent", "text": "Content 96x48 / 96x48"},
+    "child3": {"id": "child", "text": "Child 60x30 at 18,68 / 60x30 at 292,68"},
+    "afterShrink": {"id": "phase", "text": "Action shrink"},
+    "afterReset": {"id": "phase", "text": "Action reset"},
+    "extent5": {"id": "extent", "text": "Content 184x112 / 184x112"},
+    "afterAdd": {"id": "phase", "text": "Action add"},
+    "afterRemove": {"id": "phase", "text": "Action remove"}
+  },
+  "steps": [
+    {
+      "id": "start",
+      "window": "main",
+      "observe": ["plain", "clip", "a", "b", "grow", "tight", "shrink", "reset", "add", "remove", "read", "afterStart", "outer0", "inner0", "extent0", "child0", "offsets0"],
+      "ready": ["plain", "clip", "afterStart"]
+    },
+    {
+      "id": "grow",
+      "action": {"type": "click", "target": "grow"},
+      "observe": ["plain", "clip", "a", "b", "grow", "tight", "shrink", "reset", "add", "remove", "read", "afterGrow", "outer0", "inner0", "extent1", "child1", "offsets0"],
+      "ready": ["plain", "clip", "afterGrow"],
+      "checks": [
+        {"probe": "a", "axis": "y", "range": [0, 0]},
+        {"probe": "b", "axis": "x", "range": [0, 0]},
+        {"probe": "b", "axis": "y", "range": [0, 0]},
+        {"probe": "$scroll", "axis": "y", "range": [0, 0]}
+      ]
+    },
+    {
+      "id": "read-grow",
+      "action": {"type": "click", "target": "read"},
+      "observe": ["plain", "clip", "a", "b", "grow", "tight", "shrink", "reset", "add", "remove", "read", "afterRead", "outer0", "inner0", "extent1", "child1", "offsets0"],
+      "ready": ["plain", "clip", "afterRead"],
+      "checks": [
+        {"probe": "a", "axis": "y", "range": [0, 0]},
+        {"probe": "b", "axis": "x", "range": [0, 0]},
+        {"probe": "b", "axis": "y", "range": [0, 0]},
+        {"probe": "$scroll", "axis": "y", "range": [0, 0]}
+      ]
+    },
+    {
+      "id": "tight",
+      "action": {"type": "click", "target": "tight"},
+      "observe": ["plain", "clip", "a", "b", "grow", "tight", "shrink", "reset", "add", "remove", "read", "afterTight", "outer2", "inner2", "extent1", "child2", "offsets2"],
+      "ready": ["plain", "clip", "afterTight"],
+      "checks": [
+        {"probe": "a", "axis": "y", "range": [0, 0]},
+        {"probe": "b", "axis": "x", "range": [-48, -48]},
+        {"probe": "b", "axis": "y", "range": [-46, -46]},
+        {"probe": "$scroll", "axis": "y", "range": [0, 0]}
+      ]
+    },
+    {
+      "id": "read-tight",
+      "action": {"type": "click", "target": "read"},
+      "observe": ["plain", "clip", "a", "b", "grow", "tight", "shrink", "reset", "add", "remove", "read", "afterRead", "outer2", "inner2", "extent1", "child2", "offsets2"],
+      "ready": ["plain", "clip", "afterRead"],
+      "checks": [
+        {"probe": "a", "axis": "y", "range": [0, 0]},
+        {"probe": "b", "axis": "x", "range": [0, 0]},
+        {"probe": "b", "axis": "y", "range": [0, 0]},
+        {"probe": "$scroll", "axis": "y", "range": [0, 0]}
+      ]
+    },
+    {
+      "id": "shrink",
+      "action": {"type": "click", "target": "shrink"},
+      "observe": ["plain", "clip", "a", "b", "grow", "tight", "shrink", "reset", "add", "remove", "read", "afterShrink", "outer2", "inner2", "extent3", "child3", "offsets0"],
+      "ready": ["plain", "clip", "afterShrink"],
+      "checks": [
+        {"probe": "a", "axis": "y", "range": [0, 0]},
+        {"probe": "b", "axis": "x", "range": [48, 48]},
+        {"probe": "b", "axis": "y", "range": [46, 46]},
+        {"probe": "$scroll", "axis": "y", "range": [0, 0]}
+      ]
+    },
+    {
+      "id": "read-shrink",
+      "action": {"type": "click", "target": "read"},
+      "observe": ["plain", "clip", "a", "b", "grow", "tight", "shrink", "reset", "add", "remove", "read", "afterRead", "outer2", "inner2", "extent3", "child3", "offsets0"],
+      "ready": ["plain", "clip", "afterRead"],
+      "checks": [
+        {"probe": "a", "axis": "y", "range": [0, 0]},
+        {"probe": "b", "axis": "x", "range": [0, 0]},
+        {"probe": "b", "axis": "y", "range": [0, 0]},
+        {"probe": "$scroll", "axis": "y", "range": [0, 0]}
+      ]
+    },
+    {
+      "id": "reset",
+      "action": {"type": "click", "target": "reset"},
+      "observe": ["plain", "clip", "a", "b", "grow", "tight", "shrink", "reset", "add", "remove", "read", "afterReset", "outer0", "inner0", "extent0", "child3", "offsets0"],
+      "ready": ["plain", "clip", "afterReset"],
+      "checks": [
+        {"probe": "a", "axis": "y", "range": [0, 0]},
+        {"probe": "b", "axis": "x", "range": [0, 0]},
+        {"probe": "b", "axis": "y", "range": [0, 0]},
+        {"probe": "$scroll", "axis": "y", "range": [0, 0]}
+      ]
+    },
+    {
+      "id": "read-reset",
+      "action": {"type": "click", "target": "read"},
+      "observe": ["plain", "clip", "a", "b", "grow", "tight", "shrink", "reset", "add", "remove", "read", "afterRead", "outer0", "inner0", "extent0", "child3", "offsets0"],
+      "ready": ["plain", "clip", "afterRead"],
+      "checks": [
+        {"probe": "a", "axis": "y", "range": [0, 0]},
+        {"probe": "b", "axis": "x", "range": [0, 0]},
+        {"probe": "b", "axis": "y", "range": [0, 0]},
+        {"probe": "$scroll", "axis": "y", "range": [0, 0]}
+      ]
+    },
+    {
+      "id": "add",
+      "action": {"type": "click", "target": "add"},
+      "observe": ["plain", "clip", "a", "b", "grow", "tight", "shrink", "reset", "add", "remove", "read", "afterAdd", "outer0", "inner0", "extent5", "child3", "offsets0"],
+      "ready": ["plain", "clip", "afterAdd"],
+      "checks": [
+        {"probe": "a", "axis": "y", "range": [0, 0]},
+        {"probe": "b", "axis": "x", "range": [0, 0]},
+        {"probe": "b", "axis": "y", "range": [0, 0]},
+        {"probe": "$scroll", "axis": "y", "range": [0, 0]}
+      ]
+    },
+    {
+      "id": "read-add",
+      "action": {"type": "click", "target": "read"},
+      "observe": ["plain", "clip", "a", "b", "grow", "tight", "shrink", "reset", "add", "remove", "read", "afterRead", "outer0", "inner0", "extent5", "child3", "offsets0"],
+      "ready": ["plain", "clip", "afterRead"],
+      "checks": [
+        {"probe": "a", "axis": "y", "range": [0, 0]},
+        {"probe": "b", "axis": "x", "range": [0, 0]},
+        {"probe": "b", "axis": "y", "range": [0, 0]},
+        {"probe": "$scroll", "axis": "y", "range": [0, 0]}
+      ]
+    },
+    {
+      "id": "remove",
+      "action": {"type": "click", "target": "remove"},
+      "observe": ["plain", "clip", "a", "b", "grow", "tight", "shrink", "reset", "add", "remove", "read", "afterRemove", "outer0", "inner0", "extent0", "child3", "offsets0"],
+      "ready": ["plain", "clip", "afterRemove"],
+      "checks": [
+        {"probe": "a", "axis": "y", "range": [0, 0]},
+        {"probe": "b", "axis": "x", "range": [0, 0]},
+        {"probe": "b", "axis": "y", "range": [0, 0]},
+        {"probe": "$scroll", "axis": "y", "range": [0, 0]}
+      ]
+    },
+    {
+      "id": "read-remove",
+      "action": {"type": "click", "target": "read"},
+      "observe": ["plain", "clip", "a", "b", "grow", "tight", "shrink", "reset", "add", "remove", "read", "afterRead", "outer0", "inner0", "extent0", "child3", "offsets0"],
+      "ready": ["plain", "clip", "afterRead"],
+      "checks": [
+        {"probe": "a", "axis": "y", "range": [0, 0]},
+        {"probe": "b", "axis": "x", "range": [0, 0]},
+        {"probe": "b", "axis": "y", "range": [0, 0]},
+        {"probe": "$scroll", "axis": "y", "range": [0, 0]}
+      ]
+    }
+  ]
+}
