@@ -9,7 +9,7 @@ import { capture } from '../capture.mjs'
 import { validate } from '../scenario.mjs'
 const bin=resolve(process.env.EMOON_BIN)
 const point=(f,k)=>k==='$scroll'?f.scroll:f.boxes[k]&&[f.boxes[k].x,f.boxes[k].y]
-const names=['grid-labels','page-offsets','resize-scroll','color-wheels','live-size']
+const names=['grid-labels','page-offsets','resize-scroll','color-wheels','live-size','aligned-items','wrapped-text']
 for(const name of names){
   const root=resolve(import.meta.dirname,'../examples')
   const raw=JSON.parse(readFileSync(join(root,name+'.json'),'utf8'))
@@ -85,7 +85,7 @@ for(const name of names){
         assert.ok(near(pixel('dial',.5,.5),[17,34,68]),'dial needle center')
         assert.ok(near(pixel('swatch',.08,.5),[17,34,68]),'swatch border')
       }
-      console.log('PASS native '+(name==='live-size'?'CP24':'CP21')+' '+JSON.stringify({name,step:st.id,checks:st.checks.length,scroll:f.scroll,clicks:f.clicks,wheels:f.wheels}))
+      console.log('PASS native '+(name==='live-size'?'CP24':name==='aligned-items'||name==='wrapped-text'?'CP28b':'CP21')+' '+JSON.stringify({name,step:st.id,checks:st.checks.length,scroll:f.scroll,clicks:f.clicks,wheels:f.wheels}))
     }
   }finally{rmSync(dir,{recursive:true,force:true})}
 }

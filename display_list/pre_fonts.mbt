@@ -85,16 +85,22 @@ fn absolute_font_pair(value : String) -> (Double, Double)? {
   guard value.find("/") is Some(slash) else { return None }
   let size = value[:slash].trim().to_owned()
   guard font_px(size, 0) is Some(px) && px > 0.0 else { return None }
+  let leading = font_leading_token(value[slash + 1:])
+  guard font_px(leading, 0) is Some(lh) && lh > 0.0 else { return None }
+  Some((px, lh))
+}
+
+///|
+fn font_leading_token(value : StringView) -> String {
   let leading = StringBuilder()
   let mut depth = 0
-  for c in value[slash+1:].trim().to_owned() {
+  for c in value.trim().to_owned() {
     if c == '(' { depth += 1 }
     if c == ')' { depth -= 1 }
     if depth == 0 && (c == ' ' || c == '\t') { break }
     leading.write_char(c)
   }
-  guard font_px(leading.to_string(), 0) is Some(lh) && lh > 0.0 else { return None }
-  Some((px, lh))
+  leading.to_string()
 }
 
 ///|

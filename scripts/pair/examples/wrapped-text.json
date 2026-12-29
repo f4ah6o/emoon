@@ -1,0 +1,72 @@
+{
+  "schema": 1,
+  "name": "Soft-wrapped text and flex row height",
+  "windows": {"main": {"size": [512, 340]}},
+  "probes": {
+    "button": {"id": "button"},
+    "title": {"id": "title"},
+    "caption": {"id": "caption"},
+    "note": {"id": "note"},
+    "flex": {"id": "flex"},
+    "grid": {"id": "grid"},
+    "flexLabel": {"id": "flexLabel"},
+    "gridLabel": {"id": "gridLabel"},
+    "afterFlex": {"id": "afterFlex"},
+    "afterGrid": {"id": "afterGrid"},
+    "clip": {"id": "clip"},
+    "scrollLabel": {"id": "scrollLabel"},
+    "wrapped": {"id": "status", "text": "Wrapped"},
+    "wide": {"id": "status", "text": "Wide"},
+    "narrow": {"id": "status", "text": "Narrow"}
+  },
+  "steps": [
+    {
+      "id": "open",
+      "window": "main",
+      "observe": ["button", "title", "caption", "note", "flex", "grid", "flexLabel", "gridLabel", "afterFlex", "afterGrid", "clip", "scrollLabel", "wrapped"],
+      "ready": ["wrapped"]
+    },
+    {
+      "id": "expand",
+      "action": {"type": "click", "target": "title"},
+      "observe": ["button", "title", "caption", "note", "flex", "grid", "flexLabel", "gridLabel", "afterFlex", "afterGrid", "clip", "scrollLabel", "wide"],
+      "ready": ["wide"],
+      "checks": [
+        {"probe": "button", "axis": "y", "range": [0, 0]},
+        {"probe": "caption", "axis": "x", "range": [0, 0]},
+        {"probe": "afterFlex", "axis": "y", "range": [-40, -40]},
+        {"probe": "afterGrid", "axis": "y", "range": [-40, -40]},
+        {"probe": "scrollLabel", "axis": "y", "range": [-20, -20]},
+        {"probe": "$scroll", "axis": "y", "range": [0, 0]}
+      ]
+    },
+    {
+      "id": "shrink",
+      "action": {"type": "click", "target": "title"},
+      "observe": ["button", "title", "caption", "note", "flex", "grid", "flexLabel", "gridLabel", "afterFlex", "afterGrid", "clip", "scrollLabel", "narrow"],
+      "ready": ["narrow"],
+      "checks": [
+        {"probe": "button", "axis": "y", "range": [0, 0]},
+        {"probe": "caption", "axis": "x", "range": [0, 0]},
+        {"probe": "afterFlex", "axis": "y", "range": [40, 40]},
+        {"probe": "afterGrid", "axis": "y", "range": [40, 40]},
+        {"probe": "scrollLabel", "axis": "y", "range": [-20, -20]},
+        {"probe": "$scroll", "axis": "y", "range": [0, 0]}
+      ]
+    },
+    {
+      "id": "restore",
+      "action": {"type": "click", "target": "title"},
+      "observe": ["button", "title", "caption", "note", "flex", "grid", "flexLabel", "gridLabel", "afterFlex", "afterGrid", "clip", "scrollLabel", "wrapped"],
+      "ready": ["wrapped"],
+      "checks": [
+        {"probe": "button", "axis": "y", "range": [0, 0]},
+        {"probe": "caption", "axis": "x", "range": [0, 0]},
+        {"probe": "afterFlex", "axis": "y", "range": [0, 0]},
+        {"probe": "afterGrid", "axis": "y", "range": [0, 0]},
+        {"probe": "scrollLabel", "axis": "y", "range": [40, 40]},
+        {"probe": "$scroll", "axis": "y", "range": [0, 0]}
+      ]
+    }
+  ]
+}

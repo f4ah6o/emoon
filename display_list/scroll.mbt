@@ -730,12 +730,16 @@ fn ScrollState::place(
         limit_y = client.y + client.height + my - dy
       }
     }
+    let wrapped = if hints.wrapped.is_empty() { None } else { hints.wrapped.get(src.uid) }
+    // The line boxes belong to the enclosing block. A plain inline
+    // wrapper does not have a scroll area for its own half-leading.
+    let inline_lines = wrapped is Some({ inline_box: true, .. })
     // Visible and clipped boxes can have scrollWidth > clientWidth even
     // though scrollTop/Left must remain zero. Publish their extent without
     // linking them into the wheel chain or translating any descendants.
     if n.tag != "html" && n.tag != "body" && n.tag != "#text" &&
       s.overflow_x is (Visible | Clip) && s.overflow_y is (Visible | Clip) &&
-      !b.children.is_empty() {
+      !inline_lines && !b.children.is_empty() {
       let w = overflow_end(src, b, true, cache=ends_x) - b.border.left
       let h = overflow_end(src, b, false, cache=ends_y) - b.border.top
       if (w + 0.5).floor() > (client_width + 0.5).floor() ||
@@ -829,6 +833,16 @@ fn ScrollState::place(
       })
       for (index, source) in positions {
         place_child(index, source)
+      }
+    }
+    // Split the private paint leaf only after walking the original DOM
+    // children. Do not create more scroll targets or duplicate text.
+    if wrapped is Some({ lines, .. }) &&
+      children is [run] && run.id == "#text" && run.text is Some(_) {
+      children.clear()
+      for line in lines {
+        children.push({ ..run, x: run.x + line.x, y: run.y + line.y,
+          width: line.width, height: line.height, text: Some(line.text) })
       }
     }
     // Crater's fixed half-em estimate can discard arbitrary characters

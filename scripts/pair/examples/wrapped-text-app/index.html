@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8">
+  <title>Wrapped text</title>
+  <style>
+    body { margin: 0; background: white; color: #123450; font: 16px/20px Arial, sans-serif }
+    button, #caption {
+      position: absolute; display: block; top: 16px; width: 196px; height: 80px;
+      box-sizing: border-box; padding: 4px 10px; border: 0; margin: 0;
+      background: #d7ebfa; color: #123450; font: 16px/20px Arial, sans-serif;
+    }
+    button { left: 16px; text-align: center; outline: none }
+    #caption { left: 264px; text-align: right }
+    section { position: absolute; top: 120px; width: 232px }
+    #left { left: 16px }
+    #right { left: 264px }
+    .row { align-items: start }
+    #flex { display: flex }
+    #grid { display: grid }
+    .row span { width: 77px; text-align: center; background: #fceaca }
+    .end { height: 8px; background: #176474 }
+    #clip {
+      position: absolute; top: 224px; left: 16px; width: 77px; height: 20px;
+      overflow: hidden; background: #edf3fa;
+    }
+    #status { position: absolute; top: 294px; left: 16px; width: 472px }
+  </style>
+  <body>
+    <button id="button"><span id="title">Very long line will wrap here</span></button>
+    <div id="caption"><span id="note">Very long line will wrap here</span></div>
+    <section id="left">
+      <div class="row" id="flex"><span id="flexLabel">Café two Café two Café two</span></div>
+      <div class="end" id="afterFlex"></div>
+    </section>
+    <section id="right">
+      <div class="row" id="grid"><span id="gridLabel">Café two Café two Café two</span></div>
+      <div class="end" id="afterGrid"></div>
+    </section>
+    <div id="clip"><span id="scrollLabel">Café two Café ten Café six</span></div>
+    <div id="status">Starting</div>
+    <script src="renderer.js"></script>
+  </body>
+</html>

@@ -9,12 +9,46 @@ priv enum WebLeading {
 }
 
 ///|
+// A later font:inherit needs the parent's leading (fixed or relative)
+// and weight, even if both came from a shorthand. Only read absolute
+// font sizes here. Leave family names and relative weights to Crater.
+fn shorthand_metrics(value : String) -> (String?, WebLeading?) {
+  let slash = value.find("/").unwrap_or(value.length())
+  let mut weight = None
+  let mut size = false
+  let prefix = value[:slash].trim().to_owned().replace_all(old="\t", new=" ")
+  for part in prefix.split(" ") {
+    if part.is_empty() { continue }
+    let word = part.to_lower().to_owned()
+    if font_px(word, 0) is Some(px) && px > 0 {
+      size = true
+      break
+    }
+    match word {
+      "bold" => weight = Some("700")
+      "normal" | "italic" | "oblique" | "small-caps" => ()
+      _ => {
+        let w = @string.parse_double(word) catch { _ => 0.0 }
+        if w >= 1 && w <= 1000 { weight = Some(w.to_string()) }
+      }
+    }
+  }
+  if !size { return (None, None) }
+  if slash == value.length() { return (weight, None) }
+  let token = font_leading_token(value[slash + 1:])
+  if font_px(token, 0) is Some(h) && h >= 0 { return (weight, Some(Fixed(h))) }
+  let scale = @string.parse_double(token) catch { _ => return (weight, None) }
+  (weight, if scale >= 0 && !scale.is_inf() { Some(Multiple(token)) } else { None })
+}
+
+///|
 // Hints lost when Crater resolves CSS to lengths and intrinsic control sizes.
 priv struct TextLayoutHints {
   normal_text : Map[Int, Bool]
   auto_inputs : Map[Int, Bool]
   autospace : Map[Int, Bool]
   clip_svg : Map[Int, Bool]
+  wrapped : Map[Int, WrappedText]
 }
 
 ///|
@@ -163,6 +197,7 @@ fn resolve_display_vars(
   if !inputs && !typography && !has_masks && names.is_empty() && !clamps && !scrollbar && !effects_found && !pointer { return }
   let mut serial = 0
   let sheets = [@css.IndexedStylesheet::new(index)]
+  narrow_style_candidates(root, sheets, scrollbars=scrollbar)
   let media = Some(@css.MediaEnvironment::with_color_scheme(ctx.viewport_width, ctx.viewport_height, ctx.color_scheme))
   fn visit(el : @html.Element, parent : @css.Element?, inherited : Map[String,String], parent_leading : WebLeading?, centered : Bool, weight : String?, blocked : Bool, inherited_spacing : Bool) -> @html.Element {
     let mut sel = @css.Element::with_classes(el.tag, el.classes)
@@ -338,9 +373,20 @@ fn resolve_display_vars(
     // Crater can drop a weight at an intermediate wrapper or when the
     // leaf has its own font size. Forward only computed numeric values.
     // A new font shorthand resets the weight, as do native form controls.
-    let local_weight = resolved("font-weight", "").to_lower()
+    // Shorthands and longhands are indexed separately.
+    fn reset_by_font(property : String) -> Bool {
+      rules.get("font") is Some(short) && rules.get(property) is Some(long) &&
+      short.compare_precedence(long) > 0
+    }
+    let local_weight = if reset_by_font("font-weight") { "" } else {
+      resolved("font-weight", "").to_lower()
+    }
     let font = rules.get_value("font")
     let inherit_font = font is Some("inherit" | "unset")
+    let (short_weight, short_leading) = match font {
+      Some(value) if !inherit_font => shorthand_metrics(value)
+      _ => (None, None)
+    }
     let inherit_weight = local_weight is ("inherit" | "unset") ||
       (local_weight == "" && inherit_font)
     let inherited_weight = match local_weight {
@@ -348,7 +394,7 @@ fn resolve_display_vars(
       "bold" => Some("700")
       "normal" | "initial" => Some("400")
       "" if inherit_font => weight
-      "" if font is Some(_) => None
+      "" if font is Some(_) => short_weight
       "" if el.tag is ("input" | "textarea" | "button" | "select") => None
       "" if el.tag is ("b" | "strong" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "th") =>
         Some("700")
@@ -373,8 +419,11 @@ fn resolve_display_vars(
     }
     let mut leading : WebLeading? = None
     if el.tag != "pre" {
-      let font = rules.get_value("font")
-      let height = rules.get_value("line-height")
+      let height = if reset_by_font("line-height") {
+        None
+      } else {
+        rules.get_value("line-height")
+      }
       let inherits = height is Some("inherit" | "unset") ||
         (height is None && font is Some("inherit" | "unset"))
       if inherits || (height is None && font is None) {
@@ -420,6 +469,8 @@ fn resolve_display_vars(
           if !rules.has("font-size") { style += ";font-size:\{px}px" }
           style += ";line-height:\{lh}px"
         }
+      } else {
+        leading = short_leading
       }
     }
     // Only an explicit normal opts in. Keep inherited spacing through

@@ -299,6 +299,49 @@ double emoon_web_measure(const uint8_t *text, int32_t len,
 #endif
 }
 
+/* Each pair gives a UTF-8 end offset and the visible advance in 1/64 px.
+ * Keep the break space in the text, but let Pango exclude its advance.
+ * Reject hard breaks, outsize words and partial results. The caller must
+ * still check that the line count matches the existing layout. */
+int32_t emoon_web_line_boxes(const uint8_t *text, int32_t len,
+                             const uint8_t *family, int32_t family_len,
+                             double size, int32_t weight, double room,
+                             int32_t *out, int32_t capacity) {
+#ifndef EMOON_FRACTIONAL_PANGO
+  (void)text; (void)len; (void)family; (void)family_len; (void)size;
+  (void)weight; (void)room; (void)out; (void)capacity;
+  return 0;
+#else
+  if (!out || capacity < 4 || !isfinite(room) || room <= 0 || room > 1048576) return 0;
+  WebFonts *fonts = web_fonts();
+  if (!fonts) return 0;
+  PangoLayout *layout = web_layout(fonts, text, len, family, family_len, size,
+                                   weight, NULL, CSS_ADVANCES, 0.0);
+  if (!layout) return 0;
+  int width = (int)(room * PANGO_SCALE);
+  pango_layout_set_width(layout, width);
+  pango_layout_set_wrap(layout, PANGO_WRAP_WORD);
+  int count = pango_layout_get_line_count(layout);
+  int end = 0, written = 0;
+  if (count >= 2 && count <= capacity / 2) {
+    for (int i = 0; i < count; ++i) {
+      PangoLayoutLine *line = pango_layout_get_line_readonly(layout, i);
+      if (!line || line->start_index != end || line->length <= 0 ||
+          line->length > len - end || line->resolved_dir != PANGO_DIRECTION_LTR) break;
+      PangoRectangle logical;
+      pango_layout_line_get_extents(line, NULL, &logical);
+      if (logical.width <= 0 || logical.width > width) break;
+      end += line->length;
+      out[2 * i] = end;
+      out[2 * i + 1] = (int32_t)ceil(logical.width * (64.0 / PANGO_SCALE));
+      ++written;
+    }
+  }
+  g_object_unref(layout);
+  return end == len && written == count ? count : 0;
+#endif
+}
+
 /* Return the byte offset of Pango's synthesized ellipsis run. A shaped
  * cluster (including combining marks and ligatures) must stay intact.
  * len means no elision, -1 means the platform does not support this run. */
