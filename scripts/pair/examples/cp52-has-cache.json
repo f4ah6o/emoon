@@ -1,0 +1,430 @@
+{
+  "schema": 1,
+  "name": "Relative selector cache",
+  "windows": {
+    "main": {
+      "size": [
+        320,
+        230
+      ]
+    }
+  },
+  "probes": {
+    "pane": {
+      "id": "pane"
+    },
+    "part": {
+      "id": "part"
+    },
+    "next": {
+      "id": "next"
+    },
+    "status0": {
+      "id": "status",
+      "text": "Expanded"
+    },
+    "status1": {
+      "id": "status",
+      "text": "Expanded"
+    },
+    "status2": {
+      "id": "status",
+      "text": "Folded"
+    },
+    "status3": {
+      "id": "status",
+      "text": "Notice"
+    },
+    "status4": {
+      "id": "status",
+      "text": "Rules changed"
+    },
+    "status5": {
+      "id": "status",
+      "text": "Other"
+    },
+    "status6": {
+      "id": "status",
+      "text": "Restored"
+    },
+    "status7": {
+      "id": "status",
+      "text": "Restored"
+    }
+  },
+  "steps": [
+    {
+      "id": "open",
+      "observe": [
+        "pane",
+        "part",
+        "next",
+        "status0"
+      ],
+      "ready": [
+        "status0"
+      ],
+      "window": "main"
+    },
+    {
+      "id": "down",
+      "observe": [
+        "pane",
+        "part",
+        "next",
+        "status1"
+      ],
+      "ready": [
+        "status1"
+      ],
+      "action": {
+        "type": "wheel",
+        "at": [
+          80,
+          50
+        ],
+        "direction": "down",
+        "ticks": 1
+      },
+      "checks": [
+        {
+          "probe": "part",
+          "axis": "y",
+          "range": [
+            -100,
+            -100
+          ]
+        },
+        {
+          "probe": "pane",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "next",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "id": "fold",
+      "observe": [
+        "pane",
+        "part",
+        "next",
+        "status2"
+      ],
+      "ready": [
+        "status2"
+      ],
+      "action": {
+        "type": "click",
+        "target": "next"
+      },
+      "checks": [
+        {
+          "probe": "part",
+          "axis": "y",
+          "range": [
+            80,
+            80
+          ]
+        },
+        {
+          "probe": "pane",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "next",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "id": "notice",
+      "observe": [
+        "pane",
+        "part",
+        "next",
+        "status3"
+      ],
+      "ready": [
+        "status3"
+      ],
+      "action": {
+        "type": "click",
+        "target": "next"
+      },
+      "checks": [
+        {
+          "probe": "part",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "pane",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "next",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "id": "rewrite",
+      "observe": [
+        "pane",
+        "part",
+        "next",
+        "status4"
+      ],
+      "ready": [
+        "status4"
+      ],
+      "action": {
+        "type": "click",
+        "target": "next"
+      },
+      "checks": [
+        {
+          "probe": "part",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "pane",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "next",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "id": "other",
+      "observe": [
+        "pane",
+        "part",
+        "next",
+        "status5"
+      ],
+      "ready": [
+        "status5"
+      ],
+      "action": {
+        "type": "click",
+        "target": "next"
+      },
+      "checks": [
+        {
+          "probe": "part",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "pane",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "next",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "id": "restore",
+      "observe": [
+        "pane",
+        "part",
+        "next",
+        "status6"
+      ],
+      "ready": [
+        "status6"
+      ],
+      "action": {
+        "type": "click",
+        "target": "next"
+      },
+      "checks": [
+        {
+          "probe": "part",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "pane",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "next",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "id": "home",
+      "observe": [
+        "pane",
+        "part",
+        "next",
+        "status7"
+      ],
+      "ready": [
+        "status7"
+      ],
+      "action": {
+        "type": "wheel",
+        "at": [
+          80,
+          50
+        ],
+        "direction": "up",
+        "ticks": 1
+      },
+      "checks": [
+        {
+          "probe": "part",
+          "axis": "y",
+          "range": [
+            20,
+            20
+          ]
+        },
+        {
+          "probe": "pane",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "next",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        }
+      ]
+    }
+  ]
+}

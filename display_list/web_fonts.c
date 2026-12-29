@@ -389,6 +389,58 @@ int32_t emoon_web_natural_metrics(const uint8_t *text, int32_t len,
 #endif
 }
 
+/* A single CSS normal line includes the primary font's strut as well as
+ * the fonts selected for its glyphs. Round each baseline distance before
+ * combining them. Rounding the total height can change the following row
+ * and does not tell us where to place the fallback ink. */
+int32_t emoon_web_normal_line(const uint8_t *text, int32_t len,
+                             const uint8_t *family, int32_t family_len,
+                             double size, int32_t weight, double *out,
+                             int32_t capacity) {
+#ifndef EMOON_FRACTIONAL_PANGO
+  (void)text; (void)len; (void)family; (void)family_len;
+  (void)size; (void)weight; (void)out; (void)capacity;
+  return 0;
+#else
+  if (!out || capacity != 2) return 0;
+  WebFonts *fonts = web_fonts();
+  if (!fonts) return 0;
+  PangoLayout *layout = web_layout(fonts, text, len, family, family_len, size,
+                                   weight, NULL, NATIVE_INK, 0, 0);
+  if (!layout) return 0;
+  PangoLayoutLine *line = pango_layout_get_line_readonly(layout, 0);
+  if (!line || pango_layout_get_line_count(layout) != 1) {
+    g_object_unref(layout);
+    return 0;
+  }
+  PangoRectangle box = {0};
+  pango_layout_line_get_extents(line, NULL, &box);
+  PangoContext *ctx = pango_layout_get_context(layout);
+  PangoFont *font = pango_context_load_font(
+      ctx, pango_layout_get_font_description(layout));
+  if (!font) {
+    g_object_unref(layout);
+    return 0;
+  }
+  PangoFontMetrics *m = pango_font_get_metrics(font, pango_context_get_language(ctx));
+  int a = pango_font_metrics_get_ascent(m);
+  int d = pango_font_metrics_get_descent(m);
+  int h = pango_font_metrics_get_height(m);
+  pango_font_metrics_unref(m);
+  g_object_unref(font);
+  g_object_unref(layout);
+  if (a < 0 || d < 0 || box.height <= 0 || box.y > 0 || box.y < -box.height)
+    return 0;
+  int gap = h > a && h - a > d ? PANGO_PIXELS(h - a - d) : 0;
+  int above = MAX(PANGO_PIXELS(-box.y), PANGO_PIXELS(a) + gap / 2);
+  int below = MAX(PANGO_PIXELS(box.height + box.y), PANGO_PIXELS(d) + gap - gap / 2);
+  if (above + below <= 0) return 0;
+  out[0] = above + below;
+  out[1] = above;
+  return 1;
+#endif
+}
+
 /* width < 0: natural width, width == 0: min-content, width > 0: line count.
  * The only caller passes the actual byte lengths of its borrowed slices. */
 double emoon_web_measure(const uint8_t *text, int32_t len,

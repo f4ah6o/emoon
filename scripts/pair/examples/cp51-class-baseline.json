@@ -1,0 +1,622 @@
+{
+  "schema": 1,
+  "name": "Class pruning and fallback baseline",
+  "windows": {
+    "main": {
+      "size": [
+        320,
+        280
+      ]
+    }
+  },
+  "probes": {
+    "pane": {
+      "id": "pane"
+    },
+    "item": {
+      "id": "item"
+    },
+    "toggle": {
+      "id": "toggle"
+    },
+    "normal": {
+      "id": "normal"
+    },
+    "fixed": {
+      "id": "fixed"
+    },
+    "title": {
+      "id": "title"
+    },
+    "normalText": {
+      "id": "normal",
+      "text": "\u7b2c2\u7ae0\u3092\u958b\u304f"
+    },
+    "fixedText": {
+      "id": "fixed",
+      "text": "\u7b2c2\u7ae0\u3092\u958b\u304f"
+    },
+    "titleText": {
+      "id": "title",
+      "text": "Read this section \u7ae0\u3092\u8aad\u3080"
+    },
+    "status0": {
+      "id": "status",
+      "text": "Deck"
+    },
+    "status1": {
+      "id": "status",
+      "text": "Deck"
+    },
+    "status2": {
+      "id": "status",
+      "text": "List"
+    },
+    "status3": {
+      "id": "status",
+      "text": "List"
+    },
+    "status4": {
+      "id": "status",
+      "text": "List"
+    },
+    "status5": {
+      "id": "status",
+      "text": "List"
+    },
+    "status6": {
+      "id": "status",
+      "text": "Deck"
+    },
+    "status7": {
+      "id": "status",
+      "text": "Deck"
+    }
+  },
+  "steps": [
+    {
+      "id": "open",
+      "observe": [
+        "pane",
+        "item",
+        "toggle",
+        "normal",
+        "fixed",
+        "title",
+        "normalText",
+        "fixedText",
+        "titleText",
+        "status0"
+      ],
+      "ready": [
+        "status0"
+      ],
+      "window": "main"
+    },
+    {
+      "id": "deck-down",
+      "observe": [
+        "pane",
+        "item",
+        "toggle",
+        "normal",
+        "fixed",
+        "title",
+        "normalText",
+        "fixedText",
+        "titleText",
+        "status1"
+      ],
+      "ready": [
+        "status1"
+      ],
+      "action": {
+        "type": "wheel",
+        "at": [
+          80,
+          60
+        ],
+        "direction": "down",
+        "ticks": 1
+      },
+      "checks": [
+        {
+          "probe": "item",
+          "axis": "y",
+          "range": [
+            -4,
+            -4
+          ]
+        },
+        {
+          "probe": "pane",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "normal",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "fixed",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "title",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "id": "list",
+      "observe": [
+        "pane",
+        "item",
+        "toggle",
+        "normal",
+        "fixed",
+        "title",
+        "normalText",
+        "fixedText",
+        "titleText",
+        "status2"
+      ],
+      "ready": [
+        "status2"
+      ],
+      "action": {
+        "type": "click",
+        "target": "toggle"
+      },
+      "checks": [
+        {
+          "probe": "item",
+          "axis": "y",
+          "range": [
+            4,
+            4
+          ]
+        },
+        {
+          "probe": "pane",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "normal",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "fixed",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "title",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "id": "list-down",
+      "observe": [
+        "pane",
+        "item",
+        "toggle",
+        "normal",
+        "fixed",
+        "title",
+        "normalText",
+        "fixedText",
+        "titleText",
+        "status3"
+      ],
+      "ready": [
+        "status3"
+      ],
+      "action": {
+        "type": "wheel",
+        "at": [
+          80,
+          60
+        ],
+        "direction": "down",
+        "ticks": 1
+      },
+      "checks": [
+        {
+          "probe": "item",
+          "axis": "y",
+          "range": [
+            -40,
+            -40
+          ]
+        },
+        {
+          "probe": "pane",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "normal",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "fixed",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "title",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "id": "wide",
+      "observe": [
+        "pane",
+        "item",
+        "toggle",
+        "normal",
+        "fixed",
+        "title",
+        "normalText",
+        "fixedText",
+        "titleText",
+        "status4"
+      ],
+      "ready": [
+        "status4"
+      ],
+      "action": {
+        "type": "resize",
+        "size": [
+          440,
+          280
+        ]
+      },
+      "checks": [
+        {
+          "probe": "item",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "pane",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "normal",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "fixed",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "title",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "id": "wide-down",
+      "observe": [
+        "pane",
+        "item",
+        "toggle",
+        "normal",
+        "fixed",
+        "title",
+        "normalText",
+        "fixedText",
+        "titleText",
+        "status5"
+      ],
+      "ready": [
+        "status5"
+      ],
+      "action": {
+        "type": "wheel",
+        "at": [
+          80,
+          60
+        ],
+        "direction": "down",
+        "ticks": 1
+      },
+      "checks": [
+        {
+          "probe": "item",
+          "axis": "y",
+          "range": [
+            -25,
+            -25
+          ]
+        },
+        {
+          "probe": "pane",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "normal",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "fixed",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "title",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "id": "deck",
+      "observe": [
+        "pane",
+        "item",
+        "toggle",
+        "normal",
+        "fixed",
+        "title",
+        "normalText",
+        "fixedText",
+        "titleText",
+        "status6"
+      ],
+      "ready": [
+        "status6"
+      ],
+      "action": {
+        "type": "click",
+        "target": "toggle"
+      },
+      "checks": [
+        {
+          "probe": "item",
+          "axis": "y",
+          "range": [
+            65,
+            65
+          ]
+        },
+        {
+          "probe": "pane",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "normal",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "fixed",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "title",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "id": "home",
+      "observe": [
+        "pane",
+        "item",
+        "toggle",
+        "normal",
+        "fixed",
+        "title",
+        "normalText",
+        "fixedText",
+        "titleText",
+        "status7"
+      ],
+      "ready": [
+        "status7"
+      ],
+      "action": {
+        "type": "resize",
+        "size": [
+          320,
+          280
+        ]
+      },
+      "checks": [
+        {
+          "probe": "item",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "pane",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "normal",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "fixed",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "title",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        }
+      ]
+    }
+  ]
+}

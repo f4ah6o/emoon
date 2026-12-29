@@ -235,6 +235,18 @@ pub fn display_list_to_scene(
   let identity = @scene.AffineTransform::identity()
   let clip_stack : Array[@primitives.Rect] = []
   let clip_chains : Array[@scene.ClipChain] = []
+  // Resolve lazily after a push or pop. Paint spans, images and text
+  // between two changes share the same clip. A sibling at the same
+  // depth can have a different rectangle.
+  let mut clips_changed = false
+  let mut resolved : Int? = None
+  fn current_clip_id() -> Int? {
+    if clips_changed {
+      resolved = clip_chain_id_for(clip_chains, clip_stack)
+      clips_changed = false
+    }
+    resolved
+  }
   let resources : Array[@scene.SceneResource] = []
   let images : Array[UploadedImage] = []
   let items : Array[@scene.SceneItem] = []
@@ -270,7 +282,7 @@ pub fn display_list_to_scene(
       images.push({ resource_id, frame_index: 0, width: iw, height: ih, rgba, })
       next_resource_id += 1UL
     }
-    let clip_id = clip_chain_id_for(clip_chains, clip_stack)
+    let clip_id = current_clip_id()
     match
       @scene.SceneItem::image(
         next_item_id, resource_id, 0, bounds, bounds, identity, 1.0, clip_id,
@@ -315,7 +327,7 @@ pub fn display_list_to_scene(
           Ok(r) => r
           Err(_) => continue
         }
-        let clip_id = clip_chain_id_for(clip_chains, clip_stack)
+        let clip_id = current_clip_id()
         if c.radius > 0.0 {
           let r = clamp_half_min(c.radius, c.w, c.h)
           let shape = match @scene.PaintShape::rounded_quad(bounds, r) {
@@ -388,7 +400,7 @@ pub fn display_list_to_scene(
           Ok(col) => col
           Err(e) => return Err(e)
         }
-        let clip_id = clip_chain_id_for(clip_chains, clip_stack)
+        let clip_id = current_clip_id()
         match
           @scene.SceneItem::paint(
             next_item_id,
@@ -410,12 +422,18 @@ pub fn display_list_to_scene(
         let cw = if c.w < 0.0 { 0.0 } else { c.w }
         let ch = if c.h < 0.0 { 0.0 } else { c.h }
         match @primitives.Rect::new(c.x, c.y, cw, ch) {
-          Ok(r) => clip_stack.push(r)
+          Ok(r) => {
+            clip_stack.push(r)
+            clips_changed = true
+          }
           Err(_) => ()
         }
       }
       // EMOON_DRAW_POP_CLIP
-      4 => ignore(clip_stack.pop())
+      4 => {
+        ignore(clip_stack.pop())
+        clips_changed = true
+      }
       // EMOON_DRAW_TEXT
       5 => {
         if c.text_len == 0U || (c.rgba & 0xFFU) == 0U {
@@ -477,7 +495,7 @@ pub fn display_list_to_scene(
           budget -= rgba.length()
           continue
         }
-        let clip_id = clip_chain_id_for(clip_chains, clip_stack)
+        let clip_id = current_clip_id()
         let built = match family_opt {
           Some(family) =>
             @scene.SceneItem::styled_text_run(

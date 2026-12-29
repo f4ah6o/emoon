@@ -433,3 +433,128 @@ test "mixed and nested SVGs keep the cascade inside symbol elements" {
   }
   assert_false(inert.contains("visible"))
 }
+
+///|
+test "a one-pixel circle outline survives SVG supersampling" {
+  let raw =
+    #|data:image/svg+xml,<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.5" stroke="#213759" stroke-width="1" fill="none"/></svg>
+  let cache = IconRasterCache::new()
+  let pool = []
+  cache.emit_svg(raw, 0, 0, 16, 16, 1, [], pool)
+  assert_eq(pool.length(), 16 * 16 * 4)
+  fn alpha(x : Int32, y : Int32) -> Int32 {
+    pool[(y * 16 + x) * 4 + 3].to_int()
+  }
+  for (x, y) in [(1, 8), (14, 8), (8, 1), (8, 14)] {
+    assert_true(alpha(x, y) > 200)
+  }
+  for (x, y) in [(0, 8), (15, 8), (8, 8), (8, 0), (8, 15)] {
+    assert_eq(alpha(x, y), 0)
+  }
+}
+
+///|
+test "ellipse stroke follows viewBox scale at both axes" {
+  let raw =
+    #|data:image/svg+xml,<svg viewBox="0 0 24 24"><ellipse cx="12" cy="12" rx="8" ry="5" stroke="#214565" stroke-width="2" fill="none"/></svg>
+  let cache = IconRasterCache::new()
+  let pool = []
+  cache.emit_svg(raw, 0, 0, 48, 48, 1, [], pool)
+  assert_eq(pool.length(), 48 * 48 * 4)
+  fn alpha(x : Int32, y : Int32) -> Int32 {
+    pool[(y * 48 + x) * 4 + 3].to_int()
+  }
+  for
+    (x, y) in [
+      (7, 24),
+      (9, 24),
+      (38, 24),
+      (40, 24),
+      (24, 13),
+      (24, 15),
+      (24, 32),
+      (24, 34),
+    ] {
+    assert_true(alpha(x, y) > 220)
+  }
+  for (x, y) in [(5, 24), (11, 24), (24, 24), (24, 11), (24, 17)] {
+    assert_eq(alpha(x, y), 0)
+  }
+}
+
+///|
+test "stroked SVG symbols preserve fill and declared width" {
+  let html =
+    #|<svg width="0" height="0"><defs>
+    #|<symbol id="ring" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" fill="#ffc068" stroke="#103156" stroke-width="3"/></symbol>
+    #|</defs></svg>
+    #|<svg style="display:block;width:24px;height:24px" viewBox="0 0 24 24" width="24" height="24"><use href="#ring"></use></svg>
+  let dl = render_html_to_display_list(html, [], 150, 70)
+  guard dl.cmds.filter(c => c.op == 6) is [image] else {
+    fail("missing symbol")
+  }
+  assert_eq((image.w, image.h, image.text_len), (24.0, 24.0, 2304U))
+  let first = image.text_offset.reinterpret_as_int()
+  fn pixel(x : Int32, y : Int32) -> (Byte, Byte, Byte, Byte) {
+    let i = first + (y * 24 + x) * 4
+    (
+      dl.text_pool[i],
+      dl.text_pool[i + 1],
+      dl.text_pool[i + 2],
+      dl.text_pool[i + 3],
+    )
+  }
+  assert_eq(pixel(12, 12), (b'\xff', b'\xc0', b'\x68', b'\xff'))
+  assert_eq(pixel(1, 12).3, b'\x00')
+  for x in [3, 4, 19, 20] {
+    assert_eq(pixel(x, 12), (b'\x10', b'\x31', b'\x56', b'\xff'))
+  }
+}
+
+///|
+test "stroke and fill opacity are composited before the shape opacity" {
+  let xml =
+    #|<svg viewBox="0 0 20 20" stroke="currentColor" color="#ff0000" stroke-width="4">
+    #|<circle cx="10" cy="10" r="6" stroke-opacity="0.5" opacity="0.5" fill="#0000ff"/>
+    #|</svg>
+  let img = render_icon(@svg.parse_svg_document(xml).unwrap(), 80, 80)
+  let middle = img.get_pixel(40, 40)
+  assert_eq((middle.b, middle.a), (255, 128))
+  let edge = img.get_pixel(60, 40)
+  assert_true(edge.r is (127 | 128) && edge.b is (126 | 127 | 128))
+  assert_eq(edge.a, 128)
+  let rim = img.get_pixel(68, 40)
+  assert_eq((rim.r, rim.b, rim.a), (255, 0, 64))
+  assert_eq(img.get_pixel(74, 40).a, 0)
+}
+
+///|
+test "vertical ellipse uses the viewport origin and surrounds its narrow interior" {
+  let raw =
+    #|<svg viewBox="-10 -15 20 30"><ellipse rx="3" ry="12" cx="0" cy="0" stroke="#143657" stroke-width="5" fill="none"/></svg>
+  let img = render_icon(@svg.parse_svg_document(raw).unwrap(), 80, 120)
+  assert_eq(img.get_pixel(40, 60).a, 0)
+  assert_eq(img.get_pixel(43, 60).a, 255)
+  assert_eq(img.get_pixel(62, 60).a, 0)
+  // A normal inset of 2.5 produces a cusp ~6.42 units up the major axis.
+  assert_eq(img.get_pixel(40, 40).a, 0)
+  assert_eq(img.get_pixel(40, 28).a, 255)
+  assert_eq(img.get_pixel(40, 1).a, 0)
+  assert_eq(img.get_pixel(40, 3).a, 255)
+}
+
+///|
+test "large and zero-width outlines stay within the raster and respect paint order" {
+  let xml =
+    #|<svg viewBox="0 0 8 8"><circle cx="4" cy="4" r="1" stroke="red" stroke-width="1024" fill="blue" paint-order="stroke fill"/>
+    #|<circle cx="4" cy="4" r="2" stroke="blue" stroke-width="0" fill="none"/></svg>
+  let img = render_icon(@svg.parse_svg_document(xml).unwrap(), 32, 32)
+  assert_eq(img.get_pixel(0, 0).r, 255)
+  assert_eq(img.get_pixel(31, 31).r, 255)
+  assert_eq(img.get_pixel(24, 16).r, 255)
+  assert_eq(img.get_pixel(16, 16).b, 255)
+  let empty =
+    #|<svg viewBox="0 0 8 8"><circle cx="4" cy="4" r="0" stroke="red" stroke-width="1024" fill="blue"/></svg>
+  let skipped = render_icon(@svg.parse_svg_document(empty).unwrap(), 32, 32)
+  assert_eq(skipped.get_pixel(16, 16).a, 0)
+}

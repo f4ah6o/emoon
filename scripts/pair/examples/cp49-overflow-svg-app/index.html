@@ -1,0 +1,22 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Stationary overflow contours and SVG outlines</title>
+<style>
+body{margin:0;background:white;color:#203342;font:16px/24px Arial}
+#pane{position:absolute;left:20px;top:20px;width:120px;height:80px;overflow:auto;scrollbar-width:none;border-radius:24px}
+#one,#two,#three{width:120px}
+#one{height:40px;background:#143258}
+#two{height:80px;background:#f9cb73}
+#three{height:40px;background:#6ac392}
+#circle{display:block;position:absolute;left:200px;top:20px;width:64px;height:64px}
+#ellipse{display:block;position:absolute;left:300px;top:20px;width:96px;height:96px}
+#status{position:absolute;left:20px;top:135px}
+</style>
+<div id="pane"><div id="one"></div><div id="two"></div><div id="three"></div></div>
+<svg id="circle" width="64" height="64" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.5" stroke="#213759" stroke-width="1" fill="none"/></svg>
+<svg id="ellipse" width="96" height="96" viewBox="0 0 24 24"><ellipse cx="12" cy="12" rx="8" ry="5" stroke="#214565" stroke-width="2" fill="none"/></svg>
+<div id="status">Ready</div>
+<script>
+const pane=document.getElementById('pane'),status=document.getElementById('status')
+pane.addEventListener('scroll',()=>{status.textContent='Scroll '+pane.scrollTop})
+</script>

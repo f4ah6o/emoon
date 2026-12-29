@@ -42,15 +42,28 @@ fn shorthand_metrics(value : String) -> (String?, WebLeading?) {
 }
 
 ///|
+// The private text leaf has a line height but no CSS line-height kind,
+// spacing policy or overflow mode. Keep those values out of the DOM.
+priv struct TextPaintHint {
+  autospace : Bool
+  ellipsis : Bool
+  baseline : Double?
+}
+
+///|
 // Hints lost when Crater resolves CSS to lengths and intrinsic control sizes.
 priv struct TextLayoutHints {
   families : Map[Int, String]
   normal_text : Map[Int, Bool]
+  normal_lines : Map[Int, (Double, Double)]
+  placed_text : Map[String, TextPaintHint]
   auto_inputs : Map[Int, Bool]
   autospace : Map[Int, Bool]
   clip_svg : Map[Int, Bool]
   wrapped : Map[Int, WrappedText]
   markers : Map[Int, DecimalMarker]
+  corner_shapes : Map[Int, Double]
+  placed_corners : Map[(String, Double, Double), Array[(@model.PaintNode, Double, Bool)]]
   borders : Map[Int, @values.Rect[@values.Color?]]
 }
 
@@ -83,6 +96,7 @@ fn resolve_display_vars(
   let mut inputs = false
   let mut mixes = false
   let mut border_colors = false
+  let mut curves = false
   let mut shadow_vars = false
   let hide_scrollbars = @env.get_env_var("EMOON_HIDE_SCROLLBARS") == Some("1")
   fn gutter_prop(key : String) -> Bool {
@@ -118,6 +132,10 @@ fn resolve_display_vars(
         }
         if decl.property == "box-shadow" && decl.value is Value(v) && v.contains("var(") {
           shadow_vars = true
+          collect(v)
+        }
+        if decl.property == "corner-shape" && decl.value is Value(v) {
+          curves = true
           collect(v)
         }
         if gutter_prop(decl.property) { scrollbar = true }
@@ -165,6 +183,10 @@ fn resolve_display_vars(
     if el.attributes.get(@renderer.crater_dom_id_attr) is Some(id) { reserved[id] = true }
     if el.attributes.contains("data-emoon-focus") { effects_found = true }
     if el.style is Some(style) {
+      if style.contains("corner-shape") {
+        curves = true
+        collect(style)
+      }
       if style.contains("box-shadow") && style.contains("var(") {
         shadow_vars = true
         collect(style)
@@ -223,6 +245,7 @@ fn resolve_display_vars(
       } else { rule.declarations.filter(fn(d) {
         if d.property is ("text-align" | "font-family" | "font-weight" | "line-height" | "font" | "text-autospace") { typography = true; return true }
         if d.property == "pointer-events" { pointer = true; return true }
+        if d.property == "corner-shape" { return true }
         if shadow_vars && d.property == "box-shadow" { return true }
         if border_colors && border_color_property(d.property) { return true }
         if mixes && d.property is ("background" | "background-color") { return true }
@@ -238,7 +261,7 @@ fn resolve_display_vars(
       }
     }
   }
-  if !inputs && !display_rules && !border_colors && !typography && !has_masks && names.is_empty() && !clamps && !scrollbar && !effects_found && !pointer { return }
+  if !inputs && !display_rules && !curves && !border_colors && !typography && !has_masks && names.is_empty() && !clamps && !scrollbar && !effects_found && !pointer { return }
   let sheets = [@css.IndexedStylesheet::new(index)]
   narrow_style_candidates(root, sheets, scrollbars=scrollbar)
   let media = Some(@css.MediaEnvironment::with_color_scheme(ctx.viewport_width, ctx.viewport_height, ctx.color_scheme))
@@ -255,10 +278,12 @@ fn resolve_display_vars(
     let inline_mask = inline.contains("mask") && el.children.is_empty()
     let inline_font = inline.contains("font") || inline.contains("line-height") || inline.contains("text-autospace")
     let inline_border = border_colors && inline.contains("border")
+    let inline_curve = curves && inline.contains("corner-shape")
     let inline_shadow = shadow_vars && inline.contains("box-shadow")
     let inline_clamp = clamps && (inline.contains("display") || inline.contains("-webkit-"))
-    let declarations = if !inline.is_empty() && (inline.contains("pointer-events") || inline_mask || text_input || inline_font || inline_shadow || inline_border || inline_clamp || scrollbar || effects_found) && @css.parse_stylesheet("*{" + inline + "}").rules is [rule] {
+    let declarations = if !inline.is_empty() && (inline.contains("pointer-events") || inline_mask || text_input || inline_font || inline_curve || inline_shadow || inline_border || inline_clamp || scrollbar || effects_found) && @css.parse_stylesheet("*{" + inline + "}").rules is [rule] {
       rule.declarations.filter(fn(d) { mask_prop(d.property) || gutter_prop(d.property) || effect_prop(d.property) || d.property == "pointer-events" ||
+        (inline_curve && d.property == "corner-shape") ||
         (inline_shadow && d.property == "box-shadow") ||
         (inline_border && border_color_property(d.property)) ||
         (inline_font && d.property is ("font" | "font-family" | "font-size" | "font-weight" | "line-height" | "text-autospace")) ||
@@ -311,6 +336,10 @@ fn resolve_display_vars(
         Some(v) => @css_prepare.resolve_css_variables(v, vars).trim().to_owned()
         None => fallback
       }
+    }
+    if curves && rules.has("corner-shape") {
+      let power = corner_power(resolved("corner-shape", "round"))
+      if power != 2 { hints.corner_shapes[layout_id(el)] = power }
     }
     // An embedded SVG has a clipped viewport by default. Respect explicit
     // presentation attributes and the CSS cascade, including visible.
@@ -613,17 +642,14 @@ fn LocalSelectorNode::new(el : @html.Element) -> LocalSelectorNode {
 }
 
 ///|
-// A selector used during the top-down cascade has no descendants yet.
-// Evaluate lists of local compound selectors bottom-up on the parsed DOM.
-fn mark_descendant_lists(root : @html.Element, css : Array[String]) -> Array[String] {
+// The rewrite and the parsed :has() arguments depend only on the sheet.
+// Keep the bounded set of predicates, never a DOM or a match result. A
+// change to the arguments can still produce identical marker names.
+fn prepare_descendant_lists(
+  css : Array[String],
+) -> (Array[String], Array[(LocalSelectorNode) -> Unit]) {
   let markers : Map[String,String] = Map([])
-  let mut cached = None
-  fn tree() -> LocalSelectorNode {
-    if cached is Some(t) { return t }
-    let t = LocalSelectorNode::new(root)
-    cached = Some(t)
-    t
-  }
+  let probes : Array[(LocalSelectorNode) -> Unit] = []
   fn resolve(args : String) -> String? {
     if markers.get(args) is Some(marker) { return Some(marker) }
     if markers.length() >= 64 { return None }
@@ -663,7 +689,7 @@ fn mark_descendant_lists(root : @html.Element, css : Array[String]) -> Array[Str
           }
         }
       }
-      siblings(tree())
+      probes.push(siblings)
       let replacement = "[\{attr}]"
       markers[args] = replacement
       return Some(replacement)
@@ -686,10 +712,11 @@ fn mark_descendant_lists(root : @html.Element, css : Array[String]) -> Array[Str
       item.element.attributes.remove(attr)
       @css.matches_selector_list(item.selector, list)
     }
-    ignore(mark(tree()))
+    probes.push(fn(root) { ignore(mark(root)) })
     let replacement = "[\{attr}]"
     markers[args] = replacement
     Some(replacement)
   }
-  css.map(fn(sheet) { @css_prepare.resolve_has_lists(sheet, resolve) })
+  let rewritten = css.map(fn(sheet) { @css_prepare.resolve_has_lists(sheet, resolve) })
+  (rewritten, probes)
 }

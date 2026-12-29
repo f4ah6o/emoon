@@ -84,6 +84,19 @@ extern "C" fn web_natural_metrics(
   capacity : Int,
 ) -> Int = "emoon_web_natural_metrics"
 
+///|
+#borrow(text, family, out)
+extern "C" fn web_normal_line(
+  text : Bytes,
+  len : Int,
+  family : Bytes,
+  family_len : Int,
+  size : Double,
+  weight : Int,
+  out : FixedArray[Double],
+  capacity : Int,
+) -> Int = "emoon_web_normal_line"
+
 ///| Match the native ink metrics without rebuilding a Pango font map on
 /// every run. Keep the platform path for wrapping and unsupported inputs.
 fn natural_metrics(
@@ -185,26 +198,32 @@ fn text_ink(
   size : Double,
   weight : Double,
   cache? : InkCache,
+  baseline? : Double,
 ) -> (Double, Double, Double, Double) {
   guard line > 0 && ink_measure(text, family, size, weight, cache?) is Some(m) else {
     return (x, y, w, h)
   }
-  let primary = if family.contains("CJK") &&
-    ink_measure("Hg", family, size, weight, cache?) is Some(v) {
-    v
+  let origin = if baseline is Some(used) {
+    used
   } else {
-    m
-  }
-  let (ascent, descent) = font_edges(primary)
-  let leading = if (line - size * 1.2).abs() < 0.001 {
-    0.0
-  } else {
-    (line - ascent - descent) * 0.5
+    let primary = if family.contains("CJK") &&
+      ink_measure("Hg", family, size, weight, cache?) is Some(v) {
+      v
+    } else {
+      m
+    }
+    let (ascent, descent) = font_edges(primary)
+    let leading = if (line - size * 1.2).abs() < 0.001 {
+      0.0
+    } else {
+      (line - ascent - descent) * 0.5
+    }
+    leading.floor() + ascent
   }
   // Blink rounds the line origin independently of the integral leading
   // before the text. Combining those fractions moves half-pixel lines up
   // or down when consecutive rows have fractional heights.
-  let top = (y + 0.5).floor() + leading.floor() + ascent - (m.baseline + 0.5).floor()
+  let top = (y + 0.5).floor() + origin - (m.baseline + 0.5).floor()
   (x, top, w.max(m.logical_width + 1.0), h.max(m.logical_height + 1.0))
 }
 

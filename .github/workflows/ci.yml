@@ -15,7 +15,7 @@ jobs:
       - name: Install native build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y cmake ninja-build pkg-config libx11-dev libzstd-dev libssl-dev libegl1-mesa-dev libgles2-mesa-dev libxkbcommon-dev libpango1.0-dev libfontconfig1-dev fontconfig fonts-dejavu-core fonts-noto-cjk
+          sudo apt-get install -y cmake ninja-build pkg-config libx11-dev libzstd-dev libssl-dev libegl1-mesa-dev libgles2-mesa-dev libxkbcommon-dev libpango1.0-dev libfontconfig1-dev fontconfig fonts-dejavu-core fonts-noto-cjk fonts-liberation
 
       - name: Verify real Noto CJK mixed-kana metrics and raster
         run: |
@@ -26,6 +26,16 @@ jobs:
             display_list/web_fonts.c tests/fixtures/cp42-kana/metrics.c \
             $(pkg-config --libs pangoft2) -lm -o /tmp/emoon-cp42-kana
           /tmp/emoon-cp42-kana
+
+      - name: Verify actual fallback normal-line metrics and sentinel negatives
+        run: |
+          set -euo pipefail
+          test "$(fc-match -f '%{family[0]}' 'Noto Sans CJK JP')" = "Noto Sans CJK JP"
+          case "$(fc-match -f '%{family[0]}' Arial)" in Arial|"Liberation Sans") ;; *) exit 1 ;; esac
+          cc -std=c11 -O2 -Wall -Wextra -Werror $(pkg-config --cflags pangoft2) \
+            display_list/web_fonts.c tests/fixtures/cp51-normal/metrics.c \
+            $(pkg-config --libs pangoft2) -lm -o /tmp/emoon-cp51-normal
+          /tmp/emoon-cp51-normal
 
       - name: Setup Node.js 22
         uses: actions/setup-node@v4

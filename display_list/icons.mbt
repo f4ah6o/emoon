@@ -533,19 +533,25 @@ fn render_icon(doc : @svg.SVGDocument, width : Int, height : Int) -> @svg.Image 
     return result
   }
   if !doc.masks.masks.is_empty() { return @svg.Image::new(width, height) }
+  if shapes is [n] && render_outline(safe.root, n, width, height) is Some(img) {
+    return img
+  }
   // The SVG backend writes solid shapes directly into its output image.
   // Composite translucent siblings in painter order, as for paint servers
   // that require separate coverage maps. Keep intermediate images bounded.
   if shapes.length() > 1 && shapes.length() <= 8 && width <= 256 && height <= 256 &&
      shapes.any(fn(n) {
        n.fill is PaintServerRef(_, _) || n.stroke.paint is PaintServerRef(_, _) ||
-       n.opacity < 1 || n.fill_opacity < 1 || n.stroke_opacity < 1
+       n.opacity < 1 || n.fill_opacity < 1 || n.stroke_opacity < 1 || icon_has_outline(n)
      }) &&
      shapes.all(fn(n) { n.children.is_empty() && !(n.shape is Group) }) {
     let mut result = @svg.Image::new(width, height)
     for shape in shapes {
       let layer = { ..safe, root: { ..safe.root, children: [shape] } }
-      let img = render_paths(layer, [shape], width, height, @svg.Transform::identity())
+      let img = match render_outline(safe.root, shape, width, height) {
+        Some(img) => img
+        None => render_paths(layer, [shape], width, height, @svg.Transform::identity())
+      }
       result = @svg.blend_images(result, img, Normal)
     }
     return result

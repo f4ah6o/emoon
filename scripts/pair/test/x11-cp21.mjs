@@ -9,7 +9,7 @@ import { capture } from '../capture.mjs'
 import { validate } from '../scenario.mjs'
 const bin=resolve(process.env.EMOON_BIN)
 const point=(f,k)=>k==='$scroll'?f.scroll:f.boxes[k]&&[f.boxes[k].x,f.boxes[k].y]
-const names=['grid-labels','page-offsets','resize-scroll','color-wheels','live-size','aligned-items','wrapped-text','ipc-layout','ipc-primary','svg-definitions','font-fallback','list-markers','cp37-edges','cp39-corners','cp40-opacity','round-targets']
+const names=['grid-labels','page-offsets','resize-scroll','color-wheels','live-size','aligned-items','wrapped-text','ipc-layout','ipc-primary','svg-definitions','font-fallback','list-markers','cp37-edges','cp39-corners','cp40-opacity','round-targets','corner-shapes','cp49-overflow-svg','cp51-class-baseline','cp52-has-cache']
 for(const name of names){
   const root=resolve(import.meta.dirname,'../examples')
   const raw=JSON.parse(readFileSync(join(root,name+'.json'),'utf8'))
@@ -32,7 +32,7 @@ for(const name of names){
     trace=await capture({s,app,engine:'emoon',bin,dir,side:'cp21'})
     assert.equal(trace.error,undefined,JSON.stringify(trace.error))
     assert.equal(trace.steps.length,s.steps.length)
-    let markerOpen
+    let markerOpen, titlePrefix
     for(const [i,st] of s.steps.entries()){
       const f=trace.steps[i],prev=trace.steps[i-1]
       assert.ok(f.complete,st.id)
@@ -292,7 +292,133 @@ for(const name of names){
         assert.deepEqual(at(283,67),[69,138,149],'small rounded overlay cutout')
         assert.deepEqual(at(300,84),[23,66,87],'small rounded overlay interior')
       }
-      const checkpoint=name==='live-size'?'CP24':name==='aligned-items'||name==='wrapped-text'?'CP28b':name==='ipc-layout'||name==='ipc-primary'||name==='svg-definitions'?'CP31':name==='font-fallback'?'CP34':name==='list-markers'?'CP35':name==='cp37-edges'?'CP37':name==='cp39-corners'?'CP39':name==='cp40-opacity'?'CP40':name==='round-targets'?'CP43':'CP21'
+      if(name==='corner-shapes'){
+        const square=i>=5&&i<=7,squircle=i>=8&&i<=10
+        const rearOffset=i>=2&&i<12?88:0
+        const frontOffset=(i>=4&&i<7)||(i>=10&&i<13)?88:0
+        const markerX=i===0?20:i<=2?36:136
+        for(const key of ['rear','front']){
+          const box=f.boxes[key]
+          assert.deepEqual([box.x,box.y,box.width,box.height],[20,20,220,150],key+' fixed shape pane')
+        }
+        assert.deepEqual(f.scrollers?.rear,{offset:[0,rearOffset],client:[220,150],extent:[220,238]},'bevel rear scrollport')
+        assert.deepEqual(f.scrollers?.front,{offset:[0,frontOffset],client:[220,150],extent:[220,238]},'shape front scrollport')
+        const mark=f.boxes.mark
+        assert.deepEqual([mark.x,mark.y,mark.width,mark.height],[markerX,204,32,22],'shape click marker')
+        const png=PNG.sync.read(readFileSync(join(dir,f.file)))
+        const at=(x,y)=>{
+          assert.ok(x>=0&&y>=0&&x<png.width&&y<png.height,'shape sample outside viewport')
+          const j=(y*png.width+x)*4;return [...png.data.subarray(j,j+3)]
+        }
+        assert.deepEqual(at(34,34),square||squircle?[24,56,76]:[141,205,214],'shape cutout paint matches target')
+        assert.deepEqual(at(22,22),square?[24,56,76]:[141,205,214],'square limit differs from both curved contours')
+        assert.deepEqual(at(60,60),[24,56,76],'shape interior paint')
+        assert.deepEqual(at(markerX+16,215),[145,54,114],'shape target marker paint')
+        const alpha=f.boxes.alpha,stroke=f.boxes.stroke
+        assert.deepEqual([alpha.x,alpha.y,alpha.width,alpha.height],[300,130,100,60],'alpha shape geometry')
+        assert.deepEqual([stroke.x,stroke.y,stroke.width,stroke.height],[420,130,100,60],'stroke shape geometry')
+        assert.deepEqual(at(302,132),[255,255,255],'alpha bevel cutout')
+        assert.ok(at(350,160).every((v,k)=>Math.abs(v-[136,144,153][k])<=1),'alpha center composited exactly once')
+        assert.deepEqual(at(470,132),[100,63,136],'opaque superellipse stroke')
+        assert.deepEqual(at(470,160),[255,255,255],'hollow superellipse stroke center')
+      }
+      if(name==='cp49-overflow-svg'){
+        const offset=st.id==='down'?80:0
+        const pane=f.boxes.pane
+        assert.deepEqual([pane.x,pane.y,pane.width,pane.height],[20,20,120,80],'stationary overflow contour')
+        assert.deepEqual(f.scrollers?.pane,{offset:[0,offset],client:[120,80],extent:[120,160]},'exact clipped row scrollport')
+        for(const [key,y,h] of [['one',20,40],['two',60,80],['three',140,40]]){
+          const box=f.boxes[key]
+          assert.deepEqual([box.x,box.y,box.width,box.height],[20,y-offset,120,h],'moving row '+key)
+        }
+        for(const [key,x,w] of [['circle',200,64],['ellipse',300,96]]){
+          const box=f.boxes[key]
+          assert.deepEqual([box.x,box.y,box.width,box.height],[x,20,w,w],'SVG geometry '+key)
+        }
+        const png=PNG.sync.read(readFileSync(join(dir,f.file)))
+        const at=(x,y)=>{
+          assert.ok(x>=0&&y>=0&&x<png.width&&y<png.height,'CP49 sample outside viewport')
+          const j=(y*png.width+x)*4;return [...png.data.subarray(j,j+3)]
+        }
+        for(const [x,y] of [[22,22],[137,22],[22,97],[137,97]])
+          assert.deepEqual(at(x,y),[255,255,255],'stationary rounded padding cutout')
+        assert.deepEqual(at(80,25),offset?[249,203,115]:[20,50,88],'paint row at top after scroll')
+        assert.deepEqual(at(80,75),offset?[106,195,146]:[249,203,115],'paint row at bottom after scroll')
+        assert.deepEqual(at(232,52),[255,255,255],'SVG circle hollow center')
+        assert.deepEqual(at(206,52),[33,55,89],'SVG circle opaque stroke center')
+        assert.deepEqual(at(201,52),[255,255,255],'SVG circle exterior')
+        assert.deepEqual(at(348,68),[255,255,255],'SVG ellipse hollow center')
+        assert.deepEqual(at(316,68),[33,69,101],'SVG ellipse opaque stroke center')
+        assert.deepEqual(at(310,68),[255,255,255],'SVG ellipse exterior')
+      }
+      if(name==='cp51-class-baseline'){
+        const height=Number(process.env.CP51_NORMAL_HEIGHT),delta=Number(process.env.CP51_FIXED_DELTA)
+        assert.ok(Number.isSafeInteger(height)&&height>0&&Number.isSafeInteger(delta)&&delta!==0,'actual fallback C reference is required')
+        const deck=i<=1||i>=6,wide=i>=4&&i<=6
+        const offset=[0,4,0,40,40,65,0,0][i]
+        const client=deck?[188,92]:[193,100]
+        const itemSize=deck?[260,96]:[120,wide?165:140]
+        const extent=[Math.max(client[0],itemSize[0]),Math.max(client[1],itemSize[1])]
+        const pane=f.boxes.pane,item=f.boxes.item
+        assert.deepEqual([pane.x,pane.y,pane.width,pane.height],[20,20,200,100],'class fixture fixed pane')
+        assert.deepEqual([item.x,item.y,item.width,item.height],[20,20-offset,...itemSize],'restored ordered class/media rule')
+        assert.deepEqual(f.scrollers?.pane,{offset:[0,offset],client,extent},'class-specific scrollbar and extent')
+        const normal=f.boxes.normal,fixed=f.boxes.fixed,title=f.boxes.title
+        assert.equal(normal.height,height,'real normal strut height')
+        assert.equal(fixed.height,height,'equal fixed line height')
+        assert.equal(normal.width,fixed.width,'identical fallback label width')
+        assert.equal(normal.y,fixed.y,'equal line top')
+        assert.deepEqual([title.x,title.y,title.width,title.height],[20,190,deck?260:wide?70:45,height],'ellipsis line geometry preserved')
+        const png=PNG.sync.read(readFileSync(join(dir,f.file)))
+        const dark=(x,y)=>{
+          const j=(y*png.width+x)*4
+          return png.data[j]<120&&png.data[j+1]<140&&png.data[j+2]<160
+        }
+        const ink=b=>{
+          let top=Infinity,count=0
+          for(let y=Math.ceil(b.y)-4;y<Math.ceil(b.y+b.height)+4;y++)
+            for(let x=Math.ceil(b.x);x<Math.floor(b.x+b.width);x++)
+              if(dark(x,y)){top=Math.min(top,y-b.y);count++}
+          assert.ok(count>=5,'actual fallback glyph ink')
+          return top
+        }
+        assert.equal(ink(fixed)-ink(normal),delta,'fixed leading versus fallback normal ink baseline')
+        // Compare an unchanged leading glyph region through clipping,
+        // rather than treating an absence of visible ellipsis as success.
+        const prefix=[]
+        for(let y=title.y-4;y<title.y+height+4;y++)
+          for(let x=title.x;x<title.x+15;x++) prefix.push(dark(x,y))
+        assert.ok(prefix.some(Boolean),'actual title ink')
+        if(i===0)titlePrefix=prefix
+        else assert.deepEqual(prefix,titlePrefix,'unabridged baseline of stable title prefix')
+        if(!deck){
+          for(let y=title.y-4;y<title.y+height+4;y++)
+            for(let x=title.x+title.width;x<title.x+title.width+12;x++)
+              assert.equal(dark(x,y),false,'ellipsis must not paint outside its box')
+        }
+      }
+      if(name==='cp52-has-cache'){
+        const offsets=[0,100,20,20,20,20,20,0]
+        const widths=[180,180,110,180,180,180,180,180]
+        const heights=[170,170,90,170,90,170,170,170]
+        const [offset,width,height]=[offsets[i],widths[i],heights[i]]
+        const pane=f.boxes.pane,part=f.boxes.part,next=f.boxes.next
+        assert.deepEqual([pane.x,pane.y,pane.width,pane.height],[20,20,200,70],'fixed relative selector pane')
+        assert.deepEqual([part.x,part.y,part.width,part.height],[20,20-offset,width,height],'current relative predicate geometry')
+        assert.deepEqual([next.x,next.y,next.width,next.height],[240,20,60,40],'fixed click target')
+        assert.deepEqual(f.scrollers?.pane,{offset:[0,offset],client:[200,70],extent:[200,height]},'clamp and restore current scroll extent')
+        const png=PNG.sync.read(readFileSync(join(dir,f.file)))
+        const at=(x,y)=>{
+          assert.ok(x>=0&&y>=0&&x<png.width&&y<png.height,'CP52 sample outside viewport')
+          const j=(y*png.width+x)*4;return [...png.data.subarray(j,j+3)]
+        }
+        const fill=height===170?[118,186,150]:[229,176,107]
+        assert.deepEqual(at(80,55),fill,'current descendant selector paint')
+        assert.deepEqual(at(170,55),width===180?fill:[230,243,248],'current relative sibling width paint')
+        assert.deepEqual(at(215,55),[230,243,248],'fixed pane backdrop beyond content')
+        assert.deepEqual(at(80,96),[255,255,255],'scroll clip outside pane')
+      }
+      const checkpoint=name==='live-size'?'CP24':name==='aligned-items'||name==='wrapped-text'?'CP28b':name==='ipc-layout'||name==='ipc-primary'||name==='svg-definitions'?'CP31':name==='font-fallback'?'CP34':name==='list-markers'?'CP35':name==='cp37-edges'?'CP37':name==='cp39-corners'?'CP39':name==='cp40-opacity'?'CP40':name==='round-targets'?'CP43':name==='corner-shapes'?'CP45':name==='cp49-overflow-svg'?'CP49':name==='cp51-class-baseline'?'CP51':name==='cp52-has-cache'?'CP52':'CP21'
       console.log('PASS native '+checkpoint+' '+JSON.stringify({name,step:st.id,checks:st.checks.length,scroll:f.scroll,clicks:f.clicks,wheels:f.wheels}))
     }
   }catch(error){

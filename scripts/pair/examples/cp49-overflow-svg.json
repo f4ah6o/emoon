@@ -1,0 +1,226 @@
+{
+  "schema": 1,
+  "name": "Stationary overflow contour and SVG strokes",
+  "windows": {
+    "main": {
+      "size": [
+        560,
+        280
+      ]
+    }
+  },
+  "probes": {
+    "pane": {
+      "id": "pane"
+    },
+    "one": {
+      "id": "one"
+    },
+    "two": {
+      "id": "two"
+    },
+    "three": {
+      "id": "three"
+    },
+    "circle": {
+      "id": "circle"
+    },
+    "ellipse": {
+      "id": "ellipse"
+    },
+    "status0": {
+      "id": "status",
+      "text": "Ready"
+    },
+    "status1": {
+      "id": "status",
+      "text": "Scroll 80"
+    },
+    "status2": {
+      "id": "status",
+      "text": "Scroll 0"
+    }
+  },
+  "steps": [
+    {
+      "id": "open",
+      "observe": [
+        "pane",
+        "one",
+        "two",
+        "three",
+        "circle",
+        "ellipse",
+        "status0"
+      ],
+      "ready": [
+        "status0"
+      ],
+      "window": "main"
+    },
+    {
+      "id": "down",
+      "observe": [
+        "pane",
+        "one",
+        "two",
+        "three",
+        "circle",
+        "ellipse",
+        "status1"
+      ],
+      "ready": [
+        "status1"
+      ],
+      "action": {
+        "type": "wheel",
+        "at": [
+          80,
+          60
+        ],
+        "direction": "down",
+        "ticks": 1
+      },
+      "checks": [
+        {
+          "probe": "one",
+          "axis": "y",
+          "range": [
+            -80,
+            -80
+          ]
+        },
+        {
+          "probe": "two",
+          "axis": "y",
+          "range": [
+            -80,
+            -80
+          ]
+        },
+        {
+          "probe": "three",
+          "axis": "y",
+          "range": [
+            -80,
+            -80
+          ]
+        },
+        {
+          "probe": "pane",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "circle",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "ellipse",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "id": "home",
+      "observe": [
+        "pane",
+        "one",
+        "two",
+        "three",
+        "circle",
+        "ellipse",
+        "status2"
+      ],
+      "ready": [
+        "status2"
+      ],
+      "action": {
+        "type": "wheel",
+        "at": [
+          80,
+          60
+        ],
+        "direction": "up",
+        "ticks": 1
+      },
+      "checks": [
+        {
+          "probe": "one",
+          "axis": "y",
+          "range": [
+            80,
+            80
+          ]
+        },
+        {
+          "probe": "two",
+          "axis": "y",
+          "range": [
+            80,
+            80
+          ]
+        },
+        {
+          "probe": "three",
+          "axis": "y",
+          "range": [
+            80,
+            80
+          ]
+        },
+        {
+          "probe": "pane",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "circle",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "ellipse",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        }
+      ]
+    }
+  ]
+}
