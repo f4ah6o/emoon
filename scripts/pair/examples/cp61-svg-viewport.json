@@ -1,0 +1,328 @@
+{
+  "schema": 1,
+  "name": "Logical SVG viewport coverage",
+  "windows": {
+    "main": {
+      "size": [
+        320,
+        230
+      ]
+    }
+  },
+  "probes": {
+    "inline": {
+      "id": "inline"
+    },
+    "replaced": {
+      "id": "replaced"
+    },
+    "turn": {
+      "id": "turn"
+    },
+    "masked": {
+      "id": "masked"
+    },
+    "gradient": {
+      "id": "gradient"
+    },
+    "toggle": {
+      "id": "toggle"
+    },
+    "status0": {
+      "id": "status",
+      "text": "Half"
+    },
+    "status1": {
+      "id": "status",
+      "text": "Three quarters"
+    },
+    "status2": {
+      "id": "status",
+      "text": "Half"
+    }
+  },
+  "steps": [
+    {
+      "id": "open",
+      "observe": [
+        "inline",
+        "replaced",
+        "turn",
+        "masked",
+        "gradient",
+        "toggle",
+        "status0"
+      ],
+      "ready": [
+        "status0"
+      ],
+      "window": "main"
+    },
+    {
+      "id": "grow",
+      "observe": [
+        "inline",
+        "replaced",
+        "turn",
+        "masked",
+        "gradient",
+        "toggle",
+        "status1"
+      ],
+      "ready": [
+        "status1"
+      ],
+      "window": "main",
+      "action": {
+        "type": "click",
+        "at": [
+          270,
+          40
+        ]
+      },
+      "checks": [
+        {
+          "probe": "inline",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "open"
+        },
+        {
+          "probe": "inline",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "open"
+        },
+        {
+          "probe": "replaced",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "open"
+        },
+        {
+          "probe": "replaced",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "open"
+        },
+        {
+          "probe": "turn",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "open"
+        },
+        {
+          "probe": "turn",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "open"
+        },
+        {
+          "probe": "masked",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "open"
+        },
+        {
+          "probe": "masked",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "open"
+        },
+        {
+          "probe": "gradient",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "open"
+        },
+        {
+          "probe": "gradient",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "open"
+        },
+        {
+          "probe": "toggle",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "open"
+        },
+        {
+          "probe": "toggle",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "open"
+        }
+      ]
+    },
+    {
+      "id": "restore",
+      "observe": [
+        "inline",
+        "replaced",
+        "turn",
+        "masked",
+        "gradient",
+        "toggle",
+        "status2"
+      ],
+      "ready": [
+        "status2"
+      ],
+      "window": "main",
+      "action": {
+        "type": "click",
+        "at": [
+          270,
+          40
+        ]
+      },
+      "checks": [
+        {
+          "probe": "inline",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "grow"
+        },
+        {
+          "probe": "inline",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "grow"
+        },
+        {
+          "probe": "replaced",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "grow"
+        },
+        {
+          "probe": "replaced",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "grow"
+        },
+        {
+          "probe": "turn",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "grow"
+        },
+        {
+          "probe": "turn",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "grow"
+        },
+        {
+          "probe": "masked",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "grow"
+        },
+        {
+          "probe": "masked",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "grow"
+        },
+        {
+          "probe": "gradient",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "grow"
+        },
+        {
+          "probe": "gradient",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "grow"
+        },
+        {
+          "probe": "toggle",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "grow"
+        },
+        {
+          "probe": "toggle",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "grow"
+        }
+      ]
+    }
+  ]
+}

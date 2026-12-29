@@ -1425,3 +1425,24 @@ test('CP58 image fixture keeps local asset identity and switches inline viewport
     assert.match(snap.html,new RegExp('<svg[^>]*id="meet"[^>]*preserveaspectratio="'+(changed?'none':'xMidYMid meet')+'"','i'))
   }
 })
+
+test('CP61 logical SVG fixture preserves inline/replaced identity and mask attributes', () => {
+  const win=renderer(),doc=win.document
+  const html=readFileSync(new URL('../pair/examples/cp61-svg-viewport-app/index.html',import.meta.url),'utf8')
+  win.__emoonSetBodyHtml(html)
+  assert.equal(doc.getElementById('status').textContent,'Starting')
+  runInNewContext(/<script>([\s\S]*?)<\/script>/.exec(html)[1],win)
+  const inline=doc.getElementById('inline'),replaced=doc.getElementById('replaced'),masked=doc.getElementById('masked')
+  for(let i=0;i<3;i++){
+    if(i)doc.getElementById('toggle').dispatchEvent(new win.MouseEvent('click',{bubbles:true}))
+    assert.equal(doc.body.className,i===1?'changed':'')
+    assert.equal(doc.getElementById('status').textContent,i===1?'Three quarters':'Half')
+    assert.equal(doc.getElementById('inline'),inline)
+    assert.equal(doc.getElementById('replaced'),replaced)
+    assert.equal(doc.getElementById('masked'),masked)
+    assert.equal(replaced.getAttribute('src'),'tile.svg')
+    const snap=win.__emoonLayoutSnapshot(320,230)
+    assert.match(snap.html,/<mask[^>]*maskunits="userSpaceOnUse"[^>]*maskcontentunits="userSpaceOnUse"/i)
+    assert.match(snap.html,/<svg[^>]*id="masked"[^>]*preserveaspectratio="xMaxYMid meet"/i)
+  }
+})
