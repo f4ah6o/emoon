@@ -288,3 +288,48 @@ test "display_list_to_scene preserves scale and Japanese+emoji text; headless_eg
   assert_true(host.stop() is Ok(_))
 }
 
+
+///|
+test "adjacent spans share clip chains without retaining the last sibling's clip" {
+  let brush = make_cmd(1, 0, 0, 8, 1, 0x224466ffU)
+  let border = make_cmd(2, 0, 1, 8, 3, 0x336688ffU, border_width=1)
+  let outer = make_cmd(3, 0, 0, 100, 90, 0U)
+  let a = make_cmd(3, 0, 0, 20, 12, 0U)
+  let b = make_cmd(3, 25, 0, 20, 12, 0U)
+  let pop = make_cmd(4, 0, 0, 0, 0, 0U)
+  let page = @display_list.render_html_to_display_list(
+    "<main></main>",
+    [],
+    110,
+    95,
+  )
+  page.cmds.clear()
+  for
+    command in [
+      brush, outer, brush, brush, border, a, brush, border, pop, b, brush, brush,
+      pop, brush, a, brush, pop, pop, brush, outer, a, pop, pop, brush,
+    ] {
+    page.cmds.push(command)
+  }
+  let scene = match display_list_to_scene(page, 110, 95, web_paint=true) {
+    Ok(v) => v.snapshot
+    Err(e) => fail(e)
+  }
+  assert_eq(scene.items().map(i => i.clip_chain_id()), [
+    None,
+    Some(0),
+    Some(0),
+    Some(0),
+    Some(1),
+    Some(1),
+    Some(2),
+    Some(2),
+    Some(0),
+    Some(1),
+    None,
+    None,
+  ])
+  let chains = scene.clip_chains()
+  assert_eq(chains.map(c => c.rects().length()), [1, 2, 2])
+  assert_true(chains[1].rects()[1] != chains[2].rects()[1])
+}

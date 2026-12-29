@@ -1572,3 +1572,143 @@ test "text in a tall line above a fading tile does not tint its descendants" {
     0xffffffffU, 0xffffffffU,
   ])
 }
+
+///|
+test "early class pruning keeps late attributes and alternatives in source order" {
+  let root = @html.parse_document("<main class='shown'><p class='row'></p></main>").root
+  let css =
+    #|.gone{position:sticky}.gone .row{height:1px}.row.gone{height:2px}
+    #|[data-emoon-scrollbar]{width:6px}.shown .row{height:3px}
+    #|:not(.gone){height:4px}:is(.gone,.row){height:5px}
+    #|@media (min-width:180px){.shown .row{height:6px}}
+  let sheet = @css.parse_stylesheet(css)
+  let original = @css.IndexedStylesheet::new(sheet)
+  let indexes = [original]
+  let sources = [sheet]
+  narrow_style_candidates(root, indexes, sources~, classes_only=true)
+  assert_eq(sheet.rules.length(), 8)
+  assert_eq(sources[0].rules.length(), 5)
+  assert_true(physical_equal(sources[0], indexes[0].stylesheet))
+  for i, rule in sources[0].rules {
+    assert_true(physical_equal(sheet.rules[i + 3], rule))
+  }
+  let first = indexes[0]
+  narrow_style_candidates(root, indexes, sources~, classes_only=true)
+  assert_true(physical_equal(first, indexes[0]))
+  narrow_style_candidates(root, indexes, sources~)
+  assert_eq(sources[0].rules.length(), 4)
+  assert_eq(first.stylesheet.rules.length(), 5)
+  assert_eq(original.stylesheet.rules.length(), 8)
+}
+
+///|
+test "class changes restore scrollbars and media rules from the same external sheet" {
+  let page = LiveDomLayout::new(320, 160)
+  let css = [
+    "body{margin:0}main{width:200px;height:100px;overflow:auto;box-sizing:border-box}" +
+    ".deck::-webkit-scrollbar{width:12px;height:8px}.deck #item{width:260px;height:96px}" +
+    ".list::-webkit-scrollbar{width:7px;height:9px}.list #item{width:120px;height:140px}" +
+    "@media(min-width:400px){.list #item{height:165px}}",
+  ]
+  let mut original = None
+  for (name, width, client, max_x, max_y) in [
+    ("deck", 320.0, 188.0, 72.0, 4.0), ("list", 320.0, 193.0, 0.0, 40.0),
+    ("list", 440.0, 193.0, 0.0, 65.0), ("deck", 320.0, 188.0, 72.0, 4.0),
+  ] {
+    page.set_viewport(width, 160)
+    page.set_document(
+      "<main class='\{name}' data-crater-domid='7'><div id='item'></div></main>",
+      css~,
+    )
+    ignore(page.ensure_layout())
+    let bundle = page.sheets.unwrap().bundle.stylesheets
+    if original is Some(first) && width == 320 && name == "list" {
+      assert_true(physical_equal(first, bundle))
+    }
+    original = Some(bundle)
+    guard page.scroll.ports.get(7) is Some(port) else { fail("missing port") }
+    assert_eq(port.rect.width, client)
+    assert_eq(port.max_x, max_x)
+    assert_eq(port.max_y, max_y)
+    assert_eq(page.wheel(45, 50, 0, 120), Some(7))
+    assert_eq(scrolled_box(page, "item").y, -max_y)
+    page.reset_scroll()
+  }
+}
+
+///|
+test "a reused relative selector reads new descendants and later siblings" {
+  let page = LiveDomLayout::new(420, 270)
+  let css = [
+    "section{width:110px;height:24px}section:has(.tag,[data-notice]){height:44px}",
+    "section:has(~[data-alert],~[data-row]>*){width:220px}aside:has(.tag,[data-notice]){height:10px}",
+  ]
+  fn show(content : String, sibling : String) -> (Double, Double) raise {
+    page.set_document(
+      "<section id='box'>\{content}</section>\{sibling}",
+      css=css.copy(),
+    )
+    let b = scrolled_box(page, "box")
+    (b.width, b.height)
+  }
+  assert_eq(show("<p><i class='tag'></i></p>", "<aside data-row><i></i></aside>"), (220.0, 44.0))
+  let first = page.sheets.unwrap().has_probes
+  assert_eq(first.length(), 2)
+  assert_eq(show("<p></p>", "<aside data-row>text</aside>"), (110.0, 24.0))
+  assert_eq(show("<i data-notice></i>", "<aside></aside>"), (110.0, 44.0))
+  assert_eq(show("", "<aside data-alert></aside>"), (220.0, 24.0))
+  assert_true(physical_equal(first, page.sheets.unwrap().has_probes))
+}
+
+///|
+test "identical marker names do not alias different relative selectors" {
+  let page = LiveDomLayout::new(420, 270)
+  let html = "<main id='box'><span class='active'></span></main>"
+  fn show(name : String) -> Double raise {
+    let css = ["main{height:12px}main:has(.\{name}){height:56px}"]
+    page.set_document(html, css~)
+    scrolled_box(page, "box").height
+  }
+  assert_eq(show("active"), 56.0)
+  let first = page.sheets.unwrap()
+  assert_eq(show("inactive"), 12.0)
+  let second = page.sheets.unwrap()
+  assert_eq(first.rewritten, second.rewritten)
+  assert_true(physical_equal(first.bundle.stylesheets, second.bundle.stylesheets))
+  assert_false(physical_equal(first.has_probes, second.has_probes))
+  assert_eq(show("active"), 56.0)
+  page.set_document(html, css=["main{height:9px}"])
+  assert_eq(scrolled_box(page, "box").height, 9.0)
+  assert_true(page.sheets.unwrap().has_probes.is_empty())
+}
+
+///|
+test "a reused has predicate clamps the old scroll offset when content shrinks" {
+  let page = LiveDomLayout::new(320, 200)
+  let css = [
+    "body{margin:0}main{width:180px;height:70px;overflow:auto;scrollbar-width:none}" +
+    "section{height:90px}section:has(.expanded){height:170px}i{display:block;height:5px}",
+  ]
+  fn load(name : String) -> Double raise {
+    page.set_document(
+      "<main data-crater-domid='6'><section id='part'><i class='\{name}'></i></section></main>",
+      css~,
+    )
+    ignore(page.ensure_layout())
+    guard page.scroll.ports.get(6) is Some(p) else { fail("no scroll port") }
+    p.max_y
+  }
+  assert_eq(load("expanded"), 100.0)
+  let probes = page.sheets.unwrap().has_probes
+  assert_eq(page.wheel(30, 30, 0, 120), Some(6))
+  assert_eq(scrolled_box(page, "part").y, -100.0)
+  assert_eq(load("folded"), 20.0)
+  assert_eq(scrolled_box(page, "part").y, -20.0)
+  assert_eq(load("expanded"), 100.0)
+  assert_eq(scrolled_box(page, "part").y, -20.0)
+  assert_true(physical_equal(probes, page.sheets.unwrap().has_probes))
+  page.reset_scroll()
+  assert_eq(load("folded"), 20.0)
+  assert_eq(scrolled_box(page, "part").y, 0.0)
+  assert_false(physical_equal(probes, page.sheets.unwrap().has_probes))
+}

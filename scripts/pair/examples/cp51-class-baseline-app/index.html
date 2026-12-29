@@ -1,0 +1,40 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Class pruning and fallback baseline</title>
+<style>
+body{margin:0;background:white;color:#203342;font:16px/24px Arial}
+#pane{position:absolute;left:20px;top:20px;width:200px;height:100px;overflow:auto;box-sizing:border-box;background:#e6f3f8}
+.deck #pane::-webkit-scrollbar{width:12px;height:8px}
+.deck #item{width:260px;height:96px}
+.list #pane::-webkit-scrollbar{width:7px;height:9px}
+.list #item{width:120px;height:140px}
+@media (min-width:400px){.list #item{height:165px}.list #title{width:70px}}
+.gone #item{height:1px}
+#item.gone{height:2px}
+:is(.gone,.deck,.list) #item{background:#b7e4db}
+#toggle{position:absolute;left:240px;top:20px;width:66px;height:40px;background:#d8e5f7;line-height:40px;text-align:center}
+#status{position:absolute;left:240px;top:70px}
+#normalBtn,#fixedBtn{position:absolute;left:20px;top:140px;display:inline-flex;padding:0;border:0;background:white;color:#203342;font-family:sans-serif;font-size:12.5px;line-height:normal;text-autospace:normal}
+#fixedBtn{left:160px}
+#title{position:absolute;left:20px;top:190px;font-family:sans-serif;font-size:12.5px;line-height:normal;text-autospace:normal;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;background:white}
+.deck #title{width:260px}
+.list #title{width:45px}
+@media (min-width:400px){.list #title{width:70px}}
+</style>
+<body class="deck">
+<div id="pane"><div id="item"></div></div>
+<div id="toggle" role="button">Toggle</div><div id="status">Starting</div>
+<button id="normalBtn"><span id="normal">第2章を開く</span></button>
+<button id="fixedBtn"><span id="fixed">第2章を開く</span></button>
+<div id="title">Read this section 章を読む</div>
+<script>
+const get=id=>document.getElementById(id)
+const pane=get('pane'),status=get('status'),fixed=get('fixed')
+fixed.style.lineHeight=get('normal').getBoundingClientRect().height+'px'
+let list=false
+status.textContent='Deck'
+get('toggle').addEventListener('click',()=>{
+ list=!list;document.body.className=list?'list':'deck'
+ pane.scrollTop=0;pane.scrollLeft=0;status.textContent=list?'List':'Deck'
+})
+</script>

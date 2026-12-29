@@ -1,0 +1,44 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Relative selector cache</title>
+<style>
+body{margin:0;background:white;color:#203342;font:16px/24px Arial}
+#pane{position:absolute;left:20px;top:20px;width:200px;height:70px;overflow:auto;scrollbar-width:none;background:#e6f3f8}
+#part{width:110px;height:90px;background:#e5b06b}
+#part i{display:block;height:5px}
+aside{display:none}
+#next{position:absolute;left:240px;top:20px;width:60px;height:40px;background:#d8e5f7;line-height:40px;text-align:center}
+#status{position:absolute;left:20px;top:120px}
+</style>
+<body>
+<main id="pane"><section id="part"><div><i class="expanded"></i></div></section><aside id="row" data-row><i></i></aside></main>
+<div id="next" role="button">Next</div><div id="status">Starting</div>
+<script>
+const get=id=>document.getElementById(id)
+const part=get('part'),row=get('row'),status=get('status')
+const initial='#part:has(.expanded,[data-notice]){height:170px;background:#76ba96}#part:has(~[data-alert],~[data-row]>*){width:180px}'
+const rules=document.createElement('style')
+rules.id='rules';rules.textContent=initial;document.head.appendChild(rules)
+let step=0
+status.textContent='Expanded'
+get('next').addEventListener('click',()=>{
+  ++step
+  if(step===1){
+    part.innerHTML='<div><i class="folded"></i></div>';row.textContent='text only'
+    status.textContent='Folded'
+  }else if(step===2){
+    part.innerHTML='<i data-notice></i>';row.setAttribute('data-alert','')
+    status.textContent='Notice'
+  }else if(step===3){
+    rules.textContent=initial.replace('.expanded,[data-notice]','.other,[data-missing]')
+    status.textContent='Rules changed'
+  }else if(step===4){
+    part.innerHTML='<i class="other"></i>'
+    status.textContent='Other'
+  }else if(step===5){
+    rules.textContent=initial;part.innerHTML='<div><i class="expanded"></i></div>'
+    row.removeAttribute('data-alert');row.innerHTML='<i></i>'
+    status.textContent='Restored'
+  }
+})
+</script>

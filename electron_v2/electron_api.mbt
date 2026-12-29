@@ -441,6 +441,8 @@ pub struct ManagedWindow {
   mut closed : Bool
   mut visible : Bool
   mut redraw_pending : Bool
+  // A native submission belongs to the window, even across navigation.
+  priv mut x11_frame_pending : Bool
   priv mut layout_resync_pending : Bool
   priv frame_trace : FrameTrace?
 }
@@ -751,6 +753,7 @@ pub fn ElectronV2Runtime::create_window(
     current_url: "",
     closed: false,
     redraw_pending: false,
+    x11_frame_pending: false,
     layout_resync_pending: false,
     frame_trace: FrameTrace::from_env(),
     visible,
@@ -862,6 +865,14 @@ fn ElectronV2Runtime::render_window_scene(
       Err(e) => return Err(e)
     }
   }
+  // X11 cannot accept another frame for this window until we consume
+  // FrameCompleted. Keep layout and surface sizing synchronous, but don't
+  // convert the scene and upload its images only to get Busy. The owner
+  // will submit the latest layout on completion. Captures are synchronous.
+  if !capture && win.x11_frame_pending {
+    win.redraw_pending = true
+    return Ok(dl.cmds.length())
+  }
   // Registered images share the Linux upload budget with transient
   // scene resources. Keep the standard text path if any are registered.
   let linux = self.gpui_host is (Headless(_) | X11(_))
@@ -910,6 +921,7 @@ fn ElectronV2Runtime::render_window_scene(
   if capture {
     match self.gpui_host.present_and_capture(win.gpui_window, converted.snapshot) {
       Ok((cw, ch, rgba)) => {
+        win.x11_frame_pending = self.gpui_host is X11(_)
         win.last_capture_w = cw
         win.last_capture_h = ch
         win.last_capture_rgba = Some(rgba)
@@ -923,6 +935,7 @@ fn ElectronV2Runtime::render_window_scene(
         // X11 releases its frame fence only when the UI pump consumes
         // FrameCompleted. Retrying synchronously would block that same pump.
         win.redraw_pending = status is Deferred
+        win.x11_frame_pending = status is Presented && self.gpui_host is X11(_)
         if status is Presented && win.frame_trace is Some(trace) {
           if trace.submitted(win.id, win.layout) is Some(line) {
             println(line)
@@ -992,6 +1005,7 @@ fn ElectronV2Runtime::resume_redraw(
   self : ElectronV2Runtime,
   win : ManagedWindow,
 ) -> Unit {
+  win.x11_frame_pending = false
   if win.redraw_pending && !win.closed {
     match self.window_render_to_gpui(win.id) {
       Ok(_) => ()

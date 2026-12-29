@@ -817,3 +817,109 @@ test "tight mixed kana line boxes end on source UTF-8 boundaries" {
   assert_eq(out[3], out[1])
   assert_eq(out[4], -1)
 }
+
+///|
+test "normal fallback ink and fixed leading can differ in the same height box" {
+  if @linux_text.require_grayscale_raster() is Err(_) { return }
+  let label = "第2章を開く"
+  let family = web_family("sans-serif", label)
+  guard ink_measure(label, family, 12.5, 400) is Some(m) &&
+    ink_measure("Hg", family, 12.5, 400) is Some(primary) &&
+    m.unknown_glyph_count == 0 else { return }
+  let (a, d) = font_edges(m)
+  let (top, bottom) = font_edges(primary)
+  // Use the installed fonts. Only the fallback-dominated case has two
+  // different baselines to distinguish with identical box heights.
+  guard a > top && d > bottom && a - top > d - bottom else { return }
+  let page = LiveDomLayout::new(400, 90)
+  let html =
+    #|<main><button><span id="first">第2章を開く</span></button><button><span id="next">第2章を開く</span></button></main>
+  let sheet =
+    #|body{margin:0;font-family:sans-serif;line-height:normal;text-autospace:normal}
+    #|main{display:flex;flex-direction:column;align-items:flex-start}
+    #|button{display:inline-flex;padding:0;border:0;font:inherit;font-size:12.5px}
+  let height = a + d
+  for fixed in ["next", "first", "next"] {
+    page.set_document(html, css=[sheet + "#\{fixed}{line-height:\{height}px}"])
+    let dl = page.ensure_layout()
+    let runs = dl.cmds.filter(c => c.op == 5)
+    assert_eq(runs.length(), 2)
+    for i, id in ["first", "next"] {
+      let box = scrolled_box(page, id)
+      assert_eq(box.height, height)
+      assert_true(dl.text_autospace(runs[i]))
+      let offset = if id == fixed { top + ((height - top - bottom) / 2).floor() - a } else { 0.0 }
+      assert_eq(runs[i].y, box.y + offset)
+    }
+  }
+}
+
+///|
+test "normal single line height rounds the two edges separately before scroll layout" {
+  if @linux_text.require_grayscale_raster() is Err(_) { return }
+  let page = LiveDomLayout::new(250, 120)
+  let label = "書架"
+  let family = web_family("sans-serif", label)
+  for size in [12.0, 12.5, 13.0, 14.0] {
+    guard ink_measure(label, family, size, 400) is Some(m) &&
+      ink_measure("Hg", family, size, 400) is Some(primary) &&
+      m.unknown_glyph_count == 0 else { continue }
+    let (a, d) = font_edges(m)
+    let (top, bottom) = font_edges(primary)
+    if a > top && d > bottom {
+      page.set_document("<div id='one'>書架</div><div id='two'>書架</div>", css=[
+        "body{margin:0}div{font-family:sans-serif;font-size:\{size}px;line-height:normal}",
+      ])
+      assert_eq(scrolled_box(page, "one").height, a + d)
+      assert_eq(scrolled_box(page, "two").y, a + d)
+    }
+  }
+}
+
+///|
+test "normal line metrics reject multiple lines and incorrect output size" {
+  let text = b"Read\nanother"
+  let font = b"Liberation Sans"
+  let result = FixedArray::make(2, -1.0)
+  assert_eq(web_normal_line(
+    text, text.length(), font, font.length(), 14, 400, result, 2,
+  ), 0)
+  assert_eq(web_normal_line(
+    text, 4, font, font.length(), 14, 400, result, 1,
+  ), 0)
+  assert_eq(web_normal_line(
+    text, 4, font, font.length(), 0, 400, result, 2,
+  ), 0)
+  assert_eq(result[0], -1.0)
+  assert_eq(result[1], -1.0)
+}
+
+///|
+test "eliding a normal label keeps the unabridged line baseline on resize" {
+  if @linux_text.require_grayscale_raster() is Err(_) { return }
+  let label = "Read this section 章を読む"
+  let page = LiveDomLayout::new(360, 90)
+  let css = "body{margin:0}div{font-family:sans-serif;font-size:12.5px;line-height:normal;text-autospace:normal;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}"
+  page.set_document("<div id='title'>" + label + "</div>", css=[css])
+  let initial = scrolled_box(page, "title")
+  let mut baseline = -1.0
+  for width in [360.0, 45.0, 70.0, 360.0] {
+    page.set_viewport(width, 90)
+    let dl = page.ensure_layout()
+    let visible = only_painted_run(page)
+    guard dl.cmds.filter(c => c.op == 5) is [run] else { fail("missing label") }
+    assert_true(dl.text_autospace(run))
+    assert_eq(scrolled_box(page, "title").height, initial.height)
+    if width == 360 {
+      assert_eq(visible, label)
+    } else {
+      assert_true(visible.has_suffix("…"))
+    }
+    let family = web_family("sans-serif", visible)
+    guard ink_measure(visible, family, 12.5, 400) is Some(m) else { fail("metrics") }
+    let at = run.y + (m.baseline + 0.5).floor()
+    if baseline < 0 { baseline = at }
+    assert_eq(at, baseline)
+    assert_true(page.get_bounding_client_rect("text:0") is None)
+  }
+}

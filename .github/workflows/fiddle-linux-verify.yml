@@ -91,6 +91,15 @@ jobs:
           EMOON_LINK_ENABLE_GC_SECTIONS=1 moon run scripts/link_with_libnode.mbtx --target native -- "$LIBNODE_STAGE_DIR"
           ls -lh _build/native/release/build/cmd/emoon/emoon.exe
 
+      - name: Verify actual X11 per-window pending frame and capture ordering
+        run: |
+          set -euo pipefail
+          GPUI_NATIVE_E2E=1 xvfb-run -a -s "-screen 0 1024x768x24 -nolisten tcp" \
+            moon test --target native -p f4ah6o/emoon/electron_v2 \
+            --filter 'queued redraws keep window-local scroll positions across document replacement' \
+            2>&1 | tee /tmp/emoon-cp49-frame.log
+          grep -F 'Total tests: 1, passed: 1, failed: 0.' /tmp/emoon-cp49-frame.log
+
       - name: Verify real linked Electron net streaming on loopback
         run: |
           set -euo pipefail
@@ -130,6 +139,16 @@ jobs:
           set -euo pipefail
           EMOON_BIN="$PWD/_build/native/release/build/cmd/emoon/emoon.exe" node scripts/pair/test/x11-cp17.mjs
 
+      - name: Resolve real fallback baseline expectations for X11 CP51
+        run: |
+          set -euo pipefail
+          test "$(fc-match -f '%{family[0]}' 'Noto Sans CJK JP')" = "Noto Sans CJK JP"
+          cc -std=c11 -O2 -Wall -Wextra -Werror $(pkg-config --cflags pangoft2) \
+            display_list/web_fonts.c tests/fixtures/cp51-normal/metrics.c \
+            $(pkg-config --libs pangoft2) -lm -o /tmp/emoon-cp51-normal
+          /tmp/emoon-cp51-normal | tee /tmp/emoon-cp51-normal.log
+          grep -E '^CP51_(NORMAL_HEIGHT|FIXED_DELTA)=-?[0-9]+$' /tmp/emoon-cp51-normal.log >> "$GITHUB_ENV"
+
       - name: Verify real X11 CP21 grid scroll, root offsets and clipped SVG artwork
         run: |
           set -euo pipefail
@@ -145,6 +164,7 @@ jobs:
           path: |
             _work/cp21-fixture-failure/*/failure.json
             _work/cp21-fixture-failure/*/cp21-*.png
+            _work/cp21-fixture-failure/cp52-has-cache/startup-stderr.txt
 
       - name: Verify real linked IPC invoke and notification lifecycle
         run: |

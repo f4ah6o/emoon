@@ -493,6 +493,8 @@ fn ScrollState::place(
   gutters : Map[Int32, ScrollbarGutter],
   hints : TextLayoutHints,
 ) -> @model.PaintNode {
+  hints.placed_corners.clear()
+  hints.placed_text.clear()
   let old = self.ports
   self.ports = Map([])
   self.by_id.clear()
@@ -668,7 +670,9 @@ fn ScrollState::place(
       None => n.clip
     }
     let input_clip = clipped_to(if fixed { viewport } else { clip }, rect, x, y)
-    let inherited = if fixed { None } else { ancestors }
+    let layer = ancestors is Some({ shaped: true, .. }) &&
+      (s.position != Static || n.paint.opacity < 1 || !s.transform.is_none())
+    let inherited = if fixed { None } else if layer { layer_hit_clip(ancestors) } else { ancestors }
     let visible = intersect_clip(outer, input_clip)
     let drawn = active && n.paint.should_render() && n.paint.opacity > 0.001
     let mut nested = if fixed { page } else { port }
@@ -772,15 +776,19 @@ fn ScrollState::place(
         }
       }
     }
+    let power = if !hints.corner_shapes.is_empty() && hints.corner_shapes.get(uid) is Some(p) &&
+      effective_radius(n.paint, outer.width, outer.height) > 0 {
+      effective_corner_power(p, effective_radius(n.paint, outer.width, outer.height))
+    } else { 2.0 }
     if drawn &&
       n.tag != "#text" &&
       s.pointer_events != None &&
       visible.width > 0 &&
       visible.height > 0 {
-      self.hits.push((visible, uid, nested, rounded_hit_clip(inherited, outer, n.paint)))
+      self.hits.push((visible, uid, nested, rounded_clip(inherited, outer, n.paint, power)))
     }
     let child_corners = if n.clips_content() && !n.children.is_empty() {
-      rounded_hit_clip(inherited, outer, n.paint, padding=true)
+      rounded_clip(inherited, outer, n.paint, power, padding=true)
     } else {
       inherited
     }
@@ -882,6 +890,7 @@ fn ScrollState::place(
     // Crater's fixed half-em estimate can discard arbitrary characters
     // before shaping. Preserve the full DOM text and scroll extent. Only
     // the draw command for a single unscrolled label should elide ink.
+    let mut ellipsis = false
     if s.text_overflow == Ellipsis && s.white_space == Nowrap &&
       s.overflow_x is (Hidden | Clip | Auto | Scroll) &&
       s.writing_mode == HorizontalTb && s.direction == Ltr &&
@@ -893,16 +902,25 @@ fn ScrollState::place(
       children[0] = if dx > 0 {
         { ..run, text: Some(full) }
       } else {
-        { ..run, id: "#text-ellipsis", width: room.max(0.0), text: Some(full) }
+        ellipsis = true
+        { ..run, width: room.max(0.0), text: Some(full) }
       }
     }
-    // The paint tree has no DOM ids or text-autospace field. As for
-    // ellipsis, annotate only the private text leaf after layout.
-    if s.writing_mode == HorizontalTb && hints.spaces_text(src.dom_id) {
+    // Only the original single line can reuse the measured baseline.
+    // Wrapped fragments and inline boxes resized during layout have
+    // their own metrics. A scrolled or elided label keeps its line box.
+    let baseline = if wrapped is None && src.dom_id is Some(uid) &&
+      hints.normal_lines.get(uid) is Some((height, above)) &&
+      children is [run] && run.height == height && run.paint.line_height == height {
+      Some(above)
+    } else { None }
+    let autospace = s.writing_mode == HorizontalTb && hints.spaces_text(src.dom_id)
+    if autospace || ellipsis || baseline is Some(_) {
       for i, run in children {
-        if run.id is ("#text" | "#text-ellipsis") && run.text is Some(_) {
-          let kind = if run.id == "#text" { "#text-spaced" } else { "#text-spaced-ellipsis" }
-          children[i] = { ..run, id: kind }
+        if run.id == "#text" && run.text is Some(_) {
+          let id = "#text:\{hints.placed_text.length()}"
+          hints.placed_text[id] = { autospace, ellipsis, baseline }
+          children[i] = { ..run, id }
         }
       }
     }
@@ -949,11 +967,19 @@ fn ScrollState::place(
       clip: rect,
       visual_polygon: image_corners(src, n),
     }
-    if n.tag == "input" && n.text is Some(value) && s.writing_mode == HorizontalTb {
+    let result = if n.tag == "input" && n.text is Some(value) && s.writing_mode == HorizontalTb {
       place_input_text(placed, b, value)
     } else {
       placed
     }
+    if power != 2 || layer {
+      let key = (result.id, result.x, result.y)
+      match hints.placed_corners.get(key) {
+        Some(items) => items.push((result, power, layer))
+        None => hints.placed_corners[key] = [(result, power, layer)]
+      }
+    }
+    result
   }
   let result = visit(
     root,

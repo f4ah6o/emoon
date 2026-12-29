@@ -7,6 +7,7 @@ fn narrow_style_candidates(
   root : @html.Element,
   sheets : Array[@css.IndexedStylesheet],
   scrollbars? : Bool = false,
+  classes_only? : Bool = false,
   sources? : Array[@css.Stylesheet] = [],
 ) -> Unit {
   let classes : Map[String, Bool] = Map([])
@@ -15,20 +16,22 @@ fn narrow_style_candidates(
   let mut scanned = false
   fn collect(el : @html.Element) -> Unit {
     for cls in el.classes { classes[cls] = true }
-    for key, _ in el.attributes { attrs[key] = true }
+    if !classes_only {
+      for key, _ in el.attributes { attrs[key] = true }
+    }
     for child in el.children {
       if child is Element(e) { collect(e) }
     }
   }
   fn missing(part : @css.CompoundSelector) -> Bool {
     for sub in part.subclasses {
-      if sub is (Class(_) | Attribute(_)) && !scanned {
+      if !scanned && (sub is Class(_) || (!classes_only && sub is Attribute(_))) {
         collect(root)
         scanned = true
       }
       match sub {
         Class(name) if !classes.contains(name) => return true
-        Attribute(attr) if !attrs.contains(attr.name) => return true
+        Attribute(attr) if !classes_only && !attrs.contains(attr.name) => return true
         _ => ()
       }
     }
@@ -39,7 +42,12 @@ fn narrow_style_candidates(
   }
   for i, sheet in sheets {
     let rules = sheet.stylesheet.rules
-    if !sheet.index.universal.any(fn(key) { impossible(rules[key].selector) }) {
+    // Class buckets are cheap at match time, but several earlier passes
+    // inspect every declaration. Limit those passes to rules that could
+    // apply. Later on only a universal candidate warrants reindexing.
+    if classes_only {
+      if !rules.any(fn(rule) { impossible(rule.selector) }) { continue }
+    } else if !sheet.index.universal.any(fn(key) { impossible(rules[key].selector) }) {
       continue
     }
     // Each cascade owns its list of indexes. The entries (including the

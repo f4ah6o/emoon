@@ -422,12 +422,21 @@ fn measure_system_text(node : @node.Node, single_height? : Double, autospace? : 
 ///|
 // The used value of normal comes from the fonts shaping this run, including
 // fallback glyphs that can exceed the primary Latin font's line box.
-fn normal_text_height(font : String, text : String, size : Double, weight : Double) -> Double? {
+fn normal_text_metrics(
+  font : String, text : String, size : Double, weight : Double,
+) -> (Double, Double?)? {
   guard @linux_text.require_grayscale_raster() is Ok(_) && !text.trim().is_empty() else { return None }
   let bytes = @utf8.encode(text)
+  let resolved = @utf8.encode(web_family(font, text))
+  let out = FixedArray::make(2, 0.0)
+  if weight >= 1 && weight <= 1000 && web_normal_line(
+    bytes, bytes.length(), resolved, resolved.length(), size, weight.to_int(), out, out.length(),
+  ) == 1 {
+    return Some((out[0], Some(out[1])))
+  }
   let family = @utf8.encode(font)
   let height = measure_run(bytes, bytes.length(), family, family.length(), size, weight, -2.0)
-  if height > 0 { Some(height.to_double()) } else { None }
+  if height > 0 { Some((height.to_double(), None)) } else { None }
 }
 
 ///|

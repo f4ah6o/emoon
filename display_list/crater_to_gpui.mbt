@@ -265,6 +265,7 @@ priv struct ExternalSheets {
   hints : Map[String, String]
   normalized : Array[String]
   rewritten : Array[String]
+  has_probes : Array[(LocalSelectorNode) -> Unit]
   bundle : @renderer.PreparedExternalCss
 }
 
@@ -285,14 +286,22 @@ fn LiveDomLayout::prepare_styles(
   if css.any(fn(sheet) { sheet.contains("[data-emoon-css-empty]") || sheet.contains("[data-emoon-css-disabled]") }) {
     mark_css_states(doc.root)
   }
-  let rewritten = mark_descendant_lists(doc.root, css)
+  let (rewritten, has_probes) = match self.sheets {
+    Some(old) if old.normalized == css => (old.rewritten, old.has_probes)
+    _ => prepare_descendant_lists(css)
+  }
+  // Evaluate against the current DOM, before adding any private markers.
+  if !has_probes.is_empty() {
+    let tree = LocalSelectorNode::new(doc.root)
+    for probe in has_probes { probe(tree) }
+  }
   let bundle = match self.sheets {
     Some(old) if old.rewritten == rewritten => old.bundle
     _ => @renderer.prepare_external_css(rewritten)
   }
   self.sheets = Some({
     inputs: self.css, width: self.viewport_w, height: self.viewport_h,
-    dark, hints, normalized: css, rewritten, bundle,
+    dark, hints, normalized: css, rewritten, has_probes, bundle,
   })
   @renderer.prepare_render_document_with_prepared_external_css(doc, ctx, bundle)
 }
@@ -476,7 +485,10 @@ fn expand_flex_contents(
       let autospace = hints.spaces_text(node.dom_id)
       if node.dom_id is Some(uid) && hints.normal_text.contains(uid) &&
          child.text is Some(text) && child.style.writing_mode == HorizontalTb &&
-         normal_text_height(child.style.font_family, text, child.style.font_size, child.style.font_weight) is Some(height) {
+         normal_text_metrics(child.style.font_family, text, child.style.font_size, child.style.font_weight) is Some((height, baseline)) {
+        if node.children.length() == 1 && baseline is Some(above) {
+          hints.normal_lines[uid] = (height, above)
+        }
         s.line_height = height
         child.style.line_height = height
         node.children[i] = measure_system_text(child, single_height=height, autospace~)
@@ -810,6 +822,13 @@ fn layout_document(
   let masks = Map([])
   let insets = Map([])
   let inert = Map([])
+  // Only rule out required classes at this point. The style passes
+  // below can synthesize attributes for scrollbars, SVG and controls,
+  // but never introduce a class absent from the whole document.
+  narrow_style_candidates(
+    doc.root, prepared.indexed_stylesheets, sources=prepared.stylesheets,
+    classes_only=true,
+  )
   let doc = { ..doc, root: resolve_cyclic_vars(doc.root, prepared, ctx) }
   // Crater shares declaration arrays between the stylesheet, selector
   // indexes and other pages using this external CSS. Restore the original
@@ -820,9 +839,11 @@ fn layout_document(
   let gutters = Map([])
   let effects = Map([])
   let hints : TextLayoutHints = {
-    families: Map([]), normal_text: Map([]), auto_inputs: Map([]), autospace: Map([]), clip_svg: Map([]),
+    families: Map([]), normal_text: Map([]), normal_lines: Map([]), placed_text: Map([]),
+    auto_inputs: Map([]), autospace: Map([]), clip_svg: Map([]),
     wrapped: Map([]),
     markers: Map([]),
+    corner_shapes: Map([]), placed_corners: Map([]),
     borders: Map([]),
   }
   resolve_display_vars(doc.root, prepared, ctx, masks, gutters, inert, effects, hints)
@@ -930,7 +951,7 @@ fn display_list_from_paint(
     cmds.push({ ..fill, rgba:pack_rgba_with_opacity(root.paint.background_color,root.paint.opacity) })
     { ..root, paint:{ ..root.paint,background_color:@values.Color::transparent() } }
   } else { root }
-  collect_node(root, -scroll_x, -scroll_y, 1.0, cmds, boxes, text_bytes, hit_boxes, hit_corners, None, viewport, local_icon, source, text_spacing)
+  collect_node(root, -scroll_x, -scroll_y, 1.0, cmds, boxes, text_bytes, hit_boxes, hit_corners, None, None, viewport, local_icon, source, text_spacing)
   cmds.push({
     op: 4, // EMOON_DRAW_POP_CLIP
     x: 0.0,
@@ -1004,8 +1025,25 @@ fn paint_box(
   props : @model.PaintProperties,
   rgba : UInt,
   stroke : Double,
+  power : Double,
 ) -> Unit {
-  let (tl, tr, br, bl) = corner_radii(props, box.width, box.height)
+  let power = effective_corner_power(power, effective_radius(props, box.width, box.height))
+  let (tl, tr, br, bl) = if power == 0 { (0.0, 0.0, 0.0, 0.0) } else {
+    corner_radii(props, box.width, box.height)
+  }
+  paint_contour(cmds, box, rgba, stroke, power, (tl, tr, br, bl))
+}
+
+///|
+fn paint_contour(
+  cmds : Array[DrawCmd],
+  box : LayoutBox,
+  rgba : UInt,
+  stroke : Double,
+  power : Double,
+  radii : (Double, Double, Double, Double),
+) -> Unit {
+  let (tl,tr,br,bl) = radii
   let cmd : DrawCmd = {
     op: if stroke > 0 { 2 } else { 1 },
     x: box.x,
@@ -1019,6 +1057,13 @@ fn paint_box(
     text_len: 0U,
     font_size: 0,
     image_id: 0U,
+  }
+  let radius = tl.max(tr).max(br).max(bl)
+  // Bound the extra scene commands per edge. Large or fractional
+  // strokes retain the existing native rounded quad.
+  if power != 2 && radius > 0 && radius <= 96 && stroke <= 96 && stroke == stroke.floor() {
+    paint_superellipse(cmds, cmd, (tl, tr, br, bl), power)
+    return
   }
   if tl == tr && tl == br && tl == bl {
     cmds.push(cmd)
@@ -1055,8 +1100,7 @@ fn paint_box(
 
 ///|
 fn extract_dom_id(raw : String) -> String {
-  if raw is ("#text" | "#text-ellipsis" | "#text-spaced" | "#text-spaced-ellipsis" |
-    "#list-marker") {
+  if raw is ("#text" | "#list-marker") || raw.has_prefix("#text:") {
     return ""
   }
   match raw.find("#") {
@@ -1101,6 +1145,7 @@ fn paint_inset_rings(
   box : LayoutBox,
   props : @model.PaintProperties,
   opacity : Double,
+  power : Double,
 ) -> Unit {
   if props.box_shadows.is_empty() { return }
   let l = props.border_left_width
@@ -1115,10 +1160,10 @@ fn paint_inset_rings(
   // DrawCmd has one circular radius per corner. Use the smaller inner
   // radius when unequal borders would otherwise require an ellipse.
   let corners = { ..props,
-    border_top_left_radius: (tl - t.max(l)).max(0.0),
-    border_top_right_radius: (tr - t.max(r)).max(0.0),
-    border_bottom_right_radius: (br - b.max(r)).max(0.0),
-    border_bottom_left_radius: (bl - b.max(l)).max(0.0),
+    border_top_left_radius: inner_corner(tl, t.max(l), power),
+    border_top_right_radius: inner_corner(tr, t.max(r), power),
+    border_bottom_right_radius: inner_corner(br, b.max(r), power),
+    border_bottom_left_radius: inner_corner(bl, b.max(l), power),
   }
   for i = props.box_shadows.length() - 1; i >= 0; i = i - 1 {
     let shadow = props.box_shadows[i]
@@ -1127,7 +1172,7 @@ fn paint_inset_rings(
     let color = pack_rgba_with_opacity(shadow.color, opacity)
     if (color & 255U) == 0U { continue }
     let spread = shadow.spread_radius
-    paint_box(cmds, inner, corners, color, if spread * 2 >= width.min(height) { 0.0 } else { spread })
+    paint_box(cmds, inner, corners, color, if spread * 2 >= width.min(height) { 0.0 } else { spread }, power)
   }
 }
 
@@ -1143,6 +1188,7 @@ fn collect_node(
   hit_boxes : Array[LayoutBox],
   hit_corners : Map[Int, CornerClip],
   ancestors : CornerClip?,
+  paint_corners : CornerClip?,
   clip : LayoutBox,
   local_icon : (String) -> String,
   source : LayoutSource,
@@ -1165,7 +1211,12 @@ fn collect_node(
   let group_start = cmds.length()
   let clips = w > 0.0 && h > 0.0 && (node.overflow_x != Visible || node.overflow_y != Visible)
   let mut child_clip = clip
-  let mut child_corners = ancestors
+  let (power, layer) = source.hints.placed_corner(node)
+  let inherited = if layer { layer_hit_clip(ancestors) } else { ancestors }
+  let mut child_corners = inherited
+  // Positioned layers can have different input and paint clipping.
+  // Carry the original overflow contour through every descendant.
+  let mut child_paint = paint_corners
   let mut image_painted = false
   if w > 0.0 && h > 0.0 {
     let mask = source.masks.get(node.id)
@@ -1183,7 +1234,12 @@ fn collect_node(
       if clips {
         child_clip = visible
         if !node.children.is_empty() {
-          child_corners = rounded_hit_clip(ancestors, box, node.paint, padding=true)
+          child_corners = rounded_clip(inherited, box, node.paint, power, padding=true)
+          child_paint = if physical_equal(inherited, paint_corners) {
+            child_corners
+          } else {
+            rounded_clip(paint_corners, box, node.paint, power, padding=true)
+          }
         }
       }
       // Filter before recording the index. Multiple nodes can share an
@@ -1191,7 +1247,7 @@ fn collect_node(
       if box.id != "" && visible.width > 0 && visible.height > 0 &&
         !source.inert.contains(box.id) &&
         !(source.probes is Some((true,_,_)) && box.id.has_prefix(source.prefix)) {
-        if rounded_hit_clip(ancestors, box, node.paint) is Some(corners) {
+        if rounded_clip(inherited, box, node.paint, power) is Some(corners) {
           hit_corners[hit_boxes.length()] = corners
         }
         hit_boxes.push(visible)
@@ -1202,10 +1258,14 @@ fn collect_node(
       if mask is Some((src,_)) {
         source.icons.emit_svg(if is_svg_path(src) { local_icon(src) } else { src }, x, y, w, h, (bg & 255U).to_double() / 255.0, cmds, text_bytes, tint=Some(bg), turns=image_turns(node))
       } else if (bg & 0xFFU) > 0U {
-        paint_box(cmds, box, node.paint, bg, 0.0)
+        if paint_corners is None ||
+          (power != 0 && effective_radius(node.paint,w,h) > 0) ||
+          !paint_clipped_fill(cmds,box,clip,paint_corners,bg) {
+          paint_box(cmds, box, node.paint, bg, 0.0, power)
+        }
       }
     }
-    if mask is None { paint_inset_rings(cmds, box, node.paint, opacity) }
+    if mask is None { paint_inset_rings(cmds, box, node.paint, opacity, power) }
     let bt = node.paint.border_top_width
     let br = node.paint.border_right_width
     let bb = node.paint.border_bottom_width
@@ -1216,7 +1276,7 @@ fn collect_node(
        node.paint.border_top_color == node.paint.border_right_color {
       let bc = pack_rgba_with_opacity(node.paint.border_top_color, opacity)
       if (bc & 0xFFU) > 0U {
-        paint_box(cmds, box, node.paint, bc, bt)
+        paint_box(cmds, box, node.paint, bc, bt, power)
       }
     } else if bt > 0 || bb > 0 || bl > 0 || br > 0 {
       paint_border_edges(cmds, box, node.paint, opacity)
@@ -1238,8 +1298,13 @@ fn collect_node(
         if !image_painted && full.length() > 0 {
           let fg = pack_rgba_with_opacity(node.paint.color, opacity)
           if (fg & 0xFFU) > 0U {
-            let autospace = node.id is ("#text-spaced" | "#text-spaced-ellipsis")
-            let t = if node.id is ("#text-ellipsis" | "#text-spaced-ellipsis") {
+            let hint = source.hints.placed_text.get(node.id)
+            let autospace = hint is Some({ autospace: true, .. })
+            let baseline = match hint {
+              Some(item) => item.baseline
+              None => None
+            }
+            let t = if hint is Some({ ellipsis: true, .. }) {
               elide_label(full, node.paint, w, autospace)
             } else { full }
             let encoded = @utf8.encode(t)
@@ -1264,7 +1329,7 @@ fn collect_node(
               16.0
             }
             let weight = if node.paint.is_bold && node.paint.font_weight < 600 { 700.0 } else { node.paint.font_weight }
-            let (tx,ty,tw,th) = text_ink(x,y,w,h,node.paint.line_height,resolved_family,t,font_size,weight,cache=source.ink)
+            let (tx,ty,tw,th) = text_ink(x,y,w,h,node.paint.line_height,resolved_family,t,font_size,weight,cache=source.ink,baseline?)
             cmds.push({
               op: 5, // EMOON_DRAW_TEXT
               x: tx,
@@ -1318,7 +1383,7 @@ fn collect_node(
   } else { node.children }
   for child in ordered {
     if image_painted && node.tag == "img" && child.tag == "#text" { continue }
-    collect_node(child, x, y, opacity, cmds, boxes, text_bytes, hit_boxes, hit_corners, child_corners, child_clip, local_icon, source, text_spacing)
+    collect_node(child, x, y, opacity, cmds, boxes, text_bytes, hit_boxes, hit_corners, child_corners, child_paint, child_clip, local_icon, source, text_spacing)
   }
   if clips {
     cmds.push({

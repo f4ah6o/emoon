@@ -1,0 +1,1079 @@
+{
+  "schema": 1,
+  "name": "Convex corner-shape target switching",
+  "windows": {
+    "main": {
+      "size": [
+        560,
+        280
+      ]
+    }
+  },
+  "probes": {
+    "rear": {
+      "id": "rear"
+    },
+    "front": {
+      "id": "front"
+    },
+    "rearPage": {
+      "id": "rearPage"
+    },
+    "frontPage": {
+      "id": "frontPage"
+    },
+    "toggle": {
+      "id": "toggle"
+    },
+    "mark": {
+      "id": "mark"
+    },
+    "alpha": {
+      "id": "alpha"
+    },
+    "stroke": {
+      "id": "stroke"
+    },
+    "status0": {
+      "id": "status",
+      "text": "Bevel 0"
+    },
+    "status1": {
+      "id": "status",
+      "text": "Bevel 1"
+    },
+    "status2": {
+      "id": "status",
+      "text": "Bevel 1"
+    },
+    "status3": {
+      "id": "status",
+      "text": "Bevel 2"
+    },
+    "status4": {
+      "id": "status",
+      "text": "Bevel 2"
+    },
+    "status5": {
+      "id": "status",
+      "text": "Square 2"
+    },
+    "status6": {
+      "id": "status",
+      "text": "Square 3"
+    },
+    "status7": {
+      "id": "status",
+      "text": "Square 3"
+    },
+    "status8": {
+      "id": "status",
+      "text": "Squircle 3"
+    },
+    "status9": {
+      "id": "status",
+      "text": "Squircle 4"
+    },
+    "status10": {
+      "id": "status",
+      "text": "Squircle 4"
+    },
+    "status11": {
+      "id": "status",
+      "text": "Bevel 4"
+    },
+    "status12": {
+      "id": "status",
+      "text": "Bevel 4"
+    },
+    "status13": {
+      "id": "status",
+      "text": "Bevel 4"
+    }
+  },
+  "steps": [
+    {
+      "id": "open",
+      "observe": [
+        "rear",
+        "front",
+        "rearPage",
+        "frontPage",
+        "toggle",
+        "mark",
+        "alpha",
+        "stroke",
+        "status0"
+      ],
+      "ready": [
+        "status0"
+      ],
+      "window": "main"
+    },
+    {
+      "id": "cut",
+      "observe": [
+        "rear",
+        "front",
+        "rearPage",
+        "frontPage",
+        "toggle",
+        "mark",
+        "alpha",
+        "stroke",
+        "status1"
+      ],
+      "ready": [
+        "status1"
+      ],
+      "action": {
+        "type": "click",
+        "at": [
+          34,
+          34
+        ]
+      },
+      "checks": [
+        {
+          "probe": "rearPage",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "frontPage",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "mark",
+          "axis": "x",
+          "range": [
+            16,
+            16
+          ]
+        },
+        {
+          "probe": "rear",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "front",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "id": "rear-down",
+      "observe": [
+        "rear",
+        "front",
+        "rearPage",
+        "frontPage",
+        "toggle",
+        "mark",
+        "alpha",
+        "stroke",
+        "status2"
+      ],
+      "ready": [
+        "status2"
+      ],
+      "action": {
+        "type": "wheel",
+        "at": [
+          34,
+          34
+        ],
+        "direction": "down",
+        "ticks": 1
+      },
+      "checks": [
+        {
+          "probe": "rearPage",
+          "axis": "y",
+          "range": [
+            -88,
+            -88
+          ]
+        },
+        {
+          "probe": "frontPage",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "mark",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "rear",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "front",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "id": "inside",
+      "observe": [
+        "rear",
+        "front",
+        "rearPage",
+        "frontPage",
+        "toggle",
+        "mark",
+        "alpha",
+        "stroke",
+        "status3"
+      ],
+      "ready": [
+        "status3"
+      ],
+      "action": {
+        "type": "click",
+        "at": [
+          60,
+          60
+        ]
+      },
+      "checks": [
+        {
+          "probe": "rearPage",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "frontPage",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "mark",
+          "axis": "x",
+          "range": [
+            100,
+            100
+          ]
+        },
+        {
+          "probe": "rear",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "front",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "id": "front-down",
+      "observe": [
+        "rear",
+        "front",
+        "rearPage",
+        "frontPage",
+        "toggle",
+        "mark",
+        "alpha",
+        "stroke",
+        "status4"
+      ],
+      "ready": [
+        "status4"
+      ],
+      "action": {
+        "type": "wheel",
+        "at": [
+          60,
+          60
+        ],
+        "direction": "down",
+        "ticks": 1
+      },
+      "checks": [
+        {
+          "probe": "rearPage",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "frontPage",
+          "axis": "y",
+          "range": [
+            -88,
+            -88
+          ]
+        },
+        {
+          "probe": "mark",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "rear",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "front",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "id": "square",
+      "observe": [
+        "rear",
+        "front",
+        "rearPage",
+        "frontPage",
+        "toggle",
+        "mark",
+        "alpha",
+        "stroke",
+        "status5"
+      ],
+      "ready": [
+        "status5"
+      ],
+      "action": {
+        "type": "click",
+        "target": "toggle"
+      },
+      "checks": [
+        {
+          "probe": "rearPage",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "frontPage",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "mark",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "rear",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "front",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "id": "square-cut",
+      "observe": [
+        "rear",
+        "front",
+        "rearPage",
+        "frontPage",
+        "toggle",
+        "mark",
+        "alpha",
+        "stroke",
+        "status6"
+      ],
+      "ready": [
+        "status6"
+      ],
+      "action": {
+        "type": "click",
+        "at": [
+          34,
+          34
+        ]
+      },
+      "checks": [
+        {
+          "probe": "rearPage",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "frontPage",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "mark",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "rear",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "front",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "id": "front-up",
+      "observe": [
+        "rear",
+        "front",
+        "rearPage",
+        "frontPage",
+        "toggle",
+        "mark",
+        "alpha",
+        "stroke",
+        "status7"
+      ],
+      "ready": [
+        "status7"
+      ],
+      "action": {
+        "type": "wheel",
+        "at": [
+          34,
+          34
+        ],
+        "direction": "up",
+        "ticks": 1
+      },
+      "checks": [
+        {
+          "probe": "rearPage",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "frontPage",
+          "axis": "y",
+          "range": [
+            88,
+            88
+          ]
+        },
+        {
+          "probe": "mark",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "rear",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "front",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "id": "squircle",
+      "observe": [
+        "rear",
+        "front",
+        "rearPage",
+        "frontPage",
+        "toggle",
+        "mark",
+        "alpha",
+        "stroke",
+        "status8"
+      ],
+      "ready": [
+        "status8"
+      ],
+      "action": {
+        "type": "click",
+        "target": "toggle"
+      },
+      "checks": [
+        {
+          "probe": "rearPage",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "frontPage",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "mark",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "rear",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "front",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "id": "squircle-cut",
+      "observe": [
+        "rear",
+        "front",
+        "rearPage",
+        "frontPage",
+        "toggle",
+        "mark",
+        "alpha",
+        "stroke",
+        "status9"
+      ],
+      "ready": [
+        "status9"
+      ],
+      "action": {
+        "type": "click",
+        "at": [
+          34,
+          34
+        ]
+      },
+      "checks": [
+        {
+          "probe": "rearPage",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "frontPage",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "mark",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "rear",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "front",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "id": "squircle-down",
+      "observe": [
+        "rear",
+        "front",
+        "rearPage",
+        "frontPage",
+        "toggle",
+        "mark",
+        "alpha",
+        "stroke",
+        "status10"
+      ],
+      "ready": [
+        "status10"
+      ],
+      "action": {
+        "type": "wheel",
+        "at": [
+          34,
+          34
+        ],
+        "direction": "down",
+        "ticks": 1
+      },
+      "checks": [
+        {
+          "probe": "rearPage",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "frontPage",
+          "axis": "y",
+          "range": [
+            -88,
+            -88
+          ]
+        },
+        {
+          "probe": "mark",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "rear",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "front",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "id": "bevel",
+      "observe": [
+        "rear",
+        "front",
+        "rearPage",
+        "frontPage",
+        "toggle",
+        "mark",
+        "alpha",
+        "stroke",
+        "status11"
+      ],
+      "ready": [
+        "status11"
+      ],
+      "action": {
+        "type": "click",
+        "target": "toggle"
+      },
+      "checks": [
+        {
+          "probe": "rearPage",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "frontPage",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "mark",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "rear",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "front",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "id": "rear-up",
+      "observe": [
+        "rear",
+        "front",
+        "rearPage",
+        "frontPage",
+        "toggle",
+        "mark",
+        "alpha",
+        "stroke",
+        "status12"
+      ],
+      "ready": [
+        "status12"
+      ],
+      "action": {
+        "type": "wheel",
+        "at": [
+          34,
+          34
+        ],
+        "direction": "up",
+        "ticks": 1
+      },
+      "checks": [
+        {
+          "probe": "rearPage",
+          "axis": "y",
+          "range": [
+            88,
+            88
+          ]
+        },
+        {
+          "probe": "frontPage",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "mark",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "rear",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "front",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "id": "front-home",
+      "observe": [
+        "rear",
+        "front",
+        "rearPage",
+        "frontPage",
+        "toggle",
+        "mark",
+        "alpha",
+        "stroke",
+        "status13"
+      ],
+      "ready": [
+        "status13"
+      ],
+      "action": {
+        "type": "wheel",
+        "at": [
+          60,
+          60
+        ],
+        "direction": "up",
+        "ticks": 1
+      },
+      "checks": [
+        {
+          "probe": "rearPage",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "frontPage",
+          "axis": "y",
+          "range": [
+            88,
+            88
+          ]
+        },
+        {
+          "probe": "mark",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "rear",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "front",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        }
+      ]
+    }
+  ]
+}

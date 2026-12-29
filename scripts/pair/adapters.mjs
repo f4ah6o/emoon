@@ -59,14 +59,14 @@ export function frameReader() {
   }
 }
 
-export async function withEmoon({ bin, app, s, d }, run) {
+export async function withEmoon({ bin, app, s, d, onStderr }, run) {
   const reader = frameReader(),
     selected = new Map()
   const child = spawn('stdbuf', ['-oL', '-eL', bin, '--app-dir', app], {
     cwd: d.home,
     env: { ...d.env, EMOON_TEST_FRAMES: traceConfig(s) },
     detached: true,
-    stdio: ['ignore', 'pipe', 'ignore'],
+    stdio: ['ignore', 'pipe', onStderr ? 'pipe' : 'ignore'],
   })
   let failure
   child.on('error', (e) => {
@@ -74,6 +74,10 @@ export async function withEmoon({ bin, app, s, d }, run) {
   })
   child.stdout.setEncoding('utf8')
   child.stdout.on('data', reader.feed)
+  if (onStderr) {
+    child.stderr.setEncoding('utf8')
+    child.stderr.on('data', onStderr)
+  }
   function live() {
     if (failure) throw failure
     if (child.exitCode !== null || child.signalCode)
