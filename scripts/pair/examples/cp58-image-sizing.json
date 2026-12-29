@@ -1,0 +1,1242 @@
+{
+  "schema": 1,
+  "name": "Definite SVG image axes",
+  "windows": {
+    "main": {
+      "size": [
+        360,
+        250
+      ]
+    }
+  },
+  "probes": {
+    "both": {
+      "id": "both"
+    },
+    "auto": {
+      "id": "auto"
+    },
+    "fixed": {
+      "id": "fixed"
+    },
+    "percent": {
+      "id": "percent"
+    },
+    "intrinsic": {
+      "id": "intrinsic"
+    },
+    "wide": {
+      "id": "wide"
+    },
+    "tall": {
+      "id": "tall"
+    },
+    "meet": {
+      "id": "meet"
+    },
+    "none": {
+      "id": "none"
+    },
+    "left": {
+      "id": "left"
+    },
+    "right": {
+      "id": "right"
+    },
+    "sliceTop": {
+      "id": "sliceTop"
+    },
+    "sliceBottom": {
+      "id": "sliceBottom"
+    },
+    "toggle": {
+      "id": "toggle"
+    },
+    "status0": {
+      "id": "status",
+      "text": "Meet"
+    },
+    "status1": {
+      "id": "status",
+      "text": "Stretch"
+    },
+    "status2": {
+      "id": "status",
+      "text": "Stretch"
+    },
+    "status3": {
+      "id": "status",
+      "text": "Meet"
+    },
+    "status4": {
+      "id": "status",
+      "text": "Meet"
+    }
+  },
+  "steps": [
+    {
+      "id": "open",
+      "observe": [
+        "both",
+        "auto",
+        "fixed",
+        "percent",
+        "intrinsic",
+        "wide",
+        "tall",
+        "meet",
+        "none",
+        "left",
+        "right",
+        "sliceTop",
+        "sliceBottom",
+        "toggle",
+        "status0"
+      ],
+      "ready": [
+        "status0"
+      ],
+      "window": "main"
+    },
+    {
+      "id": "stretch",
+      "observe": [
+        "both",
+        "auto",
+        "fixed",
+        "percent",
+        "intrinsic",
+        "wide",
+        "tall",
+        "meet",
+        "none",
+        "left",
+        "right",
+        "sliceTop",
+        "sliceBottom",
+        "toggle",
+        "status1"
+      ],
+      "ready": [
+        "status1"
+      ],
+      "window": "main",
+      "action": {
+        "type": "click",
+        "at": [
+          270,
+          120
+        ]
+      },
+      "checks": [
+        {
+          "probe": "both",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "open"
+        },
+        {
+          "probe": "both",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "open"
+        },
+        {
+          "probe": "auto",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "open"
+        },
+        {
+          "probe": "auto",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "open"
+        },
+        {
+          "probe": "fixed",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "open"
+        },
+        {
+          "probe": "fixed",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "open"
+        },
+        {
+          "probe": "percent",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "open"
+        },
+        {
+          "probe": "percent",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "open"
+        },
+        {
+          "probe": "intrinsic",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "open"
+        },
+        {
+          "probe": "intrinsic",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "open"
+        },
+        {
+          "probe": "wide",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "open"
+        },
+        {
+          "probe": "wide",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "open"
+        },
+        {
+          "probe": "tall",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "open"
+        },
+        {
+          "probe": "tall",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "open"
+        },
+        {
+          "probe": "meet",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "open"
+        },
+        {
+          "probe": "meet",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "open"
+        },
+        {
+          "probe": "none",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "open"
+        },
+        {
+          "probe": "none",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "open"
+        },
+        {
+          "probe": "left",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "open"
+        },
+        {
+          "probe": "left",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "open"
+        },
+        {
+          "probe": "right",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "open"
+        },
+        {
+          "probe": "right",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "open"
+        },
+        {
+          "probe": "sliceTop",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "open"
+        },
+        {
+          "probe": "sliceTop",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "open"
+        },
+        {
+          "probe": "sliceBottom",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "open"
+        },
+        {
+          "probe": "sliceBottom",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "open"
+        },
+        {
+          "probe": "toggle",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "open"
+        },
+        {
+          "probe": "toggle",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "open"
+        }
+      ]
+    },
+    {
+      "id": "wide",
+      "observe": [
+        "both",
+        "auto",
+        "fixed",
+        "percent",
+        "intrinsic",
+        "wide",
+        "tall",
+        "meet",
+        "none",
+        "left",
+        "right",
+        "sliceTop",
+        "sliceBottom",
+        "toggle",
+        "status2"
+      ],
+      "ready": [
+        "status2"
+      ],
+      "window": "main",
+      "action": {
+        "type": "resize",
+        "size": [
+          440,
+          250
+        ]
+      },
+      "checks": [
+        {
+          "probe": "both",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "stretch"
+        },
+        {
+          "probe": "both",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "stretch"
+        },
+        {
+          "probe": "auto",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "stretch"
+        },
+        {
+          "probe": "auto",
+          "axis": "y",
+          "range": [
+            5,
+            5
+          ],
+          "from": "stretch"
+        },
+        {
+          "probe": "fixed",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "stretch"
+        },
+        {
+          "probe": "fixed",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "stretch"
+        },
+        {
+          "probe": "percent",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "stretch"
+        },
+        {
+          "probe": "percent",
+          "axis": "y",
+          "range": [
+            5,
+            5
+          ],
+          "from": "stretch"
+        },
+        {
+          "probe": "intrinsic",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "stretch"
+        },
+        {
+          "probe": "intrinsic",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "stretch"
+        },
+        {
+          "probe": "wide",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "stretch"
+        },
+        {
+          "probe": "wide",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "stretch"
+        },
+        {
+          "probe": "tall",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "stretch"
+        },
+        {
+          "probe": "tall",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "stretch"
+        },
+        {
+          "probe": "meet",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "stretch"
+        },
+        {
+          "probe": "meet",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "stretch"
+        },
+        {
+          "probe": "none",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "stretch"
+        },
+        {
+          "probe": "none",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "stretch"
+        },
+        {
+          "probe": "left",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "stretch"
+        },
+        {
+          "probe": "left",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "stretch"
+        },
+        {
+          "probe": "right",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "stretch"
+        },
+        {
+          "probe": "right",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "stretch"
+        },
+        {
+          "probe": "sliceTop",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "stretch"
+        },
+        {
+          "probe": "sliceTop",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "stretch"
+        },
+        {
+          "probe": "sliceBottom",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "stretch"
+        },
+        {
+          "probe": "sliceBottom",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "stretch"
+        },
+        {
+          "probe": "toggle",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "stretch"
+        },
+        {
+          "probe": "toggle",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "stretch"
+        }
+      ]
+    },
+    {
+      "id": "meet",
+      "observe": [
+        "both",
+        "auto",
+        "fixed",
+        "percent",
+        "intrinsic",
+        "wide",
+        "tall",
+        "meet",
+        "none",
+        "left",
+        "right",
+        "sliceTop",
+        "sliceBottom",
+        "toggle",
+        "status3"
+      ],
+      "ready": [
+        "status3"
+      ],
+      "window": "main",
+      "action": {
+        "type": "click",
+        "at": [
+          270,
+          120
+        ]
+      },
+      "checks": [
+        {
+          "probe": "both",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "wide"
+        },
+        {
+          "probe": "both",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "wide"
+        },
+        {
+          "probe": "auto",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "wide"
+        },
+        {
+          "probe": "auto",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "wide"
+        },
+        {
+          "probe": "fixed",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "wide"
+        },
+        {
+          "probe": "fixed",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "wide"
+        },
+        {
+          "probe": "percent",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "wide"
+        },
+        {
+          "probe": "percent",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "wide"
+        },
+        {
+          "probe": "intrinsic",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "wide"
+        },
+        {
+          "probe": "intrinsic",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "wide"
+        },
+        {
+          "probe": "wide",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "wide"
+        },
+        {
+          "probe": "wide",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "wide"
+        },
+        {
+          "probe": "tall",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "wide"
+        },
+        {
+          "probe": "tall",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "wide"
+        },
+        {
+          "probe": "meet",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "wide"
+        },
+        {
+          "probe": "meet",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "wide"
+        },
+        {
+          "probe": "none",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "wide"
+        },
+        {
+          "probe": "none",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "wide"
+        },
+        {
+          "probe": "left",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "wide"
+        },
+        {
+          "probe": "left",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "wide"
+        },
+        {
+          "probe": "right",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "wide"
+        },
+        {
+          "probe": "right",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "wide"
+        },
+        {
+          "probe": "sliceTop",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "wide"
+        },
+        {
+          "probe": "sliceTop",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "wide"
+        },
+        {
+          "probe": "sliceBottom",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "wide"
+        },
+        {
+          "probe": "sliceBottom",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "wide"
+        },
+        {
+          "probe": "toggle",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "wide"
+        },
+        {
+          "probe": "toggle",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "wide"
+        }
+      ]
+    },
+    {
+      "id": "narrow",
+      "observe": [
+        "both",
+        "auto",
+        "fixed",
+        "percent",
+        "intrinsic",
+        "wide",
+        "tall",
+        "meet",
+        "none",
+        "left",
+        "right",
+        "sliceTop",
+        "sliceBottom",
+        "toggle",
+        "status4"
+      ],
+      "ready": [
+        "status4"
+      ],
+      "window": "main",
+      "action": {
+        "type": "resize",
+        "size": [
+          360,
+          250
+        ]
+      },
+      "checks": [
+        {
+          "probe": "both",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "meet"
+        },
+        {
+          "probe": "both",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "meet"
+        },
+        {
+          "probe": "auto",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "meet"
+        },
+        {
+          "probe": "auto",
+          "axis": "y",
+          "range": [
+            -5,
+            -5
+          ],
+          "from": "meet"
+        },
+        {
+          "probe": "fixed",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "meet"
+        },
+        {
+          "probe": "fixed",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "meet"
+        },
+        {
+          "probe": "percent",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "meet"
+        },
+        {
+          "probe": "percent",
+          "axis": "y",
+          "range": [
+            -5,
+            -5
+          ],
+          "from": "meet"
+        },
+        {
+          "probe": "intrinsic",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "meet"
+        },
+        {
+          "probe": "intrinsic",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "meet"
+        },
+        {
+          "probe": "wide",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "meet"
+        },
+        {
+          "probe": "wide",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "meet"
+        },
+        {
+          "probe": "tall",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "meet"
+        },
+        {
+          "probe": "tall",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "meet"
+        },
+        {
+          "probe": "meet",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "meet"
+        },
+        {
+          "probe": "meet",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "meet"
+        },
+        {
+          "probe": "none",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "meet"
+        },
+        {
+          "probe": "none",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "meet"
+        },
+        {
+          "probe": "left",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "meet"
+        },
+        {
+          "probe": "left",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "meet"
+        },
+        {
+          "probe": "right",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "meet"
+        },
+        {
+          "probe": "right",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "meet"
+        },
+        {
+          "probe": "sliceTop",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "meet"
+        },
+        {
+          "probe": "sliceTop",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "meet"
+        },
+        {
+          "probe": "sliceBottom",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "meet"
+        },
+        {
+          "probe": "sliceBottom",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "meet"
+        },
+        {
+          "probe": "toggle",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "meet"
+        },
+        {
+          "probe": "toggle",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "meet"
+        }
+      ]
+    }
+  ]
+}

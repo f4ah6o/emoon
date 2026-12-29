@@ -239,8 +239,7 @@ fn single_image_line(parent : @node.Node, child : @node.Node) -> Bool {
   parent.children.length() == 1 && p.display is (Block | FlowRoot | InlineBlock) &&
   p.writing_mode == HorizontalTb && s.display is (Inline | InlineBlock) &&
   s.position == Static && s.vertical_align == Baseline &&
-  (child.id == "img" || child.id.has_prefix("img#") || child.id.has_prefix("img.") ||
-    svg_viewport(child))
+  (html_image(child) || svg_viewport(child))
 }
 
 ///|

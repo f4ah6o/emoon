@@ -619,3 +619,78 @@ test "a fractional SVG origin cannot grow an image beyond the raster budget" {
   assert_eq(cmds.length(), 1)
   assert_eq(cache.images.length(), 1)
 }
+
+///|
+test "inline SVG preserves the viewport's scaling and alignment attributes" {
+  fn coverage(mode : String, x : Int, y : Int) -> Byte raise {
+    let html =
+      #|<svg viewbox="0 0 12 12" width="36" height="18" preserveaspectratio="MODE">
+      #|<rect width="12" height="6" fill="blue"/></svg>
+    let dl = render_html_to_display_list(html.replace(old="MODE", new=mode), [], 100, 60)
+    guard dl.cmds.filter(c => c.op == 6) is [image] else { fail("missing viewport") }
+    assert_eq((image.w, image.h), (36.0, 18.0))
+    dl.text_pool[image.text_offset.reinterpret_as_int() + 4*(y*36+x)+3]
+  }
+  assert_eq(coverage("xMidYMid meet", 2, 2), b'\x00')
+  assert_eq(coverage("none", 2, 2), b'\xff')
+  assert_eq(coverage("xMinYMax meet", 2, 2), b'\xff')
+  assert_eq(coverage("xMaxYMin meet", 33, 2), b'\xff')
+  assert_eq(coverage("xMidYMin slice", 25, 14), b'\xff')
+  assert_eq(coverage("xMidYMax slice", 25, 2), b'\x00')
+}
+
+///|
+test "an img with two percentage sizes uses both definite containing block axes" {
+  let page = LiveDomLayout::new(200, 140)
+  let html =
+    #|<div style="width:56.5px;height:37px">
+    #|<img id="both" src="asset.svg" width="24" height="24" style="display:block;width:50%;height:50%">
+    #|<img id="auto" src="asset.svg" width="24" height="12" style="display:block;width:50%;height:auto">
+    #|</div>
+  page.set_document(html, css=["body{margin:0}"])
+  ignore(page.ensure_layout())
+  let both = scrolled_box(page, "both")
+  let auto = scrolled_box(page, "auto")
+  assert_eq((both.width, both.height), (28.25, 18.5))
+  assert_eq((auto.width, auto.height), (28.25, 14.125))
+}
+
+///|
+test "definite percentage heights propagate through blocks but an auto parent keeps the image ratio" {
+  let page = LiveDomLayout::new(260, 210)
+  let html =
+    #|<div style="width:80px;height:40px"><div style="height:100%">
+    #|<img id="fixed" width="24" height="12" src="tile.svg" style="width:30px;height:50%">
+    #|<img id="percent" width="24" height="12" src="tile.svg" style="width:75%;height:28px">
+    #|</div></div>
+    #|<div style="width:80px">
+    #|<img id="intrinsic" width="24" height="12" src="tile.svg" style="width:75%;height:50%">
+    #|</div>
+  page.set_document(html, css=["body{margin:0}img{display:block}"])
+  ignore(page.ensure_layout())
+  fn size(id : String) -> (Double, Double) raise {
+    let img = scrolled_box(page, id)
+    (img.width, img.height)
+  }
+  assert_eq(size("intrinsic"), (60.0, 30.0))
+  assert_eq(size("fixed"), (30.0, 20.0))
+  assert_eq(size("percent"), (60.0, 28.0))
+}
+
+///|
+test "grid images transfer one percentage through the ratio exactly once" {
+  let page = LiveDomLayout::new(240, 160)
+  let html =
+    #|<div><img id="wide" width="24" height="12" src="tile.svg" style="width:75%;height:auto"></div>
+    #|<div><img id="tall" width="24" height="12" src="tile.svg" style="width:auto;height:50%"></div>
+  let css =
+    #|body { margin:0 }
+    #|div { display:grid; width:80px; height:40px; grid-template-columns:100%; grid-template-rows:100%; align-items:start; justify-items:start }
+    #|img { display:block }
+  page.set_document(html, css=[css])
+  ignore(page.ensure_layout())
+  let wide = scrolled_box(page, "wide")
+  let tall = scrolled_box(page, "tall")
+  assert_eq((wide.width, wide.height), (60.0, 30.0))
+  assert_eq((tall.width, tall.height), (40.0, 20.0))
+}

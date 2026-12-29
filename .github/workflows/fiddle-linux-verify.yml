@@ -167,6 +167,7 @@ jobs:
             _work/cp21-fixture-failure/cp52-has-cache/startup-stderr.txt
             _work/cp21-fixture-failure/cp55-relative-selectors/startup-stderr.txt
             _work/cp21-fixture-failure/cp56-fractional-svg/startup-stderr.txt
+            _work/cp21-fixture-failure/cp58-image-sizing/startup-stderr.txt
 
       - name: Verify real linked IPC invoke and notification lifecycle
         run: |

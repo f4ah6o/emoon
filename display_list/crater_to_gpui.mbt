@@ -412,6 +412,7 @@ fn expand_flex_contents(
   hints : TextLayoutHints,
   grids : Array[(@node.Node, @values.Overflow, @values.Overflow)],
   intrinsic_parent? : Bool = false,
+  definite_parent_height? : Bool = true,
 ) -> Unit {
   let s = node.style
   let family = match node.dom_id {
@@ -455,6 +456,11 @@ fn expand_flex_contents(
   if node.src is Some(src) && (src.has_prefix("data:image/svg+xml") || is_svg_path(src)) && s.background_color.is_transparent() {
     s.background_color = @values.Color::rgba(0, 0, 0, 0.0001)
   }
+  let definite_height = if s.display == Contents {
+    definite_parent_height
+  } else {
+    s.height is Length(_) || (s.height is Percent(_) && definite_parent_height)
+  }
   // A 0% basis (unlike 0px) needs a definite main size. A scrollable
   // descendant must still contribute to its ancestor's intrinsic height.
   // Propagate through content-sized blocks, not fixed-height flex slots.
@@ -494,6 +500,15 @@ fn expand_flex_contents(
       }
     } else {
       let c = child.style
+      // Crater retains an image's intrinsic ratio for percentage sizes.
+      // A preferred ratio only sizes an automatic axis. With two definite
+      // sizes the CSS box must be independent of the intrinsic dimensions.
+      if s.display is (Block | FlowRoot | InlineBlock | Contents) &&
+         c.aspect_ratio is Some(_) && c.width is (Length(_) | Percent(_)) &&
+         (c.height is Length(_) || (c.height is Percent(_) && definite_height)) &&
+         c.position is (Static | Relative) && html_image(child) {
+        c.aspect_ratio = None
+      }
       // A growing row gets its width after intrinsic measurement. A lone
       // zero-basis item must take all that space, not keep the first pass's
       // zero width. Leave fractional growth, siblings and margins alone.
@@ -562,7 +577,10 @@ fn expand_flex_contents(
         c.flex_basis = Auto
       }
       // flex-basis does not participate in block formatting contexts.
-      expand_flex_contents(child, hints, grids, intrinsic_parent=intrinsic && (s.display == Block || (column && c.flex_basis is Auto)))
+      expand_flex_contents(
+        child, hints, grids, definite_parent_height=definite_height,
+        intrinsic_parent=intrinsic && (s.display == Block || (column && c.flex_basis is Auto)),
+      )
     }
   }
   // Count rendered items before display:contents changes their parent.
@@ -731,6 +749,9 @@ fn fix_capped_widths(node : @node.Node, box : @core_layout.Layout, hints : TextL
     for i in 0..<node.children.length() {
       if node.children[i].id != box.children[i].id { continue }
       let c = node.children[i].style
+      if s.display is (Grid | InlineGrid) && fix_grid_image_size(node.children[i], box.children[i]) {
+        changed = true
+      }
       // The grid pass may give an auto-width block the full containing
       // width despite also placing it after its leading margin. Restore
       // the stretch width before sizing its tracks, respecting box sizing.
