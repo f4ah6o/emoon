@@ -920,3 +920,90 @@ test('a hidden transformed clone never falls back to its duplicate author ID', (
   win.__emoonLayoutSnapshot()
   assert.equal(card.offsetWidth,116)
 })
+
+test('private measurements preserve nested offsets and do not consume scroll delivery', () => {
+  const requests = []
+  const win = renderer({__emoonMeasureSnapshot(input) {
+    const req = JSON.parse(input)
+    requests.push(req)
+    return JSON.stringify(req.html
+      ? [40, 38, 76, 32, 0, 0, 76, 32, 76, 32, 164, 70, 7, 9]
+      : [116, 150, 76, 32, 0, 0, 76, 32, 76, 32])
+  }})
+  const doc = win.document
+  const panel = doc.createElement('section')
+  const tile = doc.createElement('div')
+  const mark = doc.createElement('span')
+  tile.id = 'tile'
+  tile.appendChild(mark)
+  panel.appendChild(tile)
+  doc.body.appendChild(panel)
+  win.__emoonLayoutSnapshot(578, 348)
+  win.__emoonScrollMetrics([[panel._uid, 76, 112, 236, 112, 312, 224],
+    [tile._uid, 56, 22, 92, 44, 148, 66]])
+  let events = 0
+  tile.addEventListener('scroll', () => events++)
+  const copy = tile.cloneNode(true)
+  panel.appendChild(copy)
+  copy.scrollTo(7, 9)
+  assert.deepEqual([copy.scrollWidth, copy.scrollHeight], [164, 70])
+  assert.deepEqual([copy.scrollLeft, copy.scrollTop], [7, 9])
+  assert.equal(copy.getBoundingClientRect().top, 38)
+  assert.ok(requests.every(req => req.queryUid === copy._uid && req.html))
+  assert.deepEqual(requests.at(-1).scrolls, [[copy._uid, 7, 9]])
+  assert.equal(mark.getBoundingClientRect().left, 40)
+  assert.deepEqual(requests.at(-1).scrolls, [[copy._uid, 7, 9]])
+  tile.scrollTo(0, 0)
+  mark.getBoundingClientRect()
+  assert.deepEqual(requests.at(-1).scrolls, [[copy._uid, 7, 9], [tile._uid, 0, 0]])
+  copy.remove()
+  assert.equal(events, 0)
+  const pending = win.__emoonLayoutSnapshot()
+  assert.equal(JSON.stringify(pending.scrolls), JSON.stringify([[tile._uid, 0, 0]]))
+  assert.equal(win.__emoonLayoutSnapshot().scrolls.length, 0)
+  const rows = [[tile._uid, 0, 0, 92, 44, 148, 66], [panel._uid, 76, 112, 236, 112, 312, 224]]
+  assert.equal(win.__emoonScrollMetrics(rows), true)
+  assert.equal(win.__emoonScrollMetrics(rows), false)
+  assert.equal(events, 1)
+  assert.equal(mark.getBoundingClientRect().top, 150)
+  assert.deepEqual(requests.at(-1), {uid: mark._uid})
+})
+
+test('a pending scroll clamps synchronous reads only along its own path', () => {
+  const requests = []
+  const win = renderer({__emoonMeasureSnapshot(input) {
+    const req = JSON.parse(input)
+    requests.push(req)
+    return JSON.stringify(req.html || req.cachedUid != null
+      ? [-2, -14, 92, 44, 0, 0, 92, 44, 92, 44, 312, 224, 76, 112]
+      : [74, 98, 236, 112, 0, 0, 236, 112, 236, 112])
+  }})
+  const doc = win.document
+  const panel = doc.createElement('section')
+  const tile = doc.createElement('div')
+  const footer = doc.createElement('footer')
+  panel.appendChild(tile)
+  doc.body.appendChild(panel)
+  doc.body.appendChild(footer)
+  win.__emoonLayoutSnapshot(578, 348)
+  win.__emoonScrollMetrics([[panel._uid, 0, 0, 236, 112, 312, 224]])
+  panel.scrollTo(999, 999)
+  assert.equal(tile.getBoundingClientRect().left, -2)
+  assert.deepEqual(requests.at(-1).scrolls, [[panel._uid, 999, 999]])
+  assert.deepEqual([panel.scrollLeft, panel.scrollTop], [76, 112])
+  assert.equal(requests.at(-1).cachedUid, panel._uid)
+  assert.equal(requests.filter(r => r.html).length, 1)
+  assert.doesNotMatch(requests[0].html, /visibility:visible!important/)
+  assert.equal(footer.getBoundingClientRect().top, 98)
+  assert.deepEqual(requests.at(-1), {uid: footer._uid})
+  assert.equal(panel.clientWidth, 236)
+  assert.deepEqual(requests.at(-1), {uid: panel._uid})
+  const pending = win.__emoonLayoutSnapshot()
+  assert.equal(JSON.stringify(pending.scrolls), JSON.stringify([[panel._uid, 999, 999]]))
+  win.__emoonScrollMetrics([[panel._uid, 76, 112, 236, 112, 312, 224]])
+  const n = requests.length
+  assert.deepEqual([panel.scrollLeft, panel.scrollTop, panel.scrollWidth, panel.scrollHeight], [76, 112, 312, 224])
+  assert.equal(requests.length, n)
+  tile.getBoundingClientRect()
+  assert.deepEqual(requests.at(-1), {uid: tile._uid})
+})

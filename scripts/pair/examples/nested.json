@@ -1,0 +1,129 @@
+{
+  "schema": 1,
+  "name": "Synchronous measurements inside nested scrollers",
+  "windows": {
+    "main": {
+      "size": [578, 348]
+    }
+  },
+  "probes": {
+    "panel": {"id": "panel"},
+    "surface": {"id": "surface"},
+    "tile": {"id": "tile"},
+    "mark": {"id": "mark"},
+    "shift": {"id": "shift"},
+    "edge": {"id": "edge"},
+    "home": {"id": "home"},
+    "read": {"id": "read"},
+    "start": {"id": "live", "text": "Ready"},
+    "events0": {"id": "events", "text": "Events 0 / 0"},
+    "size": {"id": "extent", "text": "Copy content 164 x 70"},
+    "live1": {"id": "live", "text": "Live 58, 50 / 68, 58"},
+    "original1": {"id": "source", "text": "Original 58, 50 / 68, 58"},
+    "mirror1": {"id": "mirror", "text": "Copy 100, 102 / 111, 111"},
+    "offset1": {"id": "positions", "text": "Offsets 16, 48 / 8, 10"},
+    "events1": {"id": "events", "text": "Events 1 / 1"},
+    "live2": {"id": "live", "text": "Live -2, -14 / -40, -18"},
+    "original2": {"id": "source", "text": "Original -2, -14 / -40, -18"},
+    "mirror2": {"id": "mirror", "text": "Copy 40, 38 / 51, 47"},
+    "offset2": {"id": "positions", "text": "Offsets 76, 112 / 56, 22"},
+    "events2": {"id": "events", "text": "Events 2 / 2"},
+    "live3": {"id": "live", "text": "Live 74, 98 / 92, 116"},
+    "original3": {"id": "source", "text": "Original 74, 98 / 92, 116"},
+    "mirror3": {"id": "mirror", "text": "Copy 116, 150 / 127, 159"},
+    "offset3": {"id": "positions", "text": "Offsets 0, 0 / 0, 0"},
+    "events3": {"id": "events", "text": "Events 3 / 3"}
+  },
+  "steps": [
+    {
+      "id": "open",
+      "window": "main",
+      "observe": ["panel", "surface", "tile", "mark", "shift", "edge", "home", "read", "start", "events0"],
+      "ready": ["read"]
+    },
+    {
+      "id": "shift",
+      "action": {"type": "click", "target": "shift"},
+      "observe": ["panel", "surface", "tile", "mark", "shift", "edge", "home", "read", "live1", "original1", "mirror1", "offset1", "events1", "size"],
+      "ready": ["read"],
+      "checks": [
+        {"probe": "tile", "axis": "x", "range": [-16, -16]},
+        {"probe": "tile", "axis": "y", "range": [-48, -48]},
+        {"probe": "mark", "axis": "x", "range": [-24, -24]},
+        {"probe": "mark", "axis": "y", "range": [-58, -58]},
+        {"probe": "$scroll", "axis": "x", "range": [0, 0]},
+        {"probe": "$scroll", "axis": "y", "range": [0, 0]}
+      ]
+    },
+    {
+      "id": "read-shift",
+      "action": {"type": "click", "target": "read"},
+      "observe": ["panel", "surface", "tile", "mark", "shift", "edge", "home", "read", "live1", "original1", "mirror1", "offset1", "events1", "size"],
+      "ready": ["read"],
+      "checks": [
+        {"probe": "tile", "axis": "x", "range": [0, 0]},
+        {"probe": "tile", "axis": "y", "range": [0, 0]},
+        {"probe": "mark", "axis": "x", "range": [0, 0]},
+        {"probe": "mark", "axis": "y", "range": [0, 0]},
+        {"probe": "$scroll", "axis": "x", "range": [0, 0]},
+        {"probe": "$scroll", "axis": "y", "range": [0, 0]}
+      ]
+    },
+    {
+      "id": "edge",
+      "action": {"type": "click", "target": "edge"},
+      "observe": ["panel", "surface", "tile", "mark", "shift", "edge", "home", "read", "live2", "original2", "mirror2", "offset2", "events2", "size"],
+      "ready": ["read"],
+      "checks": [
+        {"probe": "tile", "axis": "x", "range": [-60, -60]},
+        {"probe": "tile", "axis": "y", "range": [-64, -64]},
+        {"probe": "mark", "axis": "x", "range": [-108, -108]},
+        {"probe": "mark", "axis": "y", "range": [-76, -76]},
+        {"probe": "$scroll", "axis": "x", "range": [0, 0]},
+        {"probe": "$scroll", "axis": "y", "range": [0, 0]}
+      ]
+    },
+    {
+      "id": "read-edge",
+      "action": {"type": "click", "target": "read"},
+      "observe": ["panel", "surface", "tile", "mark", "shift", "edge", "home", "read", "live2", "original2", "mirror2", "offset2", "events2", "size"],
+      "ready": ["read"],
+      "checks": [
+        {"probe": "tile", "axis": "x", "range": [0, 0]},
+        {"probe": "tile", "axis": "y", "range": [0, 0]},
+        {"probe": "mark", "axis": "x", "range": [0, 0]},
+        {"probe": "mark", "axis": "y", "range": [0, 0]},
+        {"probe": "$scroll", "axis": "x", "range": [0, 0]},
+        {"probe": "$scroll", "axis": "y", "range": [0, 0]}
+      ]
+    },
+    {
+      "id": "home",
+      "action": {"type": "click", "target": "home"},
+      "observe": ["panel", "surface", "tile", "mark", "shift", "edge", "home", "read", "live3", "original3", "mirror3", "offset3", "events3", "size"],
+      "ready": ["read"],
+      "checks": [
+        {"probe": "tile", "axis": "x", "range": [76, 76]},
+        {"probe": "tile", "axis": "y", "range": [112, 112]},
+        {"probe": "mark", "axis": "x", "range": [132, 132]},
+        {"probe": "mark", "axis": "y", "range": [134, 134]},
+        {"probe": "$scroll", "axis": "x", "range": [0, 0]},
+        {"probe": "$scroll", "axis": "y", "range": [0, 0]}
+      ]
+    },
+    {
+      "id": "read-home",
+      "action": {"type": "click", "target": "read"},
+      "observe": ["panel", "surface", "tile", "mark", "shift", "edge", "home", "read", "live3", "original3", "mirror3", "offset3", "events3", "size"],
+      "ready": ["read"],
+      "checks": [
+        {"probe": "tile", "axis": "x", "range": [0, 0]},
+        {"probe": "tile", "axis": "y", "range": [0, 0]},
+        {"probe": "mark", "axis": "x", "range": [0, 0]},
+        {"probe": "mark", "axis": "y", "range": [0, 0]},
+        {"probe": "$scroll", "axis": "x", "range": [0, 0]},
+        {"probe": "$scroll", "axis": "y", "range": [0, 0]}
+      ]
+    }
+  ]
+}

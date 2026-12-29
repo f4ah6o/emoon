@@ -515,11 +515,11 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    }
     #|    return false;
     #|  }
-    #|  function nativeBox(el, temporary) {
+    #|  function nativeBox(el, temporary, pending = false) {
     #|    // The normal path reads a committed box by DOM identity. Neither
     #|    // synchronous path should advance the live layout or observers.
     #|    if (typeof syncRect !== 'function') return null;
-    #|    if (!temporary && layoutTargets.uids?.get(el._uid) === el) {
+    #|    if (!temporary && !pending && layoutTargets.uids?.get(el._uid) === el) {
     #|      const result = syncRect(JSON.stringify({uid: el._uid}));
     #|      return result ? JSON.parse(result) : null;
     #|    }
@@ -549,6 +549,29 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    if (index === 6) return Math.round(el._clientWidth ?? values?.[2] ?? el.offsetWidth);
     #|    if (index === 7) return Math.round(el._clientHeight ?? values?.[3] ?? el.offsetHeight);
     #|    return 0;
+    #|  }
+    #|  // Writing an offset moves descendants before the scroll event. Only
+    #|  // rectangles on that path need a newer layout than the committed frame.
+    #|  function pendingAncestor(el) {
+    #|    if (!scrollRequests.size) return false;
+    #|    for (let p = el.parentElement; p; p = p.parentElement) {
+    #|      if (scrollRequests.has(p)) return true;
+    #|    }
+    #|    return false;
+    #|  }
+    #|  function scrollOffset(el, index, requested) {
+    #|    if (!scrollRequests.has(el) || !el.isConnected) return requested;
+    #|    return nativeBox(el, temporaryBox(el), true)?.[index] ?? requested;
+    #|  }
+    #|  function scrollSize(el, horizontal) {
+    #|    if (!el.isConnected) return 0;
+    #|    const temporary = temporaryBox(el);
+    #|    if (temporary || layoutTargets.uids?.get(el._uid) !== el || scrollRequests.has(el)) {
+    #|      const box = nativeBox(el, temporary, true);
+    #|      const size = horizontal ? box?.[10] ?? box?.[6] : box?.[11] ?? box?.[7];
+    #|      if (size != null) return Math.round(size);
+    #|    }
+    #|    return horizontal ? el._port?.width ?? el.clientWidth : el._port?.height ?? el.clientHeight;
     #|  }
     #|  function requestScroll(el, key, value) {
     #|    const n = Number(value);
@@ -877,9 +900,9 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    }
     #|    getAttributeNames() { return [...this.attributes.keys()]; }
     #|    getClientRects() { return [this.getBoundingClientRect()]; }
-    #|    get scrollTop() { return this._scrollTop; }
+    #|    get scrollTop() { return scrollOffset(this, 13, this._scrollTop); }
     #|    set scrollTop(v) { requestScroll(this, '_scrollTop', v); }
-    #|    get scrollLeft() { return this._scrollLeft; }
+    #|    get scrollLeft() { return scrollOffset(this, 12, this._scrollLeft); }
     #|    set scrollLeft(v) { requestScroll(this, '_scrollLeft', v); }
     #|    scroll(...args) { this.scrollTo(...args); }
     #|    scrollIntoView() {}
@@ -907,8 +930,8 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    get offsetParent() { return this.parentElement; }
     #|    get offsetTop() { return Math.round(this.getBoundingClientRect().top); }
     #|    get offsetLeft() { return Math.round(this.getBoundingClientRect().left); }
-    #|    get scrollWidth() { return this._port?.width ?? this.clientWidth; }
-    #|    get scrollHeight() { return this._port?.height ?? this.clientHeight; }
+    #|    get scrollWidth() { return scrollSize(this, true); }
+    #|    get scrollHeight() { return scrollSize(this, false); }
     #|    get clientTop() { return clientMetric(this, 5); }
     #|    get clientLeft() { return clientMetric(this, 4); }
     #|    getElementsByTagName(tag) {
@@ -1072,7 +1095,8 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    get clientHeight() { return clientMetric(this, 7); }
     #|    getBoundingClientRect() { return this.#readBox(false); }
     #|    #readBox(layoutSize) {
-    #|      const values = this.isConnected && nativeBox(this, temporaryBox(this));
+    #|      const values = this.isConnected && nativeBox(this,
+    #|        temporaryBox(this), !layoutSize && pendingAncestor(this));
     #|      if (values) {
     #|        if (layoutSize && values[8] != null && values[9] != null)
     #|          return {width: values[8], height: values[9]};
@@ -3155,17 +3179,20 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|      }
     #|    }
     #|    const html = serializeNode(document.documentElement, targets);
+    #|    // Read raw assignments here. Calling the public getters during a
+    #|    // measurement would recursively request another layout. Private reads
+    #|    // copy the requests without consuming the next live notification.
+    #|    const scrolls = [];
+    #|    for (const el of scrollRequests) {
+    #|      if (el.isConnected) scrolls.push([el === document.documentElement ? -1 : el._uid, el._scrollLeft, el._scrollTop]);
+    #|    }
     #|    if (query) {
     #|      const key = query.id || measures.find(k => targets.get(k) === query);
-    #|      return {html, styles, key, queryUid: targets.uids.get(query._uid) === query ? query._uid : undefined};
+    #|      return {html, styles, key, scrolls, queryUid: targets.uids.get(query._uid) === query ? query._uid : undefined};
     #|    }
     #|    layoutTargets = targets;
     #|    published = revision;
     #|    scratchRevision = -1;
-    #|    const scrolls = [];
-    #|    for (const el of scrollRequests) {
-    #|      if (el.isConnected) scrolls.push([el === document.documentElement ? -1 : el._uid, el.scrollLeft, el.scrollTop]);
-    #|    }
     #|    scrollRequests.clear();
     #|    pendingMove = null;
     #|    return {html, styles, measures, measureUids, scrolls, pointer};
@@ -3251,6 +3278,8 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|  // Compare committed coordinates. Assignments are tentative until the
     #|  // layout pass has clamped them, and a frame may change several ports.
     #|  g.__emoonScrollMetrics = rows => {
+    #|    // Wheel input can move a committed port without a DOM mutation.
+    #|    scratchRevision = -1;
     #|    const next = new Set();
     #|    const notify = [];
     #|    for (const [uid, x, y, cw, ch, w, h] of rows) {
