@@ -21,7 +21,7 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    scratchRevision = -1;
     #|    if (typeof markHostDirty === 'function') markHostDirty();
     #|  };
-    #|  g.__emoonNeedsLayout = () => revision !== published;
+    #|  g.__emoonNeedsLayout = () => revision !== published || needsInitialSize();
     #|  class Event {
     #|    constructor(type, init = {}) {
     #|      this.type = String(type);
@@ -2439,12 +2439,29 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|  }
     #|  class MutationObserver { constructor(cb) { this._cb = cb; } observe() {} disconnect() {} takeRecords() { return []; } }
     #|  const observers = new Set();
+    #|  // Observing a mounted node requests a first size even if it changes
+    #|  // no DOM or style. Keep this separate from the geometry revision so
+    #|  // a new subscriber need not invalidate synchronous layout reads.
+    #|  let queuedSize = false;
+    #|  function needsInitialSize() {
+    #|    if (!queuedSize) return false;
+    #|    for (const observer of observers) {
+    #|      for (const [el, last] of observer._targets) {
+    #|        if (last.inlineSize === undefined && el.isConnected) return true;
+    #|      }
+    #|    }
+    #|    queuedSize = false;
+    #|    return false;
+    #|  }
     #|  class ResizeObserver {
     #|    constructor(cb) { this._cb = cb; this._targets = new Map(); }
     #|    observe(el, options) {
     #|      const box = options?.box === 'border-box' ? 'border-box' : 'content-box';
     #|      observers.add(this);
-    #|      if (this._targets.get(el)?.box !== box) this._targets.set(el, {box});
+    #|      if (this._targets.get(el)?.box !== box) {
+    #|        this._targets.set(el, {box});
+    #|        if (el.isConnected) queuedSize = true;
+    #|      }
     #|    }
     #|    unobserve(el) { this._targets.delete(el); if (!this._targets.size) observers.delete(this); }
     #|    disconnect() { this._targets.clear(); observers.delete(this); }
@@ -2540,7 +2557,7 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|      ran = true;
     #|      timer.fn(...timer.args);
     #|    }
-    #|    return ran;
+    #|    return ran || needsInitialSize();
     #|  };
     #|  function escapeAttr(s) { return String(s).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;'); }
     #|  function escapeHtml(s) { return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
@@ -3263,6 +3280,9 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    targets.authorIds = null;
     #|    layoutTargets = targets;
     #|    published = revision;
+    #|    // Only a live frame consumes subscriptions. A private read above
+    #|    // has its own targets and never delivers observer callbacks.
+    #|    queuedSize = false;
     #|    changedRoots = new WeakSet();
     #|    changedPaths = new WeakSet();
     #|    privateBox = null;
@@ -3318,7 +3338,7 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|      // the page for motion with no layout or content changes.
     #|      pendingMove = before;
     #|    }
-    #|    return changed || before !== domRevision;
+    #|    return changed || before !== domRevision || needsInitialSize();
     #|  };
     #|  // Native window crossing is not an in-window hit test. Clear the
     #|  // stored point so a subsequent layout cannot revive stale hover.

@@ -1,0 +1,541 @@
+{
+  "schema": 1,
+  "name": "Settled resize subscriptions",
+  "windows": {
+    "main": {
+      "size": [
+        420,
+        220
+      ]
+    }
+  },
+  "probes": {
+    "pad": {
+      "id": "pad"
+    },
+    "a": {
+      "id": "a"
+    },
+    "b": {
+      "id": "b"
+    },
+    "c": {
+      "id": "c"
+    },
+    "status0": {
+      "id": "status",
+      "text": "Ready"
+    },
+    "status1": {
+      "id": "status",
+      "text": "Armed"
+    },
+    "status2": {
+      "id": "status",
+      "text": "Sync chain 2"
+    },
+    "status3": {
+      "id": "status",
+      "text": "Async 3"
+    },
+    "status4": {
+      "id": "status",
+      "text": "Still 3"
+    },
+    "status5": {
+      "id": "status",
+      "text": "Border 4"
+    }
+  },
+  "steps": [
+    {
+      "id": "open",
+      "window": "main",
+      "observe": [
+        "pad",
+        "a",
+        "b",
+        "c",
+        "status0"
+      ],
+      "ready": [
+        "status0"
+      ]
+    },
+    {
+      "id": "arm",
+      "window": "main",
+      "observe": [
+        "pad",
+        "a",
+        "b",
+        "c",
+        "status1"
+      ],
+      "ready": [
+        "status1"
+      ],
+      "action": {
+        "type": "move",
+        "at": [
+          40,
+          40
+        ]
+      },
+      "checks": [
+        {
+          "probe": "pad",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "open"
+        },
+        {
+          "probe": "pad",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "open"
+        },
+        {
+          "probe": "a",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "open"
+        },
+        {
+          "probe": "a",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "open"
+        },
+        {
+          "probe": "b",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "open"
+        },
+        {
+          "probe": "b",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "open"
+        },
+        {
+          "probe": "c",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "open"
+        },
+        {
+          "probe": "c",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "open"
+        }
+      ]
+    },
+    {
+      "id": "sync",
+      "window": "main",
+      "observe": [
+        "pad",
+        "a",
+        "b",
+        "c",
+        "status2"
+      ],
+      "ready": [
+        "status2"
+      ],
+      "action": {
+        "type": "move",
+        "at": [
+          80,
+          40
+        ]
+      },
+      "checks": [
+        {
+          "probe": "pad",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "arm"
+        },
+        {
+          "probe": "pad",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "arm"
+        },
+        {
+          "probe": "a",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "arm"
+        },
+        {
+          "probe": "a",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "arm"
+        },
+        {
+          "probe": "b",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "arm"
+        },
+        {
+          "probe": "b",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "arm"
+        },
+        {
+          "probe": "c",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "arm"
+        },
+        {
+          "probe": "c",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "arm"
+        }
+      ]
+    },
+    {
+      "id": "async",
+      "window": "main",
+      "observe": [
+        "pad",
+        "a",
+        "b",
+        "c",
+        "status3"
+      ],
+      "ready": [
+        "status3"
+      ],
+      "action": {
+        "type": "move",
+        "at": [
+          120,
+          40
+        ]
+      },
+      "checks": [
+        {
+          "probe": "pad",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "sync"
+        },
+        {
+          "probe": "pad",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "sync"
+        },
+        {
+          "probe": "a",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "sync"
+        },
+        {
+          "probe": "a",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "sync"
+        },
+        {
+          "probe": "b",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "sync"
+        },
+        {
+          "probe": "b",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "sync"
+        },
+        {
+          "probe": "c",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "sync"
+        },
+        {
+          "probe": "c",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "sync"
+        }
+      ]
+    },
+    {
+      "id": "unchanged",
+      "window": "main",
+      "observe": [
+        "pad",
+        "a",
+        "b",
+        "c",
+        "status4"
+      ],
+      "ready": [
+        "status4"
+      ],
+      "action": {
+        "type": "move",
+        "at": [
+          160,
+          40
+        ]
+      },
+      "checks": [
+        {
+          "probe": "pad",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "async"
+        },
+        {
+          "probe": "pad",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "async"
+        },
+        {
+          "probe": "a",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "async"
+        },
+        {
+          "probe": "a",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "async"
+        },
+        {
+          "probe": "b",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "async"
+        },
+        {
+          "probe": "b",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "async"
+        },
+        {
+          "probe": "c",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "async"
+        },
+        {
+          "probe": "c",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "async"
+        }
+      ]
+    },
+    {
+      "id": "border",
+      "window": "main",
+      "observe": [
+        "pad",
+        "a",
+        "b",
+        "c",
+        "status5"
+      ],
+      "ready": [
+        "status5"
+      ],
+      "action": {
+        "type": "move",
+        "at": [
+          200,
+          40
+        ]
+      },
+      "checks": [
+        {
+          "probe": "pad",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "unchanged"
+        },
+        {
+          "probe": "pad",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "unchanged"
+        },
+        {
+          "probe": "a",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "unchanged"
+        },
+        {
+          "probe": "a",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "unchanged"
+        },
+        {
+          "probe": "b",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "unchanged"
+        },
+        {
+          "probe": "b",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "unchanged"
+        },
+        {
+          "probe": "c",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "unchanged"
+        },
+        {
+          "probe": "c",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "unchanged"
+        }
+      ]
+    }
+  ]
+}
