@@ -9,7 +9,7 @@ import { capture } from '../capture.mjs'
 import { validate } from '../scenario.mjs'
 const bin=resolve(process.env.EMOON_BIN)
 const point=(f,k)=>k==='$scroll'?f.scroll:f.boxes[k]&&[f.boxes[k].x,f.boxes[k].y]
-const names=['grid-labels','page-offsets','resize-scroll','color-wheels','live-size','aligned-items','wrapped-text','ipc-layout','ipc-primary','svg-definitions','font-fallback','list-markers','cp37-edges','cp39-corners','cp40-opacity','round-targets','corner-shapes','cp49-overflow-svg','cp51-class-baseline','cp52-has-cache']
+const names=['grid-labels','page-offsets','resize-scroll','color-wheels','live-size','aligned-items','wrapped-text','ipc-layout','ipc-primary','svg-definitions','font-fallback','list-markers','cp37-edges','cp39-corners','cp40-opacity','round-targets','corner-shapes','cp49-overflow-svg','cp51-class-baseline','cp52-has-cache','cp55-relative-selectors','cp56-fractional-svg']
 for(const name of names){
   const root=resolve(import.meta.dirname,'../examples')
   const raw=JSON.parse(readFileSync(join(root,name+'.json'),'utf8'))
@@ -29,9 +29,9 @@ for(const name of names){
   let trace, startupStderr=""
   try{
     const app=name==='ipc-primary'?resolve(root,'../../../tests/fixtures/app-dir-ipc'):join(root,name+'-app')
-    // Only the authored CP52 app needs bounded startup diagnostics when it
-    // exits before the first native frame; preserve no arbitrary app logs.
-    const onStderr=name==='cp52-has-cache'?chunk=>{
+    // Only the authored CP52/CP55/CP56 apps need bounded startup diagnostics when
+    // they exit before the first native frame; preserve no arbitrary app logs.
+    const onStderr=(name==='cp52-has-cache'||name==='cp55-relative-selectors'||name==='cp56-fractional-svg')?chunk=>{
       startupStderr=(startupStderr+chunk).slice(-8192)
     }:undefined
     trace=await capture({s,app,engine:'emoon',bin,dir,side:'cp21',onStderr})
@@ -423,7 +423,58 @@ for(const name of names){
         assert.deepEqual(at(215,55),[230,243,248],'fixed pane backdrop beyond content')
         assert.deepEqual(at(80,96),[255,255,255],'scroll clip outside pane')
       }
-      const checkpoint=name==='live-size'?'CP24':name==='aligned-items'||name==='wrapped-text'?'CP28b':name==='ipc-layout'||name==='ipc-primary'||name==='svg-definitions'?'CP31':name==='font-fallback'?'CP34':name==='list-markers'?'CP35':name==='cp37-edges'?'CP37':name==='cp39-corners'?'CP39':name==='cp40-opacity'?'CP40':name==='round-targets'?'CP43':name==='corner-shapes'?'CP45':name==='cp49-overflow-svg'?'CP49':name==='cp51-class-baseline'?'CP51':name==='cp52-has-cache'?'CP52':'CP21'
+      if(name==='cp55-relative-selectors'){
+        const offsets=[0,100,18,18,18,18,18,18,18,0]
+        const widths=[121,121,80,80,121,80,80,80,121,121]
+        const heights=[170,170,88,170,88,88,88,88,170,170]
+        const mixed=[55,55,24,55,55,55,24,24,55,55]
+        const [offset,width,height,mixHeight]=[offsets[i],widths[i],heights[i],mixed[i]]
+        for(const [key,box] of [['pane',[20,20,200,70]],['part',[20,20-offset,width,height]],['next',[240,20,60,40]],['mix',[20,130,180,mixHeight]]]){
+          const b=f.boxes[key]
+          assert.deepEqual([b.x,b.y,b.width,b.height],box,'CP55 exact '+key)
+        }
+        assert.deepEqual(f.scrollers?.pane,{offset:[0,offset],client:[200,70],extent:[200,height]},'CP55 exact relative scroll clamp')
+        const png=PNG.sync.read(readFileSync(join(dir,f.file)))
+        const at=(x,y)=>{
+          assert.ok(x>=0&&y>=0&&x<png.width&&y<png.height,'CP55 sample outside viewport')
+          const j=(y*png.width+x)*4;return [...png.data.subarray(j,j+3)]
+        }
+        const fill=height===170?[118,186,150]:[229,176,107]
+        const mixFill=mixHeight===55?[55,108,152]:[220,228,233]
+        assert.deepEqual(at(60,55),fill,'CP55 direct predicate paint')
+        assert.deepEqual(at(125,55),width===121?fill:[230,243,248],'CP55 adjacency width paint')
+        assert.deepEqual(at(215,55),[230,243,248],'CP55 pane backdrop')
+        assert.deepEqual(at(60,96),[255,255,255],'CP55 clipped outside pane')
+        assert.deepEqual(at(60,140),mixFill,'CP55 mixed predicate paint')
+        assert.deepEqual(at(60,170),mixHeight===55?mixFill:[255,255,255],'CP55 exact mixed height paint')
+      }
+      if(name==='cp56-fractional-svg'){
+        const offsets=[0,40,40,40,0,0,0]
+        const xs=[36.5,36.5,36,36.25,36.25,36.5,36.5]
+        const ys=[70.5,30.5,30,30.25,70.25,70.5,70.5]
+        const dims=[23.5,23.5,23.5,24.75,24.75,23.5,23.5]
+        const [offset,x,y,d]=[offsets[i],xs[i],ys[i],dims[i]]
+        for(const [key,box] of [['pane',[20,20,160,100]],['glyph',[x,y,d,d]],['ghost',[120.5,30.5-offset,23.5,23.5]],['toggle',[240,20,60,40]]]){
+          const b=f.boxes[key]
+          assert.deepEqual([b.x,b.y,b.width,b.height],box,'CP56 exact fractional '+key)
+        }
+        assert.deepEqual(f.scrollers?.pane,{offset:[0,offset],client:[160,100],extent:[160,140]},'CP56 exact scroller')
+        const png=PNG.sync.read(readFileSync(join(dir,f.file)))
+        const at=(px,py)=>{
+          assert.ok(px>=0&&py>=0&&px<png.width&&py<png.height,'CP56 sample outside viewport')
+          const j=(py*png.width+px)*4;return [...png.data.subarray(j,j+3)]
+        }
+        const left=Math.floor(x+.5),top=Math.floor(y+.5)
+        const right=Math.floor(x+d+.5),bottom=Math.floor(y+d+.5)
+        for(const [px,py] of [[left,top],[right-1,top],[left,bottom-1],[right-1,bottom-1]])
+          assert.deepEqual(at(px,py),[37,69,107],'snapped SVG edge interior')
+        for(const [px,py] of [[left-1,top],[right,top],[left,top-1],[left,bottom]])
+          assert.deepEqual(at(px,py),[255,255,255],'snapped SVG exterior')
+        assert.deepEqual(at(121,31),offset?[255,255,255]:[157,87,46],'negative scrolled SVG correctly clipped')
+        assert.deepEqual(at(120,31),[255,255,255],'fractional ghost left exterior')
+        assert.deepEqual(at(144,31),[255,255,255],'fractional ghost right exterior')
+      }
+      const checkpoint=name==='live-size'?'CP24':name==='aligned-items'||name==='wrapped-text'?'CP28b':name==='ipc-layout'||name==='ipc-primary'||name==='svg-definitions'?'CP31':name==='font-fallback'?'CP34':name==='list-markers'?'CP35':name==='cp37-edges'?'CP37':name==='cp39-corners'?'CP39':name==='cp40-opacity'?'CP40':name==='round-targets'?'CP43':name==='corner-shapes'?'CP45':name==='cp49-overflow-svg'?'CP49':name==='cp51-class-baseline'?'CP51':name==='cp52-has-cache'?'CP52':name==='cp55-relative-selectors'?'CP55':name==='cp56-fractional-svg'?'CP56':'CP21'
       console.log('PASS native '+checkpoint+' '+JSON.stringify({name,step:st.id,checks:st.checks.length,scroll:f.scroll,clicks:f.clicks,wheels:f.wheels}))
     }
   }catch(error){
@@ -434,7 +485,7 @@ for(const name of names){
         const out=join(resolve(process.env.EMOON_CP21_FAILURE_DIR),name)
         mkdirSync(out,{recursive:true})
         writeFileSync(join(out,'failure.json'),JSON.stringify({name,message:String(error.message),trace},null,2))
-        if(name==='cp52-has-cache'&&startupStderr)
+        if((name==='cp52-has-cache'||name==='cp55-relative-selectors'||name==='cp56-fractional-svg')&&startupStderr)
           writeFileSync(join(out,'startup-stderr.txt'),startupStderr.replace(/[^\x09\x0a\x0d\x20-\x7e\u0080-\uffff]/g,''))
         for(const frame of trace?.steps??[]){
           if(!/^cp21-[a-zA-Z0-9_-]+\.png$/.test(frame.file))throw Error('unexpected frame filename')

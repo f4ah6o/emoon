@@ -642,77 +642,159 @@ fn LocalSelectorNode::new(el : @html.Element) -> LocalSelectorNode {
 }
 
 ///|
-// The rewrite and the parsed :has() arguments depend only on the sheet.
-// Keep the bounded set of predicates, never a DOM or a match result. A
-// change to the arguments can still produce identical marker names.
-fn prepare_descendant_lists(
-  css : Array[String],
-) -> (Array[String], Array[(LocalSelectorNode) -> Unit]) {
-  let markers : Map[String,String] = Map([])
-  let probes : Array[(LocalSelectorNode) -> Unit] = []
-  fn resolve(args : String) -> String? {
-    if markers.get(args) is Some(marker) { return Some(marker) }
-    if markers.length() >= 64 { return None }
-    // During top-down matching a node cannot see its following siblings.
-    // For ~compound and ~compound > * a reverse pass suffices.
-    if args.trim().has_prefix("~") {
-      let tests = []
-      for part in args.split(",") {
-        let item = part.trim().to_owned()
-        guard item.has_prefix("~") else { return None }
-        let sides = item[1:].split(">").to_array()
-        guard sides.length() == 1 || (sides.length() == 2 && sides[1].trim() == "*") else { return None }
-        let simple = sides[0].trim().to_owned()
-        if simple.is_empty() { return None }
-        for c in simple {
-          if !(c is ('a'..='z' | 'A'..='Z' | '0'..='9' | '-' | '_' | '.' | '[' | ']' | '=')) { return None }
-        }
-        guard @css.parse_selector_list(simple) is Some(list) else { return None }
-        tests.push((list, sides.length() == 2))
+// The cascade builds selector elements top-down. A local :has() argument
+// instead needs the subtree or a following element that is not built yet.
+// Keep only the parsed tests in the page's sheet cache, never DOM nodes.
+priv struct RelativeProbe {
+  marker : String
+  descendants : Array[@css.SelectorList]
+  children : Array[@css.SelectorList]
+  adjacent : Array[(@css.SelectorList, Bool)]
+  following : Array[(@css.SelectorList, Bool)]
+}
+
+///|
+// Match local compounds only. Leave an unsupported list intact rather
+// than matching a subset of its alternatives. For a sibling followed
+// by "> *", require an element child, not just a text node.
+fn RelativeProbe::parse(args : String, marker : String) -> RelativeProbe? {
+  let probe : RelativeProbe = {
+    marker, descendants: [], children: [], adjacent: [], following: [],
+  }
+  for part in args.split(",") {
+    let item = part.trim().to_owned()
+    guard !item.is_empty() else { return None }
+    let relation = item[0]
+    let sibling = relation is ('+' | '~')
+    let term = if sibling || relation == '>' {
+      item[1:].trim().to_owned()
+    } else {
+      item
+    }
+    let sides = term.split(">").to_array()
+    let needs_child = sides.length() == 2 && sibling && sides[1].trim() == "*"
+    guard sides.length() == 1 || needs_child else { return None }
+    let compound = sides[0].trim().to_owned()
+    let simple = compound.replace_all(old=":not([data-emoon-css-empty])", new="")
+    guard !simple.is_empty() &&
+      (relation == '~' || simple.has_prefix(".") || simple.has_prefix("[")) else {
+      return None
+    }
+    for c in simple {
+      if !(c is ('a'..='z' | 'A'..='Z' | '0'..='9' | '-' | '_' | '.' | '[' | ']' | '=')) {
+        return None
       }
-      let attr = "data-emoon-has-\{markers.length()}"
-      fn siblings(parent : LocalSelectorNode) -> Unit {
-        let mut later = false
-        for i = parent.children.length() - 1; i >= 0; i = i - 1 {
-          let item = parent.children[i]
-          let el = item.element
-          siblings(item)
-          if later { el.attributes[attr] = ""; continue }
-          el.attributes.remove(attr)
-          for condition in tests {
-            let (list, needs_child) = condition
-            if (!needs_child || !item.children.is_empty()) &&
-              @css.matches_selector_list(item.selector, list) {
-              later = true
-              break
-            }
+    }
+    guard @css.parse_selector_list(compound) is Some(list) &&
+      list.selectors is [sel] && sel.tail.is_empty() else { return None }
+    if relation == '~' {
+      probe.following.push((list, needs_child))
+    } else if relation == '+' {
+      probe.adjacent.push((list, needs_child))
+    } else if relation == '>' {
+      probe.children.push(list)
+    } else {
+      probe.descendants.push(list)
+    }
+  }
+  Some(probe)
+}
+
+///|
+// A single possible alternative keeps the entire predicate. The normal
+// matcher still decides element order, ancestry, and attribute values.
+fn RelativeProbe::possible(self : RelativeProbe, names : SelectorNames) -> Bool {
+  fn possible(list : @css.SelectorList) -> Bool {
+    list.selectors.any(fn(sel) { !names.excludes(sel) })
+  }
+  self.descendants.any(possible) || self.children.any(possible) ||
+  self.adjacent.any(fn(pair) { possible(pair.0) }) ||
+  self.following.any(fn(pair) { possible(pair.0) })
+}
+
+///|
+fn apply_descendant_lists(
+  root : @html.Element,
+  probes : Array[RelativeProbe],
+) -> Unit {
+  if probes.is_empty() { return }
+  let names = SelectorNames::new(root)
+  names.scan()
+  let active = probes.filter(fn(probe) {
+    // An existing marker must still be cleared on a miss. Snapshot names
+    // and selector elements before adding any of our own attributes.
+    names.attributes.contains(probe.marker) || probe.possible(names)
+  })
+  if active.is_empty() { return }
+  let tree = LocalSelectorNode::new(root)
+  for probe in active { probe.apply(tree) }
+}
+
+///|
+fn RelativeProbe::apply(self : RelativeProbe, root : LocalSelectorNode) -> Unit {
+  fn matches_peer(
+    el : LocalSelectorNode,
+    tests : Array[(@css.SelectorList, Bool)],
+  ) -> Bool {
+    for (list, needs_child) in tests {
+      if (!needs_child || !el.children.is_empty()) &&
+        @css.matches_selector_list(el.selector, list) {
+        return true
+      }
+    }
+    false
+  }
+  // The return value is only for the descendant arms. A direct child
+  // or sibling match marks its subject, never the subject's ancestors.
+  fn visit(item : LocalSelectorNode, peer : Bool) -> Bool {
+    let mut below = false
+    let mut direct = false
+    let mut next = false
+    let mut later = false
+    for i = item.children.length() - 1; i >= 0; i = i - 1 {
+      let child = item.children[i]
+      if visit(child, next || later) { below = true }
+      if !direct {
+        for list in self.children {
+          if @css.matches_selector_list(child.selector, list) {
+            direct = true
+            break
           }
         }
       }
-      probes.push(siblings)
-      let replacement = "[\{attr}]"
-      markers[args] = replacement
-      return Some(replacement)
-    }
-    for part in args.split(",") {
-      let simple = part.trim().to_owned().replace_all(old=":not([data-emoon-css-empty])", new="")
-      if !(simple.has_prefix(".") || simple.has_prefix("[")) { return None }
-      for c in simple {
-        if !(c is ('a'..='z' | 'A'..='Z' | '0'..='9' | '-' | '_' | '.' | '[' | ']' | '=')) { return None }
+      if i > 0 {
+        if !self.adjacent.is_empty() { next = matches_peer(child, self.adjacent) }
+        if !later && !self.following.is_empty() {
+          later = matches_peer(child, self.following)
+        }
       }
     }
-    guard @css.parse_selector_list(args) is Some(list) else { return None }
+    if below || direct || peer {
+      item.element.attributes[self.marker] = ""
+    } else {
+      item.element.attributes.remove(self.marker)
+    }
+    if below { return true }
+    for list in self.descendants {
+      if @css.matches_selector_list(item.selector, list) { return true }
+    }
+    false
+  }
+  ignore(visit(root, false))
+}
+
+///|
+fn prepare_descendant_lists(
+  css : Array[String],
+) -> (Array[String], Array[RelativeProbe]) {
+  let markers : Map[String, String] = Map([])
+  let probes : Array[RelativeProbe] = []
+  fn resolve(args : String) -> String? {
+    if markers.get(args) is Some(marker) { return Some(marker) }
+    if markers.length() >= 64 { return None }
     let attr = "data-emoon-has-\{markers.length()}"
-    fn mark(item : LocalSelectorNode) -> Bool {
-      let mut found = false
-      for child in item.children {
-        if mark(child) { found = true }
-      }
-      if found { item.element.attributes[attr] = ""; return true }
-      item.element.attributes.remove(attr)
-      @css.matches_selector_list(item.selector, list)
-    }
-    probes.push(fn(root) { ignore(mark(root)) })
+    guard RelativeProbe::parse(args, attr) is Some(probe) else { return None }
+    probes.push(probe)
     let replacement = "[\{attr}]"
     markers[args] = replacement
     Some(replacement)

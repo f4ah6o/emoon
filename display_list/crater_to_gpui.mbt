@@ -265,7 +265,7 @@ priv struct ExternalSheets {
   hints : Map[String, String]
   normalized : Array[String]
   rewritten : Array[String]
-  has_probes : Array[(LocalSelectorNode) -> Unit]
+  has_probes : Array[RelativeProbe]
   bundle : @renderer.PreparedExternalCss
 }
 
@@ -291,10 +291,7 @@ fn LiveDomLayout::prepare_styles(
     _ => prepare_descendant_lists(css)
   }
   // Evaluate against the current DOM, before adding any private markers.
-  if !has_probes.is_empty() {
-    let tree = LocalSelectorNode::new(doc.root)
-    for probe in has_probes { probe(tree) }
-  }
+  apply_descendant_lists(doc.root, has_probes)
   let bundle = match self.sheets {
     Some(old) if old.rewritten == rewritten => old.bundle
     _ => @renderer.prepare_external_css(rewritten)
