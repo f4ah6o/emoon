@@ -102,6 +102,45 @@ pub fn LiveDomLayout::committed_geometry(
 }
 
 ///|
+/// Local scroll dimensions and clamped offsets from a completed layout.
+/// A non-scrolling element still has the size of its padding box.
+pub fn LiveDomLayout::committed_scroll(
+  self : LiveDomLayout,
+  uid : Int32,
+) -> (Double, Double, Double, Double)? {
+  if self.scroll.ports.get(uid) is Some(p) {
+    return Some((p.rect.width + p.max_x, p.rect.height + p.max_y, p.x, p.y))
+  }
+  self.scroll.bounds.get(uid).map(b => (b.client_width, b.client_height, 0.0, 0.0))
+}
+
+///|
+/// Start a private measurement at the live offsets. Never share mutable
+/// ports or consume the live requests. A port absent from the live layout
+/// may have moved in a previous measurement, so restore its origin too.
+pub fn LiveDomLayout::copy_scroll_from(
+  self : LiveDomLayout,
+  live : LiveDomLayout,
+) -> Unit {
+  self.set_scroll(live.scroll_x, live.scroll_y)
+  self.scroll.requested.clear()
+  for uid, p in self.scroll.ports {
+    if uid >= 0 && (p.x != 0 || p.y != 0) && !live.scroll.ports.contains(uid) {
+      self.request_scroll(uid, 0, 0)
+    }
+  }
+  for uid, p in live.scroll.ports {
+    if uid < 0 { continue }
+    if self.scroll.ports.get(uid) is Some(prev) {
+      if prev.x == p.x && prev.y == p.y { continue }
+    } else if p.x == 0 && p.y == 0 {
+      continue
+    }
+    self.request_scroll(uid, p.x, p.y)
+  }
+}
+
+///|
 pub fn LiveDomLayout::wheel_target(
   self : LiveDomLayout,
   x : Double,

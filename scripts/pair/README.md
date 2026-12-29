@@ -82,6 +82,8 @@ node cli.mjs run --scenario examples/panes.json --app examples/panes-app \
 
 `examples/measure.json` では、同じ ID の要素が一時的に存在する複製と元の要素を `ResizeObserver` で個別に計測します。枠線と余白を含む外寸を保って余白だけを変え、内容領域の寸法と位置、表示領域の寸法を確認します。監視していない要素の枠線を除いた寸法、親の右端から張り出した複製による内容幅、非表示にした複製の幅 0 と再表示後の幅も比較します。
 
+`examples/nested.json` では、入れ子のスクロール領域を移動した直後と、次のクリックで位置を読み直したときの両方を比較します。同じ ID を持つ一時複製の内容寸法と移動後の座標、下端と右端を超える要求の補正、先頭に戻した後の通知回数も検査します。
+
 `examples/orientation.json` は、回転した SVG の向きと、回転前後で異なる寸法を比較します。幅を縮めて戻すたびに、`getBoundingClientRect()` の外接矩形、`clientWidth`、`offsetWidth`、`ResizeObserver` の枠線と内容の寸法を確認します。
 
 `examples/media-lines.json` では、行内の SVG と小さな画像を並べ、行の高さが変わるときのベースラインとスクロール範囲を比較します。ホイールで下端に到達後、幅を縮めてもう一度下端まで移動し、幅を戻して先頭までスクロールします。SVG の内部図形が余分なスクロール領域を作らないことと、角を丸めた境界線や重ねた内側の影の描画も確認します。
@@ -99,6 +101,8 @@ node cli.mjs run --scenario examples/pointer.json --app examples/pointer-app \
   --electron "$ELECTRON_BIN" --emoon "$EMOON_BIN" --repeat 3 --out pointer
 node cli.mjs run --scenario examples/measure.json --app examples/measure-app \
   --electron "$ELECTRON_BIN" --emoon "$EMOON_BIN" --repeat 3 --out measure
+node cli.mjs run --scenario examples/nested.json --app examples/nested-app \
+  --electron "$ELECTRON_BIN" --emoon "$EMOON_BIN" --repeat 3 --out nested
 node cli.mjs run --scenario examples/orientation.json --app examples/orientation-app \
   --electron "$ELECTRON_BIN" --emoon "$EMOON_BIN" --repeat 3 --out orientation
 node cli.mjs run --scenario examples/media-lines.json --app examples/media-lines-app \

@@ -1012,6 +1012,17 @@ fn renderer_location_script(input : DocumentInput) -> String {
 }
 
 ///|
+fn apply_scroll_requests(view : @display_list.LiveDomLayout, snapshot : Json) -> Unit {
+  if snapshot is { "scrolls": Array(scrolls), .. } {
+    for request in scrolls {
+      if request is [Number(uid,..), Number(x,..), Number(y,..)] {
+        view.request_scroll(uid.to_int(), x, y)
+      }
+    }
+  }
+}
+
+///|
 fn run_renderer(
   rt : @electron_v2.ElectronV2Runtime,
   id : UInt64,
@@ -1035,16 +1046,30 @@ fn run_renderer(
   let initial = win.css.copy()
   let scratch = @display_list.LiveDomLayout::new(live.viewport_w, live.viewport_h)
   scratch.set_icon_reader(live.icon_reader)
-  fn geometry(m : @display_list.BoxGeometry) -> String {
+  fn geometry(
+    m : @display_list.BoxGeometry,
+    scroll : (Double, Double, Double, Double)?,
+  ) -> String {
     let b = m.border
     // Preserve the original visual rectangle for getBoundingClientRect.
     // Clients use the local padding box and offsets use the layout border.
-    Json::array([
+    let values = [
       Json::number(b.x), Json::number(b.y), Json::number(b.width), Json::number(b.height),
       Json::number(m.client_left), Json::number(m.client_top),
       Json::number(m.client_width), Json::number(m.client_height),
       Json::number(m.layout_width), Json::number(m.layout_height),
-    ]).stringify()
+    ]
+    if scroll is Some((width, height, x, y)) {
+      values.append([Json::number(width), Json::number(height), Json::number(x), Json::number(y)])
+    }
+    Json::array(values).stringify()
+  }
+  fn measured(uid : Int) -> String {
+    guard scratch.committed_geometry(uid) is Some(m) else {
+      // A hidden clone must never borrow a duplicate author's box or port.
+      return "[0,0,0,0,0,0,0,0,0,0,0,0,0,0]"
+    }
+    geometry(m, scratch.committed_scroll(uid))
   }
   let mut scratch_revision = -1.0
   guard win.renderer_ctx.install_measure(fn(request) {
@@ -1054,12 +1079,11 @@ fn run_renderer(
         // A known live UID without a committed box is not a legacy host.
         return "[0,0,0,0,0,0,0,0,0,0]"
       }
-      return geometry(m)
+      return geometry(m, None)
     }
     if snapshot is { "cachedUid": Number(uid,..), "scratchRevision": Number(epoch,..), .. } {
       guard epoch >= 0.0 && epoch == scratch_revision else { return "" }
-      if scratch.committed_geometry(uid.to_int()) is Some(m) { return geometry(m) }
-      return "[0,0,0,0,0,0,0,0,0,0]"
+      return measured(uid.to_int())
     }
     guard snapshot is { "html": String(html), "styles": Array(styles), .. } else { return "" }
     scratch_revision = -1.0
@@ -1069,18 +1093,15 @@ fn run_renderer(
       css.push(text)
     }
     scratch.set_viewport(live.viewport_w, live.viewport_h)
-    scratch.set_scroll(live.scroll_x, live.scroll_y)
     scratch.set_document(html, css~)
+    scratch.copy_scroll_from(live)
+    apply_scroll_requests(scratch, snapshot)
     if snapshot is { "queryUid": Number(uid,..), .. } {
       ignore(scratch.ensure_layout())
       if snapshot is { "scratchRevision": Number(epoch,..), .. } && epoch >= 0.0 {
         scratch_revision = epoch
       }
-      if scratch.committed_geometry(uid.to_int()) is Some(m) {
-        return geometry(m)
-      }
-      // Do not fall back to another element with the same author ID.
-      return "[0,0,0,0,0,0,0,0,0,0]"
+      return measured(uid.to_int())
     }
     guard snapshot is { "key": String(key), .. } else { return "" }
     guard scratch.get_bounding_client_rect(key) is Some(b) else { return "" }
@@ -1272,13 +1293,7 @@ fn sync_renderer_dom(
     css.push(text)
   }
   win.layout.set_document(html, css~)
-  if snapshot is { "scrolls": Array(scrolls), .. } {
-    for request in scrolls {
-      if request is [Number(uid,..), Number(x,..), Number(y,..)] {
-        win.layout.request_scroll(uid.to_int(), x, y)
-      }
-    }
-  }
+  apply_scroll_requests(win.layout, snapshot)
   if win.layout.dirty && @env.get_env_var("EMOON_TEST_LAYOUT") == Some("1") {
     println("emoon: sheets initial=\{win.css.length()} live=\{styles.length()}")
     let suffixes = @env.get_env_var("EMOON_TEST_CLASS_SUFFIXES").unwrap_or("").split(",").filter(fn(s) { !s.is_empty() }).map(fn(s) { s.to_owned() }).to_array()

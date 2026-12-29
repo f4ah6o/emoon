@@ -769,3 +769,63 @@ test "box rewrites do not mutate cached external declarations for the next DOM" 
   assert_eq((again.x, again.y, again.width, again.height),
     (before.x, before.y, before.width, before.height))
 }
+
+///|
+test "isolated measurements inherit nested offsets, clamp locally and preserve live geometry" {
+  let live = LiveDomLayout::new(400, 280)
+  let scratch = LiveDomLayout::new(400, 280)
+  let html =
+    #|<div data-crater-domid="310"><section data-crater-domid="311">
+    #|<div data-crater-domid="312"><main data-crater-domid="313"></main></div>
+    #|</section></div>
+  let css = [
+    "body{margin:0}div{width:100px;height:80px;overflow:auto;scrollbar-width:none}" +
+    "section{width:180px;height:140px}main{width:160px;height:100px}",
+  ]
+  live.set_document(html, css~)
+  live.request_scroll(310, 23, 38)
+  live.request_scroll(312, 8, 17)
+  ignore(live.ensure_layout())
+  let count = live.layout_pass_count()
+  let visible = live.scroll_metrics().stringify()
+  scratch.set_document(html, css~)
+  scratch.copy_scroll_from(live)
+  ignore(scratch.ensure_layout())
+  assert_eq(scratch.committed_scroll(310), Some((180.0, 140.0, 23.0, 38.0)))
+  assert_eq(scratch.committed_scroll(312), Some((160.0, 100.0, 8.0, 17.0)))
+  assert_eq(scratch.committed_scroll(313), Some((160.0, 100.0, 0.0, 0.0)))
+  assert_eq(scratch.committed_bounds(313).map(b => (b.x, b.y)), Some((-31.0, -55.0)))
+  scratch.request_scroll(310, 999, 999)
+  scratch.request_scroll(312, 999, 999)
+  ignore(scratch.ensure_layout())
+  assert_eq(scratch.committed_scroll(310), Some((180.0, 140.0, 80.0, 60.0)))
+  assert_eq(scratch.committed_scroll(312), Some((160.0, 100.0, 60.0, 20.0)))
+  assert_eq(scratch.committed_bounds(313).map(b => (b.x, b.y)), Some((-140.0, -80.0)))
+  assert_eq(live.layout_pass_count(), count)
+  assert_eq(live.scroll_metrics().stringify(), visible)
+  assert_eq(live.committed_bounds(313).map(b => (b.x, b.y)), Some((-31.0, -55.0)))
+  scratch.copy_scroll_from(live)
+  scratch.request_scroll(312, 0, 0)
+  ignore(scratch.ensure_layout())
+  assert_eq(scratch.committed_bounds(313).map(b => (b.x, b.y)), Some((-23.0, -38.0)))
+}
+
+///|
+test "a temporary port absent from the live tree cannot retain a previous offset" {
+  let live = LiveDomLayout::new(400, 280)
+  let scratch = LiveDomLayout::new(400, 280)
+  live.set_document("<div></div>")
+  ignore(live.ensure_layout())
+  scratch.set_document(
+    "<main data-crater-domid='320'><div data-crater-domid='321'></div></main>",
+    css=["body{margin:0}main{width:80px;height:50px;overflow:hidden}div{width:100px;height:90px}"])
+  scratch.copy_scroll_from(live)
+  scratch.request_scroll(320, 14, 35)
+  ignore(scratch.ensure_layout())
+  assert_eq(scratch.committed_scroll(320), Some((100.0, 90.0, 14.0, 35.0)))
+  assert_true(live.committed_scroll(320) is None)
+  scratch.copy_scroll_from(live)
+  ignore(scratch.ensure_layout())
+  assert_eq(scratch.committed_scroll(320), Some((100.0, 90.0, 0.0, 0.0)))
+  assert_eq(scratch.committed_bounds(321).map(b => (b.x, b.y)), Some((0.0, 0.0)))
+}

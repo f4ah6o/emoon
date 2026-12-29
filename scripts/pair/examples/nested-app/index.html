@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8">
+  <title>Nested measurements</title>
+  <style>
+    body { margin: 0; font: 16px/24px Arial, sans-serif; color: #17395c; background: white }
+    #panel, .tile { position: absolute; overflow: auto; scrollbar-width: none }
+    #panel { left: 20px; top: 20px; width: 236px; height: 112px }
+    #surface { position: relative; width: 312px; height: 224px; background: #ddedfa }
+    .tile { left: 54px; top: 78px; width: 92px; height: 44px }
+    .sheet { position: relative; width: 148px; height: 66px; background: #26797c }
+    .mark { position: absolute; left: 18px; top: 18px; width: 22px; height: 16px; background: #e0d691 }
+    .copy { left: 96px; top: 130px; width: 76px; height: 32px; visibility: hidden }
+    .copy .sheet { width: 164px; height: 70px }
+    #actions { position: absolute; left: 278px; top: 20px; width: 264px; display: grid; grid-template-columns: 124px 124px; gap: 12px }
+    button {
+      width: 124px; height: 48px; background: #e2edf8; color: #16375a; font: inherit;
+      border: none; border-radius: 8px; padding: 0; outline: none; text-align: center;
+    }
+    #measurements { position: absolute; top: 154px; left: 20px; width: 524px }
+    #measurements div { height: 26px }
+  </style>
+  <body>
+    <div id="panel"><div id="surface">
+      <div class="tile" id="tile"><div class="sheet"><div class="mark" id="mark"></div></div></div>
+    </div></div>
+    <div id="actions">
+      <button id="shift">Shift</button>
+      <button id="edge">Far corner</button>
+      <button id="home">Home</button>
+      <button id="read">Measure</button>
+    </div>
+    <div id="measurements">
+      <div id="live">Ready</div>
+      <div id="source"></div>
+      <div id="mirror"></div>
+      <div id="extent"></div>
+      <div id="positions"></div>
+      <div id="events">Events 0 / 0</div>
+    </div>
+    <script src="renderer.js"></script>
+  </body>
+</html>
