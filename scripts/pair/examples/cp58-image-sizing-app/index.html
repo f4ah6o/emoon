@@ -1,0 +1,41 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Definite SVG image axes</title>
+<style>
+body{margin:0;background:white;color:#203342;font:16px/24px Arial}
+img{display:block}
+#block,#nested,#intrinsicParent,#gridWide,#gridTall{position:absolute;width:80px}
+#block{left:20px;top:20px;height:40px}
+#nested{left:130px;top:20px;height:40px}
+#intrinsicParent{left:240px;top:20px}
+#gridWide,#gridTall{top:100px;height:40px;display:grid;grid-template-columns:100%;grid-template-rows:100%;align-items:start;justify-items:start}
+#gridWide{left:20px}
+#gridTall{left:130px}
+.svg-position{position:absolute;top:170px;width:36px;height:18px;line-height:0}
+#toggle{position:absolute;left:240px;top:100px;width:60px;height:40px;background:#d8e5f7;line-height:40px;text-align:center}
+#status{position:absolute;left:20px;top:210px}
+@media(min-width:400px){#block,#nested,#intrinsicParent,#gridWide,#gridTall{width:100px}#block,#nested,#gridWide,#gridTall{height:50px}}
+</style>
+<body>
+<div id="block"><img id="both" src="tile.svg" width="24" height="24" style="width:50%;height:50%"><img id="auto" src="tile.svg" width="24" height="12" style="width:50%;height:auto"></div>
+<div id="nested"><div style="height:100%"><img id="fixed" src="tile.svg" width="24" height="12" style="width:30px;height:50%"><img id="percent" src="tile.svg" width="24" height="12" style="width:75%;height:28px"></div></div>
+<div id="intrinsicParent"><img id="intrinsic" src="tile.svg" width="24" height="12" style="width:75%;height:50%"></div>
+<div id="gridWide"><img id="wide" src="tile.svg" width="24" height="12" style="width:75%;height:auto"></div>
+<div id="gridTall"><img id="tall" src="tile.svg" width="24" height="12" style="width:auto;height:50%"></div>
+<div class="svg-position" style="left:20px"><svg id="meet" width="36" height="18" viewBox="0 0 12 12" preserveAspectRatio="xMidYMid meet"><rect width="12" height="6" fill="#25456b"/></svg></div>
+<div class="svg-position" style="left:70px"><svg id="none" width="36" height="18" viewBox="0 0 12 12" preserveAspectRatio="none"><rect width="12" height="6" fill="#25456b"/></svg></div>
+<div class="svg-position" style="left:120px"><svg id="left" width="36" height="18" viewBox="0 0 12 12" preserveAspectRatio="xMinYMax meet"><rect width="12" height="6" fill="#25456b"/></svg></div>
+<div class="svg-position" style="left:170px"><svg id="right" width="36" height="18" viewBox="0 0 12 12" preserveAspectRatio="xMaxYMin meet"><rect width="12" height="6" fill="#25456b"/></svg></div>
+<div class="svg-position" style="left:220px"><svg id="sliceTop" width="36" height="18" viewBox="0 0 12 12" preserveAspectRatio="xMidYMin slice"><rect width="12" height="6" fill="#25456b"/></svg></div>
+<div class="svg-position" style="left:270px"><svg id="sliceBottom" width="36" height="18" viewBox="0 0 12 12" preserveAspectRatio="xMidYMax slice"><rect width="12" height="6" fill="#25456b"/></svg></div>
+<div id="toggle" role="button">Toggle</div><div id="status">Starting</div>
+<script>
+const get=id=>document.getElementById(id)
+let changed=false
+get('status').textContent='Meet'
+get('toggle').addEventListener('click',()=>{
+  changed=!changed
+  get('meet').setAttribute('preserveAspectRatio',changed?'none':'xMidYMid meet')
+  get('status').textContent=changed?'Stretch':'Meet'
+})
+</script>

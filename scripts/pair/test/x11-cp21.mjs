@@ -9,7 +9,7 @@ import { capture } from '../capture.mjs'
 import { validate } from '../scenario.mjs'
 const bin=resolve(process.env.EMOON_BIN)
 const point=(f,k)=>k==='$scroll'?f.scroll:f.boxes[k]&&[f.boxes[k].x,f.boxes[k].y]
-const names=['grid-labels','page-offsets','resize-scroll','color-wheels','live-size','aligned-items','wrapped-text','ipc-layout','ipc-primary','svg-definitions','font-fallback','list-markers','cp37-edges','cp39-corners','cp40-opacity','round-targets','corner-shapes','cp49-overflow-svg','cp51-class-baseline','cp52-has-cache','cp55-relative-selectors','cp56-fractional-svg']
+const names=['grid-labels','page-offsets','resize-scroll','color-wheels','live-size','aligned-items','wrapped-text','ipc-layout','ipc-primary','svg-definitions','font-fallback','list-markers','cp37-edges','cp39-corners','cp40-opacity','round-targets','corner-shapes','cp49-overflow-svg','cp51-class-baseline','cp52-has-cache','cp55-relative-selectors','cp56-fractional-svg','cp58-image-sizing']
 for(const name of names){
   const root=resolve(import.meta.dirname,'../examples')
   const raw=JSON.parse(readFileSync(join(root,name+'.json'),'utf8'))
@@ -31,7 +31,7 @@ for(const name of names){
     const app=name==='ipc-primary'?resolve(root,'../../../tests/fixtures/app-dir-ipc'):join(root,name+'-app')
     // Only the authored CP52/CP55/CP56 apps need bounded startup diagnostics when
     // they exit before the first native frame; preserve no arbitrary app logs.
-    const onStderr=(name==='cp52-has-cache'||name==='cp55-relative-selectors'||name==='cp56-fractional-svg')?chunk=>{
+    const onStderr=(name==='cp52-has-cache'||name==='cp55-relative-selectors'||name==='cp56-fractional-svg'||name==='cp58-image-sizing')?chunk=>{
       startupStderr=(startupStderr+chunk).slice(-8192)
     }:undefined
     trace=await capture({s,app,engine:'emoon',bin,dir,side:'cp21',onStderr})
@@ -474,7 +474,39 @@ for(const name of names){
         assert.deepEqual(at(120,31),[255,255,255],'fractional ghost left exterior')
         assert.deepEqual(at(144,31),[255,255,255],'fractional ghost right exterior')
       }
-      const checkpoint=name==='live-size'?'CP24':name==='aligned-items'||name==='wrapped-text'?'CP28b':name==='ipc-layout'||name==='ipc-primary'||name==='svg-definitions'?'CP31':name==='font-fallback'?'CP34':name==='list-markers'?'CP35':name==='cp37-edges'?'CP37':name==='cp39-corners'?'CP39':name==='cp40-opacity'?'CP40':name==='round-targets'?'CP43':name==='corner-shapes'?'CP45':name==='cp49-overflow-svg'?'CP49':name==='cp51-class-baseline'?'CP51':name==='cp52-has-cache'?'CP52':name==='cp55-relative-selectors'?'CP55':name==='cp56-fractional-svg'?'CP56':'CP21'
+      if(name==='cp58-image-sizing'){
+        const large=i===2||i===3
+        const w=large?100:80,h=large?50:40
+        const external=[['both',[20,20,w/2,h/2]],['auto',[20,20+h/2,w/2,w/4]],
+          ['fixed',[130,20,30,h/2]],['percent',[130,20+h/2,w*.75,28]],
+          ['intrinsic',[240,20,w*.75,w*.375]],['wide',[20,100,w*.75,w*.375]],
+          ['tall',[130,100,h,h/2]]]
+        const inline=['meet','none','left','right','sliceTop','sliceBottom']
+        for(const [key,box] of [...external,...inline.map((k,j)=>[k,[20+50*j,170,36,18]]),['toggle',[240,100,60,40]]]){
+          const b=f.boxes[key]
+          assert.deepEqual([b.x,b.y,b.width,b.height],box,'CP58 exact '+key)
+        }
+        const png=PNG.sync.read(readFileSync(join(dir,f.file)))
+        const at=(x,y)=>{
+          assert.ok(x>=0&&y>=0&&x<png.width&&y<png.height,'CP58 sample outside viewport')
+          const j=(y*png.width+x)*4;return [...png.data.subarray(j,j+3)]
+        }
+        const blue=[37,69,107],white=[255,255,255]
+        for(const [key,[x,y,bw,bh]] of external){
+          const r=Math.floor(x+bw+.5),b=Math.floor(y+bh+.5)
+          assert.deepEqual(at(x,y),blue,'CP58 local SVG first pixel '+key)
+          assert.deepEqual(at(r-1,b-1),blue,'CP58 local SVG last pixel '+key)
+          // Adjacent stacked images may occupy the bottom edge, but the
+          // right-hand interior/exterior boundary is authored blank.
+          assert.deepEqual(at(r,y+1),white,'CP58 local SVG right exterior '+key)
+        }
+        const samples=[[2,2,i===1||i===2],[2,2,true],[2,2,true],[33,2,true],[25,14,true],[25,2,false]]
+        for(const [j,[x,y,opaque]] of samples.entries()){
+          assert.deepEqual(at(20+50*j+x,170+y),opaque?blue:white,'CP58 preserveAspectRatio '+inline[j])
+          if(j<4)assert.deepEqual(at(20+50*j+18,186),white,'CP58 unpainted lower half '+inline[j])
+        }
+      }
+      const checkpoint=name==='live-size'?'CP24':name==='aligned-items'||name==='wrapped-text'?'CP28b':name==='ipc-layout'||name==='ipc-primary'||name==='svg-definitions'?'CP31':name==='font-fallback'?'CP34':name==='list-markers'?'CP35':name==='cp37-edges'?'CP37':name==='cp39-corners'?'CP39':name==='cp40-opacity'?'CP40':name==='round-targets'?'CP43':name==='corner-shapes'?'CP45':name==='cp49-overflow-svg'?'CP49':name==='cp51-class-baseline'?'CP51':name==='cp52-has-cache'?'CP52':name==='cp55-relative-selectors'?'CP55':name==='cp56-fractional-svg'?'CP56':name==='cp58-image-sizing'?'CP58':'CP21'
       console.log('PASS native '+checkpoint+' '+JSON.stringify({name,step:st.id,checks:st.checks.length,scroll:f.scroll,clicks:f.clicks,wheels:f.wheels}))
     }
   }catch(error){
@@ -485,7 +517,7 @@ for(const name of names){
         const out=join(resolve(process.env.EMOON_CP21_FAILURE_DIR),name)
         mkdirSync(out,{recursive:true})
         writeFileSync(join(out,'failure.json'),JSON.stringify({name,message:String(error.message),trace},null,2))
-        if((name==='cp52-has-cache'||name==='cp55-relative-selectors'||name==='cp56-fractional-svg')&&startupStderr)
+        if((name==='cp52-has-cache'||name==='cp55-relative-selectors'||name==='cp56-fractional-svg'||name==='cp58-image-sizing')&&startupStderr)
           writeFileSync(join(out,'startup-stderr.txt'),startupStderr.replace(/[^\x09\x0a\x0d\x20-\x7e\u0080-\uffff]/g,''))
         for(const frame of trace?.steps??[]){
           if(!/^cp21-[a-zA-Z0-9_-]+\.png$/.test(frame.file))throw Error('unexpected frame filename')

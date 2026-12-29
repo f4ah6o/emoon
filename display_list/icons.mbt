@@ -22,6 +22,7 @@ fn prepare_inline_svg(el : @html.Element, no_fill : Bool) -> Unit {
   }
   if el.tag == "svg" {
     restore_attribute("viewbox", "viewBox")
+    restore_attribute("preserveaspectratio", "preserveAspectRatio")
   } else if el.tag is ("linearGradient" | "lineargradient") {
     restore_attribute("gradientunits", "gradientUnits")
     restore_attribute("spreadmethod", "spreadMethod")

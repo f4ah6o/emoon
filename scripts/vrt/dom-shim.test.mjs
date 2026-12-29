@@ -1401,3 +1401,27 @@ test('CP56 fractional SVG fixture keeps author SVG nodes through class mutation'
     assert.match(snap.html,/<svg[^>]*id="ghost"[^>]*>/i)
   }
 })
+
+test('CP58 image fixture keeps local asset identity and switches inline viewport mode', () => {
+  const win=renderer(),doc=win.document
+  const html=readFileSync(new URL('../pair/examples/cp58-image-sizing-app/index.html',import.meta.url),'utf8')
+  win.__emoonSetBodyHtml(html)
+  assert.equal(doc.getElementById('status').textContent,'Starting')
+  runInNewContext(/<script>([\s\S]*?)<\/script>/.exec(html)[1],win)
+  const ids=['both','auto','fixed','percent','intrinsic','wide','tall']
+  const imgs=ids.map(id=>doc.getElementById(id)),meet=doc.getElementById('meet')
+  for(const [i,width] of [360,360,440,440,360].entries()){
+    if(i===1||i===3)doc.getElementById('toggle').dispatchEvent(new win.MouseEvent('click',{bubbles:true}))
+    const changed=i===1||i===2
+    assert.equal(doc.getElementById('status').textContent,changed?'Stretch':'Meet')
+    assert.equal(doc.getElementById('meet'),meet)
+    assert.equal(meet.getAttribute('preserveAspectRatio'),changed?'none':'xMidYMid meet')
+    const snap=win.__emoonLayoutSnapshot(width,250)
+    for(const [j,id] of ids.entries()){
+      assert.equal(doc.getElementById(id),imgs[j])
+      assert.equal(imgs[j].getAttribute('src'),'tile.svg')
+      assert.match(snap.html,new RegExp('<img[^>]*id="'+id+'"[^>]*>','i'))
+    }
+    assert.match(snap.html,new RegExp('<svg[^>]*id="meet"[^>]*preserveaspectratio="'+(changed?'none':'xMidYMid meet')+'"','i'))
+  }
+})
