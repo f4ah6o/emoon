@@ -70,8 +70,51 @@ fn ipc_pending_release(
 }
 
 ///|
+// IPC callbacks and their microtasks still run in order. Only publication
+// of the resulting DOM is shared, like painting a burst of native keys.
+priv struct IpcLayouts {
+  mut pending : (Int, UInt64)?
+  mut count : Int
+  publish : (UInt64, UInt64) -> Unit
+}
+
+///|
+fn IpcLayouts::new(publish : (UInt64, UInt64) -> Unit) -> IpcLayouts {
+  { pending: None, count: 0, publish }
+}
+
+///|
+fn IpcLayouts::flush(self : IpcLayouts) -> Unit {
+  guard self.pending is Some((window, document)) else { return }
+  self.pending = None
+  self.count = 0
+  (self.publish)(window.to_uint64(), document)
+}
+
+///|
+fn IpcLayouts::deliver(
+  self : IpcLayouts,
+  window : Int,
+  document : UInt64,
+  run : () -> Bool,
+) -> Unit {
+  if self.pending is Some((id, token)) && (id != window || token != document) {
+    self.flush()
+  }
+  // A dropped message cannot start a batch or indefinitely delay a frame.
+  guard window > 0 && run() else {
+    self.flush()
+    return
+  }
+  self.pending = Some((window, document))
+  self.count += 1
+  // A continuously nonempty native queue does not run the idle UI pump.
+  if self.count >= 8 { self.flush() }
+}
+
+///|
 /// Deliver a settlement into the preload realm, run its microtasks, drain the
-/// preload's own Promise outcome diagnostics, and refresh the renderer DOM.
+/// preload's own Promise outcome diagnostics. The owner publishes the DOM.
 fn ipc_settle_preload(
   rt : @electron_v2.ElectronV2Runtime,
   id : UInt64,
@@ -81,7 +124,6 @@ fn ipc_settle_preload(
   payload : String,
   document : UInt64,
   channel : String,
-  sync_dom : Bool,
 ) -> Unit {
   guard rt.windows.get(id) is Some(win) else { return }
   let success_literal = if success { "true" } else { "false" }
@@ -135,9 +177,6 @@ fn ipc_settle_preload(
     println(
       "emoon: ipc drop window=\{id} document=\{document} request=\{request} channel=\{Json::string(channel).stringify()} reason=preload-unavailable",
     )
-  }
-  if sync_dom {
-    ignore(sync_renderer_dom(rt, id))
   }
 }
 
@@ -202,7 +241,6 @@ fn ipc_stage_outbox(
                         "",
                         current_doc,
                         channel,
-                        false,
                       )
                     } else {
                       win.add_ipc_pending(request, {
@@ -237,12 +275,12 @@ fn ipc_stage_outbox(
 fn ipc_handle_reply(
   rt : @electron_v2.ElectronV2Runtime,
   reply : @libnode_ffi.InvokeReply,
-) -> Unit {
+) -> Bool {
   if reply.window <= 0 {
-    return
+    return false
   }
   let id = reply.window.to_uint64()
-  guard rt.windows.get(id) is Some(win) else { return }
+  guard rt.windows.get(id) is Some(win) else { return false }
   if win.ipc_document_token() == 0UL ||
     win.ipc_document_token() != reply.document {
     if ipc_diagnostics_enabled() {
@@ -250,7 +288,7 @@ fn ipc_handle_reply(
         "emoon: ipc drop window=\{id} document=\{reply.document} request=\{reply.request} reason=stale-document",
       )
     }
-    return
+    return false
   }
   match win.get_ipc_pending(reply.request) {
     Some(pending) => {
@@ -260,7 +298,7 @@ fn ipc_handle_reply(
             "emoon: ipc drop window=\{id} document=\{reply.document} request=\{reply.request} reason=stale-request",
           )
         }
-        return
+        return false
       }
       win.remove_ipc_pending(reply.request)
       if ipc_diagnostics_enabled() {
@@ -291,16 +329,18 @@ fn ipc_handle_reply(
           payload,
           reply.document,
           pending.channel,
-          true,
         )
       }
+      true
     }
-    None =>
+    None => {
       if ipc_diagnostics_enabled() {
         println(
           "emoon: ipc drop window=\{id} document=\{reply.document} request=\{reply.request} reason=unknown-request",
         )
       }
+      false
+    }
   }
 }
 
@@ -308,13 +348,13 @@ fn ipc_handle_reply(
 /// Deliver one one-way Main notification into the live target document's
 /// preload realm. The listener snapshot and event object are created by the
 /// preload code; this turn only supplies the channel/args pair and runs the
-/// isolate's microtasks before refreshing the renderer DOM.
+/// isolate's microtasks. Return whether the owner should publish the DOM.
 fn ipc_handle_notification(
   rt : @electron_v2.ElectronV2Runtime,
   notification : @libnode_ffi.IpcNotification,
-) -> Unit {
+) -> Bool {
   if notification.window <= 0 {
-    return
+    return false
   }
   let id = notification.window.to_uint64()
   guard rt.windows.get(id) is Some(win) else {
@@ -323,7 +363,7 @@ fn ipc_handle_notification(
         "emoon: ipc notify-drop window=\{id} document=\{notification.document} send_id=\{notification.send_id} channel=\{Json::string(notification.channel).stringify()} reason=window-gone",
       )
     }
-    return
+    return false
   }
   if win.ipc_document_token() == 0UL ||
     win.ipc_document_token() != notification.document {
@@ -332,7 +372,7 @@ fn ipc_handle_notification(
         "emoon: ipc notify-drop window=\{id} document=\{notification.document} send_id=\{notification.send_id} channel=\{Json::string(notification.channel).stringify()} reason=stale-document",
       )
     }
-    return
+    return false
   }
   let code = "__emoonDeliverIpc(" +
     Json::string(notification.channel).stringify() +
@@ -353,7 +393,7 @@ fn ipc_handle_notification(
         "emoon: ipc notify-drop window=\{id} document=\{notification.document} send_id=\{notification.send_id} channel=\{Json::string(notification.channel).stringify()} reason=preload-unavailable",
       )
     }
-    return
+    return false
   }
   // V8 kAuto microtask policy drains the entire microtask queue recursively in one checkpoint.
   ignore(win.isolate.perform_microtask_checkpoint())
@@ -399,7 +439,7 @@ fn ipc_handle_notification(
       }
     None => ()
   }
-  ignore(sync_renderer_dom(rt, id))
+  true
 }
 
 ///|

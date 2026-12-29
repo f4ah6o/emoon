@@ -1193,3 +1193,39 @@ test "a later DOM can activate previously absent class and attribute selectors" 
     previous = Some(sheets)
   }
 }
+
+///|
+test "the plain cascade shares the filtered rules only for matching source sheets" {
+  let root = @html.parse_document("<p class='item'></p>").root
+  let sheet = @css.parse_stylesheet(
+    "[inactive]{counter-reset:n 50}.off>*{display:none}.item{counter-increment:n 2}",
+  )
+  let other = @css.parse_stylesheet(".item{counter-increment:n 9}")
+  let index = @css.IndexedStylesheet::new(sheet)
+  let sources = [sheet, other]
+  let indexes = [index, index]
+  narrow_style_candidates(root, indexes, sources~)
+  assert_true(physical_equal(sources[0], indexes[0].stylesheet))
+  assert_true(physical_equal(sources[1], other))
+  assert_eq(sources[0].rules.length(), 1)
+  assert_true(physical_equal(sources[0].rules[0], sheet.rules[2]))
+  assert_eq(sheet.rules.length(), 3)
+  let p = @css.Element::new("p").add_class("item")
+  let first = @css.cascade_element_with_media(p, [sources[0]], [], None)
+  assert_eq(first.get_value("counter-increment"), Some("n 2"))
+  let result = @css.cascade_element_with_media(p, sources, [], None)
+  assert_eq(result.get_value("counter-increment"), Some("n 9"))
+}
+
+///|
+test "counter content can start and stop matching across cached external styles" {
+  let page = LiveDomLayout::new(320, 180)
+  let css = [
+    "body{margin:0}main{counter-reset:n 3}p{margin:0;counter-increment:n 2}" +
+    "[data-step]>*{counter-increment:n 6}p::before{content:counter(n)}",
+  ]
+  for (attr, expected) in [("", "5"), ("data-step", "9"), ("", "5")] {
+    page.set_document("<main " + attr + "><p></p></main>", css~)
+    assert_eq(only_painted_run(page), expected)
+  }
+}

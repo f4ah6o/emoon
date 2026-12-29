@@ -7,6 +7,7 @@ fn narrow_style_candidates(
   root : @html.Element,
   sheets : Array[@css.IndexedStylesheet],
   scrollbars? : Bool = false,
+  sources? : Array[@css.Stylesheet] = [],
 ) -> Unit {
   let classes : Map[String, Bool] = Map([])
   let attrs : Map[String, Bool] = Map([])
@@ -49,5 +50,11 @@ fn narrow_style_candidates(
       if !impossible(rule.selector) { subset.rules.push(rule) }
     }
     sheets[i] = @css.IndexedStylesheet::new(subset)
+    // Inline flow and CSS counters query the source sheets separately.
+    // Replace only the matching slot of this prepared document. The
+    // external bundle and its lazy rule index still serve future DOMs.
+    if i < sources.length() && physical_equal(sources[i], sheet.stylesheet) {
+      sources[i] = subset
+    }
   }
 }

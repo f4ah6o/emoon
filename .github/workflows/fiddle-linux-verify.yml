@@ -128,6 +128,13 @@ jobs:
           set -euo pipefail
           EMOON_BIN="$PWD/_build/native/release/build/cmd/emoon/emoon.exe" node scripts/pair/test/x11-cp21.mjs
 
+      - name: Verify real linked IPC invoke and notification lifecycle
+        run: |
+          set -euo pipefail
+          BIN="$PWD/_build/native/release/build/cmd/emoon/emoon.exe"
+          xvfb-run -a -s "-screen 0 1024x768x24 -nolisten tcp" node tests/acceptance/app_dir_ipc.mjs --binary "$BIN"
+          xvfb-run -a -s "-screen 0 1024x768x24 -nolisten tcp" node tests/acceptance/app_dir_notify.mjs --binary "$BIN"
+
       - name: Verify real X11 opt-in E2E transport and two-window runtime
         run: |
           set -euo pipefail

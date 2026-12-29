@@ -1,0 +1,33 @@
+<!doctype html>
+<meta charset="utf-8" />
+<title>Symbol references</title>
+<style>
+  body { margin: 0; font: 16px/24px Arial; color: #203342; background: white }
+  #library { position: absolute; left: 384px; top: 124px; width: 0; height: 0; overflow: hidden }
+  /* Sizing a template must not put its boxes in the document. */
+  #library #ghost, #library #inside { display: block; width: 156px; height: 140px; background: #f14865 }
+  #rail {
+    display: flex; align-items: center; gap: 20px; position: absolute; left: 40px; top: 42px;
+    width: 432px; height: 76px; background: #f2f7ff; padding-left: 16px;
+  }
+  .icon { display: block; width: 48px; height: 48px }
+  #note { position: absolute; left: 40px; top: 156px }
+  #status { position: absolute; left: 40px; top: 194px }
+  #frame {
+    display: flex; width: 120px; height: 40px; justify-content: center; align-items: center;
+    color: white; background: #254686;
+  }
+</style>
+<svg id="library">
+  <symbol id="tile" viewBox="0 0 24 24"><rect x="2" y="2" width="20" height="20" fill="#1877c0" /></symbol>
+  <symbol id="disc" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" fill="#289583" /></symbol>
+  <symbol id="ghost" viewBox="0 0 24 24"><path id="inside" d="M2 2H22V22H2Z" fill="#f14865" /></symbol>
+</svg>
+<div id="rail">
+  <svg id="one" class="icon" viewBox="0 0 24 24"><use id="item" href="#tile" /></svg>
+  <svg id="two" class="icon" viewBox="0 0 24 24"><use href="#disc" /></svg>
+  <div id="frame">Change</div>
+</div>
+<div id="note">Measuring</div>
+<div id="status">Ready</div>
+<script src="renderer.js"></script>

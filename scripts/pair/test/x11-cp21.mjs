@@ -9,7 +9,7 @@ import { capture } from '../capture.mjs'
 import { validate } from '../scenario.mjs'
 const bin=resolve(process.env.EMOON_BIN)
 const point=(f,k)=>k==='$scroll'?f.scroll:f.boxes[k]&&[f.boxes[k].x,f.boxes[k].y]
-const names=['grid-labels','page-offsets','resize-scroll','color-wheels','live-size','aligned-items','wrapped-text']
+const names=['grid-labels','page-offsets','resize-scroll','color-wheels','live-size','aligned-items','wrapped-text','ipc-layout','ipc-primary','svg-definitions']
 for(const name of names){
   const root=resolve(import.meta.dirname,'../examples')
   const raw=JSON.parse(readFileSync(join(root,name+'.json'),'utf8'))
@@ -27,7 +27,8 @@ for(const name of names){
   const s=validate(raw)
   const dir=mkdtempSync(join(tmpdir(),'emoon-cp21-'))
   try{
-    const trace=await capture({s,app:join(root,name+'-app'),engine:'emoon',bin,dir,side:'cp21'})
+    const app=name==='ipc-primary'?resolve(root,'../../../tests/fixtures/app-dir-ipc'):join(root,name+'-app')
+    const trace=await capture({s,app,engine:'emoon',bin,dir,side:'cp21'})
     assert.equal(trace.error,undefined,JSON.stringify(trace.error))
     assert.equal(trace.steps.length,s.steps.length)
     for(const [i,st] of s.steps.entries()){
@@ -85,7 +86,25 @@ for(const name of names){
         assert.ok(near(pixel('dial',.5,.5),[17,34,68]),'dial needle center')
         assert.ok(near(pixel('swatch',.08,.5),[17,34,68]),'swatch border')
       }
-      console.log('PASS native '+(name==='live-size'?'CP24':name==='aligned-items'||name==='wrapped-text'?'CP28b':'CP21')+' '+JSON.stringify({name,step:st.id,checks:st.checks.length,scroll:f.scroll,clicks:f.clicks,wheels:f.wheels}))
+      if(name==='svg-definitions'){
+        const png=PNG.sync.read(readFileSync(join(dir,f.file)))
+        const sample=(x,y)=>{
+          x=Math.round(x);y=Math.round(y)
+          assert.ok(x>=0&&y>=0&&x<png.width&&y<png.height,'probe outside viewport')
+          const j=(y*png.width+x)*4
+          return [...png.data.subarray(j,j+3)]
+        }
+        const center=id=>{
+          const b=f.boxes[id]
+          return sample(b.x+b.width/2,b.y+b.height/2)
+        }
+        const near=(rgb,ref)=>rgb.every((v,j)=>Math.abs(v-ref[j])<=5)
+        assert.ok(near(center('one'),st.id==='change'?[40,149,131]:[24,119,192]),'left local symbol color '+center('one'))
+        assert.ok(near(center('two'),[40,149,131]),'unchanged right symbol color '+center('two'))
+        assert.ok(near(sample(400,140),[255,255,255]),'offscreen symbol template must not paint')
+      }
+      const checkpoint=name==='live-size'?'CP24':name==='aligned-items'||name==='wrapped-text'?'CP28b':name==='ipc-layout'||name==='ipc-primary'||name==='svg-definitions'?'CP31':'CP21'
+      console.log('PASS native '+checkpoint+' '+JSON.stringify({name,step:st.id,checks:st.checks.length,scroll:f.scroll,clicks:f.clicks,wheels:f.wheels}))
     }
   }finally{rmSync(dir,{recursive:true,force:true})}
 }

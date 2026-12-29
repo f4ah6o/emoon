@@ -542,20 +542,32 @@ fn main {
   let status = if @env.get_env_var("EMOON_DISABLE_WINDOW_HOST") == Some("1") {
     node_env.wait()
   } else {
-    node_env.wait_dispatch_notify(
-      request => dispatch_window(rt, request, testing=test_driver != ""),
-      reply => {
+    let layouts = IpcLayouts::new(fn(id, document) {
+      if rt.windows.get(id) is Some(win) && win.ipc_document_token() == document {
+        ignore(sync_renderer_dom(rt, id))
+      }
+    })
+    let result = node_env.wait_dispatch_notify(
+      request => {
+        // Navigation, synchronous queries and input must see prior work.
+        layouts.flush()
+        dispatch_window(rt, request, testing=test_driver != "")
+      },
+      reply => layouts.deliver(reply.window, reply.document, fn() {
         ipc_handle_reply(rt, reply)
-      },
-      notification => {
+      }),
+      notification => layouts.deliver(notification.window, notification.document, fn() {
         ipc_handle_notification(rt, notification)
-      },
+      }),
       _ => {
+        layouts.flush()
         pump_ui(rt)
         ipc_pump(rt)
         0
       },
     )
+    layouts.flush()
+    result
   }
   let shutdown = rt.shutdown()
   if status != 0 || shutdown is Err(_) {

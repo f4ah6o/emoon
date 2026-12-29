@@ -90,7 +90,30 @@ fn resolve_sprite_icons(root : @html.Element) -> Unit {
       }
     }
   }
-  for el in inline { prepare_inline_svg(el, false) }
+  for el in inline {
+    // A symbol defines a template. Only an instance created by <use>
+    // participates in layout, hit testing and scroll overflow. All local
+    // instances above now own their shapes, so a definitions-only SVG
+    // can keep its viewport without laying out the templates as children.
+    // Keep mixed SVGs intact for the SVG renderer's own references.
+    if only_symbol_definitions(el.children) {
+      el.children.clear()
+    }
+    prepare_inline_svg(el, false)
+  }
+}
+
+///|
+fn only_symbol_definitions(children : Array[@html.Node]) -> Bool {
+  let mut found = false
+  for child in children {
+    match child {
+      Element(e) if e.tag == "symbol" => found = true
+      Text(t) if t.trim().is_empty() => ()
+      _ => return false
+    }
+  }
+  found
 }
 
 ///| The path parser repeats the last command on implicit arguments. In

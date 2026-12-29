@@ -1,0 +1,43 @@
+{
+  "schema": 1,
+  "name": "Primary IPC window",
+  "windows": {"main": {"size": [420, 360], "urlIncludes": "/index.html"}},
+  "probes": {
+    "root": {"id": "root"},
+    "basic": {"id": "basic"},
+    "order": {"id": "order"},
+    "reload": {"id": "reload"},
+    "errors": {"id": "errors"},
+    "who": {"id": "who", "text": "primary"},
+    "initial": {"id": "result", "text": "initial:boot"},
+    "added": {"id": "result", "text": "20+22=42"},
+    "ordered": {"id": "result", "text": "A,B,C"},
+    "newpage": {"id": "result", "text": "initial:boot"}
+  },
+  "steps": [
+    {
+      "id": "initial",
+      "observe": ["root", "basic", "order", "errors", "reload", "who", "initial"],
+      "ready": ["who", "initial"],
+      "window": "main"
+    },
+    {
+      "id": "added",
+      "observe": ["root", "basic", "order", "errors", "reload", "who", "added"],
+      "ready": ["who", "added"],
+      "action": {"type": "click", "target": "basic"}
+    },
+    {
+      "id": "ordered",
+      "observe": ["root", "basic", "order", "errors", "reload", "who", "ordered"],
+      "ready": ["who", "ordered"],
+      "action": {"type": "click", "target": "order"}
+    },
+    {
+      "id": "newpage",
+      "observe": ["root", "basic", "order", "errors", "reload", "who", "newpage"],
+      "ready": ["who", "newpage"],
+      "action": {"type": "click", "target": "reload"}
+    }
+  ]
+}

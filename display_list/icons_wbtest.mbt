@@ -333,3 +333,62 @@ test "inline SVG keeps user-space gradients and alpha composites overlapping sha
   assert_true(channel(layers, 12, 12, 2) is (127 | 128))
   assert_eq(channel(layers, 12, 12, 3), 255)
 }
+
+///|
+test "symbol definitions do not create layout boxes, hits or scrolling" {
+  let page = LiveDomLayout::new(320, 180)
+  let html =
+    #|<svg id="sheet" data-crater-domid="80" width="36" height="24">
+    #|  <symbol id="template" data-crater-domid="81" viewBox="0 0 10 10">
+    #|    <rect id="sample" data-crater-domid="82" width="600" height="480"/>
+    #|  </symbol>
+    #|</svg>
+    #|<div id="next"></div>
+  let css = [
+    "body{margin:0}#sheet{display:block;overflow:auto}#template,#sample{display:block;width:600px;height:480px}#next{height:12px}",
+  ]
+  page.set_document(html, css~)
+  let list = page.ensure_layout()
+  guard page.committed_geometry(80) is Some(frame) else { fail("viewport") }
+  assert_eq((frame.border.width, frame.border.height), (36.0, 24.0))
+  assert_eq(scrolled_box(page, "next").y, 24.0)
+  for uid in [81, 82] {
+    assert_true(page.committed_geometry(uid) is None)
+    assert_true(page.committed_scroll(uid) is None)
+  }
+  for boxes in [list.boxes, list.hit_boxes] {
+    assert_false(boxes.any(fn(b) { b.id is ("template" | "sample") }))
+  }
+  assert_eq(page.committed_scroll(80), Some((36.0, 24.0, 0.0, 0.0)))
+  assert_eq(page.wheel(16, 12, 0, 120), None)
+}
+
+///|
+test "template expansion precedes pruning for both earlier and later references" {
+  let template =
+    #|<svg width="0" height="0"><symbol id="tile" viewBox="0 0 12 12"><rect x="1" y="1" width="10" height="10" fill="#158076"/></symbol></svg>
+  let icon =
+    #|<svg width="24" height="24"><use href="#tile"/></svg>
+  let direct =
+    #|<svg width="24" height="24" viewBox="0 0 12 12"><rect x="1" y="1" width="10" height="10" fill="#158076"/></svg>
+  let page = LiveDomLayout::new(220, 120)
+  let css = ["body{margin:0}svg{display:block}svg[width='0']{position:absolute}"]
+  page.set_document(direct + direct, css~)
+  let expected = page.ensure_layout()
+  assert_true(expected.cmds.any(fn(c) { c.op == 6 }))
+  page.set_document(icon + template + icon, css~)
+  let actual = page.ensure_layout()
+  assert_true(actual.cmds == expected.cmds)
+  assert_true(actual.text_pool == expected.text_pool)
+}
+
+///|
+test "mixed SVG artwork and non-whitespace content are not definitions-only" {
+  let raw = @html.parse_document("<svg></svg>").root
+  let definition = @html.Node::Element({ ..raw, tag: "symbol" })
+  assert_true(only_symbol_definitions([Text("  "), definition, Text("\n")]))
+  assert_false(only_symbol_definitions([definition, Element({ ..raw, tag: "rect" })]))
+  assert_false(only_symbol_definitions([definition, Element({ ..raw, tag: "use" })]))
+  assert_false(only_symbol_definitions([definition, Text("visible")]))
+  assert_false(only_symbol_definitions([Text("\t")]))
+}
