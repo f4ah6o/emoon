@@ -1,0 +1,383 @@
+{
+  "schema": 1,
+  "name": "cp94-layout",
+  "windows": {
+    "main": {
+      "size": [
+        660,
+        400
+      ]
+    }
+  },
+  "probes": {
+    "pin": {
+      "id": "pin"
+    },
+    "chip": {
+      "id": "chip"
+    },
+    "cover": {
+      "id": "cover"
+    },
+    "sticky": {
+      "id": "sticky"
+    },
+    "text": {
+      "id": "text"
+    },
+    "tools": {
+      "id": "tools"
+    },
+    "port": {
+      "id": "port"
+    },
+    "stickPort": {
+      "id": "stickPort"
+    },
+    "status0": {
+      "id": "status",
+      "text": "Ready"
+    },
+    "status1": {
+      "id": "status",
+      "text": "Hit pin"
+    },
+    "status2": {
+      "id": "status",
+      "text": "Hit chip"
+    },
+    "status3": {
+      "id": "status",
+      "text": "Changed 180 Beta"
+    },
+    "status4": {
+      "id": "status",
+      "text": "Hit cover"
+    },
+    "status5": {
+      "id": "status",
+      "text": "Moved 90,70"
+    },
+    "status6": {
+      "id": "status",
+      "text": "Restored 120 pin,chip,cover"
+    }
+  },
+  "steps": [
+    {
+      "id": "open",
+      "window": "main",
+      "observe": [
+        "pin",
+        "chip",
+        "cover",
+        "sticky",
+        "text",
+        "tools",
+        "port",
+        "stickPort",
+        "status0"
+      ],
+      "ready": [
+        "status0"
+      ]
+    },
+    {
+      "id": "pin",
+      "window": "main",
+      "observe": [
+        "pin",
+        "chip",
+        "cover",
+        "sticky",
+        "text",
+        "tools",
+        "port",
+        "stickPort",
+        "status1"
+      ],
+      "ready": [
+        "status1"
+      ],
+      "action": {
+        "type": "click",
+        "at": [
+          22,
+          20
+        ]
+      },
+      "checks": [
+        {
+          "probe": "pin",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "open"
+        },
+        {
+          "probe": "pin",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "open"
+        }
+      ]
+    },
+    {
+      "id": "chip",
+      "window": "main",
+      "observe": [
+        "pin",
+        "chip",
+        "cover",
+        "sticky",
+        "text",
+        "tools",
+        "port",
+        "stickPort",
+        "status2"
+      ],
+      "ready": [
+        "status2"
+      ],
+      "action": {
+        "type": "click",
+        "at": [
+          345,
+          100
+        ]
+      },
+      "checks": [
+        {
+          "probe": "chip",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "pin"
+        },
+        {
+          "probe": "chip",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "pin"
+        }
+      ]
+    },
+    {
+      "id": "change",
+      "window": "main",
+      "observe": [
+        "pin",
+        "chip",
+        "cover",
+        "sticky",
+        "text",
+        "tools",
+        "port",
+        "stickPort",
+        "status3"
+      ],
+      "ready": [
+        "status3"
+      ],
+      "action": {
+        "type": "click",
+        "at": [
+          180,
+          24
+        ]
+      },
+      "checks": [
+        {
+          "probe": "pin",
+          "axis": "x",
+          "range": [
+            60,
+            60
+          ],
+          "from": "chip"
+        },
+        {
+          "probe": "pin",
+          "axis": "y",
+          "range": [
+            100,
+            100
+          ],
+          "from": "chip"
+        }
+      ]
+    },
+    {
+      "id": "cover",
+      "window": "main",
+      "observe": [
+        "pin",
+        "chip",
+        "cover",
+        "sticky",
+        "text",
+        "tools",
+        "port",
+        "stickPort",
+        "status4"
+      ],
+      "ready": [
+        "status4"
+      ],
+      "action": {
+        "type": "click",
+        "at": [
+          345,
+          100
+        ]
+      },
+      "checks": [
+        {
+          "probe": "pin",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "change"
+        },
+        {
+          "probe": "pin",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "change"
+        }
+      ]
+    },
+    {
+      "id": "move",
+      "window": "main",
+      "observe": [
+        "pin",
+        "chip",
+        "cover",
+        "sticky",
+        "text",
+        "tools",
+        "port",
+        "stickPort",
+        "status5"
+      ],
+      "ready": [
+        "status5"
+      ],
+      "action": {
+        "type": "click",
+        "at": [
+          240,
+          24
+        ]
+      },
+      "checks": [
+        {
+          "probe": "sticky",
+          "axis": "x",
+          "range": [
+            -29,
+            -29
+          ],
+          "from": "cover"
+        },
+        {
+          "probe": "sticky",
+          "axis": "y",
+          "range": [
+            -26,
+            -26
+          ],
+          "from": "cover"
+        },
+        {
+          "probe": "pin",
+          "axis": "y",
+          "range": [
+            -70,
+            -70
+          ],
+          "from": "cover"
+        }
+      ]
+    },
+    {
+      "id": "restore",
+      "window": "main",
+      "observe": [
+        "pin",
+        "chip",
+        "cover",
+        "sticky",
+        "text",
+        "tools",
+        "port",
+        "stickPort",
+        "status6"
+      ],
+      "ready": [
+        "status6"
+      ],
+      "action": {
+        "type": "click",
+        "at": [
+          350,
+          24
+        ]
+      },
+      "checks": [
+        {
+          "probe": "sticky",
+          "axis": "x",
+          "range": [
+            29,
+            29
+          ],
+          "from": "move"
+        },
+        {
+          "probe": "sticky",
+          "axis": "y",
+          "range": [
+            26,
+            26
+          ],
+          "from": "move"
+        },
+        {
+          "probe": "pin",
+          "axis": "x",
+          "range": [
+            -60,
+            -60
+          ],
+          "from": "move"
+        },
+        {
+          "probe": "pin",
+          "axis": "y",
+          "range": [
+            -30,
+            -30
+          ],
+          "from": "move"
+        }
+      ]
+    }
+  ]
+}

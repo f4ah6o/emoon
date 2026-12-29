@@ -1,0 +1,153 @@
+{
+  "schema": 1,
+  "name": "Page position after a temporary viewport clamp",
+  "windows": {"main": {"size": [588, 352]}},
+  "probes": {
+    "sheet": {"id": "sheet"},
+    "flag": {"id": "flag"},
+    "panel": {"id": "panel"},
+    "end": {"id": "end"},
+    "back": {"id": "back"},
+    "middle": {"id": "middle"},
+    "home": {"id": "home"},
+    "read": {"id": "read"},
+    "controls": {"id": "tools"},
+    "afterRead": {"id": "root", "text": "Root 124, 228"},
+    "afterMiddle": {"id": "root", "text": "Root 50, 100"},
+    "afterHome": {"id": "root", "text": "Root 0, 0"}
+  },
+  "steps": [
+    {
+      "id": "open",
+      "window": "main",
+      "observe": ["sheet", "flag", "panel", "end", "back", "middle", "home", "read", "controls"],
+      "ready": ["end", "read", "flag"]
+    },
+    {
+      "id": "end",
+      "action": {"type": "click", "target": "end"},
+      "observe": ["sheet", "flag", "panel", "end", "back", "middle", "home", "read", "controls"],
+      "ready": ["flag", "panel"],
+      "checks": [
+        {"probe": "$scroll", "axis": "x", "range": [216, 216]},
+        {"probe": "flag", "axis": "x", "range": [-216, -216]},
+        {"probe": "panel", "axis": "x", "range": [0, 0]},
+        {"probe": "$scroll", "axis": "y", "range": [276, 276]},
+        {"probe": "flag", "axis": "y", "range": [-276, -276]},
+        {"probe": "panel", "axis": "y", "range": [0, 0]}
+      ]
+    },
+    {
+      "id": "back",
+      "action": {"type": "click", "target": "back"},
+      "observe": ["sheet", "flag", "panel", "end", "back", "middle", "home", "read", "controls"],
+      "ready": ["flag", "panel"],
+      "checks": [
+        {"probe": "$scroll", "axis": "x", "range": [-32, -32]},
+        {"probe": "flag", "axis": "x", "range": [32, 32]},
+        {"probe": "panel", "axis": "x", "range": [0, 0]},
+        {"probe": "$scroll", "axis": "y", "range": [-48, -48]},
+        {"probe": "flag", "axis": "y", "range": [48, 48]},
+        {"probe": "panel", "axis": "y", "range": [0, 0]}
+      ]
+    },
+    {
+      "id": "taller",
+      "action": {"type": "resize", "size": [680, 440]},
+      "observe": ["sheet", "flag", "panel", "end", "back", "middle", "home", "read", "controls"],
+      "ready": ["flag", "panel"],
+      "checks": [
+        {"probe": "$scroll", "axis": "x", "range": [-60, -60]},
+        {"probe": "flag", "axis": "x", "range": [60, 60]},
+        {"probe": "panel", "axis": "x", "range": [0, 0]},
+        {"probe": "$scroll", "axis": "y", "range": [-40, -40]},
+        {"probe": "flag", "axis": "y", "range": [40, 40]},
+        {"probe": "panel", "axis": "y", "range": [0, 0]}
+      ]
+    },
+    {
+      "id": "return",
+      "action": {"type": "resize", "size": [588, 352]},
+      "observe": ["sheet", "flag", "panel", "end", "back", "middle", "home", "read", "controls"],
+      "ready": ["flag", "panel"],
+      "checks": [
+        {"probe": "$scroll", "axis": "x", "range": [0, 0]},
+        {"probe": "flag", "axis": "x", "range": [0, 0]},
+        {"probe": "panel", "axis": "x", "range": [0, 0]},
+        {"probe": "$scroll", "axis": "y", "range": [40, 40]},
+        {"probe": "flag", "axis": "y", "range": [-40, -40]},
+        {"probe": "panel", "axis": "y", "range": [0, 0]}
+      ]
+    },
+    {
+      "id": "read",
+      "action": {"type": "click", "target": "read"},
+      "observe": ["sheet", "flag", "panel", "end", "back", "middle", "home", "read", "controls", "afterRead"],
+      "ready": ["flag", "panel"],
+      "checks": [
+        {"probe": "$scroll", "axis": "x", "range": [0, 0]},
+        {"probe": "flag", "axis": "x", "range": [0, 0]},
+        {"probe": "panel", "axis": "x", "range": [0, 0]},
+        {"probe": "$scroll", "axis": "y", "range": [0, 0]},
+        {"probe": "flag", "axis": "y", "range": [0, 0]},
+        {"probe": "panel", "axis": "y", "range": [0, 0]}
+      ]
+    },
+    {
+      "id": "enlarge",
+      "action": {"type": "resize", "size": [680, 480]},
+      "observe": ["sheet", "flag", "panel", "end", "back", "middle", "home", "read", "controls"],
+      "ready": ["flag", "panel"],
+      "checks": [
+        {"probe": "$scroll", "axis": "x", "range": [0, 0]},
+        {"probe": "flag", "axis": "x", "range": [0, 0]},
+        {"probe": "panel", "axis": "x", "range": [0, 0]},
+        {"probe": "$scroll", "axis": "y", "range": [-80, -80]},
+        {"probe": "flag", "axis": "y", "range": [80, 80]},
+        {"probe": "panel", "axis": "y", "range": [0, 0]}
+      ]
+    },
+    {
+      "id": "middle",
+      "action": {"type": "click", "target": "middle"},
+      "observe": ["sheet", "flag", "panel", "end", "back", "middle", "home", "read", "controls", "afterMiddle"],
+      "ready": ["flag", "panel"],
+      "checks": [
+        {"probe": "$scroll", "axis": "x", "range": [-74, -74]},
+        {"probe": "flag", "axis": "x", "range": [74, 74]},
+        {"probe": "panel", "axis": "x", "range": [0, 0]},
+        {"probe": "$scroll", "axis": "y", "range": [-48, -48]},
+        {"probe": "flag", "axis": "y", "range": [48, 48]},
+        {"probe": "panel", "axis": "y", "range": [0, 0]}
+      ]
+    },
+    {
+      "id": "shorter",
+      "action": {"type": "resize", "size": [588, 352]},
+      "observe": ["sheet", "flag", "panel", "end", "back", "middle", "home", "read", "controls"],
+      "ready": ["flag", "panel"],
+      "checks": [
+        {"probe": "$scroll", "axis": "x", "range": [0, 0]},
+        {"probe": "flag", "axis": "x", "range": [0, 0]},
+        {"probe": "panel", "axis": "x", "range": [0, 0]},
+        {"probe": "$scroll", "axis": "y", "range": [0, 0]},
+        {"probe": "flag", "axis": "y", "range": [0, 0]},
+        {"probe": "panel", "axis": "y", "range": [0, 0]}
+      ]
+    },
+    {
+      "id": "home",
+      "action": {"type": "click", "target": "home"},
+      "observe": ["sheet", "flag", "panel", "end", "back", "middle", "home", "read", "controls", "afterHome"],
+      "ready": ["flag", "panel"],
+      "checks": [
+        {"probe": "$scroll", "axis": "x", "range": [-50, -50]},
+        {"probe": "flag", "axis": "x", "range": [50, 50]},
+        {"probe": "panel", "axis": "x", "range": [0, 0]},
+        {"probe": "$scroll", "axis": "y", "range": [-100, -100]},
+        {"probe": "flag", "axis": "y", "range": [100, 100]},
+        {"probe": "panel", "axis": "y", "range": [0, 0]}
+      ]
+    }
+  ]
+}

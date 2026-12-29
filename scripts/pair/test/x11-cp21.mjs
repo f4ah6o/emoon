@@ -9,13 +9,13 @@ import { capture } from '../capture.mjs'
 import { validate } from '../scenario.mjs'
 const bin=resolve(process.env.EMOON_BIN)
 const point=(f,k)=>k==='$scroll'?f.scroll:f.boxes[k]&&[f.boxes[k].x,f.boxes[k].y]
-const names=['grid-labels','page-offsets','resize-scroll','color-wheels','live-size','aligned-items','wrapped-text','ipc-layout','ipc-primary','svg-definitions','font-fallback','list-markers','cp37-edges','cp39-corners','cp40-opacity','round-targets','corner-shapes','cp49-overflow-svg','cp51-class-baseline','cp52-has-cache','cp55-relative-selectors','cp56-fractional-svg','cp58-image-sizing','cp61-svg-viewport','cp65-backdrop-ink','cp66-resize-observer']
+const names=['grid-labels','page-offsets','resize-scroll','color-wheels','live-size','aligned-items','wrapped-text','ipc-layout','ipc-primary','svg-definitions','font-fallback','list-markers','cp37-edges','cp39-corners','cp40-opacity','round-targets','corner-shapes','cp49-overflow-svg','cp51-class-baseline','cp52-has-cache','cp55-relative-selectors','cp56-fractional-svg','cp58-image-sizing','cp61-svg-viewport','cp65-backdrop-ink','cp66-resize-observer','resize-page','cp94-reveal','cp94-layout']
 for(const name of names){
   const root=resolve(import.meta.dirname,'../examples')
   const raw=JSON.parse(readFileSync(join(root,name+'.json'),'utf8'))
   // Require a renderer-written marker before sending the first input.
   if(name==='grid-labels') raw.steps[0].ready.push('empty')
-  if(name==='page-offsets'||name==='resize-scroll'){
+  if(name==='page-offsets'||name==='resize-scroll'||name==='resize-page'){
     raw.probes.readyEvents={id:'events',text:'Events 0 / 0'}
     raw.steps[0].observe.push('readyEvents');raw.steps[0].ready.push('readyEvents')
   }
@@ -28,10 +28,10 @@ for(const name of names){
   const dir=mkdtempSync(join(tmpdir(),'emoon-cp21-'))
   let trace, startupStderr=""
   try{
-    const app=name==='ipc-primary'?resolve(root,'../../../tests/fixtures/app-dir-ipc'):join(root,name+'-app')
+    const app=name==='ipc-primary'?resolve(root,'../../../tests/fixtures/app-dir-ipc'):join(root,name==='resize-page'?'page-offsets-app':name+'-app')
     // Only the authored CP52/CP55/CP56 apps need bounded startup diagnostics when
     // they exit before the first native frame; preserve no arbitrary app logs.
-    const onStderr=(name==='cp52-has-cache'||name==='cp55-relative-selectors'||name==='cp56-fractional-svg'||name==='cp58-image-sizing'||name==='cp61-svg-viewport'||name==='cp65-backdrop-ink'||name==='cp66-resize-observer')?chunk=>{
+    const onStderr=(name==='cp52-has-cache'||name==='cp55-relative-selectors'||name==='cp56-fractional-svg'||name==='cp58-image-sizing'||name==='cp61-svg-viewport'||name==='cp65-backdrop-ink'||name==='cp66-resize-observer'||name==='cp94-layout'||name==='cp94-reveal')?chunk=>{
       startupStderr=(startupStderr+chunk).slice(-8192)
     }:undefined
     trace=await capture({s,app,engine:'emoon',bin,dir,side:'cp21',onStderr})
@@ -598,7 +598,31 @@ for(const name of names){
           assert.deepEqual([...png.data.subarray(j,j+3)],rgb,'CP66 unchanged actual paint')
         }
       }
-      const checkpoint=name==='live-size'?'CP24':name==='aligned-items'||name==='wrapped-text'?'CP28b':name==='ipc-layout'||name==='ipc-primary'||name==='svg-definitions'?'CP31':name==='font-fallback'?'CP34':name==='list-markers'?'CP35':name==='cp37-edges'?'CP37':name==='cp39-corners'?'CP39':name==='cp40-opacity'?'CP40':name==='round-targets'?'CP43':name==='corner-shapes'?'CP45':name==='cp49-overflow-svg'?'CP49':name==='cp51-class-baseline'?'CP51':name==='cp52-has-cache'?'CP52':name==='cp55-relative-selectors'?'CP55':name==='cp56-fractional-svg'?'CP56':name==='cp58-image-sizing'?'CP58':name==='cp61-svg-viewport'?'CP61':name==='cp65-backdrop-ink'?'CP65':name==='cp66-resize-observer'?'CP66':'CP21'
+      if(name==='resize-page'){
+        assert.deepEqual(f.scroll,[[0,0],[216,276],[184,228],[124,188],[124,228],[124,228],[124,148],[50,100],[50,100],[0,0]][i])
+        const flag=f.boxes.flag,panel=f.boxes.panel
+        assert.deepEqual([flag.x,flag.y,flag.width,flag.height],[288-f.scroll[0],290-f.scroll[1],56,26])
+        assert.deepEqual([panel.x,panel.y,panel.width,panel.height],[20,62,548,202])
+      }
+      if(name==='cp94-layout'){
+        const png=PNG.sync.read(readFileSync(join(dir,f.file)))
+        const at=(x,y)=>{const j=(y*png.width+x)*4;return [...png.data.subarray(j,j+3)]}
+        assert.deepEqual(at(345,100),i===3||i===4||i===5?[133,69,37]:[66,35,96],'CP94 stacking and hit order')
+        assert.deepEqual(at(400,100),[133,69,37],'CP94 inherited clip exterior')
+        assert.deepEqual(at(22,20),i<3||i===6?[35,132,114]:[255,255,255],'CP94 viewport-fixed escape / transformed local fallback')
+        assert.equal(f.boxes.text.width,i<3||i===6?120:180,'CP94 synchronous sheet width')
+        assert.deepEqual([f.boxes.sticky.x,f.boxes.sticky.y],i===5?[333,188]:[362,214])
+      }
+      if(name==='cp94-reveal'){
+        assert.deepEqual(f.scroll,[[0,0],[0,0],[744,524],[0,0],[0,0]][i])
+        if(i===2){
+          const goal=f.boxes.goal,png=PNG.sync.read(readFileSync(join(dir,f.file)))
+          assert.deepEqual([goal.x,goal.y,goal.width,goal.height],[0,0,62,32])
+          const j=(3*png.width+3)*4
+          assert.deepEqual([...png.data.subarray(j,j+3)],[35,132,114],'CP94 target visible outside fixed controls')
+        }
+      }
+      const checkpoint=name==='live-size'?'CP24':name==='aligned-items'||name==='wrapped-text'?'CP28b':name==='ipc-layout'||name==='ipc-primary'||name==='svg-definitions'?'CP31':name==='font-fallback'?'CP34':name==='list-markers'?'CP35':name==='cp37-edges'?'CP37':name==='cp39-corners'?'CP39':name==='cp40-opacity'?'CP40':name==='round-targets'?'CP43':name==='corner-shapes'?'CP45':name==='cp49-overflow-svg'?'CP49':name==='cp51-class-baseline'?'CP51':name==='cp52-has-cache'?'CP52':name==='cp55-relative-selectors'?'CP55':name==='cp56-fractional-svg'?'CP56':name==='cp58-image-sizing'?'CP58':name==='cp61-svg-viewport'?'CP61':name==='cp65-backdrop-ink'?'CP65':name==='cp66-resize-observer'?'CP66':name==='resize-page'?'CP75':name==='cp94-layout'||name==='cp94-reveal'?'CP94':'CP21'
       console.log('PASS native '+checkpoint+' '+JSON.stringify({name,step:st.id,checks:st.checks.length,scroll:f.scroll,clicks:f.clicks,wheels:f.wheels}))
     }
   }catch(error){
@@ -609,7 +633,7 @@ for(const name of names){
         const out=join(resolve(process.env.EMOON_CP21_FAILURE_DIR),name)
         mkdirSync(out,{recursive:true})
         writeFileSync(join(out,'failure.json'),JSON.stringify({name,message:String(error.message),trace},null,2))
-        if((name==='cp52-has-cache'||name==='cp55-relative-selectors'||name==='cp56-fractional-svg'||name==='cp58-image-sizing'||name==='cp61-svg-viewport'||name==='cp65-backdrop-ink'||name==='cp66-resize-observer')&&startupStderr)
+        if((name==='cp52-has-cache'||name==='cp55-relative-selectors'||name==='cp56-fractional-svg'||name==='cp58-image-sizing'||name==='cp61-svg-viewport'||name==='cp65-backdrop-ink'||name==='cp66-resize-observer'||name==='cp94-layout'||name==='cp94-reveal')&&startupStderr)
           writeFileSync(join(out,'startup-stderr.txt'),startupStderr.replace(/[^\x09\x0a\x0d\x20-\x7e\u0080-\uffff]/g,''))
         for(const frame of trace?.steps??[]){
           if(!/^cp21-[a-zA-Z0-9_-]+\.png$/.test(frame.file))throw Error('unexpected frame filename')

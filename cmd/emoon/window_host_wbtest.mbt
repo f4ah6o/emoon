@@ -566,3 +566,107 @@ test "follow-up IPC on alternating windows cannot starve input and timers" {
   batch.pump()
   assert_eq(turns.last(), Some((22, 22)))
 }
+
+///|
+test "a live stylesheet plan reuses source slots without changing the next measurement" {
+  let original = ["a{}", "b{}", "[hidden]{display:none !important}"]
+  let ordered = Json::object({ "orderedStyles": Json::boolean(true) })
+  let live = snapshot_styles(original, ordered, [1, "c{}", 0])
+  assert_eq(live, Some(["b{}", "c{}", "a{}", "[hidden]{display:none !important}"]))
+  assert_eq(snapshot_styles(original, ordered, []), Some(["[hidden]{display:none !important}"]))
+  assert_eq(snapshot_styles(original, ordered, [0, 1]), Some(original))
+  assert_eq(snapshot_styles(original, ordered, [-1]), None)
+  assert_eq(snapshot_styles(original, ordered, [0.5]), None)
+  assert_eq(snapshot_styles(original, ordered, [2]), None)
+  let unbound = Json::object({})
+  assert_eq(snapshot_styles(original, unbound, [0]), None)
+  assert_eq(
+    snapshot_styles(original, unbound, ["d{}"]),
+    Some(["a{}", "b{}", "[hidden]{display:none !important}", "d{}"]),
+  )
+  assert_eq(original, ["a{}", "b{}", "[hidden]{display:none !important}"])
+}
+
+///|
+test "a deadline crossed in layout updates the submitted frame once without starving paint" {
+  // The stub cannot evaluate renderer scripts or schedule real callbacks.
+  if is_stub_shim() { return }
+  let html = "<html><body><div id='panel' style='width:25px;height:16px'></div></body></html>"
+  let vfs = @assets.Vfs::new().add_utf8("frame.html", html)
+  with_runtime(vfs, rt => {
+    assert_eq(dispatch_window(rt, "[\"create\",\"view\",320,240]"), 1)
+    assert_eq(dispatch_window(rt, "[\"loadFile\",1,\"frame.html\",null]"), 1)
+    guard rt.windows.get(1UL) is Some(win) else { fail("missing window") }
+    // Advance a fake clock at the end of each layout. No real-time sleeps
+    // and no dependence on machine or compositor speed.
+    let script =
+      #|const clock = { now: 1000, calls: [] };
+      #|Date.now = () => clock.now;
+      #|const metrics = globalThis.__emoonScrollMetrics;
+      #|globalThis.__emoonScrollMetrics = rows => {
+      #|  clock.now += 30;
+      #|  return metrics(rows);
+      #|};
+      #|const pulse = setInterval(() => clock.calls.push('tick'), 5);
+      #|setTimeout(() => {
+      #|  clock.calls.push('due');
+      #|  queueMicrotask(() => document.getElementById('panel').style.width = '76px');
+      #|  setTimeout(() => clock.calls.push('next'), 0);
+      #|}, 20);
+    assert_true(win.renderer_ctx.eval_script(script, "clock") is Ok(_))
+    assert_true(sync_renderer_dom(rt, 1UL))
+    guard win.layout.get_bounding_client_rect("panel") is Some(box) else { fail("panel") }
+    assert_eq(box.width, 76.0)
+    assert_eq(
+      win.renderer_ctx.eval_json("clock.calls", "frame"),
+      Some("[\"tick\",\"due\"]"),
+    )
+    assert_eq(
+      win.renderer_ctx.eval_json("clearInterval(pulse);__emoonRunTimers();clock.calls", "next"),
+      Some("[\"tick\",\"due\",\"next\"]"),
+    )
+  })
+}
+
+///|
+test "a deadline crossed before resize delivery is not lost on the next layout pass" {
+  if is_stub_shim() { return }
+  let html = "<html><body><div id='panel' style='width:25px;height:16px'></div></body></html>"
+  let vfs = @assets.Vfs::new().add_utf8("reflow.html", html)
+  with_runtime(vfs, rt => {
+    assert_eq(dispatch_window(rt, "[\"create\",\"view\",320,240]"), 1)
+    assert_eq(dispatch_window(rt, "[\"loadFile\",1,\"reflow.html\",null]"), 1)
+    guard rt.windows.get(1UL) is Some(win) else { fail("missing window") }
+    let script =
+      #|const clock = { now: 1000, calls: [] };
+      #|Date.now = () => clock.now;
+      #|const metrics = globalThis.__emoonScrollMetrics;
+      #|globalThis.__emoonScrollMetrics = rows => {
+      #|  clock.now += 30;
+      #|  return metrics(rows);
+      #|};
+      #|const panel = document.getElementById('panel');
+      #|new ResizeObserver(([entry], observer) => {
+      #|  clock.calls.push('size-' + entry.contentRect.width);
+      #|  observer.disconnect();
+      #|  panel.style.width = '36px';
+      #|  setTimeout(() => clock.calls.push('new'), 0);
+      #|}).observe(panel);
+      #|setTimeout(() => {
+      #|  clock.calls.push('due');
+      #|  panel.style.width = '76px';
+      #|}, 20);
+    assert_true(win.renderer_ctx.eval_script(script, "clock") is Ok(_))
+    assert_true(sync_renderer_dom(rt, 1UL))
+    guard win.layout.get_bounding_client_rect("panel") is Some(box) else { fail("panel") }
+    assert_eq(box.width, 76.0)
+    assert_eq(
+      win.renderer_ctx.eval_json("clock.calls", "frame"),
+      Some("[\"size-25\",\"due\"]"),
+    )
+    assert_eq(
+      win.renderer_ctx.eval_json("__emoonRunTimers();clock.calls", "next"),
+      Some("[\"size-25\",\"due\",\"new\"]"),
+    )
+  })
+}

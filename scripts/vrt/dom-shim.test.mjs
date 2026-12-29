@@ -1602,3 +1602,775 @@ test('CP66 authored fixture uses same-target motion, a chained subscription and 
   deliver()
   assert.equal(win.__emoonRunTimers(),false)
 })
+
+test('resize listeners read the new viewport layout before the live frame is published', () => {
+  const requests = [], frames = []
+  let committed = 280
+  const win = renderer({__emoonMeasureSnapshot(input) {
+    const q = JSON.parse(input)
+    requests.push(q)
+    const fresh = q.html || q.cachedUid != null
+    const w = fresh ? (win.innerWidth < 550 ? 188 : 280) : committed
+    const child = (q.queryUid ?? q.cachedUid ?? q.uid) === tile._uid
+    const size = child ? (w === 188 ? 320 : 260) : w
+    return JSON.stringify([20,14,size,80,0,0,size,80,size,80,
+      child ? size : Math.max(size, w === 188 ? 320 : 260),80,0,0])
+  }})
+  const doc = win.document
+  const panel = doc.createElement('section'), tile = doc.createElement('div')
+  panel.appendChild(tile)
+  doc.body.appendChild(panel)
+  win.addEventListener('resize', () => {
+    frames.push([panel.clientWidth, tile.getBoundingClientRect().width,
+      tile.offsetWidth, panel.scrollWidth])
+  })
+  win.__emoonLayoutSnapshot(660, 400)
+  win.__emoonScrollMetrics([])
+  for (const [width, expected] of [[518,188],[660,280]]) {
+    requests.length = 0
+    const frame = win.__emoonLayoutSnapshot(width, 400)
+    assert.equal(requests.filter(q => q.html).length, 1)
+    assert.equal(requests[0].queryUid, panel._uid)
+    assert.doesNotMatch(requests[0].html, /visibility:visible!important/)
+    assert.equal(requests[1].cachedUid, tile._uid)
+    assert.equal(frame.scrolls.length, 0)
+    committed = expected
+    assert.equal(panel.clientWidth, expected)
+    assert.deepEqual(requests.at(-1), {uid:panel._uid})
+    assert.equal(win.__emoonNeedsLayout(), false)
+    win.__emoonLayoutSnapshot(width, 400)
+  }
+  assert.deepEqual(frames, [[188,320,320,320],[280,260,260,280]])
+})
+
+test('a text node edits its own data through textContent without growing child nodes', () => {
+  const win = renderer(), doc = win.document
+  const box = doc.createElement('div')
+  const text = doc.createTextNode('original')
+  box.appendChild(text)
+  doc.body.appendChild(box)
+  win.__emoonLayoutSnapshot(400, 220)
+  text.textContent = 'x & y'
+  assert.equal(text.data, 'x & y')
+  assert.equal(text.nodeValue, text.data)
+  assert.equal(text.textContent, text.data)
+  assert.equal(box.textContent, text.data)
+  assert.equal(text.childNodes.length, 0)
+  assert.equal(win.__emoonNeedsLayout(), true)
+  assert.match(win.__emoonLayoutSnapshot().html, />x &amp; y<\/div>/)
+  const copy = text.cloneNode()
+  for (const key of ['data','nodeValue','textContent']) {
+    text[key] = 'large'
+    assert.equal(box.textContent, 'large')
+    text[key] = null
+    assert.equal(text.data, '')
+    assert.equal(box.firstChild, text)
+    assert.equal(text.childNodes.length, 0)
+    assert.equal(copy.data, 'x & y')
+  }
+  assert.equal(new win.Text().length, 0)
+  text.data = 'A\u{1F642}'
+  assert.equal(text.length, 3)
+  win.__emoonLayoutSnapshot()
+  text.nodeValue = text.data
+  assert.equal(win.__emoonNeedsLayout(), false)
+})
+
+test('editing data reclamps a scrolling copy before the live layout and notifies once', () => {
+  const requests = [], events = []
+  const win = renderer({__emoonMeasureSnapshot(input) {
+    const q = JSON.parse(input)
+    requests.push(q)
+    const height = q.html?.includes('short') ? 88 : 180
+    const y = Math.min(120, height - 60)
+    return JSON.stringify([0,0,100,60,0,0,100,60,100,60,100,height,0,y])
+  }})
+  const doc = win.document, panel = doc.createElement('section')
+  panel.textContent = 'long'
+  const copy = panel.cloneNode(true)
+  doc.body.append(panel, copy)
+  win.__emoonLayoutSnapshot(400, 220)
+  const row = (el,y,h) => [el._uid,0,y,100,60,100,h]
+  win.__emoonScrollMetrics([row(panel,120,180), row(copy,120,180)])
+  copy.addEventListener('scroll', () => events.push(copy.scrollTop))
+  copy.firstChild.data = 'short'
+  assert.equal(win.__emoonNeedsLayout(), true)
+  assert.equal(copy.scrollTop, 28)
+  assert.deepEqual(events, [])
+  assert.equal(requests.length, 1)
+  assert.equal(requests[0].queryUid, copy._uid)
+  assert.match(requests[0].html, />long<\/section>.*>short<\/section>/)
+  const frame = win.__emoonLayoutSnapshot()
+  assert.deepEqual(Array.from(frame.scrolls, a => [...a]), [[copy._uid,0,28]])
+  const rows = [row(panel,120,180), row(copy,28,88)]
+  assert.equal(win.__emoonScrollMetrics(rows), true)
+  assert.equal(win.__emoonScrollMetrics(rows), false)
+  assert.deepEqual(events, [28])
+  assert.equal(panel.scrollTop, 120)
+})
+
+test('a data change discards private clone geometry even before its first frame', () => {
+  const requests = []
+  const win = renderer({__emoonMeasureSnapshot(input) {
+    const q = JSON.parse(input)
+    requests.push(q)
+    const h = q.html.includes('second') ? 112 : 74
+    return JSON.stringify([0,0,100,60,0,0,100,60,100,60,100,h,0,0])
+  }})
+  const doc = win.document, source = doc.createElement('article')
+  source.textContent = 'first'
+  doc.body.appendChild(source)
+  win.__emoonLayoutSnapshot(400, 220)
+  const copy = source.cloneNode(true)
+  doc.body.appendChild(copy)
+  assert.equal(copy.scrollHeight, 74)
+  copy.firstChild.data = 'second'
+  assert.equal(copy.scrollHeight, 112)
+  assert.equal(copy.clientHeight, 60)
+  assert.equal(requests.length, 2)
+  assert.ok(requests.every(q => q.queryUid === copy._uid && !('scratchRevision' in q)))
+  assert.equal(source.textContent, 'first')
+  assert.equal(copy.textContent, 'second')
+})
+
+test('viewport client dimensions are available at startup without an element measurement', () => {
+  const win = renderer({innerWidth:660, innerHeight:400, __emoonMeasureSnapshot() {
+    assert.fail('the document root has no ordinary placement UID')
+  }})
+  const doc = win.document, root = doc.documentElement
+  const read = () => [root.clientWidth, doc.scrollingElement.clientHeight]
+  assert.deepEqual(read(), [660,400])
+  win.__emoonLayoutSnapshot(660, 400)
+  assert.deepEqual(read(), [660,400])
+  win.__emoonScrollMetrics([[-1,0,0,645,385,730,570]])
+  assert.deepEqual(read(), [645,385])
+  doc.body.className = 'updated'
+  assert.deepEqual(read(), [645,385])
+  assert.equal(doc.createElement('div').clientWidth, 0)
+})
+
+test('the resize event sees current page clients before scroll metrics arrive', () => {
+  const win = renderer(), doc = win.document
+  const root = doc.scrollingElement
+  const read = () => [root.clientWidth, root.clientHeight]
+  const sizes = [], moved = []
+  win.__emoonLayoutSnapshot(660, 400)
+  win.__emoonScrollMetrics([[-1,70,170,660,400,730,570]])
+  win.addEventListener('resize', () => sizes.push(read()))
+  win.addEventListener('scroll', () => moved.push([win.scrollX,win.scrollY]))
+  const frame = win.__emoonLayoutSnapshot(520, 340)
+  assert.deepEqual(sizes, [[520,340]])
+  assert.deepEqual(read(), [520,340])
+  assert.equal(frame.scrolls.length, 0)
+  assert.deepEqual(moved, [])
+  win.__emoonScrollMetrics([[-1,70,170,505,340,730,570]])
+  assert.deepEqual(read(), [505,340])
+  win.__emoonLayoutSnapshot(520, 340)
+  assert.deepEqual(read(), [505,340])
+  win.__emoonLayoutSnapshot(700, 440)
+  assert.deepEqual(sizes, [[520,340],[700,440]])
+  assert.deepEqual(moved, [])
+  win.__emoonScrollMetrics([[-1,30,130,700,440,730,570]])
+  assert.deepEqual(moved, [[30,130]])
+  assert.deepEqual([root.scrollWidth,root.scrollHeight], [730,570])
+})
+
+test('live style rules invalidate sizes throughout the document until publication', () => {
+  const requests = []
+  const win = renderer({__emoonMeasureSnapshot(input) {
+    const q = JSON.parse(input)
+    requests.push(q)
+    const w = q.styles?.some(s => s.includes('126px')) ? 126 : 210
+    return JSON.stringify([0,0,w,96,0,0,w,96,w,96,w,168,0,0])
+  }})
+  const doc = win.document
+  const panel = doc.createElement('section')
+  const sheet = doc.createElement('style')
+  const css = 'section { width:126px }'
+  doc.head.appendChild(sheet)
+  doc.body.appendChild(panel)
+  win.__emoonLayoutSnapshot(660, 400)
+  assert.equal(panel.clientWidth, 210)
+  assert.deepEqual(requests.pop(), {uid:panel._uid})
+  for (const [edit, width] of [
+    [() => sheet.sheet.insertRule(css,0), 126],
+    [() => sheet.sheet.deleteRule(0), 210],
+    [() => { sheet.textContent = css }, 126],
+    [() => { sheet.firstChild.data = 'section { width:210px }' }, 210],
+    [() => { sheet.firstChild.textContent = css }, 126],
+    [() => { sheet.media = 'print' }, 210],
+    [() => { sheet.media = 'screen' }, 126],
+    [() => sheet.remove(), 210],
+    [() => doc.head.appendChild(sheet), 126],
+  ]) {
+    edit()
+    assert.equal(panel.clientWidth, width)
+    const q = requests.pop()
+    assert.equal(q.queryUid, panel._uid)
+    assert.equal(q.styles.some(s => s.includes('126px')), width === 126)
+    const snapshot = win.__emoonLayoutSnapshot()
+    assert.deepEqual(q.styles, [...snapshot.styles])
+    assert.equal(win.__emoonNeedsLayout(), false)
+  }
+})
+
+test('disabled state is shared by a live style and its sheet, including private reads', () => {
+  const requests = []
+  const win = renderer({__emoonMeasureSnapshot(input) {
+    const q = JSON.parse(input)
+    requests.push(q)
+    const w = q.styles?.length ? 168 : 104
+    return JSON.stringify([0,0,w,40,0,0,w,40,w,40,w,40,0,0])
+  }})
+  const doc = win.document, tile = doc.createElement('div')
+  const sheet = doc.createElement('style')
+  sheet.textContent = 'div { width:168px }'
+  doc.head.appendChild(sheet)
+  doc.body.appendChild(tile)
+  win.__emoonLayoutSnapshot(450, 300)
+  for (const [owner, value] of [[sheet.sheet,true],[sheet,false],[sheet,true],[sheet.sheet,false]]) {
+    owner.disabled = value
+    assert.equal(sheet.disabled, value)
+    assert.equal(sheet.sheet.disabled, value)
+    assert.equal(win.__emoonNeedsLayout(), true)
+    assert.equal(tile.offsetWidth, value ? 104 : 168)
+    assert.equal(requests.pop().queryUid, tile._uid)
+    assert.equal(win.__emoonLayoutSnapshot().styles.length, value ? 0 : 1)
+    owner.disabled = value
+    assert.equal(win.__emoonNeedsLayout(), false)
+  }
+})
+
+test('inserting and removing a style in another panel reflows a connected sibling', () => {
+  const requests = []
+  const win = renderer({__emoonMeasureSnapshot(input) {
+    const q = JSON.parse(input)
+    requests.push(q)
+    const w = q.styles?.length ? 72 : 120
+    return JSON.stringify([0,0,w,30,0,0,w,30,w,30,w,30,0,0])
+  }})
+  const doc = win.document, slot = doc.createElement('header')
+  const sibling = doc.createElement('article'), style = doc.createElement('style')
+  style.textContent = 'article { width:72px }'
+  const anchor = doc.createElement('span')
+  slot.appendChild(anchor)
+  doc.body.append(slot,sibling)
+  win.__emoonLayoutSnapshot(500, 200)
+  for (const [change, expected] of [
+    [() => slot.insertBefore(style,anchor),72],
+    [() => style.remove(),120],
+    [() => slot.appendChild(style),72],
+    [() => { slot.textContent = '' },120],
+  ]) {
+    change()
+    assert.equal(sibling.getBoundingClientRect().width, expected)
+    assert.equal(requests.pop().queryUid, sibling._uid)
+    win.__emoonLayoutSnapshot()
+  }
+  // Unrelated edits keep the ordinary committed path for other panels.
+  slot.appendChild(anchor)
+  win.__emoonLayoutSnapshot()
+  anchor.className = 'normal'
+  sibling.getBoundingClientRect()
+  assert.deepEqual(requests.pop(), {uid:sibling._uid})
+})
+
+test('moving a subtree with a stylesheet refreshes other panels before paint', () => {
+  const requests = []
+  const win = renderer({__emoonMeasureSnapshot(input) {
+    const q = JSON.parse(input)
+    requests.push(q)
+    const w = q.styles?.length ? 86 : 152
+    return JSON.stringify([0,0,w,44,0,0,w,44,w,44,w,44,0,0])
+  }})
+  const doc = win.document, panel = doc.createElement('article')
+  const slot = doc.createElement('header'), wrapper = doc.createElement('div')
+  const branch = doc.createElement('section'), style = doc.createElement('style')
+  const marker = doc.createElement('span')
+  style.textContent = 'article { width:86px }'
+  branch.appendChild(style)
+  wrapper.appendChild(branch)
+  slot.appendChild(marker)
+  doc.body.append(slot,panel)
+  win.__emoonLayoutSnapshot(500, 200)
+  for (const [change, width] of [
+    [() => slot.insertBefore(wrapper,marker),86],
+    [() => wrapper.remove(),152],
+    [() => slot.appendChild(wrapper),86],
+    [() => { slot.textContent = '' },152],
+    [() => slot.appendChild(wrapper.cloneNode(true)),86],
+    [() => { slot.innerHTML = '<span>empty</span>' },152],
+    [() => slot.replaceChildren(wrapper),86],
+    [() => { slot.innerHTML = '' },152],
+  ]) {
+    change()
+    assert.equal(panel.offsetWidth, width)
+    assert.equal(requests.pop().queryUid, panel._uid)
+    assert.equal(win.__emoonLayoutSnapshot().styles.length, width === 86 ? 1 : 0)
+  }
+  // Inserting a tree that no longer contains a sheet is a local edit.
+  style.remove()
+  slot.appendChild(wrapper)
+  panel.getBoundingClientRect()
+  assert.deepEqual(requests.pop(), {uid:panel._uid})
+})
+
+test('clearing a style slot drops every nested rule even with a plain sibling', () => {
+  const requests = []
+  const win = renderer({__emoonMeasureSnapshot(input) {
+    const q = JSON.parse(input)
+    requests.push(q)
+    const height = q.styles ? 40 + q.styles.length * 30 : 160
+    return JSON.stringify([0,0,120,height,0,0,120,height,120,height,120,height,0,0])
+  }})
+  const doc = win.document, slot = doc.createElement('div'), panel = doc.createElement('main')
+  const first = doc.createElement('style'), last = doc.createElement('style')
+  first.textContent = 'main { height:70px }'
+  last.textContent = 'main { height:100px }'
+  const wrapper = doc.createElement('aside')
+  wrapper.appendChild(last)
+  slot.append(first,wrapper,doc.createElement('span'))
+  doc.body.append(slot,panel)
+  win.__emoonLayoutSnapshot(500, 200)
+  first.remove()
+  assert.equal(panel.clientHeight, 70)
+  win.__emoonLayoutSnapshot()
+  slot.innerHTML = ''
+  assert.equal(panel.clientHeight, 40)
+  assert.deepEqual(requests.pop().styles, [])
+  win.__emoonLayoutSnapshot()
+  slot.innerHTML = '<p>plain text</p>'
+  panel.getBoundingClientRect()
+  assert.deepEqual(requests.pop(), {uid:panel._uid})
+})
+
+test('only real page movement cancels resize restoration, even if two writes return to the same offset', () => {
+  const requests = []
+  const win = renderer({__emoonMeasureSnapshot(input) {
+    const req = JSON.parse(input)
+    if (req.html) requests.push(req)
+    const [_, x, y] = requests.at(-1).scrolls.find(r => r[0] === -1) ?? [-1, 70, 170]
+    return JSON.stringify([730, 570, Math.min(x, 70), Math.min(y, 170)])
+  }})
+  const rows = [[-1, 70, 170, 660, 400, 730, 570]]
+  win.__emoonLayoutSnapshot(660, 400)
+  win.__emoonScrollMetrics(rows)
+  const events = []
+  win.addEventListener('scroll', () => events.push(win.scrollY))
+  win.scrollTo(999, 999)
+  assert.equal(win.scrollY, 170)
+  assert.equal(win.__emoonLayoutSnapshot().pageMoved, false)
+  win.__emoonScrollMetrics(rows)
+  win.scrollBy(0, -22)
+  assert.equal(win.scrollY, 148)
+  win.scrollBy(0, 22)
+  assert.equal(win.scrollY, 170)
+  assert.equal(requests.at(-1).pageMoved, true)
+  const snapshot = win.__emoonLayoutSnapshot()
+  assert.equal(snapshot.pageMoved, true)
+  assert.equal(JSON.stringify(snapshot.scrolls), '[[-1,70,170]]')
+  assert.equal(win.__emoonScrollMetrics(rows), false)
+  assert.deepEqual(events, [])
+  assert.equal(win.__emoonLayoutSnapshot().pageMoved, false)
+})
+
+test('scroll destinations round after the relative addition at the host’s unit scale', () => {
+  const win = renderer()
+  const panel = win.document.createElement('section')
+  win.document.body.appendChild(panel)
+  for (const [api, port] of [[panel, panel], [win, win.document.documentElement]]) {
+    port.scrollLeft = 12.49999999
+    port.scrollTop = 19.5
+    assert.deepEqual([port.scrollLeft, port.scrollTop], [13, 20])
+    api.scrollTo(20, 30)
+    for (let i = 0; i < 4; i++) api.scrollBy(.4, -.4)
+    assert.deepEqual([port.scrollLeft, port.scrollTop], [20, 30])
+    for (let i = 0; i < 4; i++) api.scrollBy(.5, -.5)
+    assert.deepEqual([port.scrollLeft, port.scrollTop], [24, 30])
+    api.scrollBy({left: Infinity, top: NaN})
+    assert.deepEqual([port.scrollLeft, port.scrollTop], [24, 30])
+    api.scrollTo(1e42, Infinity)
+    assert.deepEqual([port.scrollLeft, port.scrollTop], [0, 0])
+  }
+})
+
+test('scroll dictionaries and numeric pairs convert before assigning either axis', () => {
+  const win = renderer()
+  const panel = win.document.createElement('section')
+  win.document.body.appendChild(panel)
+  for (const [api, port] of [[panel, panel], [win, win.document.documentElement]]) {
+    api.scroll('20', '30')
+    assert.deepEqual([port.scrollLeft, port.scrollTop], [20, 30])
+    api.scrollBy({left: '-12'})
+    assert.deepEqual([port.scrollLeft, port.scrollTop], [8, 30])
+    api.scrollTo({top: '45', left: undefined})
+    assert.deepEqual([port.scrollLeft, port.scrollTop], [8, 45])
+    const order = []
+    api.scrollTo({
+      get behavior() { order.push('behavior'); return 'instant' },
+      get top() { order.push('top'); return null },
+      get left() { order.push('left'); return true },
+    })
+    assert.deepEqual(order, ['behavior', 'left', 'top'])
+    assert.deepEqual([port.scrollLeft, port.scrollTop], [1, 0])
+    api.scrollTo({left: 5}, 8)
+    assert.deepEqual([port.scrollLeft, port.scrollTop], [0, 8])
+    api.scrollTo(undefined, undefined)
+    assert.deepEqual([port.scrollLeft, port.scrollTop], [0, 0])
+  }
+})
+
+test('instant scroll methods resolve after a synchronous update and reject invalid inputs atomically', async () => {
+  const win = renderer()
+  const panel = win.document.createElement('section')
+  win.document.body.appendChild(panel)
+  for (const [api, port] of [[panel, panel], [win, win.document.documentElement]]) {
+    const pending = api.scrollTo(20, 30)
+    assert.deepEqual([port.scrollLeft, port.scrollTop], [20, 30])
+    assert.equal(typeof pending.then, 'function')
+    assert.deepEqual({...await pending}, {interrupted: false})
+    for (const task of [api.scroll(), api.scrollTo(null), api.scrollBy({})]) {
+      assert.deepEqual({...await task}, {interrupted: false})
+    }
+    for (const args of [[17], [false], [{left: 0, behavior: 'random'}], [{left: 0, top: Symbol()}], [0, 4n]]) {
+      await assert.rejects(api.scrollTo(...args), {name: 'TypeError'})
+    }
+    assert.throws(() => { port.scrollTop = 4n }, {name: 'TypeError'})
+    assert.deepEqual([port.scrollLeft, port.scrollTop], [20, 30])
+  }
+})
+
+test('subpixel scroll writes that stay on the current pixel do not queue another live event', () => {
+  const win = renderer()
+  const panel = win.document.createElement('section')
+  win.document.body.appendChild(panel)
+  const events = []
+  panel.addEventListener('scroll', () => events.push(panel.scrollTop))
+  win.__emoonLayoutSnapshot(160, 120)
+  const publish = y => win.__emoonScrollMetrics([[panel._uid, 0, y, 100, 80, 100, 200]])
+  publish(0)
+  panel.scrollBy(0, .4)
+  assert.equal(JSON.stringify(win.__emoonLayoutSnapshot().scrolls), '[]')
+  panel.scrollBy(0, .5)
+  panel.scrollBy(0, -.5)
+  assert.equal(panel.scrollTop, 1)
+  assert.equal(JSON.stringify(win.__emoonLayoutSnapshot().scrolls), JSON.stringify([[panel._uid, 0, 1]]))
+  assert.deepEqual(events, [])
+  publish(1)
+  publish(1)
+  assert.deepEqual(events, [1])
+})
+
+test('scrollIntoView resolves its own ancestor ports synchronously and publishes once per port', async () => {
+  const calls = []
+  const win = renderer({__emoonMeasureSnapshot(input) {
+    const q = JSON.parse(input)
+    if (!q.reveal) return ''
+    calls.push(q)
+    return JSON.stringify([
+      [inner._uid, 162, 170], [outer._uid, 233, 221], [-1, 324, 304],
+      [other._uid, 10, 10], [goal._uid, 20, 20],
+    ])
+  }})
+  const doc = win.document
+  doc.body.innerHTML = '<div><section><i id="match"></i></section></div><aside></aside>'
+  const outer = doc.querySelector('div'), inner = doc.querySelector('section')
+  const goal = inner.firstElementChild, other = doc.querySelector('aside')
+  other.appendChild(goal.cloneNode(true))
+  const events = []
+  for (const [node, name] of [[inner, 'inner'], [outer, 'outer'], [doc, 'document']])
+    node.addEventListener('scroll', () => events.push(name))
+  win.__emoonLayoutSnapshot(660, 400)
+  const pending = goal.scrollIntoView({block:'nearest'})
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].queryUid, goal._uid)
+  assert.deepEqual(calls[0].reveal, {block:'nearest', inline:'nearest', container:'all'})
+  assert.deepEqual([inner.scrollLeft, inner.scrollTop, outer.scrollLeft, outer.scrollTop, win.scrollX, win.scrollY],
+    [162, 170, 233, 221, 324, 304])
+  assert.deepEqual([other.scrollTop, goal.scrollTop], [0, 0])
+  assert.deepEqual({...await pending}, {interrupted:false})
+  assert.deepEqual(events, [])
+  const frame = win.__emoonLayoutSnapshot()
+  assert.equal(frame.pageMoved, true)
+  assert.equal(JSON.stringify(frame.scrolls), JSON.stringify([[inner._uid,162,170],[outer._uid,233,221],[-1,324,304]]))
+  const metrics = [[inner._uid,162,170,160,108,580,540],[outer._uid,233,221,240,180,720,680],[-1,324,304,660,400,1500,1300]]
+  win.__emoonScrollMetrics(metrics)
+  win.__emoonScrollMetrics(metrics)
+  assert.deepEqual(events, ['inner', 'outer', 'document'])
+  await goal.scrollIntoView({block:'nearest'})
+  assert.equal(JSON.stringify(win.__emoonLayoutSnapshot().scrolls), '[]')
+})
+
+test('scrollIntoView accepts legacy booleans and ordered dictionaries without forcing a hidden clone', async () => {
+  const calls = []
+  const win = renderer({__emoonMeasureSnapshot(input) {
+    const q = JSON.parse(input)
+    if (q.reveal) calls.push(q)
+    return '[]'
+  }})
+  const doc = win.document
+  const goal = doc.createElement('p')
+  goal.id = 'pending'
+  goal.style.visibility = 'hidden'
+  doc.body.appendChild(goal)
+  const copy = goal.cloneNode(true)
+  doc.body.appendChild(copy)
+  await copy.scrollIntoView()
+  await copy.scrollIntoView(false)
+  await copy.scrollIntoView(null)
+  const order = []
+  await copy.scrollIntoView({
+    get inline() { order.push('inline'); return 'end' },
+    get container() { order.push('container'); return 'nearest' },
+    get block() { order.push('block'); return 'center' },
+    get behavior() { order.push('behavior'); return 'instant' },
+  })
+  assert.deepEqual(order, ['behavior', 'block', 'container', 'inline'])
+  assert.equal(calls.length, 4)
+  assert.deepEqual(calls.map(q => q.reveal.block), ['start','end','start','center'])
+  assert.deepEqual(calls[3].reveal, {block:'center', inline:'end', container:'nearest'})
+  for (const q of calls) {
+    assert.equal(q.queryUid, copy._uid)
+    assert.doesNotMatch(q.html, /visibility:visible!important/)
+  }
+})
+
+test('invalid scrollIntoView options reject before layout and disconnected targets are inert', async () => {
+  const calls = []
+  const win = renderer({__emoonMeasureSnapshot(input) { calls.push(input); return '[]' }})
+  const el = win.document.createElement('div')
+  win.document.body.appendChild(el)
+  for (const key of ['behavior','block','container','inline'])
+    await assert.rejects(el.scrollIntoView({[key]:'invalid'}), {name:'TypeError'})
+  el.remove()
+  assert.deepEqual({...await el.scrollIntoView()}, {interrupted:false})
+  assert.equal(calls.length, 0)
+})
+
+test('a private reveal carries pending assignments without losing another scrolling panel', async () => {
+  const calls = []
+  const win = renderer({__emoonMeasureSnapshot(input) {
+    const q = JSON.parse(input)
+    if (!q.reveal) return ''
+    calls.push(q)
+    return JSON.stringify([[inner._uid, 0, 70]])
+  }})
+  const doc = win.document
+  const inner = doc.createElement('section'), other = doc.createElement('aside')
+  const goal = doc.createElement('p')
+  inner.appendChild(goal)
+  doc.body.appendChild(inner)
+  doc.body.appendChild(other)
+  win.__emoonLayoutSnapshot(300, 200)
+  other.scrollTop = 14
+  inner.scrollTop = 30
+  await goal.scrollIntoView({container:'nearest'})
+  assert.equal(calls.length, 1)
+  assert.deepEqual(calls[0].scrolls, [[other._uid,0,14],[inner._uid,0,30]])
+  assert.equal(JSON.stringify(win.__emoonLayoutSnapshot().scrolls), JSON.stringify([[other._uid,0,14],[inner._uid,0,70]]))
+})
+
+test('navigation style edits replace their own source in private and live measurements', () => {
+  const requests = []
+  const win = renderer({__emoonMeasureSnapshot(value) {
+    const q = JSON.parse(value)
+    requests.push(q)
+    return JSON.stringify([0, 0, 75, 60, 300, 600, 0, 86, 75, 60])
+  }})
+  const doc = win.document
+  win.__emoonSetBodyHtml('<head><style id="first">#t{height:55px}</style><style id="last">.unused{}</style></head><body><div id="t"></div></body>',
+    [['style',0], ['style',1]])
+  const first = doc.getElementById('first'), last = doc.getElementById('last'), el = doc.getElementById('t')
+  const read = () => {
+    el.getBoundingClientRect()
+    const privateRead = requests.at(-1)
+    const live = win.__emoonLayoutSnapshot()
+    assert.equal(privateRead.orderedStyles, true)
+    assert.equal(live.orderedStyles, true)
+    assert.deepEqual(privateRead.styles, [...live.styles])
+    return privateRead.styles
+  }
+  assert.deepEqual([...win.__emoonLayoutSnapshot().styles], [0,1])
+  last.textContent = '#t{height:88px}'
+  assert.deepEqual(read(), [0,'#t{height:88px}'])
+  first.firstChild.data = 'b{}'
+  assert.deepEqual(read(), ['b{}','#t{height:88px}'])
+  first.sheet.disabled = true
+  assert.deepEqual(read(), ['#t{height:88px}'])
+  first.disabled = false
+  first.textContent = '#t{height:55px}'
+  assert.deepEqual(read(), [0,'#t{height:88px}'])
+  last.remove()
+  assert.deepEqual(read(), [0])
+  first.remove()
+  assert.deepEqual(read(), [])
+})
+
+test('navigation and inserted sheets retain DOM order around a local stylesheet', () => {
+  const win = renderer(), doc = win.document
+  win.__emoonSetBodyHtml('<head><style id="a">a{}</style><link id="b" rel="stylesheet" href="base.css"><style id="c">c{}</style></head><body></body>',
+    [['style',0], ['link',1], ['style',2]])
+  const a = doc.getElementById('a'), b = doc.getElementById('b'), c = doc.getElementById('c')
+  const snapshot = () => [...win.__emoonLayoutSnapshot().styles]
+  assert.deepEqual(snapshot(), [0,1,2])
+  const injected = doc.createElement('style')
+  injected.textContent = 'd{}'
+  doc.head.insertBefore(injected, b)
+  assert.deepEqual(snapshot(), [0,'d{}',1,2])
+  doc.head.appendChild(a)
+  assert.deepEqual(snapshot(), ['d{}',1,2,0])
+  c.media = 'print'
+  assert.deepEqual(snapshot(), ['d{}',1,0])
+  b.disabled = true
+  assert.deepEqual(snapshot(), ['d{}',0])
+  b.disabled = false
+  b.href = 'other.css'
+  assert.deepEqual(snapshot(), ['d{}',0])
+  b.href = 'base.css'
+  assert.deepEqual(snapshot(), ['d{}',1,0])
+  b.remove()
+  c.media = ''
+  assert.deepEqual(snapshot(), ['d{}',2,0])
+})
+
+test('empty and inactive navigation styles can become active including in the body', () => {
+  const win = renderer(), doc = win.document
+  win.__emoonSetBodyHtml('<head><style id="a"></style><style id="b" type="text/plain">b{}</style></head><body><section><style id="c">c{}</style></section></body>',
+    [['style',-1], ['style',-1], ['style',0]])
+  const snapshot = () => win.__emoonLayoutSnapshot()
+  assert.deepEqual([...snapshot().styles], [0])
+  doc.getElementById('a').textContent = 'a{}'
+  doc.getElementById('b').type = 'text/css'
+  doc.getElementById('c').textContent = 'p{color:red}'
+  assert.deepEqual([...snapshot().styles], ['a{}','b{}','p{color:red}'])
+  assert.doesNotMatch(snapshot().html, /color:red|<style/)
+  doc.getElementById('c').parentNode.remove()
+  assert.deepEqual([...snapshot().styles], ['a{}','b{}'])
+  win.__emoonSetBodyHtml('<head><style>unmatched{}</style></head><body></body>', [['link',0]])
+  assert.deepEqual([...snapshot().styles], [])
+  assert.notEqual(snapshot().orderedStyles, true)
+})
+
+test('scrollIntoView can reveal the root and body without allocating regular element IDs', async () => {
+  const calls = []
+  const win = renderer({__emoonMeasureSnapshot(input) {
+    const q = JSON.parse(input)
+    if (!q.reveal) return ''
+    calls.push(q)
+    return q.queryUid === -1 ? '[[-1,0,450]]' : '[[-1,26,13]]'
+  }})
+  const doc = win.document
+  win.__emoonLayoutSnapshot(660, 400)
+  const events = []
+  doc.addEventListener('scroll', () => events.push([win.scrollX, win.scrollY]))
+  for (const [target, uid, x, y, block] of [
+    [doc.documentElement, -1, 0, 450, 'center'],
+    [doc.body, -2, 26, 13, 'start'],
+  ]) {
+    const pending = target.scrollIntoView({block})
+    assert.equal(calls.at(-1).queryUid, uid)
+    assert.doesNotMatch(calls.at(-1).html, /<(body|html)\b[^>]*data-crater-domid/)
+    assert.deepEqual([win.scrollX, win.scrollY], [x,y])
+    assert.deepEqual({...await pending}, {interrupted:false})
+    const frame = win.__emoonLayoutSnapshot()
+    assert.equal(frame.pageMoved, true)
+    assert.equal(JSON.stringify(frame.scrolls), JSON.stringify([[-1,x,y]]))
+    win.__emoonScrollMetrics([[-1,x,y,660,400,1500,1330]])
+    win.__emoonScrollMetrics([[-1,x,y,660,400,1500,1330]])
+  }
+  assert.deepEqual(events, [[0,450],[26,13]])
+  assert.equal(doc.body.scrollTop, 0)
+})
+
+test('live and synchronous layouts preserve the document standards mode', () => {
+  const requests = []
+  const win = renderer({__emoonMeasureSnapshot(input) {
+    requests.push(JSON.parse(input))
+    return ''
+  }})
+  win.__emoonSetBodyHtml('<!doctype html><html><body style="height:25%"><main></main></body></html>')
+  assert.equal(win.document.compatMode, 'CSS1Compat')
+  const frame = win.__emoonLayoutSnapshot(660,400)
+  win.document.body.scrollIntoView()
+  assert.equal(requests.length, 1)
+  for (const snapshot of [requests[0],frame]) {
+    assert.match(snapshot.html, /^<!doctype html><html\b/)
+    assert.match(snapshot.html, /<body style="height:25%"/)
+  }
+})
+
+test('a timer that becomes due during live layout can update the pending frame', () => {
+  let now = 1000
+  const win = renderer({ Date: { now: () => now } })
+  const doc = win.document
+  const el = doc.createElement('span')
+  doc.body.append(el)
+  assert.equal(win.__emoonLayoutSnapshot().timerFrame, undefined)
+  win.setTimeout(() => { el.textContent = 'updated' }, 40)
+  const { timerFrame } = win.__emoonLayoutSnapshot()
+  assert.ok(timerFrame)
+  now += 39
+  assert.equal(win.__emoonRunTimers(timerFrame), false)
+  assert.equal(el.textContent, '')
+  now++
+  assert.equal(win.__emoonRunTimers(timerFrame), true)
+  assert.equal(el.textContent, 'updated')
+  assert.equal(win.__emoonRunTimers(), false)
+})
+
+test('a frame check leaves already pending work and newer callbacks for an ordinary turn', () => {
+  let now = 40
+  const win = renderer({ Date: { now: () => now } })
+  const calls = []
+  win.setTimeout(() => calls.push(1), 0)
+  const { timerFrame } = win.__emoonLayoutSnapshot()
+  assert.ok(timerFrame)
+  win.setTimeout(() => calls.push(2), 3)
+  now += 8
+  assert.equal(win.__emoonRunTimers(timerFrame), false)
+  assert.deepEqual(calls, [])
+  assert.equal(win.__emoonRunTimers(), true)
+  assert.deepEqual(calls, [1, 2])
+})
+
+test('late timer delivery preserves cancellation, interval cadence and callback order', () => {
+  let now = 7
+  const win = renderer({ Date: { now: () => now } })
+  const calls = []
+  win.setTimeout(() => calls.push(1), 0)
+  win.setTimeout(() => {
+    calls.push(3)
+    win.clearTimeout(cancel)
+    win.setTimeout(() => calls.push(5), 0)
+  }, 20)
+  const cancel = win.setTimeout(() => calls.push('cancelled'), 20)
+  const interval = win.setInterval(() => calls.push(2), 10)
+  const { timerFrame } = win.__emoonLayoutSnapshot()
+  assert.ok(timerFrame)
+  win.setTimeout(() => calls.push(4), 25)
+  now += 60
+  assert.equal(win.__emoonRunTimers(timerFrame), true)
+  assert.deepEqual(calls, [1, 2, 3])
+  assert.equal(win.__emoonRunTimers(), true)
+  assert.deepEqual(calls, [1, 2, 3, 4, 5])
+  assert.equal(win.__emoonRunTimers(), false)
+  now += 10
+  assert.equal(win.__emoonRunTimers(), true)
+  win.clearInterval(interval)
+  assert.deepEqual(calls, [1, 2, 3, 4, 5, 2])
+})
+
+test('a cancelled deadline cannot drain unrelated resize work before paint', () => {
+  let now = 17
+  const win = renderer({ Date: { now: () => now } })
+  const el = win.document.createElement('div')
+  win.document.body.appendChild(el)
+  const id = win.setTimeout(() => assert.fail('cancelled'), 12)
+  const { timerFrame } = win.__emoonLayoutSnapshot()
+  assert.ok(timerFrame)
+  new win.ResizeObserver(() => {}).observe(el)
+  win.clearTimeout(id)
+  now += 50
+  assert.equal(win.__emoonRunTimers(timerFrame), false)
+  assert.equal(win.__emoonRunTimers(), true)
+})

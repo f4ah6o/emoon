@@ -595,7 +595,10 @@ fn load_document(
     ipc_stage_outbox(rt, id, true)
   }
   let parsed_root = @html.parse_document_v2(input.html)
-  let css = collect_stylesheets_from_root(rt, input.page, parsed_root, input.resources)
+  let sheet_slots = []
+  let css = collect_stylesheets_from_root(
+    rt, input.page, parsed_root, input.resources, slots=Some(sheet_slots),
+  )
   guard rt.windows.get(id) is Some(window) else { return -1 }
   window.layout.set_icon_reader(icon_reader(input.page, input.resources, rt.app_dir, rt.vfs))
   // Browser UA default: the HTML hidden attribute removes an element from layout.
@@ -603,7 +606,9 @@ fn load_document(
   guard rt.window_set_html(id, input.html, css~) is Ok(_) else { return -1 }
   guard rt.window_render_to_gpui(id) is Ok(commands) else { return -3 }
   println("emoon: submitted document id=\{id} commands=\{commands}")
-  let rendered = run_renderer(rt, id, input, path is Some(_), parsed_root=Some(parsed_root))
+  let rendered = run_renderer(
+    rt, id, input, path is Some(_), sheet_slots, parsed_root=Some(parsed_root),
+  )
   if rendered == 0 {
     id.to_int()
   } else {
@@ -713,6 +718,7 @@ fn collect_stylesheets_from_root(
   page : String,
   root : @html.Element,
   resources : DocumentResources,
+  slots? : Array[Json]? = None,
 ) -> Array[String] {
   let css : Array[String] = []
   fn add_sheet(el : @html.Element, text : String) -> Unit {
@@ -726,6 +732,7 @@ fn collect_stylesheets_from_root(
     }
   }
   fn visit(el : @html.Element) -> Unit {
+    let start = css.length()
     match el.tag {
       "style" => {
         let mut text = ""
@@ -759,6 +766,12 @@ fn collect_stylesheets_from_root(
             visit(item)
           }
         }
+    }
+    // An empty or inactive sheet still occupies a position in the DOM.
+    // Only loaded author sheets have a slot in the navigation baseline.
+    if slots is Some(entries) && el.tag is ("style" | "link") {
+      let slot = if css.length() > start { start } else { -1 }
+      entries.push(Json::array([Json::string(el.tag), Json::number(slot.to_double())]))
     }
   }
   visit(root)
@@ -1016,10 +1029,42 @@ fn apply_scroll_requests(view : @display_list.LiveDomLayout, snapshot : Json) ->
   if snapshot is { "scrolls": Array(scrolls), .. } {
     for request in scrolls {
       if request is [Number(uid,..), Number(x,..), Number(y,..)] {
+        // A user scroll can return to its starting point within one frame.
+        // Drop any resize anchor before applying the coalesced page request.
+        if uid == -1 && snapshot is { "pageMoved": True, .. } {
+          view.set_scroll(x, y)
+        }
         view.request_scroll(uid.to_int(), x, y)
       }
     }
   }
+}
+
+///|
+// Both private measurement and live paint start from the same immutable
+// navigation sheets. A bound DOM sends loaded slots and new text in document
+// order. Keep the host's final hidden rule outside that list.
+fn snapshot_styles(
+  initial : Array[String],
+  snapshot : Json,
+  styles : Array[Json],
+) -> Array[String]? {
+  let ordered = snapshot is { "orderedStyles": True, .. }
+  let css = if ordered { [] } else { initial.copy() }
+  for entry in styles {
+    match entry {
+      String(text) => css.push(text)
+      Number(index, ..) if ordered && index >= 0 &&
+        index < (initial.length() - 1).to_double() && index == index.floor() =>
+        css.push(initial[index.to_int()])
+      _ => return None
+    }
+  }
+  if ordered {
+    guard initial.last() is Some(ua) else { return None }
+    css.push(ua)
+  }
+  Some(css)
 }
 
 ///|
@@ -1028,6 +1073,7 @@ fn run_renderer(
   id : UInt64,
   input : DocumentInput,
   has_preload : Bool,
+  sheet_slots : Array[Json],
   parsed_root? : @html.Element? = None,
 ) -> Int {
   let page = input.page
@@ -1093,16 +1139,22 @@ fn run_renderer(
     }
     guard snapshot is { "html": String(html), "styles": Array(styles), .. } else { return "" }
     scratch_revision = -1.0
-    let css = initial.copy()
-    for sheet in styles {
-      guard sheet is String(text) else { return "" }
-      css.push(text)
-    }
+    guard snapshot_styles(initial, snapshot, styles) is Some(css) else { return "" }
     scratch.set_viewport(live.viewport_w, live.viewport_h)
     scratch.set_document(html, css~)
     scratch.copy_scroll_from(live)
     apply_scroll_requests(scratch, snapshot)
     if snapshot is { "queryUid": Number(uid,..), .. } {
+      if snapshot is {
+        "reveal": {
+          "block": String(block), "inline": String(horizontal),
+          "container": String(scope), ..
+        }, ..
+      } {
+        return scratch.scroll_into_view_offsets(
+          uid.to_int(), block, horizontal, scope == "nearest",
+        ).stringify()
+      }
       scratch.ensure_geometry()
       if snapshot is { "scratchRevision": Number(epoch,..), .. } && epoch >= 0.0 {
         scratch_revision = epoch
@@ -1140,7 +1192,7 @@ fn run_renderer(
   }
   guard register_navigation_modules(win, input.resources, rt.app_dir) == 0 else { return -7 }
   let body_call = "globalThis.innerWidth=\{live.viewport_w};globalThis.innerHeight=\{live.viewport_h};__emoonSetBodyHtml(" +
-    Json::string(input.html).stringify() +
+    Json::string(input.html).stringify() + "," + Json::array(sheet_slots).stringify() +
     ");"
   match win.renderer_ctx.eval_script(body_call, page) {
     Ok(_) => ()
@@ -1270,6 +1322,8 @@ fn sync_renderer_dom(
   id : UInt64,
   pass? : Int = 0,
   pointer_pending? : Bool = true,
+  check_timers? : Bool = true,
+  timer_frame? : (Double, Double)? = None,
 ) -> Bool {
   guard rt.windows.get(id) is Some(win) else {
     println("emoon: sync_renderer_dom id=\{id} failed: unknown window")
@@ -1289,14 +1343,19 @@ fn sync_renderer_dom(
     println("emoon: sync_renderer_dom id=\{id} failed: invalid snapshot shape")
     return false
   }
-  // Keep win.css as the navigation baseline, not the result of the last frame.
-  let css = win.css.copy()
-  for sheet in styles {
-    guard sheet is String(text) else {
-      println("emoon: sync_renderer_dom id=\{id} failed: non-string style entry")
-      return false
-    }
-    css.push(text)
+  guard snapshot_styles(win.css, snapshot, styles) is Some(css) else {
+    println("emoon: sync_renderer_dom id=\{id} failed: invalid style entry")
+    return false
+  }
+  // Size and scroll callbacks can require several layout passes for one
+  // presentation. Keep the original time and last eligible timer together.
+  // A deadline crossed on an earlier pass still belongs to this frame;
+  // new timers registered by observers belong to a later turn.
+  let timer_frame = if pass == 0 &&
+    snapshot is { "timerFrame": [Number(start,..), Number(last,..)], .. } {
+    Some((start, last))
+  } else {
+    timer_frame
   }
   win.layout.set_document(html, css~)
   apply_scroll_requests(win.layout, snapshot)
@@ -1335,17 +1394,33 @@ fn sync_renderer_dom(
   if changed {
     ignore(win.isolate.perform_microtask_checkpoint())
     if pass < 2 {
-      return sync_renderer_dom(rt, id, pass=pass + 1, pointer_pending~)
+      return sync_renderer_dom(
+        rt, id, pass=pass + 1, pointer_pending~, check_timers~, timer_frame~,
+      )
     }
   }
   // A size callback can move a control underneath a stationary pointer.
   // Hit-test after committing that move. Hover may mount another observed
   // box, so give it its own bounded size delivery without re-entering hover.
-  if pointer_pending &&
+  let moved = pointer_pending &&
     snapshot is { "pointer": [Number(x,..), Number(y,..)], .. } &&
-    update_pointer(win, x, y, false) {
+    update_pointer(win, x, y, false)
+  if moved {
     ignore(win.isolate.perform_microtask_checkpoint())
-    return sync_renderer_dom(rt, id, pointer_pending=false)
+  }
+  // Layout can take longer than a pending renderer timeout. After size
+  // delivery and pointer transitions, reconcile a newly due batch before
+  // presenting a stale frame. Never wait, or let intervals starve paint.
+  if check_timers && !changed && win.document_started &&
+    timer_frame is Some((start, last)) {
+    let timers = "typeof __emoonRunTimers === 'function' && __emoonRunTimers([\{start},\{last}])"
+    if win.renderer_ctx.eval_json(timers, "<frame-timers>") == Some("true") {
+      ignore(win.isolate.perform_microtask_checkpoint())
+      return sync_renderer_dom(rt, id, check_timers=false)
+    }
+  }
+  if moved {
+    return sync_renderer_dom(rt, id, pointer_pending=false, check_timers~)
   }
   match rt.window_render_to_gpui(id) {
     Ok(_) => true

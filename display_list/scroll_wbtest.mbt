@@ -1965,3 +1965,866 @@ test "centered controls with generous line height stay inside their opaque backi
     }
   }
 }
+
+///|
+test "viewport growth can temporarily clamp a vertical reading position" {
+  let page = LiveDomLayout::new(320, 200)
+  page.set_document("<main id='page'></main>", css=[
+    "body{margin:0}main{width:480px;height:420px}",
+  ])
+  page.request_scroll(-1, 138, 204)
+  page.ensure_geometry()
+  assert_eq((page.scroll_x, page.scroll_y), (138.0, 204.0))
+  page.set_viewport(400, 260)
+  page.ensure_geometry()
+  assert_eq((page.scroll_x, page.scroll_y), (80.0, 160.0))
+  page.set_viewport(320, 200)
+  assert_eq(scrolled_box(page, "page").y, -204.0)
+  assert_eq(page.committed_scroll(-1), Some((480.0, 420.0, 80.0, 204.0)))
+  // Starting at the end is not enough to follow it on further shrink.
+  page.request_scroll(-1, 80, 999)
+  page.ensure_geometry()
+  page.set_viewport(320, 160)
+  page.ensure_geometry()
+  assert_eq(page.scroll_y, 220.0)
+}
+
+///|
+test "a resize callback can measure and publish a clamped page without losing its position" {
+  let live = LiveDomLayout::new(320, 200)
+  let scratch = LiveDomLayout::new(320, 260)
+  let html = "<main id='page'></main>"
+  let css = ["body{margin:0}main{width:480px;height:420px}"]
+  live.set_document(html, css~)
+  scratch.set_document(html, css~)
+  live.request_scroll(-1, 98, 220)
+  live.ensure_geometry()
+  live.set_viewport(320, 260)
+  scratch.copy_scroll_from(live)
+  scratch.ensure_geometry()
+  assert_eq(scratch.scroll_y, 160.0)
+  assert_eq(live.scroll_y, 220.0)
+  // The DOM reports the private result back in its next snapshot.
+  live.request_scroll(-1, scratch.scroll_x, scratch.scroll_y)
+  live.ensure_geometry()
+  assert_eq(live.scroll_y, 160.0)
+  live.set_viewport(320, 200)
+  scratch.set_viewport(320, 200)
+  scratch.copy_scroll_from(live)
+  scratch.ensure_geometry()
+  assert_eq(scratch.scroll_y, 220.0)
+  assert_eq(live.scroll_y, 160.0)
+  live.ensure_geometry()
+  assert_eq(live.scroll_y, 220.0)
+}
+
+///|
+test "a new page position or a different scroll extent cancels viewport restoration" {
+  let html = "<main id='page'></main>"
+  for mode in 0..<6 {
+    let page = LiveDomLayout::new(320, 200)
+    page.set_document(html, css=["body{margin:0}main{height:420px}"])
+    page.request_scroll(-1, 0, 204)
+    page.ensure_geometry()
+    page.set_viewport(320, 260)
+    page.ensure_geometry()
+    assert_eq(page.scroll_y, 160.0)
+    let expected = match mode {
+      0 => {
+        page.request_scroll(-1, 0, 120)
+        120.0
+      }
+      1 => {
+        assert_eq(page.wheel(40, 40, 0, -30), Some(-1))
+        130.0
+      }
+      2 => {
+        page.set_document(html, css=["body{margin:0}main{height:450px}"])
+        160.0
+      }
+      3 => {
+        page.set_viewport(320, 420)
+        0.0
+      }
+      4 => {
+        page.reset_scroll()
+        0.0
+      }
+      _ => {
+        page.set_scroll(0, 92)
+        92.0
+      }
+    }
+    page.ensure_geometry()
+    page.set_viewport(320, 200)
+    page.ensure_geometry()
+    assert_eq(page.scroll_y, expected)
+  }
+}
+
+///|
+fn clamped_page(
+  css : String,
+  body? : String = "",
+) -> LiveDomLayout {
+  let page = LiveDomLayout::new(320, 200)
+  page.set_document(
+    "<html><body \{body}><main id='page'></main></body></html>",
+    css=["body{margin:0}main{width:480px;height:420px}" + css],
+  )
+  page.request_scroll(-1, 138, 204)
+  page.ensure_geometry()
+  page.set_viewport(400, 260)
+  page.ensure_geometry()
+  page
+}
+
+///|
+test "horizontal motion cancels pending vertical restoration but a clamped write does not" {
+  for x in [25.0, 80.0, 999.0] {
+    let page = clamped_page("")
+    assert_eq((page.scroll_x, page.scroll_y), (80.0, 160.0))
+    page.request_scroll(-1, x, 160)
+    page.ensure_geometry()
+    page.set_viewport(320, 200)
+    page.ensure_geometry()
+    let expected = if x == 25 { (25.0, 160.0) } else { (80.0, 204.0) }
+    assert_eq((page.scroll_x, page.scroll_y), expected)
+  }
+}
+
+///|
+test "a changed overflowing width invalidates a saved page position" {
+  for width in [450, 580] {
+    let page = clamped_page("")
+    page.set_document(
+      "<html><body><main id='page'></main></body></html>",
+      css=["body{margin:0}main{width:\{width}px;height:420px}"],
+    )
+    page.ensure_geometry()
+    page.set_viewport(320, 200)
+    page.ensure_geometry()
+    assert_eq(page.scroll_y, 160.0)
+  }
+}
+
+///|
+test "a body with overflow anchoring disabled keeps the clamped viewport position" {
+  for page in [
+    clamped_page("body { overflow-anchor:none }"),
+    clamped_page(":root { --pos: none } body { overflow-anchor:var(--pos) }"),
+    clamped_page("", body="style='overflow-anchor:none'"),
+  ] {
+    assert_eq(page.scroll_y, 160.0)
+    page.set_viewport(320, 200)
+    page.ensure_geometry()
+    assert_eq(page.scroll_y, 160.0)
+  }
+}
+
+///|
+test "resizing in steps recovers only the applied position when anchoring is enabled" {
+  for rule in ["", "main { overflow-anchor:none }", "body { overflow-anchor:none; overflow-anchor:auto }"] {
+    let page = clamped_page(rule)
+    page.set_viewport(320, 240)
+    page.ensure_geometry()
+    assert_eq((page.scroll_x, page.scroll_y), (80.0, 180.0))
+    page.set_viewport(320, 200)
+    page.ensure_geometry()
+    assert_eq(page.scroll_y, 204.0)
+  }
+}
+
+///|
+fn page_after_resize(extra : String, html? : String = "") -> Double raise {
+  let page = LiveDomLayout::new(520, 340)
+  page.set_document(
+    "<html \{html}><body><main><i id='mark'></i></main></body></html>",
+    css=[
+      "body{margin:0}main{width:730px;height:570px}" +
+      "i{display:block;position:absolute;left:288px;top:290px;width:54px;height:4px}" + extra,
+    ],
+  )
+  page.request_scroll(-1, 200, 224)
+  page.ensure_geometry()
+  assert_eq((page.scroll_x, page.scroll_y), (200.0, 224.0))
+  page.set_viewport(660, 400)
+  page.ensure_geometry()
+  assert_eq((page.scroll_x, page.scroll_y), (70.0, 170.0))
+  page.set_viewport(520, 340)
+  page.ensure_geometry()
+  assert_eq(page.scroll_x, 70.0)
+  page.scroll_y
+}
+
+///|
+test "a root opt-out excludes ordinary flow without disabling a viewport-positioned anchor" {
+  let off = "html{overflow-anchor:none}"
+  assert_eq(page_after_resize(off + "i{position:static}"), 170.0)
+  assert_eq(page_after_resize(off + "i{display:none}"), 170.0)
+  assert_eq(page_after_resize(off + "i{position:fixed}"), 170.0)
+  assert_eq(page_after_resize(off + "i{overflow-anchor:none}"), 170.0)
+  assert_eq(page_after_resize("i{position:static}", html="style='overflow-anchor:none'"), 170.0)
+  assert_eq(page_after_resize(off), 224.0)
+  assert_eq(page_after_resize(off + "i{visibility:hidden}"), 224.0)
+  assert_eq(page_after_resize(off + "main{overflow-anchor:none}"), 224.0)
+  assert_eq(page_after_resize(off + "body{overflow-anchor:none}"), 170.0)
+}
+
+///|
+test "a containing block separates an absolute child from viewport anchoring" {
+  let off = "html{overflow-anchor:none}"
+  for rule in [
+    "main{position:relative}", "body{position:relative}",
+    "main{transform:translate(0,0)}",
+  ] {
+    assert_eq(page_after_resize(off + rule), 170.0)
+  }
+  assert_eq(page_after_resize(off + "main{overflow:hidden}"), 224.0)
+}
+
+///|
+test "the original viewport must overlap a nonempty anchor before either offset clamps" {
+  let off = "html{overflow-anchor:none}"
+  for rule in ["top:212px", "top:564px", "left:100px", "height:0"] {
+    assert_eq(page_after_resize(off + "i{\{rule}}"), 170.0)
+  }
+  for rule in ["top:223px", "top:563px", "left:158px"] {
+    assert_eq(page_after_resize(off + "i{\{rule}}"), 224.0)
+  }
+}
+
+///|
+test "scroll limits subtract the separately rounded client and content sizes" {
+  let page = LiveDomLayout::new(400, 360)
+  let html =
+    #|<section data-crater-domid="31"><div data-crater-domid="32"></div></section>
+  for (client, extent, inset, expected) in [
+    (80.25, 200.5, 0.0, 121.0),
+    (80.5, 200.25, 0.0, 119.0),
+    (80.75, 200.75, 0.0, 120.0),
+    (80.0, 200.25, 0.25, 120.0),
+    (80.25, 200.75, 0.25, 120.0),
+    (80.5, 200.0, 0.5, 119.0),
+  ] {
+    let style =
+      "body{margin:0}section{position:absolute;left:.25px;top:.75px;border:1px solid;" +
+      "overflow:auto;scrollbar-width:none;width:\{client}px;height:\{client}px;padding:\{inset}px}" +
+      "div{width:\{extent}px;height:\{extent}px}"
+    page.set_document(html, css=[style])
+    page.request_scroll(31, 900, 900)
+    page.ensure_geometry()
+    guard page.committed_geometry(31) is Some(box) else { fail("scroller") }
+    guard page.committed_bounds(32) is Some(child) else { fail("content") }
+    guard page.committed_scroll(31) is Some((w, h, x, y)) else { fail("scroll") }
+    assert_eq((x, y), (expected, expected))
+    assert_eq((w + 0.5).floor(), (extent + inset * 2 + 0.5).floor())
+    assert_eq((h + 0.5).floor(), (extent + inset * 2 + 0.5).floor())
+    assert_eq((child.x, child.y), (1.25 + inset - expected, 1.75 + inset - expected))
+    assert_eq((box.client_width, box.client_height), (client + inset * 2, client + inset * 2))
+    assert_eq((child.width, child.height), (extent, extent))
+  }
+}
+
+///|
+test "a fraction crossing the half pixel reserves a gutter and moves one pixel" {
+  let page = LiveDomLayout::new(300, 200)
+  let html =
+    #|<section data-crater-domid="40"><div></div></section>
+  for horizontal in [true, false] {
+    for (client, content, limit) in [(80.375, 80.5, 1.0), (80.5, 81.0, 0.0), (80.0, 80.25, 0.0)] {
+      let axis = if horizontal { "width" } else { "height" }
+      page.set_document(html, css=[
+        "body{margin:0}section{overflow:auto;width:\{client}px;height:\{client}px}" +
+        "section::-webkit-scrollbar{width:5px;height:5px}" +
+        "div{width:60px;height:60px;\{axis}:\{content}px}",
+      ])
+      page.request_scroll(40, 4, 4)
+      page.ensure_geometry()
+      guard page.committed_geometry(40) is Some(box) else { fail("scroller") }
+      guard page.committed_scroll(40) is Some((_, _, x, y)) else { fail("scroll") }
+      if horizontal {
+        assert_eq((box.client_width, box.client_height), (client, client - 5 * limit))
+        assert_eq((x, y), (limit, 0.0))
+      } else {
+        assert_eq((box.client_width, box.client_height), (client - 5 * limit, client))
+        assert_eq((x, y), (0.0, limit))
+      }
+    }
+  }
+}
+
+///|
+test "page and nested scrolling expose the same integral limits without snapping the layout" {
+  let page = LiveDomLayout::new(320, 200)
+  for (size, limit) in [(500.25, 500.0), (500.5, 501.0), (500.75, 501.0)] {
+    page.set_document("<main data-crater-domid='80'></main>", css=[
+      "body{margin:0}main{width:\{size}px;height:\{size}px}",
+    ])
+    page.request_scroll(-1, 500, 500)
+    page.ensure_geometry()
+    assert_eq((page.scroll_x, page.scroll_y), (limit - 320, limit - 200))
+    guard page.committed_bounds(80) is Some(box) else { fail("document") }
+    assert_eq((box.width, box.height), (size, size))
+    assert_eq((box.x, box.y), (320 - limit, 200 - limit))
+  }
+}
+
+///|
+test "a displaced absolute body does not move the fixed controls or their hit targets" {
+  let page = LiveDomLayout::new(660, 400)
+  let html =
+    #|<!doctype html><html><body><main></main><div id="back" data-crater-domid="51"></div><aside id="corner"></aside></body></html>
+  page.set_document(
+    html,
+    css=[
+      "html{margin:30px 44px;height:200%;scrollbar-width:none}" +
+      "body{margin:0;position:absolute;top:35px;left:90px;width:280px;height:130px}" +
+      "main{width:1500px;height:1300px}" +
+      "div,aside{position:fixed;width:64px;height:32px;background:green}" +
+      "div{left:10px;top:10px}aside{right:12px;bottom:12px}",
+    ],
+  )
+  for (x, y) in [(0.0, 0.0), (930.0, 935.0)] {
+    page.request_scroll(-1, x, y)
+    let dl = page.ensure_layout()
+    assert_eq((page.scroll_x, page.scroll_y), (x, y))
+    guard page.committed_bounds(51) is Some(b) else { fail("back") }
+    assert_eq((b.x, b.y), (10.0, 10.0))
+    let corner = scrolled_box(page, "corner")
+    assert_eq((corner.x, corner.y), (584.0, 356.0))
+    assert_eq(dl.hit_test_id(11, 11), Some("back"))
+    assert_eq(dl.hit_test_id(634, 375), Some("corner"))
+  }
+}
+
+///|
+test "fixed size and anchor percentages use the viewport through nested layout contexts" {
+  let page = LiveDomLayout::new(660, 400)
+  for rule in [
+    "main{position:absolute;top:35px;left:90px}",
+    "main{display:grid}",
+    "main{position:fixed;left:80px;top:50px}",
+    "body{display:grid}",
+  ] {
+    page.set_document(
+      "<main><section><div id='pane'></div><div id='badge'></div><div id='fill'></div></section></main>",
+      css=[
+        "body{margin:0}main{width:280px;height:130px}div{position:fixed}" +
+        "#pane{left:10%;top:5%;width:50%;height:20%}" +
+        "#badge{left:50%;top:50%;width:64px;height:32px;transform:translate(-50%,-50%)}" +
+        "#fill{left:48px;right:20px;top:120px;bottom:80px}" + rule,
+      ],
+    )
+    for (w, h) in [(660.0, 400.0), (520.0, 340.0)] {
+      page.set_viewport(w, h)
+      let pane = scrolled_box(page, "pane")
+      assert_eq((pane.x, pane.y), (w * 0.1, h * 0.05))
+      assert_eq((pane.width, pane.height), (w / 2, h * 0.2))
+      let badge = scrolled_box(page, "badge")
+      assert_eq((badge.x, badge.y), (w / 2 - 32, h / 2 - 16))
+      let fill = scrolled_box(page, "fill")
+      assert_eq((fill.x, fill.y, fill.width, fill.height), (48.0, 120.0, w - 68, h - 200))
+    }
+  }
+}
+
+///|
+fn resize_after_edit(
+  versions : Array[String],
+  root? : String = "",
+  before? : String = "",
+  after? : String = "",
+  replace? : Bool = false,
+  anonymous? : Bool = false,
+) -> Array[Double] {
+  let page = LiveDomLayout::new(520, 340)
+  for i, version in versions {
+    let uid = if replace && i > 0 { 12 } else { 11 }
+    let key = if anonymous { "" } else { " data-crater-domid='\{uid}'" }
+    page.set_document(
+      "<html><body><main>\{before}<i id='target'\{key}></i>\{after}</main></body></html>",
+      css=[
+        "body{margin:0}main{width:730px;height:570px}" +
+        "i{position:absolute;display:block;top:290px;left:288px;width:54px;height:4px}" +
+        "#target{\{version}}" + root,
+      ],
+    )
+    page.ensure_geometry()
+  }
+  let positions = []
+  for _ in 0..<2 {
+    page.request_scroll(-1, 200, 224)
+    page.ensure_geometry()
+    positions.push(page.scroll_y)
+    for (w, h) in [(660.0, 400.0), (660.0, 380.0), (520.0, 340.0)] {
+      page.set_viewport(w, h)
+      page.ensure_geometry()
+      positions.push(page.scroll_y)
+    }
+  }
+  positions
+}
+
+///|
+test "editing the visible viewport anchor suppresses vertical restoration on later resizes" {
+  let clamped = [224.0, 170.0, 170.0, 170.0, 224.0, 170.0, 170.0, 170.0]
+  for root in ["", "html{overflow-anchor:none}"] {
+    for versions in [
+      ["top:180px", ""],
+      ["left:285px", ""],
+      ["transform:translateX(4px)", "transform:translateX(12px)"],
+      ["translate:2px 0", "translate:4px 0"],
+      ["scale:1.001", "scale:1.002"],
+      ["top:265px", "top:280px", "top:280px;color:blue"],
+    ] {
+      assert_eq(resize_after_edit(versions, root~), clamped)
+    }
+  }
+}
+
+///|
+test "only the first visible eligible box controls viewport restoration" {
+  let other = "<i data-crater-domid='18' style='top:246px'></i>"
+  let versions = ["top:230px", "top:300px"]
+  let moved = resize_after_edit(versions, after=other)
+  assert_eq(moved[3], 170.0)
+  assert_eq(resize_after_edit(versions, before=other)[3], 224.0)
+  let off = "#target{overflow-anchor:none}"
+  assert_eq(resize_after_edit(versions, root=off, after=other)[3], 224.0)
+  assert_eq(resize_after_edit(["top:181px", "top:200px"], after=other)[3], 224.0)
+}
+
+///|
+test "a replacement, remount or new size cannot inherit a moved box's suppression" {
+  let restored = [224.0, 170.0, 190.0, 224.0, 224.0, 170.0, 190.0, 224.0]
+  for versions in [
+    ["top:230px", "", "display:none", ""],
+    ["top:230px", "", "width:88px"],
+    ["color:red", "color:blue"],
+    ["position:fixed", ""],
+  ] {
+    assert_eq(resize_after_edit(versions), restored)
+  }
+  assert_eq(resize_after_edit(["top:230px", ""], replace=true), restored)
+  assert_eq(resize_after_edit(["top:230px", ""], anonymous=true), restored)
+}
+
+///|
+test "position edits in document flow affect restoration, but layout changes establish a new box" {
+  let relative = ["position:relative;top:280px", "position:relative;top:290px"]
+  assert_eq(resize_after_edit(relative)[3], 170.0)
+  let transformed = ["transform:translateX(0)", "transform:translateY(0)"]
+  assert_eq(resize_after_edit(transformed)[3], 170.0)
+  let new_context = ["transform:none", "transform:translateX(5px)"]
+  assert_eq(resize_after_edit(new_context)[3], 224.0)
+  assert_eq(resize_after_edit(["top:280px", "top:290px;margin-left:12px"])[3], 224.0)
+}
+
+///|
+test "a resize clamp preserves the original anchor until its configuration changes" {
+  for (edit, expected) in [
+    ("color:blue", 224.0), ("top:300px", 170.0), ("display:none", 170.0),
+    ("overflow-anchor:none", 170.0),
+  ] {
+    let page = LiveDomLayout::new(520, 340)
+    let markup = "<main><i data-crater-domid='7'></i></main>"
+    let rules = "body{margin:0}main{width:730px;height:570px}" +
+      "i{position:absolute;left:288px;top:290px;width:54px;height:4px}"
+    page.set_document(markup, css=[rules])
+    page.request_scroll(-1, 200, 224)
+    page.ensure_geometry()
+    page.set_viewport(660, 400)
+    page.ensure_geometry()
+    assert_eq(page.scroll_y, 170.0)
+    page.set_document(markup, css=[rules + "i{\{edit}}"])
+    page.ensure_geometry()
+    page.set_viewport(520, 340)
+    page.ensure_geometry()
+    assert_eq(page.scroll_y, expected)
+  }
+}
+
+///|
+test "a scratch layout never changes the live restoration history" {
+  let live = LiveDomLayout::new(520, 340)
+  let scratch = LiveDomLayout::new(520, 340)
+  let markup = "<main><i data-crater-domid='7'></i></main>"
+  let css = "body{margin:0}main{width:730px;height:570px}" +
+    "i{position:absolute;left:288px;top:290px;width:54px;height:4px}"
+  live.set_document(markup, css=[css])
+  live.request_scroll(-1, 200, 224)
+  live.ensure_geometry()
+  scratch.copy_scroll_from(live)
+  scratch.set_document(markup, css=[css + "i{left:300px}"])
+  scratch.ensure_geometry()
+  for page in [live, scratch] {
+    page.set_viewport(660, 400)
+    page.ensure_geometry()
+    assert_eq(page.scroll_y, 170.0)
+    page.set_viewport(520, 340)
+    page.ensure_geometry()
+  }
+  assert_eq(live.scroll_y, 224.0)
+  assert_eq(scratch.scroll_y, 170.0)
+}
+
+///|
+test "viewport-fixed controls escape nested rounded overflow and the scrollbar gutter" {
+  let page = LiveDomLayout::new(440, 260)
+  let html =
+    #|<main><section id="port" data-crater-domid="30"><aside id="pin" data-crater-domid="31"></aside><article id="wide" data-crater-domid="32"></article></section></main>
+  let css =
+    #|body{margin:0}main{margin:60px;width:230px;height:150px;overflow:hidden;border-radius:30px}
+    #|section{width:190px;height:100px;overflow:auto}article{width:520px;height:400px;background:#765410}
+    #|aside{position:fixed;left:10px;top:8px;width:112px;height:36px;background:#238472}
+  page.set_document(html, css=[css])
+  for y in [0.0, 135.0] {
+    page.request_scroll(30, 0, y)
+    let list = page.ensure_layout()
+    assert_eq(list.hit_test_id(22, 20), Some("pin"))
+    assert_eq(page.wheel_target(22, 20), 31)
+    assert_eq(scrolled_box(page, "wide").y, 60.0 - y)
+    assert_eq(list.hit_test_id(105, 95), Some("wide"))
+    assert_false(list.hit_test_id(315, 95) == Some("wide"))
+    let mut depth = 0
+    let mut controls = 0
+    let mut content = 0
+    for cmd in list.cmds {
+      if cmd.op == 3 { depth += 1 }
+      if cmd.op == 4 { depth -= 1 }
+      assert_true(depth >= 0)
+      if cmd.rgba == 0x238472ffU {
+        // Only the initial viewport clip remains active.
+        assert_eq(depth, 1)
+        controls += 1
+      }
+      if cmd.rgba == 0x765410ffU {
+        assert_true(depth >= 3)
+        content += 1
+      }
+    }
+    assert_eq((depth, controls, content), (0, 1, 1))
+  }
+}
+
+///|
+test "an inset clip on a scroller can extend outside its overflow for fixed content" {
+  let page = LiveDomLayout::new(400, 220)
+  let html =
+    #|<main data-crater-domid="1"><section><aside id="pin" data-crater-domid="2"></aside></section></main>
+  let css =
+    #|body{margin:0}main{width:90px;height:105px;overflow:hidden;clip-path:inset(0 -132px 0 0)}
+    #|section{width:320px;height:160px}
+    #|aside{position:fixed;top:14px;left:188px;width:80px;height:30px;background:#466793}
+  page.set_document(html, css=[css])
+  let list = page.ensure_layout()
+  assert_eq(scrolled_box(page, "pin").width, 80.0)
+  assert_eq(list.hit_test_id(221, 28), Some("pin"))
+  assert_eq(page.wheel_target(221, 28), 2)
+  assert_false(list.hit_test_id(222, 28) == Some("pin"))
+  assert_false(page.wheel_target(222, 28) == 2)
+  let widths = []
+  let mut seen = false
+  for cmd in list.cmds {
+    if cmd.op == 3 { widths.push(cmd.w) }
+    if cmd.op == 4 { assert_true(widths.pop() is Some(_)) }
+    if cmd.rgba == 0x466793ffU {
+      assert_eq(widths, [400.0, 222.0])
+      seen = true
+    }
+  }
+  assert_true(widths.is_empty() && seen)
+}
+
+///|
+test "a fixed panel clips ordinary children while its own viewport-fixed child can escape" {
+  let page = LiveDomLayout::new(400, 220)
+  let html =
+    #|<main><aside id="panel"><i id="inner" data-crater-domid="7"></i><div id="bar" data-crater-domid="8"></div></aside></main>
+  let css =
+    #|body{margin:0}main{width:44px;height:44px;overflow:clip}
+    #|aside{position:fixed;left:60px;top:30px;width:80px;height:80px;overflow:hidden}
+    #|div{width:160px;height:30px}i{position:fixed;left:284px;top:140px;width:40px;height:30px}
+  page.set_document(html, css=[css])
+  let list = page.ensure_layout()
+  assert_eq(list.hit_test_id(300, 155), Some("inner"))
+  assert_eq(page.wheel_target(300, 155), 7)
+  assert_eq(list.hit_test_id(120, 40), Some("bar"))
+  assert_eq(page.wheel_target(120, 40), 8)
+  assert_false(list.hit_test_id(145, 40) == Some("bar"))
+  assert_false(page.wheel_target(145, 40) == 8)
+}
+
+///|
+test "identity transforms, effects and containment move fixed controls with their ancestor" {
+  let page = LiveDomLayout::new(660, 400)
+  let html =
+    #|<!doctype html><html><head></head><body><main><aside id="pin" data-crater-domid="41"></aside></main><div></div></body></html>
+  let rules =
+    #|body{margin:0}main{margin:16px 24px;width:320px;height:240px}div{width:1500px;height:1300px}
+    #|aside{position:fixed;left:10px;top:10px;width:64px;height:32px}
+  for prop in [
+    "transform:translate(0,0)", "transform:scale(1)", "rotate:0deg", "translate:0 0",
+    "filter:blur(0px)", "perspective:500px", "will-change:opacity, transform",
+    "contain:layout", "contain:paint",
+  ] {
+    page.set_document(html, css=[rules + "main{\{prop}}"])
+    for (x, y) in [(0.0, 0.0), (260.0, 235.0)] {
+      page.request_scroll(-1, x, y)
+      let list = page.ensure_layout()
+      let pin = scrolled_box(page, "pin")
+      assert_eq((pin.x, pin.y), (34.0 - x, 26.0 - y))
+      if x == 0 {
+        assert_eq(list.hit_test_id(35, 28), Some("pin"))
+        assert_eq(page.wheel_target(35, 28), 41)
+      }
+      assert_false(list.hit_test_id(11, 11) == Some("pin"))
+    }
+  }
+  for prop in ["transform:none", "will-change:scroll-position", "opacity:.8", "position:relative"] {
+    page.set_document(html, css=[rules + "main{\{prop}}"])
+    page.request_scroll(-1, 260, 235)
+    let list = page.ensure_layout()
+    assert_eq(list.hit_test_id(11, 11), Some("pin"))
+    assert_eq(page.wheel_target(11, 11), 41)
+  }
+}
+
+///|
+test "fixed percentages use the nearest transformed box across positioned intermediaries" {
+  let page = LiveDomLayout::new(660, 400)
+  let html =
+    #|<main><section><aside id="panel"></aside></section></main><aside id="peer"></aside>
+  let rules =
+    #|body{margin:0}main{margin:16px 24px;width:320px;height:240px;transform:translate(30px,20px)}
+    #|section{margin:6px 18px;width:210px;height:154px}
+    #|aside{position:fixed;left:10%;top:5%;width:50%;height:20%}
+  for prop in [
+    "position:relative;left:24px;top:33px", "position:absolute;left:20px;top:25px",
+    "position:fixed;left:40px;top:35px", "display:grid", "display:flex",
+  ] {
+    page.set_document(html, css=[rules + "section{\{prop}}"])
+    let p = scrolled_box(page, "panel")
+    assert_eq((p.x, p.y, p.width, p.height), (86.0, 48.0, 160.0, 48.0))
+    let other = scrolled_box(page, "peer")
+    assert_eq((other.x, other.y, other.width, other.height), (66.0, 20.0, 330.0, 80.0))
+  }
+  page.set_document(html, css=[rules + "section{transform:translateY(0)}"])
+  let nested = scrolled_box(page, "panel")
+  assert_eq((nested.x, nested.y, nested.width, nested.height), (93.0, 43.6875, 105.0, 30.796875))
+}
+
+///|
+test "local fixed dimensions use the padding box and resolve fractional edges independently" {
+  let page = LiveDomLayout::new(660, 400)
+  let html = "<main><aside id='lead'></aside><aside id='trail'></aside><aside id='fill'></aside></main>"
+  let css =
+    #|body{margin:0}main{margin:16px 24px;width:320px;height:240px;padding:12px 20px;border:4px solid;transform:translate(30px,20px)}
+    #|aside{position:fixed}#lead{left:10%;top:5%;width:50%;height:20%}
+    #|#trail{right:10%;bottom:15%;width:25%;height:10%}#fill{left:48px;right:20px;top:120px;bottom:80px}
+  page.set_document(html, css=[css])
+  let lead = scrolled_box(page, "lead")
+  let trail = scrolled_box(page, "trail")
+  let fill = scrolled_box(page, "fill")
+  assert_eq((lead.x, lead.y, lead.width, lead.height), (94.0, 53.1875, 180.0, 52.796875))
+  assert_eq((trail.x, trail.y, trail.width, trail.height), (292.0, 238.015625, 90.0, 26.390625))
+  assert_eq((fill.x, fill.y, fill.width, fill.height), (106.0, 160.0, 292.0, 64.0))
+}
+
+///|
+test "a translated body supplies both coordinates to a nested fixed box on page scroll" {
+  let page = LiveDomLayout::new(660, 400)
+  let html =
+    #|<!doctype html><html><head></head><body><main><aside id="pin"></aside></main><div></div></body></html>
+  let css =
+    #|body{margin:0;transform:translate(30px,20px);width:320px;height:240px}
+    #|div{width:1500px;height:1300px}aside{position:fixed;left:10%;top:5%;width:50%;height:20%}
+  page.set_document(html, css=[css])
+  let pin = scrolled_box(page, "pin")
+  assert_eq((pin.x, pin.y, pin.width, pin.height), (62.0, 32.0, 160.0, 48.0))
+  page.request_scroll(-1, 260, 235)
+  let down = scrolled_box(page, "pin")
+  assert_eq((down.x, down.y), (-198.0, -203.0))
+}
+
+///|
+test "a clip path inside overflow inherits the scroller clip for fixed descendants" {
+  let page = LiveDomLayout::new(400, 220)
+  let html =
+    #|<main><section data-crater-domid="1"><aside id="pin" data-crater-domid="2"></aside></section></main>
+  let rules =
+    #|html,*{scrollbar-width:none}body{margin:0}main{width:90px;height:105px}
+    #|section{width:320px;height:160px;clip-path:inset(0 98px 0 32px)}
+    #|aside{position:fixed;top:14px;left:0;width:320px;height:30px;background:#466793}
+  for overflow in ["auto", "hidden", "clip"] {
+    page.set_document(html, css=[rules + "main{overflow:\{overflow}}"])
+    let list = page.ensure_layout()
+    for x in [31.0, 32.0, 89.0, 90.0, 221.0, 222.0] {
+      let within = x >= 32 && x < 90
+      assert_eq(list.hit_test_id(x, 28) == Some("pin"), within)
+      assert_eq(page.wheel_target(x, 28) == 2, within)
+    }
+    // The parent's width is 90. The authored left edge is at 32.
+    let widths = []
+    let mut seen = false
+    for cmd in list.cmds {
+      if cmd.op == 3 { widths.push(cmd.w) }
+      if cmd.op == 4 { assert_true(widths.pop() is Some(_)) }
+      if cmd.rgba == 0x466793ffU {
+        assert_eq(widths, [400.0, 58.0])
+        seen = true
+      }
+    }
+    assert_true(widths.is_empty() && seen)
+  }
+}
+
+///|
+test "the document body keeps its authored clip outside descendant overflow" {
+  let page = LiveDomLayout::new(400, 220)
+  let html =
+    #|<!doctype html><html><head></head><body><main><aside id="pin" data-crater-domid="2"></aside></main></body></html>
+  let css =
+    #|body{margin:0;height:180px;clip-path:inset(0 178px 0 32px)}
+    #|main{width:90px;height:105px;overflow:hidden}
+    #|aside{position:fixed;top:14px;left:0;width:320px;height:30px}
+  page.set_document(html, css=[css])
+  let list = page.ensure_layout()
+  for x in [31.0, 32.0, 89.0, 90.0, 221.0, 222.0] {
+    let within = x >= 32 && x < 222
+    assert_eq(list.hit_test_id(x, 28) == Some("pin"), within)
+    assert_eq(page.wheel_target(x, 28) == 2, within)
+  }
+}
+
+///|
+test "a positioned child paints over a later normal box across static ancestors" {
+  let html =
+    #|<header><main><section id="tile" data-crater-domid="2"></section></main></header><footer id="cover" data-crater-domid="3"></footer>
+  let css =
+    #|body{margin:0}header{height:0}main{width:90px;height:80px}section{width:100px;height:64px;left:0;top:0;background:#422360}footer{width:68px;height:80px;background:#854525}
+  for position in ["fixed", "relative", "absolute", "static"] {
+    let page = LiveDomLayout::new(320, 240)
+    page.set_document(html, css=[css + "section{position:\{position}}"])
+    let dl = page.ensure_layout()
+    let front = position != "static"
+    assert_eq(dl.hit_test_id(16, 25), Some(if front { "tile" } else { "cover" }))
+    assert_eq(page.wheel_target(16, 25), if front { 2 } else { 3 })
+    let fills = dl.cmds.filter(fn(c) { c.op == 1 }).map(fn(c) { c.rgba })
+    assert_eq(fills, if front {
+      [0x854525ffU, 0x422360ffU]
+    } else {
+      [0x422360ffU, 0x854525ffU]
+    })
+  }
+}
+
+///|
+test "a negative descendant stacks below ordinary flow until a parent isolates it" {
+  let html =
+    #|<main id="parent" data-crater-domid="1"><section id="child" data-crater-domid="2"></section></main>
+  let css =
+    #|body{margin:0}main{height:80px;width:90px;background:#164737}section{position:fixed;z-index:-1;left:0;top:0;width:100px;height:64px;background:#422360}
+  let page = LiveDomLayout::new(320, 240)
+  for style in ["position:relative", "position:relative;z-index:0", "isolation:isolate", "will-change:opacity", "transform:translate(0)"] {
+    page.set_document(html, css=[css + "main{\{style}}"])
+    let dl = page.ensure_layout()
+    let scoped = style != "position:relative"
+    assert_eq(dl.hit_test_id(16, 25), Some(if scoped { "child" } else { "parent" }))
+    assert_eq(page.wheel_target(16, 25), if scoped { 2 } else { 1 })
+    assert_eq(dl.hit_test_id(94, 25), Some("child"))
+  }
+}
+
+///|
+test "positive levels participate in the nearest stacking context and retain inherited clips" {
+  let html =
+    #|<header><main><div id="chip" data-crater-domid="2"></div></main></header><footer id="cover" data-crater-domid="3"></footer>
+  let css =
+    #|body{margin:0}header{height:0}main{position:relative;width:70px;height:60px;overflow:hidden}div{width:120px;height:68px;position:absolute;left:0;top:0;z-index:2;background:#422360}footer{width:125px;height:83px;background:#854525;position:relative;z-index:1}
+  let page = LiveDomLayout::new(320, 240)
+  for style in ["auto", "0", "1", "3"] {
+    page.set_document(html, css=[css + "main{z-index:\{style}}"])
+    let dl = page.ensure_layout()
+    let front = style == "auto" || style == "3"
+    assert_eq(dl.hit_test_id(69, 25), Some(if front { "chip" } else { "cover" }))
+    assert_eq(page.wheel_target(69, 25), if front { 2 } else { 3 })
+    assert_eq(dl.hit_test_id(70, 25), Some("cover"))
+    assert_eq(page.wheel_target(70, 25), 3)
+    let stack = []
+    for cmd in dl.cmds {
+      if cmd.op == 3 { stack.push(cmd.w) }
+      if cmd.op == 4 { assert_true(stack.pop() is Some(_)) }
+      if cmd.rgba == 0x422360ffU { assert_true(stack.contains(70.0)) }
+    }
+    assert_true(stack.is_empty())
+  }
+}
+
+///|
+test "sticky insets constrain motion without displacing a box in normal flow" {
+  let page = LiveDomLayout::new(660, 400)
+  let html =
+    #|<main data-crater-domid="1"><header></header><section><aside id="pin" data-crater-domid="2"></aside></section><footer></footer></main>
+  let css =
+    #|html,*{scrollbar-width:none}body{margin:0}main{margin:14px 24px;width:240px;height:140px;overflow:auto}header{height:34px}footer{width:700px;height:510px}section{margin-left:42px;width:340px;height:240px}aside{position:sticky;left:13px;top:8px;width:46px;height:26px;margin-right:11px;margin-bottom:9px}
+  page.set_document(html, css=[css])
+  for (x, y, left, top) in [
+    (0.0, 0.0, 66.0, 48.0), (90.0, 70.0, 37.0, 22.0),
+    (395.0, 365.0, -46.0, -112.0), (0.0, 0.0, 66.0, 48.0),
+  ] {
+    page.request_scroll(1, x, y)
+    let b = scrolled_box(page, "pin")
+    assert_eq((b.x, b.y), (left, top))
+    if x == 90 { assert_eq(page.wheel_target(38, 23), 2) }
+  }
+}
+
+///|
+test "a sticky element larger than its parent never moves backwards to fit" {
+  let page = LiveDomLayout::new(320, 240)
+  let html =
+    #|<header><section id="large" data-crater-domid="2"></section></header><footer></footer>
+  let css =
+    #|html,*{scrollbar-width:none}body{margin:0}header{width:90px;height:0}section{position:sticky;top:0;left:0;width:100px;height:80px}footer{width:700px;height:510px}
+  page.set_document(html, css=[css])
+  for offset in [0.0, 23.0, 0.0] {
+    page.request_scroll(-1, offset, offset)
+    let b = scrolled_box(page, "large")
+    assert_eq((b.x, b.y), (-offset, -offset))
+  }
+}
+
+///|
+test "sticky percentages use the scroll container content size and padding origin" {
+  let page = LiveDomLayout::new(660, 400)
+  let html =
+    #|<main data-crater-domid="1"><header></header><section><aside id="pin" data-crater-domid="2"></aside></section><footer></footer></main>
+  let css =
+    #|html,*{scrollbar-width:none}body{margin:0}main{margin:14px 24px;width:240px;height:140px;overflow:auto;border:3px solid;padding:7px}header{height:34px}footer{width:700px;height:510px}section{margin-left:42px;width:340px;height:240px}aside{position:sticky;left:12.5%;top:10%;width:46px;height:26px}
+  page.set_document(html, css=[css])
+  page.request_scroll(1, 90, 70)
+  let pin = scrolled_box(page, "pin")
+  assert_eq((pin.x, pin.y), (64.0, 38.0))
+  guard page.committed_scroll(1) is Some((_, _, x, y)) else { fail("port") }
+  assert_eq((x, y), (90.0, 70.0))
+}
+
+///|
+test "trailing sticky constraints respect the leading edge of the containing block" {
+  let page = LiveDomLayout::new(660, 400)
+  let html =
+    #|<main data-crater-domid="1"><header></header><section><nav></nav><aside id="pin" data-crater-domid="2"></aside></section><footer></footer></main>
+  let css =
+    #|html,*{scrollbar-width:none}body{margin:0}main{margin:14px 24px;width:240px;height:140px;overflow:auto}header{height:34px}footer{width:700px;height:510px}section{margin-left:42px;width:400px;height:260px;padding:6px;border:4px solid}nav{height:195px}aside{margin-left:320px;position:sticky;right:18px;bottom:16px;width:50px;height:35px}
+  page.set_document(html, css=[css])
+  for (x, y, left, top) in [
+    (0.0, 0.0, 396.0, 103.0), (170.0, 130.0, 226.0, 103.0),
+    (285.0, 210.0, 111.0, 43.0),
+  ] {
+    page.request_scroll(1, x, y)
+    let b = scrolled_box(page, "pin")
+    assert_eq((b.x, b.y), (left, top))
+  }
+}
