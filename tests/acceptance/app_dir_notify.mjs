@@ -72,6 +72,22 @@ function capture(win, runDir, name) {
   assert.equal(png.status, 0, png.stderr)
   return { shot: parseXwd(xwdPath), pngPath, xwdPath }
 }
+// Each fixture status bar spans the full 520px window, with its label
+// at the left. The right interior is free of text for all seven statuses.
+const BAR_X = 500
+function checkBars(shot, work, name, probes) {
+  assert.equal(shot.shot.width, 520, 'captured notification viewport width')
+  assert.equal(shot.shot.height, 260, 'captured notification viewport height')
+  const samples = probes.map(([label, y]) => ({
+    label, expected: GREEN, y,
+    previousX: 10, previousRgb: shot.shot.pixel(10, y).slice(0, 3),
+    x: BAR_X, rgb: shot.shot.pixel(BAR_X, y).slice(0, 3),
+  }))
+  writeFileSync(join(work, name + '-sample.json'), JSON.stringify({
+    width: shot.shot.width, height: shot.shot.height, samples,
+  }, null, 2) + '\n')
+  return samples.every((p) => p.rgb.join(',') === p.expected)
+}
 function findVisibleWindow(pid, title) {
   const r = spawnSync('xdotool', ['search', '--onlyvisible', '--pid', String(pid), '--name', `^${title}$`], { encoding: 'utf8' })
   if (r.status !== 0) return null
@@ -217,12 +233,9 @@ async function runOnce(run) {
     }, 30000, 100, `run ${run}: primary window`)
     const initial = await waitFor(() => {
       const shot = capture(window.id, work, 'initial')
-      for (const [, y] of STATUS) {
-        if (shot.shot.pixel(10, y).slice(0, 3).join(',') !== GREEN) return null
-      }
-      return shot
+      return checkBars(shot, work, 'initial', STATUS) ? shot : null
     }, 30000, 100, `run ${run}: initial notification statuses`)
-    record.initial = { png: initial.pngPath, pixels: Object.fromEntries(STATUS.map(([name, y]) => [name, initial.shot.pixel(10, y).slice(0, 3)])) }
+    record.initial = { png: initial.pngPath, pixels: Object.fromEntries(STATUS.map(([name, y]) => [name, initial.shot.pixel(BAR_X, y).slice(0, 3)])) }
 
     await waitFor(() => {
       const ipc = parseNotify(readLog(stdoutLog), readLog(stderrLog))
@@ -314,7 +327,7 @@ async function runOnce(run) {
       if (!post) return null
       if (!ipc.executedRenderer.some((r) => r.window === '1' && r.path === 'renderer-replaced.js')) return null
       const shot = capture(window.id, work, 'replaced')
-      return shot.shot.pixel(10, 14).slice(0, 3).join(',') === GREEN ? { shot, post } : null
+      return checkBars(shot, work, 'replaced', [['post', 14]]) ? { shot, post } : null
     }, 20000, 100, `run ${run}: replaced document notification UI`)
     const newDocument = replaced.post.document
     assert.notEqual(newDocument, oldDocument, `run ${run}: document token did not change`)

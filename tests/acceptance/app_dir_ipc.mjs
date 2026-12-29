@@ -80,6 +80,22 @@ function capture(win, name) {
   assert.equal(png.status, 0, png.stderr)
   return { shot: parseXwd(xwdPath), pngPath, xwdPath }
 }
+// The fixture's full-width 420px status bars contain short, left-aligned
+// text. Sample their blank right interior, not the glyph ink at x=10.
+const BAR_X = 400
+function checkBar(shot, name, probes) {
+  assert.equal(shot.shot.width, 420, 'captured IPC viewport width')
+  assert.equal(shot.shot.height, 360, 'captured IPC viewport height')
+  const samples = probes.map(([label, y, expected]) => ({
+    label, expected, y,
+    previousX: 10, previousRgb: shot.shot.pixel(10, y).slice(0, 3),
+    x: BAR_X, rgb: shot.shot.pixel(BAR_X, y).slice(0, 3),
+  }))
+  writeFileSync(join(runDir, name + '-sample.json'), JSON.stringify({
+    width: shot.shot.width, height: shot.shot.height, samples,
+  }, null, 2) + '\n')
+  return samples.every((p) => p.rgb.join(',') === p.expected)
+}
 function findVisibleWindow(pid, title) {
   const r = spawnSync('xdotool', ['search', '--onlyvisible', '--pid', String(pid), '--name', `^${title}$`], { encoding: 'utf8' })
   if (r.status !== 0) return null
@@ -150,11 +166,9 @@ try {
   }, 30000, 100, 'primary window')
   const initial = await waitFor(() => {
     const shot = capture(window.id, 'initial')
-    const result = shot.shot.pixel(10, 10).slice(0, 3).join(',')
-    const who = shot.shot.pixel(10, 50).slice(0, 3).join(',')
-    return result === '31,111,235' && who === '110,64,201' ? shot : null
+    return checkBar(shot, 'initial', [['result', 10, '31,111,235'], ['who', 50, '110,64,201']]) ? shot : null
   }, 20000, 100, 'initial bootstrap + whoami UI')
-  summary.initial = { png: initial.pngPath, resultPixel: initial.shot.pixel(10, 10), whoPixel: initial.shot.pixel(10, 50) }
+  summary.initial = { png: initial.pngPath, resultPixel: initial.shot.pixel(BAR_X, 10), whoPixel: initial.shot.pixel(BAR_X, 50) }
 
   // Correlate initial load-time bootstrap and post-load whoami from both windows.
   await waitFor(() => {
@@ -177,7 +191,7 @@ try {
   await clickOnce(window.id, 100, 90)
   const basic = await waitFor(() => {
     const shot = capture(window.id, 'basic')
-    return shot.shot.pixel(10, 10).slice(0, 3).join(',') === '130,80,223' ? shot : null
+    return checkBar(shot, 'basic', [['result', 10, '130,80,223']]) ? shot : null
   }, 10000, 100, 'basic IPC UI result')
   await waitFor(() => {
     const log = combinedLog()
@@ -185,7 +199,7 @@ try {
       /emoon: ipc main-handler-done window=1 .* channel="ipc:add" ok=true type=string/.test(log) &&
       /emoon: ipc preload-settled window=1 .* channel="ipc:add" ok=true type=string/.test(log)
   }, 10000, 50, 'basic IPC diagnostics')
-  summary.basic = { png: basic.pngPath, resultPixel: basic.shot.pixel(10, 10) }
+  summary.basic = { png: basic.pngPath, resultPixel: basic.shot.pixel(BAR_X, 10) }
 
   // Three concurrent requests completing out of order.
   const orderedBaseline = combinedLog()
@@ -193,7 +207,7 @@ try {
   await clickOnce(window.id, 100, 130)
   const ordered = await waitFor(() => {
     const shot = capture(window.id, 'order')
-    return shot.shot.pixel(10, 10).slice(0, 3).join(',') === '191,135,0' ? shot : null
+    return checkBar(shot, 'order', [['result', 10, '191,135,0']]) ? shot : null
   }, 10000, 100, 'ordered IPC UI result')
   await waitFor(() => {
     const log = combinedLog()
@@ -218,7 +232,7 @@ try {
   await clickOnce(window.id, 100, 170)
   const errors = await waitFor(() => {
     const shot = capture(window.id, 'errors')
-    return shot.shot.pixel(10, 10).slice(0, 3).join(',') === '207,34,46' ? shot : null
+    return checkBar(shot, 'errors', [['result', 10, '207,34,46']]) ? shot : null
   }, 15000, 100, 'errors IPC UI result')
   await waitFor(() => {
     const log = combinedLog()
@@ -237,7 +251,7 @@ try {
   assert.match(errorLog, /emoon: ipc main-handler-done window=1 .* channel="ipc:function" ok=true type=function/)
   assert.match(errorLog, /emoon: ipc main-handler-done window=1 .* channel="ipc:nothing" ok=true type=undefined/)
   assert.match(errorLog, /emoon: ipc reply window=1 .* channel="ipc:nothing" success=true/)
-  summary.errors = { png: errors.pngPath, resultPixel: errors.shot.pixel(10, 10) }
+  summary.errors = { png: errors.pngPath, resultPixel: errors.shot.pixel(BAR_X, 10) }
 
   // Reload-like document replacement while a slow request is pending.
   const beforeReloadLog = combinedLog()
@@ -251,7 +265,7 @@ try {
     const newBoot = [...log.matchAll(/emoon: ipc stage window=1 document=(\d+) request=(\d+) js_id=\d+ channel="ipc:bootstrap" mode=load/g)].find((m) => m[1] !== oldDoc)
     if (!newBoot) return null
     const shot = capture(window.id, 'reloaded')
-    return shot.shot.pixel(10, 10).slice(0, 3).join(',') === '31,111,235' ? { shot, newDoc: newBoot[1] } : null
+    return checkBar(shot, 'reloaded', [['result', 10, '31,111,235']]) ? { shot, newDoc: newBoot[1] } : null
   }, 15000, 100, 'reloaded document bootstrap UI')
   await waitFor(() => {
     const log = combinedLog()
