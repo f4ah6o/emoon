@@ -737,6 +737,22 @@ fn fix_capped_widths(node : @node.Node, box : @core_layout.Layout, hints : TextL
           _ => ()
         }
       }
+      // The row's intrinsic cross size can be a single line even when
+      // its fixed-width text item has already wrapped. Feed that content
+      // height into the existing second pass before positioning siblings.
+      if s.display is (Flex | InlineFlex) && s.flex_direction == Row &&
+        s.writing_mode == HorizontalTb && c.writing_mode == HorizontalTb &&
+        c.display == Inline && c.position == Static && c.width is Length(w) && w > 0 &&
+        c.height is Auto && c.min_height is Auto && c.max_height is Auto &&
+        c.align_self != Stretch && (c.align_self != Auto || s.align_items != Stretch) &&
+        node.children[i].children is [leaf] && leaf.id == "#text" &&
+        leaf.style.white_space == Normal && c.line_height > 0 &&
+        box.children[i].children is [run] && run.id == leaf.id &&
+        run.height > c.line_height && box.children[i].height == c.line_height &&
+        run.y == 0 && @linux_text.require_grayscale_raster() is Ok(_) {
+        c.min_height = Length(run.height)
+        changed = true
+      }
       if fit_text_inline(node, node.children[i], box.children[i], hints) { changed = true }
       if fix_capped_widths(node.children[i], box.children[i], hints) {
         changed = true
@@ -766,10 +782,12 @@ fn layout_document(
   let effects = Map([])
   let hints : TextLayoutHints = {
     normal_text: Map([]), auto_inputs: Map([]), autospace: Map([]), clip_svg: Map([]),
+    wrapped: Map([]),
   }
   resolve_display_vars(doc.root, prepared, ctx, masks, gutters, inert, effects, hints)
   resolve_pre_fonts(doc.root, prepared, ctx)
   resolve_sprite_icons(doc.root)
+  narrow_style_candidates(doc.root, prepared.indexed_stylesheets)
   let node = @renderer.build_render_root_node(doc, ctx, prepared)
   if !gutters.is_empty() { apply_scrollbar_gutters(node, gutters) }
   let grids = []
@@ -801,14 +819,15 @@ fn layout_document(
     let (node,coupled) = apply_auto_gutters(node,second,gutters,insets)
     (node, if coupled { compute(node) } else { second })
   } else { (node,first) }
-  fn refine(n : @node.Node, box : @core_layout.Layout) -> Unit {
+  fn refine(n : @node.Node, box : @core_layout.Layout, item : Bool) -> Unit {
     if n.children.length() != box.children.length() { return }
-    shape_single_inline(n, box)
+    shape_single_inline(n, box, item, hints)
+    let items = n.style.display is (Grid | InlineGrid | Flex | InlineFlex)
     for i, child in n.children {
-      if child.id == box.children[i].id { refine(child, box.children[i]) }
+      if child.id == box.children[i].id { refine(child, box.children[i], items) }
     }
   }
-  refine(node,layout)
+  refine(node, layout, false)
   for i = restore.length() - 1; i >= 0; i = i - 1 {
     restore[i]()
   }

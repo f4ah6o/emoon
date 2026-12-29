@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8">
+  <title>Aligned items</title>
+  <style>
+    body { margin: 0; background: white; color: #143457; font: 16px/20px Arial, sans-serif }
+    button {
+      position: absolute; width: 200px; height: 40px; box-sizing: border-box;
+      padding: 8px 8px 8px 12px; border: 2px solid #d3ebfa; background: #e5f3f9;
+      font: 16px/20px Arial, sans-serif; text-align: center; color: #143457;
+      outline: none; align-items: start;
+    }
+    .flex { display: flex; left: 16px }
+    .grid { display: grid; left: 236px }
+    .start { top: 14px; justify-content: start }
+    .middle { top: 62px; justify-content: center }
+    .grid.middle { grid-template-columns: auto }
+    .end { top: 110px; justify-content: end }
+    .grid.end { grid-auto-columns: auto }
+    .rtl { top: 158px; direction: rtl; justify-content: start }
+    .normal { top: 206px }
+    .fixed { top: 254px; justify-content: start }
+    .flex.fixed span { width: 138px }
+    .grid.fixed { grid-template-columns: 138px }
+    #status { position: absolute; left: 16px; top: 310px; width: 420px }
+  </style>
+  <body>
+    <button class="flex start"><span id="flexStart">Far corner</span></button>
+    <button class="grid start"><span id="gridStart">Far corner</span></button>
+    <button class="flex middle"><span id="flexMiddle">Far corner</span></button>
+    <button class="grid middle"><span id="gridMiddle">Far corner</span></button>
+    <button class="flex end"><span id="flexEnd">Far corner</span></button>
+    <button class="grid end"><span id="gridEnd">Far corner</span></button>
+    <button class="flex rtl"><span id="flexRtl">Far corner</span></button>
+    <button class="grid rtl"><span id="gridRtl">Far corner</span></button>
+    <button class="flex normal"><span id="flexNormal">Far corner</span></button>
+    <button class="grid normal"><span id="gridNormal">Far corner</span></button>
+    <button class="flex fixed"><span id="flexFixed">Far corner</span></button>
+    <button class="grid fixed"><span id="gridFixed">Far corner</span></button>
+    <div id="status">Starting</div>
+    <script src="renderer.js"></script>
+  </body>
+</html>

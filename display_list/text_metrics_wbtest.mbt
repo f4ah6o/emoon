@@ -487,3 +487,205 @@ test "overriding font size preserves absolute leading declared in a different ru
     assert_eq(scrolled_box(page, "scaled").height, h)
   }
 }
+
+///|
+test "line height from a font shorthand reaches a control inheriting its font" {
+  let page = LiveDomLayout::new(320, 220)
+  let html =
+    #|<main><button id="item"><span id="label">Far corner</span></button></main>
+  for (font, size, height) in [
+    ("16px/24px Arial", "", 24.0),
+    ("16px/24px Arial", "font-size:12px", 24.0),
+    ("16px/1.5 Arial", "font-size:12px", 18.0),
+    ("bold 16px/26px Arial", "", 26.0),
+    ("16px/24px Arial", "line-height:21px", 21.0),
+  ] {
+    page.set_document(html, css=[
+      "body{margin:0;font:" + font + "}main{display:flex;flex-direction:column}" +
+      "button{display:flex;padding:0;border:0;font:inherit;" + size + "}",
+    ])
+    assert_eq(scrolled_box(page, "item").height, height)
+    assert_eq(scrolled_box(page, "label").height, height)
+  }
+}
+
+///|
+test "a winning font resets leading but an important explicit line height still wins" {
+  let page = LiveDomLayout::new(320, 220)
+  for (rule, height) in [
+    ("body{line-height:31px}body{font:16px/24px Arial}", 24.0),
+    ("body{font:16px/24px Arial}body{line-height:31px}", 31.0),
+    ("body{line-height:31px!important}body{font:16px/24px Arial}", 31.0),
+    ("body{font:16px/24px Arial!important}body{line-height:31px}", 24.0),
+  ] {
+    page.set_document("<button id=sample>Open</button>", css=[
+      rule + "button{display:flex;font:inherit;border:0;padding:0}",
+    ])
+    assert_eq(scrolled_box(page, "sample").height, height)
+  }
+}
+
+///|
+test "bold font shorthand survives a font-inheriting control and its inline label" {
+  for (rule, weight) in [
+    ("body{font:bold 16px/26px Arial}", 700.0),
+    ("body{font-weight:300}body{font:bold 16px/26px Arial}", 700.0),
+    ("body{font:bold 16px/26px Arial}body{font-weight:300}", 300.0),
+    ("body{font-weight:300!important}body{font:bold 16px/26px Arial}", 300.0),
+    ("body{font:16px/26px Arial}", 400.0),
+  ] {
+    let dl = render_html_to_display_list(
+      "<button><span>Amber</span></button>",
+      [rule + "button{display:flex;font:inherit;border:0;padding:0}"], 320, 160)
+    assert_eq(dl.cmds.filter(c => c.op == 5).map(c => c.border_width), [weight])
+  }
+}
+
+///|
+test "soft-wrapped inline labels retain a single box but paint aligned text per line" {
+  guard @linux_text.require_grayscale_raster() is Ok(_) else { return }
+  let page = LiveDomLayout::new(400, 220)
+  let text = "Very long line will wrap here"
+  let family = web_family("Arial", text)
+  guard ink_measure("Hg", family, 16, 400) is Some(font) else { fail("missing font") }
+  let (a, d) = font_edges(font)
+  let top = ((20.0 - a - d) / 2).floor()
+  fn width(value : String) -> Double {
+    let bytes = @utf8.encode(value)
+    let face = @utf8.encode(family)
+    web_measure(bytes, bytes.length(), face, face.length(), 16, 400, -1, 0, 0)
+  }
+  let first = width("Very long line will wrap")
+  let second = width("here")
+  let room = (first + width(text)) / 2
+  for (tag, align, factor) in [
+    ("div", "left", 0.0), ("div", "right", 1.0), ("button", "center", 0.5),
+  ] {
+    page.set_document("<" + tag + " id='box'><span id='label'>" + text + "</span></" + tag + ">", css=[
+      "body{margin:0}#box{display:block;font:16px/20px Arial;border:0;padding:0;" +
+      "width:\{room}px;height:48px;text-align:" + align + "}",
+    ])
+    let box = scrolled_box(page, "box")
+    let dl = page.ensure_layout()
+    let runs = dl.cmds.filter(c => c.op == 5)
+    assert_eq(runs.length(), 2)
+    let mut joined = ""
+    for c in runs {
+      let i = c.text_offset.reinterpret_as_int()
+      joined += @utf8.decode(dl.text_pool[i:i + c.text_len.reinterpret_as_int()])
+    }
+    assert_eq(joined, text)
+    let label = scrolled_box(page, "label")
+    assert_true((label.width - first).abs() < 0.02)
+    assert_eq(label.height, 20.0 + a + d)
+    assert_eq(label.y, box.y + top + (if tag == "button" { 4 } else { 0 }))
+    assert_true((label.x - box.x - factor * (box.width - first)).abs() < 0.02)
+    assert_eq(runs[0].x, label.x)
+    assert_eq(runs[0].y, label.y)
+    assert_true((runs[1].x - box.x - factor * (box.width - second)).abs() < 0.02)
+    assert_eq(runs[1].y - runs[0].y, 20.0)
+  }
+}
+
+///|
+test "wrapped direct text inside a flex or grid item preserves the item and every space" {
+  guard @linux_text.require_grayscale_raster() is Ok(_) else { return }
+  let page = LiveDomLayout::new(400, 220)
+  let text = "Café two Café two Café two"
+  let html = "<div><span id='item'>" + text + "</span></div>"
+  for display in ["grid", "flex"] {
+    let base = "body{margin:0}div{display:" + display + ";align-items:start}" +
+      "#item{font:16px/20px Arial;width:77px;text-align:center}"
+    page.set_document(html, css=[base])
+    let dl = page.ensure_layout()
+    let runs = dl.cmds.filter(c => c.op == 5)
+    assert_eq(runs.length(), 3)
+    let item = scrolled_box(page, "item")
+    assert_eq(item.width, 77.0)
+    assert_eq(item.height, 60.0)
+    let mut joined = ""
+    for i, c in runs {
+      let off = c.text_offset.reinterpret_as_int()
+      joined += @utf8.decode(dl.text_pool[off:off + c.text_len.reinterpret_as_int()])
+      assert_true(c.x > item.x && c.x < item.x + item.width / 2)
+      assert_eq(c.y, runs[0].y + i.to_double() * 20)
+    }
+    assert_eq(joined, text)
+    page.set_document(html, css=[base + "#item{white-space:nowrap}"])
+    assert_eq(only_painted_run(page), text)
+  }
+}
+
+///|
+test "a soft-wrapped label scrolls as one target and keeps the complete probe text" {
+  guard @linux_text.require_grayscale_raster() is Ok(_) else { return }
+  let page = LiveDomLayout::new(260, 170)
+  let text = "Café two Café two Café two"
+  page.set_document("<div id='port' data-crater-domid='51'><span id='tag'>" + text +
+    "</span></div>", css=[
+    "body{margin:0}div{font:16px/20px Arial;width:77px;height:20px;overflow:hidden}",
+  ])
+  guard ink_measure("Hg", web_family("Arial", text), 16, 400) is Some(font) else {
+    fail("missing font")
+  }
+  let (ascent, descent) = font_edges(font)
+  let top = ((20.0 - ascent - descent) / 2).floor()
+  for y in [0.0, 20.0, 40.0, 0.0] {
+    page.request_scroll(51, 0, y)
+    let probe = page.prepare_frame_probes(Map([("tag", true)]), []).stringify()
+    assert_true(probe.contains(text))
+    let list = page.ensure_layout()
+    assert_eq(list.hit_test_id(12, 10), Some("tag"))
+    assert_true(list.hit_test_id(12, 34) != Some("tag"))
+    let label = scrolled_box(page, "tag")
+    assert_eq(label.y + y, top)
+    guard page.scroll.ports.get(51) is Some(port) else { fail("missing scroll port") }
+    assert_eq(port.max_y, 40.0)
+    assert_eq(port.max_x, 0.0)
+  }
+}
+
+///|
+test "line break output is bounded and uses complete UTF-8 clusters" {
+  guard @linux_text.require_grayscale_raster() is Ok(_) else { return }
+  let family = @utf8.encode(web_family("Arial", ""))
+  let out = FixedArray::make(7, -1)
+  fn count(text : String, room : Double, capacity : Int) -> Int {
+    let bytes = @utf8.encode(text)
+    web_line_boxes(bytes, bytes.length(), family, family.length(), 16, 400, room, out, capacity)
+  }
+  let part = "Cafe\u{301} "
+  let text = part + part + part.trim().to_owned()
+  assert_eq(count(text, 44, 3), 0)
+  assert_eq(count(text, 44, 4), 0)
+  assert_eq(count(text, 44, 6), 3)
+  assert_eq(out[0], @utf8.encode(part).length())
+  assert_eq(out[2], 2 * out[0])
+  assert_eq(out[4], @utf8.encode(text).length())
+  assert_eq(out[1], out[5])
+  assert_eq(out[6], -1)
+  assert_eq(count("first\nsecond", 69, 6), 0)
+  assert_eq(count("longunbrokenword", 8, 6), 0)
+  assert_eq(count(text, 0, 6), 0)
+  assert_eq(count(text, 1048577, 6), 0)
+}
+
+///|
+test "wrapped inline leading belongs to the padded parent, never to a second scroll port" {
+  guard @linux_text.require_grayscale_raster() is Ok(_) else { return }
+  let page = LiveDomLayout::new(260, 170)
+  let html =
+    #|<div id="clip" data-crater-domid="91"><span id="name" data-crater-domid="92">Café two Café ten Café six</span></div>
+  page.set_document(html, css=[
+    "body{margin:0}div{font:16px/20px Arial;width:77px;height:20px;" +
+    "overflow:hidden;padding:4px 0 8px}",
+  ])
+  page.request_scroll(91, 0, 500)
+  let _ = page.ensure_layout()
+  guard page.scroll.ports.get(91) is Some(port) else { fail("missing scroll port") }
+  assert_eq(port.rect.height, 32.0)
+  assert_eq(port.max_y, 40.0)
+  assert_eq(port.y, 40.0)
+  assert_false(page.scroll.ports.contains(92))
+  assert_false(page.scroll.by_id.contains("span#name"))
+}

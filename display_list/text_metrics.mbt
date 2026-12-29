@@ -435,13 +435,56 @@ fn normal_text_height(font : String, text : String, size : Double, weight : Doub
 // box and the following flow at their authored height, but give the inline
 // the primary font's bounds. A taller fallback glyph may paint outside
 // that box. Only refine a verified single-line run.
-fn shape_single_inline(node : @node.Node, box : @core_layout.Layout) -> Unit {
+// A single auto grid track grows to the full content width only under
+// normal/stretch alignment. Preserve explicit tracks, margins and wrapping.
+// The layout engine represents normal alignment with its FlexStart default.
+fn fit_auto_text_column(node : @node.Node, box : @core_layout.Layout) -> Unit {
+  let s = node.style
+  guard s.display is (Grid | InlineGrid) && s.writing_mode == HorizontalTb &&
+    s.justify_content is (Start | End | FlexEnd | Left | Right | Center) &&
+    (s.grid_template_columns is [Auto] ||
+     (s.grid_template_columns.is_empty() && s.grid_auto_columns is ([] | [Auto]))) &&
+    node.children is [item] && box.children is [b] && item.id == b.id &&
+    item.style.display == Inline && item.style.position == Static &&
+    item.style.grid_column == @values.GridLine::auto() &&
+    item.style.writing_mode == HorizontalTb && item.style.width is Auto &&
+    item.style.min_width is Auto && item.style.max_width is Auto &&
+    item.style.margin.left is Length(0.0) && item.style.margin.right is Length(0.0) &&
+    b.padding.left + b.padding.right + b.border.left + b.border.right == 0 &&
+    item.children is [leaf] && leaf.id == "#text" && leaf.measure is Some(measure) &&
+    leaf.text is Some(text) && !text.contains("\n") &&
+    b.children is [line] && line.height == leaf.style.line_height &&
+    @linux_text.require_grayscale_raster() is Ok(_) else { return }
+  let left = box.border.left + box.padding.left
+  let room = box.width - left - box.border.right - box.padding.right
+  guard b.width == room && b.x == left else { return }
+  let width = (measure.func)(0.0, 0.0).max_width
+  guard width > 0 && width < room else { return }
+  let space = room - width
+  let shift = match s.justify_content {
+    Center => space / 2
+    Right => space
+    Start if s.direction == Rtl => space
+    End | FlexEnd if s.direction == Ltr => space
+    _ => 0.0
+  }
+  box.children[0] = { ..b, x: left + shift, width,
+    children: [{ ..line, x: 0, width }] }
+}
+
+///|
+fn shape_single_inline(
+  node : @node.Node, box : @core_layout.Layout, item : Bool, hints : TextLayoutHints,
+) -> Unit {
+  fit_auto_text_column(node, box)
   // A button's ordinary flow content is centered in the available
   // content height. Respect author flex/grid alignment and leave extra
   // lines, positioned children and authored insets alone.
   let button = (node.id == "button" || node.id.has_prefix("button#") ||
     node.id.has_prefix("button.")) && node.style.display is (Block | InlineBlock | FlowRoot) &&
     node.style.writing_mode == HorizontalTb
+  if (node.style.display == Block || button || (item && node.style.display == Inline)) &&
+    shape_wrapped_inline(node, box, button, hints) { return }
   if button && node.children is [child] && box.children is [line] &&
     child.id == line.id && child.style.position == Static &&
     child.style.display == Inline && child.style.writing_mode == HorizontalTb &&
@@ -454,7 +497,11 @@ fn shape_single_inline(node : @node.Node, box : @core_layout.Layout) -> Unit {
       box.children[0] = { ..line, y: top + free / 2 }
     }
   }
-  guard node.style.display == Block || button else { return }
+  // Direct children of flex and grid containers are blockified. Keep the
+  // item box, including its height, and center the run within that box.
+  let centered_item = item && node.style.display == Inline &&
+    node.style.text_align == Center && node.children is [{ id: "#text", .. }]
+  guard node.style.display == Block || button || centered_item else { return }
   let room = box.width - box.padding.left - box.padding.right - box.border.left - box.border.right
   // The inline pass can align a multi-word anonymous line on the longest
   // word even when the entire run fits. Preserve the aligned edge and
@@ -462,7 +509,8 @@ fn shape_single_inline(node : @node.Node, box : @core_layout.Layout) -> Unit {
   if node.children is [leaf] && leaf.id == "#text" && leaf.measure is Some(measure) &&
     box.children is [line] && line.id == leaf.id && leaf.style.display == Inline &&
     leaf.style.position == Static && leaf.style.writing_mode == HorizontalTb &&
-    leaf.style.direction == Ltr && node.style.text_align is (Center | End | Right) &&
+    (node.style.text_align == Center ||
+     (leaf.style.direction == Ltr && node.style.text_align is (End | Right))) &&
     line.height == leaf.style.line_height && leaf.text is Some(text) &&
     !text.contains("\n") && @linux_text.require_grayscale_raster() is Ok(_) {
     let w = (measure.func)(0.0, 0.0).max_width
@@ -475,7 +523,8 @@ fn shape_single_inline(node : @node.Node, box : @core_layout.Layout) -> Unit {
   guard node.children is [span] &&
     box.children is [item] && span.id == item.id && span.id != "#text" &&
     span.style.display == Inline && span.style.position == Static &&
-    span.style.writing_mode == HorizontalTb && span.style.direction == Ltr &&
+    span.style.writing_mode == HorizontalTb &&
+    (span.style.direction == Ltr || node.style.text_align == Center) &&
     span.style.width is Auto && span.style.height is Auto &&
     item.padding.left + item.padding.right + item.padding.top + item.padding.bottom == 0 &&
     item.border.left + item.border.right + item.border.top + item.border.bottom == 0 &&

@@ -1,0 +1,112 @@
+{
+  "schema": 1,
+  "name": "Single-line items in flex and grid",
+  "windows": {"main": {"size": [452, 346]}},
+  "probes": {
+    "flexStart": {"id": "flexStart"},
+    "gridStart": {"id": "gridStart"},
+    "flexMiddle": {"id": "flexMiddle"},
+    "gridMiddle": {"id": "gridMiddle"},
+    "flexEnd": {"id": "flexEnd"},
+    "gridEnd": {"id": "gridEnd"},
+    "flexRtl": {"id": "flexRtl"},
+    "gridRtl": {"id": "gridRtl"},
+    "flexNormal": {"id": "flexNormal"},
+    "gridNormal": {"id": "gridNormal"},
+    "flexFixed": {"id": "flexFixed"},
+    "gridFixed": {"id": "gridFixed"},
+    "phase0": {"id": "status", "text": "Ready"},
+    "phase1": {"id": "status", "text": "Clicked flexStart"},
+    "phase2": {"id": "status", "text": "Clicked gridMiddle"},
+    "phase3": {"id": "status", "text": "Clicked flexFixed"},
+    "phase4": {"id": "status", "text": "Clicked gridEnd"},
+    "phase5": {"id": "status", "text": "Clicked gridRtl"},
+    "phase6": {"id": "status", "text": "Clicked gridStart"}
+  },
+  "steps": [
+    {
+      "id": "open",
+      "window": "main",
+      "observe": ["flexStart", "gridStart", "flexMiddle", "gridMiddle", "flexEnd", "gridEnd", "flexRtl", "gridRtl", "flexNormal", "gridNormal", "flexFixed", "gridFixed", "phase0"],
+      "ready": ["phase0"]
+    },
+    {
+      "id": "flexStart",
+      "action": {"type": "click", "target": "flexStart"},
+      "observe": ["flexStart", "gridStart", "flexMiddle", "gridMiddle", "flexEnd", "gridEnd", "flexRtl", "gridRtl", "flexNormal", "gridNormal", "flexFixed", "gridFixed", "phase1"],
+      "ready": ["phase1"],
+      "checks": [
+        {"probe": "gridStart", "axis": "x", "range": [0, 0]},
+        {"probe": "flexStart", "axis": "x", "range": [0, 0]},
+        {"probe": "gridEnd", "axis": "y", "range": [0, 0]},
+        {"probe": "gridFixed", "axis": "x", "range": [0, 0]},
+        {"probe": "$scroll", "axis": "y", "range": [0, 0]}
+      ]
+    },
+    {
+      "id": "gridMiddle",
+      "action": {"type": "click", "target": "gridMiddle"},
+      "observe": ["flexStart", "gridStart", "flexMiddle", "gridMiddle", "flexEnd", "gridEnd", "flexRtl", "gridRtl", "flexNormal", "gridNormal", "flexFixed", "gridFixed", "phase2"],
+      "ready": ["phase2"],
+      "checks": [
+        {"probe": "gridStart", "axis": "x", "range": [0, 0]},
+        {"probe": "flexStart", "axis": "x", "range": [0, 0]},
+        {"probe": "gridEnd", "axis": "y", "range": [0, 0]},
+        {"probe": "gridFixed", "axis": "x", "range": [0, 0]},
+        {"probe": "$scroll", "axis": "y", "range": [0, 0]}
+      ]
+    },
+    {
+      "id": "flexFixed",
+      "action": {"type": "click", "target": "flexFixed"},
+      "observe": ["flexStart", "gridStart", "flexMiddle", "gridMiddle", "flexEnd", "gridEnd", "flexRtl", "gridRtl", "flexNormal", "gridNormal", "flexFixed", "gridFixed", "phase3"],
+      "ready": ["phase3"],
+      "checks": [
+        {"probe": "gridStart", "axis": "x", "range": [0, 0]},
+        {"probe": "flexStart", "axis": "x", "range": [0, 0]},
+        {"probe": "gridEnd", "axis": "y", "range": [0, 0]},
+        {"probe": "gridFixed", "axis": "x", "range": [0, 0]},
+        {"probe": "$scroll", "axis": "y", "range": [0, 0]}
+      ]
+    },
+    {
+      "id": "gridEnd",
+      "action": {"type": "click", "target": "gridEnd"},
+      "observe": ["flexStart", "gridStart", "flexMiddle", "gridMiddle", "flexEnd", "gridEnd", "flexRtl", "gridRtl", "flexNormal", "gridNormal", "flexFixed", "gridFixed", "phase4"],
+      "ready": ["phase4"],
+      "checks": [
+        {"probe": "gridStart", "axis": "x", "range": [0, 0]},
+        {"probe": "flexStart", "axis": "x", "range": [0, 0]},
+        {"probe": "gridEnd", "axis": "y", "range": [0, 0]},
+        {"probe": "gridFixed", "axis": "x", "range": [0, 0]},
+        {"probe": "$scroll", "axis": "y", "range": [0, 0]}
+      ]
+    },
+    {
+      "id": "gridRtl",
+      "action": {"type": "click", "target": "gridRtl"},
+      "observe": ["flexStart", "gridStart", "flexMiddle", "gridMiddle", "flexEnd", "gridEnd", "flexRtl", "gridRtl", "flexNormal", "gridNormal", "flexFixed", "gridFixed", "phase5"],
+      "ready": ["phase5"],
+      "checks": [
+        {"probe": "gridStart", "axis": "x", "range": [0, 0]},
+        {"probe": "flexStart", "axis": "x", "range": [0, 0]},
+        {"probe": "gridEnd", "axis": "y", "range": [0, 0]},
+        {"probe": "gridFixed", "axis": "x", "range": [0, 0]},
+        {"probe": "$scroll", "axis": "y", "range": [0, 0]}
+      ]
+    },
+    {
+      "id": "gridStart",
+      "action": {"type": "click", "target": "gridStart"},
+      "observe": ["flexStart", "gridStart", "flexMiddle", "gridMiddle", "flexEnd", "gridEnd", "flexRtl", "gridRtl", "flexNormal", "gridNormal", "flexFixed", "gridFixed", "phase6"],
+      "ready": ["phase6"],
+      "checks": [
+        {"probe": "gridStart", "axis": "x", "range": [0, 0]},
+        {"probe": "flexStart", "axis": "x", "range": [0, 0]},
+        {"probe": "gridEnd", "axis": "y", "range": [0, 0]},
+        {"probe": "gridFixed", "axis": "x", "range": [0, 0]},
+        {"probe": "$scroll", "axis": "y", "range": [0, 0]}
+      ]
+    }
+  ]
+}

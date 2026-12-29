@@ -1079,3 +1079,117 @@ test "synchronous measurements place scrollports without rasterizing or reading 
   assert_eq(reads, 2)
   assert_eq(view.reflow_count(), 2)
 }
+
+///|
+test "a blockified inline label centers the entire run inside its flex or grid item" {
+  guard @linux_text.require_grayscale_raster() is Ok(_) else { return }
+  let page = LiveDomLayout::new(420, 220)
+  for display in ["flex", "grid"] {
+    for rule in ["", "span{width:122px}"] {
+      page.set_document("<section><span id='label'>Far corner</span></section>", css=[
+        "body{margin:0}section{display:" + display +
+        ";align-items:start;width:176px;height:48px;text-align:center;font:16px/20px Arial}" + rule,
+      ])
+      let text = page.ensure_layout().cmds.filter(fn(cmd) { cmd.op == 5 })
+      assert_eq(text.length(), 1)
+      let label = scrolled_box(page, "label")
+      let expected = if !rule.is_empty() { 122.0 } else if display == "grid" { 176.0 } else { text[0].w }
+      assert_true((label.width - expected).abs() < 1)
+      assert_true((text[0].x - label.x - (label.width - text[0].w) / 2).abs() < 1)
+    }
+  }
+}
+
+///|
+test "a non-stretched auto grid column uses its one-line item's content width" {
+  guard @linux_text.require_grayscale_raster() is Ok(_) else { return }
+  let page = LiveDomLayout::new(420, 220)
+  // The display command stores the raster's ink width. Grid sizing and
+  // text alignment both use the fractional advance, including whitespace.
+  let label_text = "Small space here"
+  let bytes = @utf8.encode(label_text)
+  let family = @utf8.encode(web_family("Arial", label_text))
+  let advance = web_measure(bytes, bytes.length(), family, family.length(), 14, 400, -1, 0, 0)
+  assert_true(advance > 0 && advance < 176)
+  for (rule, factor, fixed) in [
+    ("justify-content:start", 0.0, 0.0),
+    ("justify-content:center;grid-template-columns:auto", 0.5, 0.0),
+    ("justify-content:end;grid-auto-columns:auto", 1.0, 0.0),
+    ("justify-content:start;direction:rtl", 1.0, 0.0),
+    ("justify-content:start;grid-template-columns:122px", 0.0, 122.0),
+    ("justify-content:start;grid-auto-columns:108px", 0.0, 108.0),
+    ("justify-content:stretch", 0.0, 176.0),
+    ("", 0.0, 176.0),
+  ] {
+    page.set_document("<section><span id='label'>Small space here</span></section>", css=[
+      "body{margin:0}section{display:grid;align-items:start;width:176px;height:48px;" +
+      "padding:0 4px 0 12px;border:2px solid;text-align:center;font:14px/20px Arial;" + rule + "}",
+    ])
+    let text = page.ensure_layout().cmds.filter(fn(cmd) { cmd.op == 5 })
+    let label = scrolled_box(page, "label")
+    let w = if fixed > 0 { fixed } else { advance }
+    assert_true((label.width - w).abs() < 0.01)
+    assert_true((label.x - 14 - factor * (176 - w)).abs() < 0.01)
+    if w >= advance {
+      assert_eq(text.length(), 1)
+      assert_eq(label.height, 20.0)
+      assert_true((text[0].x - label.x - (w - advance) / 2).abs() < 0.01)
+    } else {
+      // The 108px fixed track is narrower than the 108.17px advance
+      // with Liberation Sans. The second line must also be painted.
+      assert_eq(text.length(), 2)
+      assert_eq(text[1].y - text[0].y, 20.0)
+      assert_eq(label.height, 40.0)
+    }
+  }
+}
+
+///|
+test "universal selector candidates keep functional arguments and the shared stylesheet" {
+  let root = @html.parse_document(
+    "<main class='on' data-slot=''><div class='row'></div></main>",
+  ).root
+  let css =
+    #|.off > * { height:1px }
+    #|[missing] * { height:2px }
+    #|.on > * { height:3px }
+    #|[data-slot] * { height:4px }
+    #|:not(.off) { height:5px }
+    #|:is(.off, .row) { height:6px }
+    #|[data-emoon-scrollbar] { height:7px }
+  let original = @css.IndexedStylesheet::new(@css.parse_stylesheet(css))
+  let a = [original]
+  let b = [original]
+  narrow_style_candidates(root, a)
+  narrow_style_candidates(root, b, scrollbars=true)
+  assert_eq(original.index.universal.length(), 7)
+  assert_eq(a[0].index.universal.length(), 4)
+  assert_eq(b[0].index.universal.length(), 5)
+  for i in 0..<4 {
+    assert_true(physical_equal(a[0].stylesheet.rules[i], original.stylesheet.rules[i + 2]))
+  }
+  // A stylesheet without avoidable universal candidates needs no new index.
+  let first = a[0]
+  narrow_style_candidates(root, a)
+  assert_true(physical_equal(first, a[0]))
+}
+
+///|
+test "a later DOM can activate previously absent class and attribute selectors" {
+  let page = LiveDomLayout::new(320, 180)
+  let css = [
+    "body{margin:0}div{height:20px}.wide>*{height:36px}[data-big]>*{height:48px}" +
+    "@media (min-width:400px){.wide>*{height:80px}}",
+  ]
+  let mut previous = None
+  for (attr, expected) in [
+    ("", 20.0), ("class='wide'", 36.0), ("class='wide' data-big", 48.0),
+    ("", 20.0), ("data-big='1'", 48.0),
+  ] {
+    page.set_document("<main " + attr + "><div id='box'></div></main>", css~)
+    assert_eq(scrolled_box(page, "box").height, expected)
+    let sheets = page.sheets.unwrap().bundle.stylesheets
+    if previous is Some(old) { assert_true(physical_equal(old, sheets)) }
+    previous = Some(sheets)
+  }
+}
