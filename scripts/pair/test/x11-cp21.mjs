@@ -9,7 +9,7 @@ import { capture } from '../capture.mjs'
 import { validate } from '../scenario.mjs'
 const bin=resolve(process.env.EMOON_BIN)
 const point=(f,k)=>k==='$scroll'?f.scroll:f.boxes[k]&&[f.boxes[k].x,f.boxes[k].y]
-const names=['grid-labels','page-offsets','resize-scroll','color-wheels','live-size','aligned-items','wrapped-text','ipc-layout','ipc-primary','svg-definitions','font-fallback','list-markers','cp37-edges','cp39-corners','cp40-opacity','round-targets','corner-shapes','cp49-overflow-svg','cp51-class-baseline','cp52-has-cache','cp55-relative-selectors','cp56-fractional-svg','cp58-image-sizing','cp61-svg-viewport','cp65-backdrop-ink']
+const names=['grid-labels','page-offsets','resize-scroll','color-wheels','live-size','aligned-items','wrapped-text','ipc-layout','ipc-primary','svg-definitions','font-fallback','list-markers','cp37-edges','cp39-corners','cp40-opacity','round-targets','corner-shapes','cp49-overflow-svg','cp51-class-baseline','cp52-has-cache','cp55-relative-selectors','cp56-fractional-svg','cp58-image-sizing','cp61-svg-viewport','cp65-backdrop-ink','cp66-resize-observer']
 for(const name of names){
   const root=resolve(import.meta.dirname,'../examples')
   const raw=JSON.parse(readFileSync(join(root,name+'.json'),'utf8'))
@@ -31,7 +31,7 @@ for(const name of names){
     const app=name==='ipc-primary'?resolve(root,'../../../tests/fixtures/app-dir-ipc'):join(root,name+'-app')
     // Only the authored CP52/CP55/CP56 apps need bounded startup diagnostics when
     // they exit before the first native frame; preserve no arbitrary app logs.
-    const onStderr=(name==='cp52-has-cache'||name==='cp55-relative-selectors'||name==='cp56-fractional-svg'||name==='cp58-image-sizing'||name==='cp61-svg-viewport'||name==='cp65-backdrop-ink')?chunk=>{
+    const onStderr=(name==='cp52-has-cache'||name==='cp55-relative-selectors'||name==='cp56-fractional-svg'||name==='cp58-image-sizing'||name==='cp61-svg-viewport'||name==='cp65-backdrop-ink'||name==='cp66-resize-observer')?chunk=>{
       startupStderr=(startupStderr+chunk).slice(-8192)
     }:undefined
     trace=await capture({s,app,engine:'emoon',bin,dir,side:'cp21',onStderr})
@@ -587,7 +587,18 @@ for(const name of names){
         assert.ok(count(nested,white)>=4,'CP65 exact full-coverage span ink')
         assert.ok(count(colored,[132,103,148])>=4,'CP65 exact full-coverage colored ink')
       }
-      const checkpoint=name==='live-size'?'CP24':name==='aligned-items'||name==='wrapped-text'?'CP28b':name==='ipc-layout'||name==='ipc-primary'||name==='svg-definitions'?'CP31':name==='font-fallback'?'CP34':name==='list-markers'?'CP35':name==='cp37-edges'?'CP37':name==='cp39-corners'?'CP39':name==='cp40-opacity'?'CP40':name==='round-targets'?'CP43':name==='corner-shapes'?'CP45':name==='cp49-overflow-svg'?'CP49':name==='cp51-class-baseline'?'CP51':name==='cp52-has-cache'?'CP52':name==='cp55-relative-selectors'?'CP55':name==='cp56-fractional-svg'?'CP56':name==='cp58-image-sizing'?'CP58':name==='cp61-svg-viewport'?'CP61':name==='cp65-backdrop-ink'?'CP65':'CP21'
+      if(name==='cp66-resize-observer'){
+        for(const [key,bounds] of [['pad',[20,20,280,50]],['a',[20,90,120,40]],['b',[160,90,90,40]],['c',[270,90,80,40]]]){
+          const b=f.boxes[key]
+          assert.deepEqual([b.x,b.y,b.width,b.height],bounds,'CP66 exact '+key)
+        }
+        const png=PNG.sync.read(readFileSync(join(dir,f.file)))
+        for(const [x,y,rgb] of [[25,25,[216,229,247]],[40,110,[170,187,204]],[180,110,[170,204,187]],[290,110,[204,187,170]]]){
+          const j=(y*png.width+x)*4
+          assert.deepEqual([...png.data.subarray(j,j+3)],rgb,'CP66 unchanged actual paint')
+        }
+      }
+      const checkpoint=name==='live-size'?'CP24':name==='aligned-items'||name==='wrapped-text'?'CP28b':name==='ipc-layout'||name==='ipc-primary'||name==='svg-definitions'?'CP31':name==='font-fallback'?'CP34':name==='list-markers'?'CP35':name==='cp37-edges'?'CP37':name==='cp39-corners'?'CP39':name==='cp40-opacity'?'CP40':name==='round-targets'?'CP43':name==='corner-shapes'?'CP45':name==='cp49-overflow-svg'?'CP49':name==='cp51-class-baseline'?'CP51':name==='cp52-has-cache'?'CP52':name==='cp55-relative-selectors'?'CP55':name==='cp56-fractional-svg'?'CP56':name==='cp58-image-sizing'?'CP58':name==='cp61-svg-viewport'?'CP61':name==='cp65-backdrop-ink'?'CP65':name==='cp66-resize-observer'?'CP66':'CP21'
       console.log('PASS native '+checkpoint+' '+JSON.stringify({name,step:st.id,checks:st.checks.length,scroll:f.scroll,clicks:f.clicks,wheels:f.wheels}))
     }
   }catch(error){
@@ -598,7 +609,7 @@ for(const name of names){
         const out=join(resolve(process.env.EMOON_CP21_FAILURE_DIR),name)
         mkdirSync(out,{recursive:true})
         writeFileSync(join(out,'failure.json'),JSON.stringify({name,message:String(error.message),trace},null,2))
-        if((name==='cp52-has-cache'||name==='cp55-relative-selectors'||name==='cp56-fractional-svg'||name==='cp58-image-sizing'||name==='cp61-svg-viewport'||name==='cp65-backdrop-ink')&&startupStderr)
+        if((name==='cp52-has-cache'||name==='cp55-relative-selectors'||name==='cp56-fractional-svg'||name==='cp58-image-sizing'||name==='cp61-svg-viewport'||name==='cp65-backdrop-ink'||name==='cp66-resize-observer')&&startupStderr)
           writeFileSync(join(out,'startup-stderr.txt'),startupStderr.replace(/[^\x09\x0a\x0d\x20-\x7e\u0080-\uffff]/g,''))
         for(const frame of trace?.steps??[]){
           if(!/^cp21-[a-zA-Z0-9_-]+\.png$/.test(frame.file))throw Error('unexpected frame filename')

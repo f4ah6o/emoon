@@ -1,0 +1,51 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Settled resize subscriptions</title>
+<style>
+body{margin:0;background:white;color:#203342;font:16px/24px Arial}
+#pad{position:absolute;left:20px;top:20px;width:280px;height:50px;background:#d8e5f7}
+#a,#b,#c{position:absolute;top:90px;box-sizing:border-box;border:2px solid #203342;padding:3px;height:40px}
+#a{left:20px;width:120px;background:#aabbcc}
+#b{left:160px;width:90px;background:#aaccbb}
+#c{left:270px;width:80px;background:#ccbbaa}
+#status{position:absolute;left:20px;top:150px;width:390px;height:32px}
+</style>
+<body><div id="pad"></div><div id="a"></div><div id="b"></div><div id="c"></div><div id="status">Starting</div>
+<script>
+const get=id=>document.getElementById(id),pad=get('pad'),a=get('a'),b=get('b'),c=get('c'),status=get('status')
+let phase=0,seen=[]
+const report=text=>status.textContent=text
+const obs=new ResizeObserver(entries=>{
+  for(const entry of entries){
+    const el=entry.target,id=el.id,w=entry.contentRect.width,h=entry.contentRect.height
+    const expected={a:[110,30,120],b:[80,30,90],c:[70,30,80]}[id]
+    if(!expected||w!==expected[0]||h!==expected[1]||entry.borderBoxSize[0].inlineSize!==expected[2]){
+      report('Bad metrics '+id+' '+w+' '+h);phase=-1;return
+    }
+    seen.push(id)
+  }
+  const key=seen.join('')
+  if(key==='a'&&phase===2){obs.observe(b);return}
+  if(key==='ab'&&phase===2){phase=3;report('Sync chain 2');return}
+  if(key==='abc'&&phase===4){phase=5;report('Async 3');return}
+  if(key==='abca'&&phase===7){phase=8;report('Border 4');return}
+  report('Unexpected '+key);phase=-1
+})
+const cancelled=new ResizeObserver(()=>{phase=-1;report('Unexpected cancelled')})
+pad.addEventListener('mousemove',e=>{
+  const x=e.clientX
+  if(phase===0&&x<60){phase=1;report('Armed');return}
+  if(phase===1&&x>=60&&x<100){phase=2;obs.observe(a);return}
+  if(phase===3&&x>=100&&x<140){phase=4;queueMicrotask(()=>obs.observe(c));return}
+  if(phase===5&&x>=140&&x<180){
+    phase=6;obs.observe(a,{box:'content-box'});cancelled.observe(document.createElement('div'))
+    cancelled.observe(b);cancelled.unobserve(b);cancelled.disconnect()
+    const rect=c.getBoundingClientRect()
+    if(rect.width!==80){phase=-1;report('Bad read '+rect.width);return}
+    setTimeout(()=>{if(phase===6&&seen.join('')==='abc')report('Still 3')},50)
+    return
+  }
+  if(phase===6&&x>=180&&x<220){phase=7;obs.observe(a,{box:'border-box'})}
+})
+report('Ready')
+</script></body>
