@@ -11,6 +11,9 @@ body { margin:0; background:white; color:#203342; font:16px/32px Arial }
   border-left-color:rgb(221,40,60);
   border-top-color:color-mix(in srgb, var(--accent) 50%, transparent);
   border-bottom-color:#bce012 }
+/* A full X11 notch is capped at the 100px client height. Make the
+   remaining extent exactly 80px to expose the next full-size card. */
+#last { height:20px }
 #numbers { position:absolute; left:320px; top:20px; margin:0; padding-left:100px;
   width:100px; font:16px/32px "Liberation Mono",monospace }
 #numbers li { height:32px; line-height:32px }

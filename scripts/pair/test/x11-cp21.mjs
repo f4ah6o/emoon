@@ -1,7 +1,7 @@
 // Actual linked desktop fixtures: exact scenario motion and renderer labels,
 // plus local pixel tests for bounded inline SVG artwork. Not stock Electron parity.
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { PNG } from 'pngjs'
@@ -26,9 +26,10 @@ for(const name of names){
   }
   const s=validate(raw)
   const dir=mkdtempSync(join(tmpdir(),'emoon-cp21-'))
+  let trace
   try{
     const app=name==='ipc-primary'?resolve(root,'../../../tests/fixtures/app-dir-ipc'):join(root,name+'-app')
-    const trace=await capture({s,app,engine:'emoon',bin,dir,side:'cp21'})
+    trace=await capture({s,app,engine:'emoon',bin,dir,side:'cp21'})
     assert.equal(trace.error,undefined,JSON.stringify(trace.error))
     assert.equal(trace.steps.length,s.steps.length)
     let markerOpen
@@ -140,7 +141,17 @@ for(const name of names){
           const j=(y*png.width+x)*4
           return [...png.data.subarray(j,j+3)]
         }
-        const b=f.boxes[st.id==='down'||st.id==='change'?'second':'first']
+        const scrolled=st.id==='down'||st.id==='change'
+        const origin=scrolled?-60:20
+        const panel=f.boxes.panel,first=f.boxes.first,second=f.boxes.second,last=f.boxes.last
+        assert.deepEqual([panel.x,panel.y,panel.width,panel.height],[20,20,280,100],'fixed border panel geometry')
+        assert.deepEqual([first.x,first.y,first.width,first.height],[20,origin,240,80],'first full card geometry')
+        assert.deepEqual([second.x,second.y,second.width,second.height],[20,origin+80,240,80],'second full card geometry')
+        assert.deepEqual([last.x,last.y,last.width,last.height],[20,origin+160,240,20],'terminal card geometry')
+        // The exact layout extent, not a changed input or wider tolerance,
+        // clamps a normal 120px X11 notch to 80px at the scroll boundary.
+        assert.deepEqual(f.scrollers?.panel,{offset:[0,scrolled?80:0],client:[280,100],extent:[280,180]},'CP37 exact scroll clamp')
+        const b=scrolled?second:first
         assert.deepEqual([b.x,b.y,b.width,b.height],[20,20,240,80],'visible card geometry')
         const changed=st.id==='change'||st.id==='up'
         const top=changed?[116,52,108]:[36,92,148]
@@ -253,5 +264,20 @@ for(const name of names){
       const checkpoint=name==='live-size'?'CP24':name==='aligned-items'||name==='wrapped-text'?'CP28b':name==='ipc-layout'||name==='ipc-primary'||name==='svg-definitions'?'CP31':name==='font-fallback'?'CP34':name==='list-markers'?'CP35':name==='cp37-edges'?'CP37':name==='cp39-corners'?'CP39':name==='cp40-opacity'?'CP40':'CP21'
       console.log('PASS native '+checkpoint+' '+JSON.stringify({name,step:st.id,checks:st.checks.length,scroll:f.scroll,clicks:f.clicks,wheels:f.wheels}))
     }
+  }catch(error){
+    // Only these authored synthetic fixtures; never export their temp HOME,
+    // process environment, application stdout, or arbitrary files.
+    if(process.env.EMOON_CP21_FAILURE_DIR){
+      try{
+        const out=join(resolve(process.env.EMOON_CP21_FAILURE_DIR),name)
+        mkdirSync(out,{recursive:true})
+        writeFileSync(join(out,'failure.json'),JSON.stringify({name,message:String(error.message),trace},null,2))
+        for(const frame of trace?.steps??[]){
+          if(!/^cp21-[a-zA-Z0-9_-]+\.png$/.test(frame.file))throw Error('unexpected frame filename')
+          copyFileSync(join(dir,frame.file),join(out,frame.file))
+        }
+      }catch(saveError){ console.error('Unable to preserve authored fixture evidence:',saveError.message) }
+    }
+    throw error
   }finally{rmSync(dir,{recursive:true,force:true})}
 }
