@@ -285,6 +285,36 @@ try {
   assert.match(finalLog, new RegExp(`emoon: ipc preload-settled window=1 document=${reloaded.newDoc} .* channel="ipc:bootstrap" ok=true type=string`))
   summary.reload = { png: reloaded.shot.pngPath, oldDocument: bootstrap[1], newDocument: reloaded.newDoc, slowRequest: slowStage[2], destroySlowRequest: destroySlowStage[2] }
 
+  // Prove follow-up invokes, actual native input and renderer timers all
+  // progress in the replacement document. Do not use synthetic JS input,
+  // retry a click, or let the final request run after the stream ended.
+  assert.doesNotMatch(finalLog, /emoon: ipc (stage|main-handler-start|preload-settled) .* channel="ipc:stale-followup"/)
+  await clickOnce(window.id, 100, 250)
+  const running = await waitFor(() => {
+    const shot = capture(window.id, 'chain-running')
+    return checkBar(shot, 'chain-running', [['result', 10, '210,153,34']]) ? shot : null
+  }, 10000, 50, 'active follow-up invoke chain')
+  await clickOnce(window.id, 100, 290)
+  const chain = await waitFor(() => {
+    const shot = capture(window.id, 'chain-pass')
+    return checkBar(shot, 'chain-pass', [['result', 10, '35,134,54']]) ? shot : null
+  }, 20000, 50, 'input and timer during invoke chain')
+  const chainLog = combinedLog()
+  const reports = [...chainLog.matchAll(/CP42_CHAIN_RESULT (\{[^\n]*\})/g)]
+  assert.equal(reports.length, 1, 'one exact chain report')
+  const counts = JSON.parse(reports[0][1])
+  assert.ok(Number.isSafeInteger(counts.count) && counts.count >= 32 && counts.count <= 8192)
+  for (const field of ['inputAt', 'timerAt'])
+    assert.ok(Number.isSafeInteger(counts[field]) && counts[field] >= 8 && counts[field] < counts.count, field)
+  const stages = [...chainLog.matchAll(/emoon: ipc stage window=1 document=(\d+) request=(\d+) js_id=\d+ channel="ipc:chain" mode=live/g)]
+  const settlements = [...chainLog.matchAll(/emoon: ipc preload-settled window=1 document=(\d+) request=(\d+) js_id=\d+ channel="ipc:chain" ok=true type=string/g)]
+  assert.equal(stages.length, counts.count)
+  assert.equal(settlements.length, counts.count)
+  assert.equal(new Set(stages.map(m => m[2])).size, counts.count)
+  assert.deepEqual(stages.map(m => [m[1],m[2]]), settlements.map(m => [m[1],m[2]]), 'no lost, duplicated, reordered, or cross-document requests')
+  assert.ok(stages.every(m => m[1] === reloaded.newDoc), 'chain belongs only to replacement document')
+  assert.doesNotMatch(chainLog, /emoon: ipc (stage|main-handler-start|preload-settled) .* channel="ipc:stale-followup"/)
+  summary.chain = { ...counts, document: reloaded.newDoc, staged: stages.length, settled: settlements.length, running: running.pngPath, completed: chain.pngPath }
   assert.deepEqual(snapshotDir(fixture), beforeHashes, 'fixture changed during run')
   assert.equal(exited, null, 'fixture exited before the test finished')
 } finally {

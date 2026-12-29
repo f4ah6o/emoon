@@ -1,0 +1,32 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Stacked panels</title>
+<style>
+  body { margin:0; font:16px/24px Arial; color:#14344a; background:white }
+  .pane { position:absolute; left:20px; top:20px; width:220px; height:150px; overflow:auto; scrollbar-width:none }
+  #rear { background:#8dcdd6 }
+  #front { background:#18384c; border-radius:64px 0 64px 0 }
+  .page { position:relative; height:238px }
+  .band { position:absolute; top:99px; left:70px; width:80px; height:12px; background:#fce7a0 }
+  #fall { position:absolute; top:64px; left:280px; width:88px; height:60px; background:#458a95 }
+  #lid { position:absolute; top:64px; left:280px; width:88px; height:60px; background:#174257; border-radius:24px }
+  #mark { position:absolute; left:20px; top:204px; background:#913672; width:32px; height:22px }
+  #status { position:absolute; top:202px; left:320px; width:220px }
+  #caption { position:absolute; left:271px; top:20px }
+</style>
+<div class="pane" id="rear"><div class="page" id="backpage"><div id="backline" class="band"></div></div></div>
+<div class="pane" id="front"><div class="page" id="topPage"><div id="topline" class="band"></div></div></div>
+<div id="caption">Rounded targets</div>
+<div id="fall"></div><div id="lid"></div>
+<div id="status">Click 0</div>
+<div id="mark"></div>
+<script>
+  let count = 0
+  const mark = document.getElementById('mark'), status = document.getElementById('status')
+  for (const [key, x] of [['rear',36],['front',136],['fall',196],['lid',256]]) {
+    document.getElementById(key).addEventListener('click', () => {
+      mark.style.left = x + 'px'
+      status.textContent = 'Click ' + ++count
+    })
+  }
+</script>

@@ -513,3 +513,56 @@ test "IPC publication precedes a different target and a dropped delivery creates
     "event 2/6", "frame 2/6", "event 1/3",
   ])
 }
+
+///|
+test "IPC forwards follow-up invokes before layout, without staging a dropped callback" {
+  let events = []
+  let batch = IpcLayouts::new(
+    fn(id, doc) { events.push("paint \{id}/\{doc}") },
+    stage=fn(id, doc) { events.push("send \{id}/\{doc}") },
+    service=fn() { events.push("input") },
+  )
+  batch.deliver(4, 19UL, fn() {
+    events.push("settled")
+    true
+  })
+  assert_eq(events, ["settled", "send 4/19"])
+  batch.deliver(4, 19UL, fn() { false })
+  batch.deliver(0, 19UL, fn() {
+    events.push("unexpected")
+    true
+  })
+  batch.deliver(4, 20UL, fn() { true })
+  // A synchronous request may flush a frame inside the native load batch.
+  // It must not stage another invoke or dispatch input there.
+  batch.flush()
+  batch.flush()
+  assert_eq(events, [
+    "settled", "send 4/19", "paint 4/19", "send 4/20", "paint 4/20",
+  ])
+  batch.pump()
+  assert_eq(events.last(), Some("input"))
+}
+
+///|
+test "follow-up IPC on alternating windows cannot starve input and timers" {
+  let mut sent = 0
+  let mut painted = 0
+  let turns = []
+  let batch = IpcLayouts::new(
+    fn(_, _) { painted += 1 },
+    stage=fn(_, _) { sent += 1 },
+    service=fn() { turns.push((sent, painted)) },
+  )
+  for i in 0..<5 {
+    batch.deliver(1 + i % 2, 9UL, fn() { true })
+  }
+  batch.pump()
+  for i in 0..<17 {
+    batch.deliver(1 + i % 2, 9UL, fn() { true })
+  }
+  assert_eq(turns, [(5, 5), (13, 13), (21, 21)])
+  assert_eq(sent, 22)
+  batch.pump()
+  assert_eq(turns.last(), Some((22, 22)))
+}

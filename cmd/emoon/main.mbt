@@ -542,11 +542,18 @@ fn main {
   let status = if @env.get_env_var("EMOON_DISABLE_WINDOW_HOST") == Some("1") {
     node_env.wait()
   } else {
-    let layouts = IpcLayouts::new(fn(id, document) {
-      if rt.windows.get(id) is Some(win) && win.ipc_document_token() == document {
-        ignore(sync_renderer_dom(rt, id))
-      }
-    })
+    let layouts = IpcLayouts::new(
+      fn(id, document) {
+        if rt.windows.get(id) is Some(win) && win.ipc_document_token() == document {
+          ignore(sync_renderer_dom(rt, id))
+        }
+      },
+      stage=fn(id, document) { ipc_stage_document(rt, id, document) },
+      service=fn() {
+        pump_ui(rt)
+        ipc_pump(rt)
+      },
+    )
     let result = node_env.wait_dispatch_notify(
       request => {
         // Navigation, synchronous queries and input must see prior work.
@@ -560,9 +567,7 @@ fn main {
         ipc_handle_notification(rt, notification)
       }),
       _ => {
-        layouts.flush()
-        pump_ui(rt)
-        ipc_pump(rt)
+        layouts.pump()
         0
       },
     )

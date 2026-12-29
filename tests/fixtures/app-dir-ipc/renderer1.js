@@ -77,7 +77,46 @@ document.getElementById('errors').addEventListener('click', async () => {
   setResult(`errors:${rejected}/${undefinedOk}`, rejected === 4 && undefinedOk ? '#cf222e' : '#6e7781')
 })
 document.getElementById('reload').addEventListener('click', () => {
-  window.fixtureIpc.slow().catch(() => {})
+  window.fixtureIpc.slow().then(() => window.fixtureIpc.staleFollowup()).catch(() => {})
   window.fixtureIpc.reload().catch(() => {})
   setResult('reloading', '#6e7781')
+})
+
+// Start a sequential stream of real invokes. Only the real X11 click
+// and renderer timer can complete their respective conditions. Leave
+// the progress bar stable while work is active so the harness can aim.
+let chainRunning = false
+let chainCount = 0
+let inputAt = 0
+let timerAt = 0
+document.getElementById('signal').addEventListener('click', () => {
+  if (chainRunning && chainCount >= 8 && !inputAt) inputAt = chainCount
+})
+document.getElementById('chain').addEventListener('click', async () => {
+  if (chainRunning || chainCount) return
+  chainRunning = true
+  const deadline = Date.now() + 20000
+  try {
+    for (let seq = 1; seq <= 8192; ++seq) {
+      if (Date.now() > deadline) throw Error('invoke chain deadline')
+      const reply = await window.fixtureIpc.chain(seq)
+      if (reply !== String(seq)) throw Error('invalid chained reply')
+      chainCount = seq
+      if (seq === 8) {
+        setResult('chain-running', '#d29922')
+        setTimeout(() => { if (chainRunning) timerAt = chainCount }, 0)
+      }
+      if (seq >= 32 && inputAt >= 8 && timerAt >= 8 && seq > inputAt && seq > timerAt) {
+        const report = await window.fixtureIpc.chainReport(seq, inputAt, timerAt)
+        if (report !== 'chain-pass') throw Error('invalid chain report')
+        setResult('chain-pass', '#238636')
+        return
+      }
+    }
+    throw Error('invoke chain exhausted without concurrent input and timer')
+  } catch {
+    setResult('chain-failed', '#cf222e')
+  } finally {
+    chainRunning = false
+  }
 })

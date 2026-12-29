@@ -74,21 +74,36 @@ fn ipc_pending_release(
 // of the resulting DOM is shared, like painting a burst of native keys.
 priv struct IpcLayouts {
   mut pending : (Int, UInt64)?
-  mut count : Int
+  mut since_pump : Int
   publish : (UInt64, UInt64) -> Unit
+  stage : (UInt64, UInt64) -> Unit
+  service : () -> Unit
 }
 
 ///|
-fn IpcLayouts::new(publish : (UInt64, UInt64) -> Unit) -> IpcLayouts {
-  { pending: None, count: 0, publish }
+fn IpcLayouts::new(
+  publish : (UInt64, UInt64) -> Unit,
+  stage? : (UInt64, UInt64) -> Unit = fn(_, _) { () },
+  service? : () -> Unit = fn() { () },
+) -> IpcLayouts {
+  { pending: None, since_pump: 0, publish, stage, service }
 }
 
 ///|
 fn IpcLayouts::flush(self : IpcLayouts) -> Unit {
   guard self.pending is Some((window, document)) else { return }
   self.pending = None
-  self.count = 0
   (self.publish)(window.to_uint64(), document)
+}
+
+///|
+// Input and timers need a turn even when each reply issues another invoke.
+// A synchronous Node request can flush a frame, but cannot run this pump
+// while the native owner is collecting a separate load batch.
+fn IpcLayouts::pump(self : IpcLayouts) -> Unit {
+  self.flush()
+  self.since_pump = 0
+  (self.service)()
 }
 
 ///|
@@ -107,9 +122,12 @@ fn IpcLayouts::deliver(
     return
   }
   self.pending = Some((window, document))
-  self.count += 1
-  // A continuously nonempty native queue does not run the idle UI pump.
-  if self.count >= 8 { self.flush() }
+  // Both native delivery callbacks run outside a load dispatch. Forward
+  // work from this microtask checkpoint before a potentially costly layout.
+  // The idle callback requires an empty queue for an entire wait interval.
+  (self.stage)(window.to_uint64(), document)
+  self.since_pump += 1
+  if self.since_pump >= 8 { self.pump() }
 }
 
 ///|
@@ -443,20 +461,27 @@ fn ipc_handle_notification(
 }
 
 ///|
+// Never drain a replacement document on behalf of a stale callback.
+fn ipc_stage_document(
+  rt : @electron_v2.ElectronV2Runtime,
+  id : UInt64,
+  document : UInt64,
+) -> Unit {
+  guard rt.windows.get(id) is Some(win) else { return }
+  guard win.document_started && document != 0UL &&
+    win.ipc_document_token() == document else { return }
+  stage_renderer_resource_outbox(rt, id)
+  ipc_stage_outbox(rt, id, false)
+}
+
+///|
 /// Owner pump: drain post-load preload outboxes for all live documents.
 fn ipc_pump(rt : @electron_v2.ElectronV2Runtime) -> Unit {
-  let ids : Array[UInt64] = []
-  for id, _ in rt.windows {
-    ids.push(id)
+  let docs : Array[(UInt64, UInt64)] = []
+  for id, win in rt.windows {
+    docs.push((id, win.ipc_document_token()))
   }
-  for id in ids {
-    match rt.windows.get(id) {
-      Some(win) =>
-        if win.document_started && win.ipc_document_token() != 0UL {
-          stage_renderer_resource_outbox(rt, id)
-          ipc_stage_outbox(rt, id, false)
-        }
-      None => ()
-    }
+  for doc in docs {
+    ipc_stage_document(rt, doc.0, doc.1)
   }
 }

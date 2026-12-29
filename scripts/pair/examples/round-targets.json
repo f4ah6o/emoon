@@ -1,0 +1,138 @@
+{
+  "schema": 1,
+  "name": "Rounded pointer and wheel targets",
+  "windows": {"main": {"size": [560, 280]}},
+  "probes": {
+    "rear": {"id": "rear"},
+    "front": {"id": "front"},
+    "backpage": {"id": "backpage"},
+    "topPage": {"id": "topPage"},
+    "backline": {"id": "backline"},
+    "topline": {"id": "topline"},
+    "fall": {"id": "fall"},
+    "lid": {"id": "lid"},
+    "mark": {"id": "mark"},
+    "click0": {"id": "status", "text": "Click 0"},
+    "click1": {"id": "status", "text": "Click 1"},
+    "click2": {"id": "status", "text": "Click 2"},
+    "click3": {"id": "status", "text": "Click 3"},
+    "click4": {"id": "status", "text": "Click 4"},
+    "click5": {"id": "status", "text": "Click 5"}
+  },
+  "steps": [
+    {
+      "id": "start",
+      "window": "main",
+      "observe": ["rear", "front", "backpage", "topPage", "backline", "topline", "fall", "lid", "mark", "click0"],
+      "ready": ["click0"]
+    },
+    {
+      "id": "cut",
+      "action": {"type": "click", "at": [24, 24]},
+      "observe": ["rear", "front", "backpage", "topPage", "backline", "topline", "fall", "lid", "mark", "click1"],
+      "ready": ["click1"],
+      "checks": [
+        {"probe": "backline", "axis": "y", "range": [0, 0]},
+        {"probe": "topline", "axis": "y", "range": [0, 0]},
+        {"probe": "mark", "axis": "x", "range": [16, 16]},
+        {"probe": "$scroll", "axis": "y", "range": [0, 0]}
+      ]
+    },
+    {
+      "id": "backscroll",
+      "action": {"type": "wheel", "at": [24, 24], "direction": "down", "ticks": 1},
+      "observe": ["rear", "front", "backpage", "topPage", "backline", "topline", "fall", "lid", "mark", "click1"],
+      "ready": ["click1"],
+      "checks": [
+        {"probe": "backline", "axis": "y", "range": [-88, -88]},
+        {"probe": "topline", "axis": "y", "range": [0, 0]},
+        {"probe": "mark", "axis": "x", "range": [0, 0]},
+        {"probe": "$scroll", "axis": "y", "range": [0, 0]}
+      ]
+    },
+    {
+      "id": "square",
+      "action": {"type": "click", "at": [234, 26]},
+      "observe": ["rear", "front", "backpage", "topPage", "backline", "topline", "fall", "lid", "mark", "click2"],
+      "ready": ["click2"],
+      "checks": [
+        {"probe": "backline", "axis": "y", "range": [0, 0]},
+        {"probe": "topline", "axis": "y", "range": [0, 0]},
+        {"probe": "mark", "axis": "x", "range": [100, 100]},
+        {"probe": "$scroll", "axis": "y", "range": [0, 0]}
+      ]
+    },
+    {
+      "id": "frontscroll",
+      "action": {"type": "wheel", "at": [116, 88], "direction": "down", "ticks": 1},
+      "observe": ["rear", "front", "backpage", "topPage", "backline", "topline", "fall", "lid", "mark", "click2"],
+      "ready": ["click2"],
+      "checks": [
+        {"probe": "backline", "axis": "y", "range": [0, 0]},
+        {"probe": "topline", "axis": "y", "range": [-88, -88]},
+        {"probe": "mark", "axis": "x", "range": [0, 0]},
+        {"probe": "$scroll", "axis": "y", "range": [0, 0]}
+      ]
+    },
+    {
+      "id": "bottom",
+      "action": {"type": "click", "at": [236, 166]},
+      "observe": ["rear", "front", "backpage", "topPage", "backline", "topline", "fall", "lid", "mark", "click3"],
+      "ready": ["click3"],
+      "checks": [
+        {"probe": "backline", "axis": "y", "range": [0, 0]},
+        {"probe": "topline", "axis": "y", "range": [0, 0]},
+        {"probe": "mark", "axis": "x", "range": [-100, -100]},
+        {"probe": "$scroll", "axis": "y", "range": [0, 0]}
+      ]
+    },
+    {
+      "id": "under",
+      "action": {"type": "click", "at": [283, 67]},
+      "observe": ["rear", "front", "backpage", "topPage", "backline", "topline", "fall", "lid", "mark", "click4"],
+      "ready": ["click4"],
+      "checks": [
+        {"probe": "backline", "axis": "y", "range": [0, 0]},
+        {"probe": "topline", "axis": "y", "range": [0, 0]},
+        {"probe": "mark", "axis": "x", "range": [160, 160]},
+        {"probe": "$scroll", "axis": "y", "range": [0, 0]}
+      ]
+    },
+    {
+      "id": "inside",
+      "action": {"type": "click", "at": [300, 84]},
+      "observe": ["rear", "front", "backpage", "topPage", "backline", "topline", "fall", "lid", "mark", "click5"],
+      "ready": ["click5"],
+      "checks": [
+        {"probe": "backline", "axis": "y", "range": [0, 0]},
+        {"probe": "topline", "axis": "y", "range": [0, 0]},
+        {"probe": "mark", "axis": "x", "range": [60, 60]},
+        {"probe": "$scroll", "axis": "y", "range": [0, 0]}
+      ]
+    },
+    {
+      "id": "frontup",
+      "action": {"type": "wheel", "at": [110, 80], "direction": "up", "ticks": 1},
+      "observe": ["rear", "front", "backpage", "topPage", "backline", "topline", "fall", "lid", "mark", "click5"],
+      "ready": ["click5"],
+      "checks": [
+        {"probe": "backline", "axis": "y", "range": [0, 0]},
+        {"probe": "topline", "axis": "y", "range": [88, 88]},
+        {"probe": "mark", "axis": "x", "range": [0, 0]},
+        {"probe": "$scroll", "axis": "y", "range": [0, 0]}
+      ]
+    },
+    {
+      "id": "backup",
+      "action": {"type": "wheel", "at": [24, 24], "direction": "up", "ticks": 1},
+      "observe": ["rear", "front", "backpage", "topPage", "backline", "topline", "fall", "lid", "mark", "click5"],
+      "ready": ["click5"],
+      "checks": [
+        {"probe": "backline", "axis": "y", "range": [88, 88]},
+        {"probe": "topline", "axis": "y", "range": [0, 0]},
+        {"probe": "mark", "axis": "x", "range": [0, 0]},
+        {"probe": "$scroll", "axis": "y", "range": [0, 0]}
+      ]
+    }
+  ]
+}

@@ -106,6 +106,8 @@ node cli.mjs run --scenario examples/panes.json --app examples/panes-app \
 
 `examples/list-markers.json` は、リスト記号を消したパネルと、番号を表示するリストを使います。スクロール前後で行の左余白を押し、`id="list-marker"` を持つ別のボタンが反応しないこと、番号を除く項目名、ホバーとスクロール位置を確認します。
 
+`examples/round-targets.json` では、角丸のパネルを重ねて、透明な角と塗られた部分をクリックし、各パネルをホイールで動かします。クリック先は印の横位置、スクロール先は各行の縦位置で確認します。両方を下端まで動かした後も、同じ角の形で入力先が決まります。
+
 `examples/color-wheels.json` では、インライン SVG の図形で切り抜いた円すいグラデーションと、負の原点を持つ図形を表示します。内部のパネルをスクロールし、幅を縮小して戻る方向へ移動したときの色、重なり、位置を比較します。
 
 `examples/orientation.json` は、回転した SVG の向きと、回転前後で異なる寸法を比較します。幅を縮めて戻すたびに、`getBoundingClientRect()` の外接矩形、`clientWidth`、`offsetWidth`、`ResizeObserver` の枠線と内容の寸法を確認します。
@@ -149,6 +151,8 @@ node cli.mjs run --scenario examples/font-fallback.json --app examples/font-fall
   --electron "$ELECTRON_BIN" --emoon "$EMOON_BIN" --repeat 3 --out font-fallback
 node cli.mjs run --scenario examples/list-markers.json --app examples/list-markers-app \
   --electron "$ELECTRON_BIN" --emoon "$EMOON_BIN" --repeat 3 --out list-markers
+node cli.mjs run --scenario examples/round-targets.json --app examples/round-targets-app \
+  --electron "$ELECTRON_BIN" --emoon "$EMOON_BIN" --repeat 3 --out round-targets
 node cli.mjs run --scenario examples/color-wheels.json --app examples/color-wheels-app \
   --electron "$ELECTRON_BIN" --emoon "$EMOON_BIN" --repeat 3 --out color-wheels
 node cli.mjs run --scenario examples/orientation.json --app examples/orientation-app \

@@ -92,6 +92,28 @@ app.whenReady().then(() => {
     await delay(250)
     return 'late'
   })
+  // Keep the chain sequential and validate every actual Main handler.
+  // Renderer input/timer observations are accepted only while its chain
+  // still has subsequent replies to process.
+  let chainCount = 0
+  ipcMain.handle('ipc:chain', (event, seq) => {
+    expectSender(event, primary)
+    if (!Number.isSafeInteger(seq) || seq !== ++chainCount || seq > 8192)
+      throw Error('Duplicate, missing or invalid chain request')
+    return String(seq)
+  })
+  ipcMain.handle('ipc:chain-report', (event, count, inputAt, timerAt) => {
+    expectSender(event, primary)
+    if (![count, inputAt, timerAt].every(Number.isSafeInteger) ||
+        count !== chainCount || count < 32 || count > 8192 ||
+        inputAt < 8 || inputAt >= count || timerAt < 8 || timerAt >= count)
+      throw Error('Input and timer did not both progress during the invoke chain')
+    console.log('CP42_CHAIN_RESULT ' + JSON.stringify({ count, inputAt, timerAt }))
+    return 'chain-pass'
+  })
+  ipcMain.handle('ipc:stale-followup', () => {
+    throw Error('A retired document attempted a follow-up invoke')
+  })
   primary.loadFile('index.html').catch((error) => {
     console.error(error)
     app.exit(1)

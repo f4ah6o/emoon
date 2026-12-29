@@ -774,3 +774,46 @@ test "inline flex baseline uses the same fallback face as its parent" {
     assert_eq(stack.y - direct.y, 80.0)
   }
 }
+
+///|
+test "mixed kana keeps the font's pair adjustment at a script boundary" {
+  guard @linux_text.require_grayscale_raster() is Ok(_) else { return }
+  let font = @utf8.encode("Noto Sans CJK JP")
+  for size in [12.0, 13.0, 14.0, 15.0] {
+    fn width(label : String, mode : Int) -> Double {
+      let b = @utf8.encode(label)
+      web_measure(b, b.length(), font, font.length(), size, 400, -1, mode, 0)
+    }
+    let joined = width("きーで", 0)
+    // Fonts without this pair have no adjustment to preserve.
+    if joined > 0 && joined < width("きー", 0) + width("で", 0) &&
+       width("きー", 0) == width("キー", 0) {
+      for mode in [0, 1] {
+        assert_eq(width("キーで", mode), joined)
+        assert_eq(width("キーを", mode), width("キーを", 0))
+        if width("漢ー", mode) == width("キー", mode) {
+          assert_eq(width("漢ーで", mode), joined)
+        }
+        let bytes = @utf8.encode("キーで")
+        assert_eq(web_ellipsis(bytes, bytes.length(), font, font.length(), size, 400, joined, mode, 0), bytes.length())
+      }
+    }
+  }
+}
+
+///|
+test "tight mixed kana line boxes end on source UTF-8 boundaries" {
+  guard @linux_text.require_grayscale_raster() is Ok(_) else { return }
+  let font = @utf8.encode("Noto Sans CJK JP")
+  let sample = @utf8.encode("きーで")
+  let room = web_measure(sample, sample.length(), font, font.length(), 13, 400, -1, 0, 0)
+  if room <= 38 || room >= 39 { return }
+  let text = @utf8.encode("キーでキーで")
+  let out = FixedArray::make(5, -1)
+  assert_eq(web_line_boxes(text, text.length(), font, font.length(), 13, 400, room, out, 4), 2)
+  assert_eq(out[0], sample.length())
+  assert_eq(out[2], text.length())
+  assert_eq(out[1], (room * 64).to_int())
+  assert_eq(out[3], out[1])
+  assert_eq(out[4], -1)
+}

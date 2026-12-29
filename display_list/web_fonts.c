@@ -1,6 +1,7 @@
 /* Browser layout and painting must shape the same glyphs at the same
  * fractional advances. Do not round the pen position between glyphs. */
 #include <math.h>
+#include <stdlib.h>
 #include <stdint.h>
 #include <string.h>
 #if defined(__linux__)
@@ -92,6 +93,7 @@ enum { GAP_LIMIT = 256, OBJECT_BYTES = 3 };
 typedef struct {
   int count;
   int offset[GAP_LIMIT];
+  int advance[GAP_LIMIT];
 } WebGaps;
 
 static int spacing_class(gunichar c) {
@@ -109,32 +111,117 @@ static int spacing_class(gunichar c) {
   }
 }
 
+/* Pango itemizes Hiragana and Katakana separately. Browsers shape kana
+ * together, so a kerning pair spanning two items can change the advance.
+ * Use the resolved font, not a fixed tracking value. Accept only adjacent
+ * single-glyph clusters whose glyph IDs and offsets stay the same. */
+static int kana_letter(gunichar c) {
+  return c >= 0x3041 && c <= 0x30ff && g_unichar_isalpha(c);
+}
+
+static int mixed_kana(const char *text, int len) {
+  /* All the kana letters considered here start with UTF-8 byte E3. */
+  if (!memchr(text, 0xe3, len)) return 0;
+  GUnicodeScript previous = G_UNICODE_SCRIPT_INVALID_CODE;
+  for (const char *p = text; p < text + len; p = g_utf8_next_char(p)) {
+    gunichar c = g_utf8_get_char(p);
+    if (!kana_letter(c)) {
+      previous = G_UNICODE_SCRIPT_INVALID_CODE;
+      continue;
+    }
+    GUnicodeScript script = g_unichar_get_script(c);
+    if (previous != G_UNICODE_SCRIPT_INVALID_CODE && script != previous)
+      return 1;
+    previous = script;
+  }
+  return 0;
+}
+
+static void kana_pairs(PangoLayout *layout, const char *text, int len,
+                       WebGaps *pairs) {
+  pango_layout_set_text(layout, text, len);
+  if (pango_layout_get_line_count(layout) != 1) return;
+  PangoLayoutLine *line = pango_layout_get_line_readonly(layout, 0);
+  if (!line || line->resolved_dir != PANGO_DIRECTION_LTR) return;
+  PangoGlyphString *pair = pango_glyph_string_new();
+  int count = 0;
+  for (GSList *p = line->runs; p && p->next; p = p->next) {
+    if (++count > GAP_LIMIT) { pairs->count = 0; break; }
+    PangoGlyphItem *a = p->data, *b = p->next->data;
+    PangoAnalysis *left = &a->item->analysis, *right = &b->item->analysis;
+    if (left->script == right->script ||
+        left->level || right->level || !left->font || left->font != right->font ||
+        !a->glyphs->num_glyphs || !b->glyphs->num_glyphs) continue;
+    int n = a->glyphs->num_glyphs - 1;
+    int start = a->item->offset + a->glyphs->log_clusters[n];
+    int at = b->item->offset;
+    int end = at + (b->glyphs->num_glyphs > 1 ?
+                    b->glyphs->log_clusters[1] : b->item->length);
+    if (at != a->item->offset + a->item->length || b->glyphs->log_clusters[0] ||
+        (n && a->glyphs->log_clusters[n-1] == a->glyphs->log_clusters[n]) ||
+        start < 0 || start >= at || end <= at || end > len ||
+        g_utf8_next_char(text + start) != text + at ||
+        g_utf8_next_char(text + at) != text + end ||
+        !kana_letter(g_utf8_get_char(text + start)) ||
+        !kana_letter(g_utf8_get_char(text + at))) continue;
+    const PangoGlyphInfo *x = &a->glyphs->glyphs[n], *y = &b->glyphs->glyphs[0];
+    pango_shape_full(text + start, end - start, text, len, left, pair);
+    if (pair->num_glyphs != 2) continue;
+    const PangoGlyphInfo *u = pair->glyphs, *v = pair->glyphs + 1;
+    if (u->glyph != x->glyph || v->glyph != y->glyph ||
+        u->geometry.x_offset != x->geometry.x_offset ||
+        u->geometry.y_offset != x->geometry.y_offset ||
+        v->geometry.x_offset != y->geometry.x_offset ||
+        v->geometry.y_offset != y->geometry.y_offset ||
+        u->geometry.width <= 0 || x->geometry.width <= 0 ||
+        // The synthetic advance corrects only the left glyph. If a font
+        // also adjusts its right glyph, this bounded shortcut is not exact.
+        v->geometry.width != y->geometry.width) continue;
+    int delta = u->geometry.width - x->geometry.width;
+    if (delta && abs(delta) <= x->geometry.width / 2) {
+      pairs->offset[pairs->count] = at;
+      pairs->advance[pairs->count++] = delta;
+    }
+  }
+  pango_glyph_string_free(pair);
+}
+
+
 static GString *insert_gaps(const char *s, int len, double size, WebGaps *gaps,
-                            PangoAttrList **attrs) {
-  int prev = 0;
+                            PangoAttrList **attrs, const WebGaps *pairs,
+                            int autospace) {
+  int prev = 0, j = 0;
+  int space = (int)lround(size * PANGO_SCALE / 8.0);
   gaps->count = 0;
   for (const char *p = s; p < s + len; p = g_utf8_next_char(p)) {
     gunichar c = g_utf8_get_char(p);
     if (g_unichar_ismark(c)) continue;
-    int kind = spacing_class(c);
-    if (kind && prev && kind != prev) {
+    int kind = autospace ? spacing_class(c) : 0;
+    int advance = 0;
+    if (j < pairs->count && pairs->offset[j] == p - s)
+      advance = pairs->advance[j++];
+    else if (kind && prev && kind != prev)
+      advance = space;
+    if (advance) {
       if (gaps->count == GAP_LIMIT) {
         gaps->count = 0;
         return NULL;
       }
-      gaps->offset[gaps->count++] = (int)(p - s);
+      gaps->offset[gaps->count] = (int)(p - s);
+      gaps->advance[gaps->count++] = advance;
     }
     prev = kind;
   }
   if (!gaps->count) return NULL;
   PangoRectangle ink = {0, 0, 0, 0};
-  PangoRectangle box = {0, 0, (int)lround(size * PANGO_SCALE / 8.0), 0};
+  PangoRectangle box = {0, 0, 0, 0};
   *attrs = pango_attr_list_new();
   GString *out = g_string_sized_new(len + gaps->count * OBJECT_BYTES);
   int start = 0;
   for (int i = 0; i < gaps->count; ++i) {
     int at = gaps->offset[i];
     g_string_append_len(out, s + start, at - start);
+    box.width = gaps->advance[i];
     PangoAttribute *gap = pango_attr_shape_new(&ink, &box);
     gap->start_index = out->len;
     g_string_append_unichar(out, 0xfffc);
@@ -157,7 +244,7 @@ typedef enum { CSS_ADVANCES, NATIVE_INK } WebShapeMode;
 static PangoLayout *web_layout(WebFonts *fonts, const uint8_t *text, int len,
                                const uint8_t *family, int family_len,
                                double size, int weight, WebGaps *gaps,
-                               WebShapeMode mode, double spacing) {
+                               WebShapeMode mode, double spacing, int autospace) {
   if (!text || !family || len < 1 || len > 16384 ||
       family_len < 1 || family_len > 256 ||
       !isfinite(size) || size <= 0 || size > 512 ||
@@ -188,7 +275,12 @@ static PangoLayout *web_layout(WebFonts *fonts, const uint8_t *text, int len,
     return layout;
   }
   PangoAttrList *attrs = NULL;
-  GString *expanded = gaps ? insert_gaps((const char *)text, len, size, gaps, &attrs) : NULL;
+  WebGaps pairs;
+  pairs.count = gaps->count = 0;
+  if (spacing == 0 && mixed_kana((const char *)text, len))
+    kana_pairs(layout, (const char *)text, len, &pairs);
+  GString *expanded = (autospace || pairs.count) ?
+      insert_gaps((const char *)text, len, size, gaps, &attrs, &pairs, autospace) : NULL;
   if (expanded) {
     text = (const uint8_t *)expanded->str;
     len = (int)expanded->len;
@@ -200,7 +292,7 @@ static PangoLayout *web_layout(WebFonts *fonts, const uint8_t *text, int len,
   if (spacing != 0) {
     if (!attrs) attrs = pango_attr_list_new();
     int start = 0;
-    int count = gaps ? gaps->count : 0;
+    int count = gaps->count;
     for (int i = 0; i <= count; ++i) {
       int end = i == count ? len : gaps->offset[i] + OBJECT_BYTES * i;
       PangoAttribute *attr = pango_attr_letter_spacing_new(
@@ -274,7 +366,7 @@ int32_t emoon_web_natural_metrics(const uint8_t *text, int32_t len,
   WebFonts *fonts = web_fonts();
   if (!fonts) return 0;
   PangoLayout *layout = web_layout(fonts, text, len, family, family_len, size,
-                                   weight, NULL, NATIVE_INK, 0);
+                                   weight, NULL, NATIVE_INK, 0, 0);
   if (!layout) return 0;
   PangoRectangle logical = {0};
   pango_layout_get_extents(layout, NULL, &logical);
@@ -313,7 +405,7 @@ double emoon_web_measure(const uint8_t *text, int32_t len,
   if (!fonts) return -1;
   WebGaps gaps;
   PangoLayout *layout = web_layout(fonts, text, len, family, family_len, size,
-                                   weight, autospace ? &gaps : NULL, CSS_ADVANCES, spacing);
+                                   weight, &gaps, CSS_ADVANCES, spacing, autospace);
   if (!layout) return -1;
   if (width >= 0) {
     pango_layout_set_wrap(layout, width == 0 ? PANGO_WRAP_WORD : PANGO_WRAP_WORD_CHAR);
@@ -354,30 +446,34 @@ int32_t emoon_web_line_boxes(const uint8_t *text, int32_t len,
   if (!out || capacity < 4 || !isfinite(room) || room <= 0 || room > 1048576) return 0;
   WebFonts *fonts = web_fonts();
   if (!fonts) return 0;
+  WebGaps gaps;
   PangoLayout *layout = web_layout(fonts, text, len, family, family_len, size,
-                                   weight, NULL, CSS_ADVANCES, 0.0);
+                                   weight, &gaps, CSS_ADVANCES, 0.0, 0);
   if (!layout) return 0;
   int width = (int)(room * PANGO_SCALE);
   pango_layout_set_width(layout, width);
   pango_layout_set_wrap(layout, PANGO_WRAP_WORD);
   int count = pango_layout_get_line_count(layout);
   int end = 0, written = 0;
+  int expanded_len = len + OBJECT_BYTES * gaps.count;
   if (count >= 2 && count <= capacity / 2) {
     for (int i = 0; i < count; ++i) {
       PangoLayoutLine *line = pango_layout_get_line_readonly(layout, i);
       if (!line || line->start_index != end || line->length <= 0 ||
-          line->length > len - end || line->resolved_dir != PANGO_DIRECTION_LTR) break;
+          line->length > expanded_len - end || line->resolved_dir != PANGO_DIRECTION_LTR) break;
       PangoRectangle logical;
       pango_layout_line_get_extents(line, NULL, &logical);
       if (logical.width <= 0 || logical.width > width) break;
       end += line->length;
-      out[2 * i] = end;
+      int source_end = source_offset(&gaps, end);
+      if (source_end <= (i ? out[2 * i - 2] : 0) || source_end > len) break;
+      out[2 * i] = source_end;
       out[2 * i + 1] = (int32_t)ceil(logical.width * (64.0 / PANGO_SCALE));
       ++written;
     }
   }
   g_object_unref(layout);
-  return end == len && written == count ? count : 0;
+  return end == expanded_len && written == count ? count : 0;
 #endif
 }
 
@@ -398,7 +494,7 @@ int32_t emoon_web_ellipsis(const uint8_t *text, int32_t len,
   if (!fonts) return -1;
   WebGaps gaps;
   PangoLayout *layout = web_layout(fonts, text, len, family, family_len, size,
-                                   weight, autospace ? &gaps : NULL, CSS_ADVANCES, spacing);
+                                   weight, &gaps, CSS_ADVANCES, spacing, autospace);
   if (!layout) return -1;
   pango_layout_set_width(layout, (int)(room * PANGO_SCALE));
   pango_layout_set_ellipsize(layout, PANGO_ELLIPSIZE_END);
@@ -410,7 +506,7 @@ int32_t emoon_web_ellipsis(const uint8_t *text, int32_t len,
     for (GSList *p = line->runs; p && cut < 0; p = p->next) {
       PangoGlyphItem *run = p->data;
       if (run->item->analysis.flags & PANGO_ANALYSIS_FLAG_IS_ELLIPSIS)
-        cut = autospace ? source_offset(&gaps, run->item->offset) : run->item->offset;
+        cut = source_offset(&gaps, run->item->offset);
     }
     /* CSS clips the first grapheme, rather than eliding the entire
      * line, when even that grapheme plus the ellipsis cannot fit. */
@@ -531,7 +627,7 @@ int32_t emoon_web_raster(const uint8_t *text, int32_t len,
   if (!fonts) return 0;
   WebGaps gaps;
   PangoLayout *layout = web_layout(fonts, text, len, family, family_len, size,
-                                   weight, autospace ? &gaps : NULL, CSS_ADVANCES, spacing);
+                                   weight, &gaps, CSS_ADVANCES, spacing, autospace);
   if (!layout) return 0;
   int ok = 0;
   if (pango_layout_get_line_count(layout) != 1) goto done;
