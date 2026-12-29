@@ -1,0 +1,262 @@
+{
+  "schema": 1,
+  "name": "Bounded opaque backdrop group opacity",
+  "windows": {
+    "main": {
+      "size": [
+        560,
+        280
+      ]
+    }
+  },
+  "probes": {
+    "panel": {
+      "id": "panel"
+    },
+    "tile": {
+      "id": "tile"
+    },
+    "bar": {
+      "id": "bar"
+    },
+    "whiteText": {
+      "id": "whiteText"
+    },
+    "canvas": {
+      "id": "canvas"
+    },
+    "colorTile": {
+      "id": "colorTile"
+    },
+    "colorText": {
+      "id": "colorText"
+    },
+    "whiteLabel": {
+      "id": "whiteText",
+      "text": "Apply"
+    },
+    "colorLabel": {
+      "id": "colorText",
+      "text": "Label"
+    },
+    "initial": {
+      "id": "status",
+      "text": "Ready"
+    },
+    "down": {
+      "id": "status",
+      "text": "Scroll 20"
+    },
+    "up": {
+      "id": "status",
+      "text": "Scroll 0"
+    }
+  },
+  "steps": [
+    {
+      "id": "open",
+      "observe": [
+        "panel",
+        "tile",
+        "bar",
+        "whiteText",
+        "canvas",
+        "colorTile",
+        "colorText",
+        "whiteLabel",
+        "colorLabel",
+        "initial"
+      ],
+      "ready": [
+        "initial"
+      ],
+      "window": "main"
+    },
+    {
+      "id": "down",
+      "observe": [
+        "panel",
+        "tile",
+        "bar",
+        "whiteText",
+        "canvas",
+        "colorTile",
+        "colorText",
+        "whiteLabel",
+        "colorLabel",
+        "down"
+      ],
+      "ready": [
+        "down"
+      ],
+      "action": {
+        "type": "wheel",
+        "at": [
+          120,
+          55
+        ],
+        "direction": "down",
+        "ticks": 1
+      },
+      "checks": [
+        {
+          "probe": "tile",
+          "axis": "y",
+          "range": [
+            -20,
+            -20
+          ]
+        },
+        {
+          "probe": "bar",
+          "axis": "y",
+          "range": [
+            -20,
+            -20
+          ]
+        },
+        {
+          "probe": "whiteText",
+          "axis": "y",
+          "range": [
+            -20,
+            -20
+          ]
+        },
+        {
+          "probe": "panel",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "canvas",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "colorTile",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "colorText",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "id": "up",
+      "observe": [
+        "panel",
+        "tile",
+        "bar",
+        "whiteText",
+        "canvas",
+        "colorTile",
+        "colorText",
+        "whiteLabel",
+        "colorLabel",
+        "up"
+      ],
+      "ready": [
+        "up"
+      ],
+      "action": {
+        "type": "wheel",
+        "at": [
+          120,
+          55
+        ],
+        "direction": "up",
+        "ticks": 1
+      },
+      "checks": [
+        {
+          "probe": "tile",
+          "axis": "y",
+          "range": [
+            20,
+            20
+          ]
+        },
+        {
+          "probe": "bar",
+          "axis": "y",
+          "range": [
+            20,
+            20
+          ]
+        },
+        {
+          "probe": "whiteText",
+          "axis": "y",
+          "range": [
+            20,
+            20
+          ]
+        },
+        {
+          "probe": "panel",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "canvas",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "colorTile",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "colorText",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ]
+        }
+      ]
+    }
+  ]
+}

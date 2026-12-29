@@ -1229,3 +1229,346 @@ test "counter content can start and stop matching across cached external styles"
     assert_eq(only_painted_run(page), expected)
   }
 }
+
+///|
+test "flex indentation does not stop centering the labels of buttons" {
+  guard @linux_text.require_grayscale_raster() is Ok(_) else { return }
+  let page = LiveDomLayout::new(440, 210)
+  for display in ["flex", "inline-flex"] {
+    for gap in ["", " \n  ", "<i> \t\n </i>"] {
+      let body = "<nav>" + gap + "<button>Move</button>" + gap +
+        "<button id='next'>Plain</button>" + gap +
+        "<button id='edge'>Code</button>" + gap + "</nav>"
+      page.set_document(body, css=[
+        "body{margin:0;font:16px/24px Arial}nav{display:" + display +
+        ";gap:12px}button{width:112px;height:40px;padding:0;border:none;font:inherit}" +
+        "i{display:contents}#edge{display:flex;align-items:flex-start}",
+      ])
+      let text = page.ensure_layout().cmds.filter(fn(c) { c.op == 5 })
+      assert_eq(text.length(), 3)
+      assert_eq(scrolled_box(page, "next").x, 124.0)
+      assert_eq(scrolled_box(page, "edge").x, 248.0)
+      assert_eq(text[0].y, text[1].y)
+      assert_eq(text[0].y - text[2].y, 8.0)
+    }
+  }
+}
+
+///|
+test "a flex row retains real anonymous text including non-breaking spaces" {
+  let page = LiveDomLayout::new(360, 200)
+  for (text, extra) in [("\t\n ", false), ("X", true), ("\u{a0}", true)] {
+    page.set_document(
+      "<nav><b>A</b>" + text + "<b id='end'>B</b></nav>",
+      css=["body{margin:0}nav{display:flex;gap:8px}b{width:54px}"],
+    )
+    ignore(page.ensure_layout())
+    let last = scrolled_box(page, "end")
+    if extra { assert_true(last.x > 62) } else { assert_eq(last.x, 62.0) }
+  }
+}
+
+///|
+test "an intervening text space is not standalone flex indentation" {
+  let page = LiveDomLayout::new(360, 200)
+  page.set_document("<div>Example</div>")
+  ignore(page.ensure_layout())
+  let style = page.source.unwrap().root.style
+  let measure : @core_layout.MeasureFunc = {
+    func: fn(_, _) {
+      { min_width: 8, max_width: 8, min_height: 16, max_height: 16 }
+    },
+  }
+  fn text(content : String) -> @node.Node {
+    @node.Node::text("#text", style, measure, content)
+  }
+  let items = [
+    text("\r"), text("\t"), @node.Node::leaf("a", style),
+    text("A"), text(" "), text("B"), @node.Node::leaf("b", style),
+    @node.Node::with_measure("#text", style, measure),
+  ]
+  strip_container_whitespace(items, true)
+  assert_eq(
+    items.map(item => item.text.unwrap_or(item.id)),
+    ["a", "A", " ", "B", "b", "#text"],
+  )
+}
+
+///|
+test "a suppressed marker paints no extra background or border after scrolling" {
+  let page = LiveDomLayout::new(240, 130)
+  let html =
+    #|<main id="panel" data-crater-domid="50"><ul><li>One</li><li>Two</li><li>Three</li></ul></main>
+  page.set_document(html, css=[
+    "body{margin:0}main{width:200px;height:80px;overflow:auto;scrollbar-width:none}ul{margin:0;padding:0;list-style:none}li{font:16px/20px Arial;box-sizing:border-box;margin-left:48px;height:40px;background:#cc7755;border:1px solid #315591;border-radius:12px}",
+  ])
+  for y in [0.0, 40.0, 0.0] {
+    page.request_scroll(50, 0, y)
+    let list = page.ensure_layout()
+    assert_eq(page.committed_scroll(50), Some((200.0, 120.0, 0.0, y)))
+    let paint = list.cmds.filter(c => c.rgba == 0xcc7755ffU || c.rgba == 0x315591ffU)
+    assert_false(paint.is_empty())
+    assert_true(paint.all(c => c.x == 48.0 && c.w == 152.0))
+    assert_eq(list.hit_test_id(38, 8), Some("panel"))
+    assert_true(list.bounding_rect_by_id("list-marker") is None)
+  }
+}
+
+///|
+test "list marker paint leaves real author IDs and pointer targets unambiguous" {
+  let page = LiveDomLayout::new(260, 160)
+  let html =
+    #|<main id="panel"><ul><li id="row">One</li></ul></main><div id="list-marker">Action</div>
+  for list in ["none", "disc"] {
+    page.set_document(html, css=[
+      "body{margin:0}main{width:210px}ul{padding:0;margin:0;list-style:" + list +
+      "}li{height:40px;margin-left:48px;font-size:16px}div{width:90px;height:34px}",
+    ])
+    let dl = page.ensure_layout()
+    assert_eq(dl.hit_test_id(38, 8), Some("panel"))
+    assert_eq(dl.hit_test_id(75, 10), Some("row"))
+    assert_eq(dl.hit_test_id(12, 55), Some("list-marker"))
+    assert_eq(dl.boxes.filter(b => b.id == "list-marker").length(), 1)
+    assert_eq(scrolled_box(page, "list-marker").y, 40.0)
+  }
+}
+
+///|
+test "visible markers retain text paint without copying the list item box or probe text" {
+  for (tag, marker) in [("ul", "•"), ("ol", "1.")] {
+    let page = LiveDomLayout::new(260, 160)
+    page.set_document("<" + tag + "><li id='row'>Label</li></" + tag + ">", css=[
+      "body{margin:0}ol,ul{margin:0;padding:0}li{color:#306193;margin-left:48px;height:40px;font:16px/20px Arial;border:1px solid #984639;background:#ffd264;border-radius:8px}",
+    ])
+    let probe = page.prepare_frame_probes(Map([("row", true)]), []).stringify()
+    assert_true(probe.contains("\"text\":\"Label\""))
+    let dl = page.ensure_layout()
+    let ink = dl.cmds.filter(c => c.op == 5 && c.x < 48)
+    assert_eq(ink.length(), 1)
+    let run = ink[0]
+    let i = run.text_offset.reinterpret_as_int()
+    let n = run.text_len.reinterpret_as_int()
+    assert_eq(@utf8.decode(dl.text_pool[i:i+n]), marker)
+    assert_eq(run.rgba, 0x306193ffU)
+    assert_eq(run.font_size, 16.0)
+    assert_false(dl.cmds.any(c => c.x < 48 && c.op is (1 | 2) &&
+      (c.rgba == 0x984639ffU || c.rgba == 0xffd264ffU)))
+  }
+}
+
+///|
+test "ordered list markers follow the element attributes and list boundaries" {
+  let page = LiveDomLayout::new(480, 500)
+  let advanced =
+    #|<ol start="98"><li></li><li></li><li></li><li value="-5"></li><li></li></ol>
+    #|<ol reversed><li></li><li></li><li value="21"></li><li></li></ol>
+    #|<ol reversed start="0"><li></li><li></li></ol>
+  let changed =
+    #|<ol><li></li><li></li></ol><ol start="  +4"><li></li><li value="0"></li></ol>
+  let css = ["body{margin:0}ol{margin:0;padding-left:90px}li{height:32px;font:16px/32px Arial}"]
+  for (html, expected) in [
+    (advanced, ["98.","99.","100.","-5.","-4.","4.","3.","21.","20.","0.","-1."]),
+    (changed, ["1.","2.","4.","0."]),
+    (advanced, ["98.","99.","100.","-5.","-4.","4.","3.","21.","20.","0.","-1."]),
+  ] {
+    page.set_document(html, css~)
+    let dl = page.ensure_layout()
+    let labels = dl.cmds.filter(c => c.op == 5).map(c => {
+      let i = c.text_offset.reinterpret_as_int()
+      let n = c.text_len.reinterpret_as_int()
+      @utf8.decode(dl.text_pool[i:i+n])
+    })
+    assert_eq(labels, expected)
+  }
+}
+
+///|
+test "decimal markers reserve the shaped advance and a trailing space on scroll" {
+  if @linux_text.require_grayscale_raster() is Err(_) { return }
+  let page = LiveDomLayout::new(280, 200)
+  page.set_document(
+    "<main data-crater-domid='91'><ol start='9999'><li></li><li></li><li></li></ol></main>",
+    css=[
+      "body{margin:0}main{height:64px;overflow-y:auto;scrollbar-width:none}ol{margin:0;padding:0 0 0 100px}li{height:32px;font:16px/32px Arial}",
+    ],
+  )
+  for y in [0.0,32.0,0.0] {
+    page.request_scroll(91,0,y)
+    let dl = page.ensure_layout()
+    let runs = dl.cmds.filter(c => c.op == 5)
+    assert_eq(runs.length(),3)
+    for i, marker in ["9999.", "10000.", "10001."] {
+      let text = @utf8.encode(marker + " ")
+      let face = @utf8.encode(web_family("Arial", marker))
+      let width = web_measure(text, text.length(), face, face.length(), 16, 400, -1, 0, 0)
+      assert_true(width > 32)
+      assert_true((runs[i].x + width - 100).abs() < 0.02)
+    }
+  }
+  assert_eq(page.reflow_count(),1)
+}
+
+///|
+test "ordered list HTML numbers accept signed decimal prefixes and reject missing or out of range digits" {
+  for (s, n) in [
+    (" \t\r\n\u{c}+0009tail", 9),
+    ("-002.7", -2),
+    ("-2147483648", -2147483648),
+    ("2147483647", 2147483647),
+    ("1_000", 1),
+    ("0x10", 0),
+  ] {
+    assert_eq(list_integer(Some(s)), Some(n))
+  }
+  for s in ["", " \t", " + 1", "--4", "\u{a0}1", "2147483648", "-2147483649"] {
+    assert_eq(list_integer(Some(s)), None)
+  }
+  assert_eq(list_integer(None), None)
+}
+
+///|
+test "reversed counters skip absent boxes and resume after nested lists" {
+  let page = LiveDomLayout::new(480, 500)
+  let html =
+    #|<ol reversed>
+    #| <li></li><li style="display:none" value="17"></li>
+    #| <li><ol start="8"><li></li><li></li></ol></li>
+    #| <li></li>
+    #|</ol>
+  page.set_document(html, css=[
+    "body{margin:0}ol{margin:0;padding-left:52px}li{min-height:24px;font:16px/24px Arial}",
+  ])
+  let dl = page.ensure_layout()
+  let markers = dl.cmds.filter(c => c.op == 5)
+  let outer = []
+  let inner = []
+  for c in markers {
+    let i = c.text_offset.reinterpret_as_int()
+    let n = c.text_len.reinterpret_as_int()
+    let label = @utf8.decode(dl.text_pool[i:i+n])
+    if c.x < 52 { outer.push(label) } else { inner.push(label) }
+  }
+  assert_eq(outer, ["3.", "2.", "1."])
+  assert_eq(inner, ["8.", "9."])
+}
+
+///|
+test "descendant rules keep positioned anonymous inline boxes while scrolling" {
+  let page = LiveDomLayout::new(400, 230)
+  let html =
+    #|<main data-crater-domid="910"><div class="card"><span data-crater-domid="911"></span><strong>Apply</strong></div></main>
+  let css =
+    #|body{margin:0}
+    #|main{width:220px;height:90px;overflow:auto;scrollbar-width:none}
+    #|.card{position:relative;width:180px;height:140px}
+    #|.card > span{position:absolute;left:12px;top:70px;width:50px;height:40px;background:#bbd5f0}
+    #|.card > strong{position:absolute;left:80px;top:70px}
+  page.set_document(html, css=[css])
+  page.ensure_geometry()
+  guard page.committed_bounds(911) is Some(marker) else { fail("no marker") }
+  assert_eq((marker.x, marker.y, marker.width, marker.height), (12.0, 70.0, 50.0, 40.0))
+  for y in [70.0, 20.0, 70.0] {
+    let dl = page.ensure_layout()
+    let fill = dl.cmds.filter(c => c.op == 1 && c.rgba == 0xbbd5f0ffU)
+    assert_eq(fill.map(c => (c.x, c.y, c.w, c.h)), [(12.0, y, 50.0, 40.0)])
+    assert_eq(page.committed_bounds(911).map(b => b.y), Some(y))
+    assert_eq(page.wheel(50, 45, 0, if y > 20 { 50 } else { -50 }), Some(910))
+  }
+}
+
+///|
+test "scoped display values preserve plain inline tags without inventing attributes" {
+  let page = LiveDomLayout::new(340, 170)
+  let css =
+    #|body{margin:0}
+    #|section > i{display:block;width:54px;height:24px;background:#304560}
+    #|section > i[style]{background:#ff0000}
+    #|section.off > i{display:none}
+    #|section > em{display:inline-block;width:58px;height:18px;background:#234567}
+  for hide in [false,true,false] {
+    let state = if hide { "off" } else { "" }
+    let html = "<section class='" + state + "'><i></i><em></em></section>"
+    page.set_document(html, css=[css])
+    let dl = page.ensure_layout()
+    assert_false(dl.cmds.any(c => c.op == 1 && c.rgba == 0xff0000ffU))
+    let bars = dl.cmds.filter(c => c.op == 1 && c.rgba == 0x304560ffU)
+    assert_eq(bars.map(c => (c.w,c.h)), if hide { [] } else { [(54.0,24.0)] })
+    let icon = dl.cmds.filter(c => c.op == 1 && c.rgba == 0x234567ffU)
+    assert_eq(icon.map(c => (c.w,c.h)), [(58.0,18.0)])
+  }
+}
+
+///|
+test "descendant display none suppresses text without changing a local display override" {
+  let page = LiveDomLayout::new(320, 150)
+  let sheet = "main span{display:none}main i{display:block;width:55px;height:24px;background:#112244}"
+  let html = "<main><span>omit</span><span style='display:block'>Hello</span><i style='display:none'></i></main>"
+  page.set_document(html, css=[sheet])
+  let dl = page.ensure_layout()
+  assert_eq(dl.cmds.filter(c => c.op == 5).map(c => c.text_len), [5U])
+  assert_false(dl.cmds.any(c => c.op == 1 && c.rgba == 0x112244ffU))
+}
+///|
+test "overlapping paint fades once against an opaque parent during scroll" {
+  let page = LiveDomLayout::new(310, 200)
+  let html =
+    #|<main data-crater-domid="920"><div class="block"><span id="bar"></span><strong>Apply</strong></div></main>
+  let sheet =
+    #|body{margin:0;background:white}
+    #|main{width:220px;height:70px;overflow:auto;scrollbar-width:none}
+    #|.block{position:relative;width:185px;height:120px;background:#102030;opacity:.4}
+    #|#bar{position:absolute;top:30px;left:12px;width:50px;height:40px;background:#bbd5f0}
+    #|strong{position:absolute;top:30px;left:80px;color:white;line-height:40px}
+  page.set_document(html, css=[sheet])
+  for top in [30.0, 10.0, 30.0] {
+    let dl = page.ensure_layout()
+    guard dl.bounding_rect_by_id("bar") is Some(box) else { fail("missing bar") }
+    assert_eq((box.x, box.y, box.width, box.height), (12.0, top, 50.0, 40.0))
+    assert_true(dl.cmds.any(c => c.op == 1 && c.rgba == 0x10203066U))
+    assert_true(dl.cmds.any(c => c.op == 1 && c.w == 50.0 && c.rgba == 0xe4eef9ffU))
+    assert_eq(dl.cmds.filter(c => c.op == 5).map(c => c.rgba), [0xffffffffU])
+    assert_eq(page.wheel(45, 47, 0, if top == 30 {20} else {-20}), Some(920))
+  }
+}
+
+///|
+test "partial opacity on text retains its source alpha over a colored canvas" {
+  let html =
+    #|<section><div><strong>Label</strong></div></section>
+  let css =
+    #|body{margin:0;background:#204060}
+    #|section{padding:24px}
+    #|div{width:160px;height:54px;background:#f0def0;opacity:.5}
+    #|strong{line-height:38px;color:rgba(224,64,160,.5)}
+  let dl = render_html_to_display_list(html, [css], 248, 142)
+  guard dl.cmds.filter(c => c.op == 5) is [text] else { fail("label") }
+  assert_eq(text.rgba, 0x80408080U)
+}
+
+///|
+test "a patterned backdrop cannot be treated as a solid background" {
+  let html =
+    #|<main><i></i><div><strong>Apply</strong></div></main>
+  let sheet =
+    #|body{margin:0;background:white}
+    #|main{position:relative;width:240px;height:80px}
+    #|i{position:absolute;left:0;top:0;width:84px;height:80px;background:#55aa11}
+    #|div{position:absolute;left:24px;top:12px;width:165px;height:60px;background:#123456;opacity:.4}
+    #|strong{color:white}
+  let dl = render_html_to_display_list(html,[sheet],340,200)
+  assert_eq(dl.cmds.filter(c => c.op == 5).map(c => c.rgba), [0xffffff66U])
+}
+
+///|
+test "text in a tall line above a fading tile does not tint its descendants" {
+  let html =
+    #|<div style="top:20px"><strong>Title</strong></div><div style="top:114px;opacity:.4"><strong>Next</strong></div>
+  let sheet =
+    #|body{margin:0;background:white;font:16px/32px Arial}
+    #|div{position:absolute;left:24px;width:166px;height:64px;color:white;background:#102030;line-height:64px;border-radius:10px}
+    #|strong{position:absolute;left:64px;top:0}
+  let dl = render_html_to_display_list(html, [sheet], 340, 272)
+  assert_eq(dl.cmds.filter(c => c.op == 5).map(c => c.rgba), [
+    0xffffffffU, 0xffffffffU,
+  ])
+}

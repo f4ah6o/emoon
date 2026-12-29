@@ -250,22 +250,22 @@ fn parse_rgb_triplet(expr : String) -> (Int, Int, Int)? {
   }
   if trimmed.has_prefix("rgb(") && trimmed.has_suffix(")") {
     let inner = trimmed[4:trimmed.length() - 1].trim().to_owned()
-    let norm = inner.replace(old=",", new=" ")
+    // Both commas separate channels, even without adjacent spaces.
+    // This shortcut represents three absolute channels, without alpha.
+    if inner.contains("/") || inner.contains("%") { return None }
+    let norm = inner.replace_all(old=",", new=" ")
     let nums : Array[Int] = []
     for part in norm.split(" ") {
       let tok = part.trim().to_owned()
       if tok == "" {
         continue
       }
-      if tok == "/" {
-        break
-      }
       match parse_double_prefix(tok) {
         Some(v) => nums.push(v.to_int())
         None => return None
       }
     }
-    if nums.length() >= 3 {
+    if nums.length() == 3 {
       return Some((nums[0], nums[1], nums[2]))
     }
   }

@@ -1,0 +1,24 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Bounded group opacity during scroll</title>
+<style>
+body { margin:0; background:white; font:16px/24px Arial; color:#203342 }
+#panel { position:absolute; left:20px; top:20px; width:220px; height:70px;
+  overflow:auto; scrollbar-width:none; background:white }
+#tile { position:relative; width:185px; height:90px; background:#102030; opacity:.4 }
+#bar { position:absolute; top:30px; left:12px; width:50px; height:40px; background:#bbd5f0 }
+#whiteText { position:absolute; top:30px; left:80px; color:white; font:bold 24px/40px Arial }
+#canvas { position:absolute; left:280px; top:20px; width:220px; height:142px; background:#204060 }
+#colorTile { position:absolute; left:24px; top:24px; width:160px; height:54px; background:#f0def0; opacity:.5 }
+#colorText { position:absolute; left:12px; top:4px; color:rgba(224,64,160,.5); font:bold 24px/38px Arial }
+#status { position:absolute; left:20px; top:120px }
+</style>
+<div id="panel"><div id="tile"><span id="bar"></span><strong id="whiteText">Apply</strong></div></div>
+<div id="canvas"><div id="colorTile"><strong id="colorText">Label</strong></div></div>
+<div id="status">Ready</div>
+<script>
+const statusBox=document.getElementById('status')
+document.getElementById('panel').addEventListener('scroll',()=>{
+  statusBox.textContent='Scroll '+document.getElementById('panel').scrollTop
+})
+</script>

@@ -806,8 +806,33 @@ fn ScrollState::place(
     let sort = needs_stacking(n.children)
     let positions : Array[(Int32, @node.Node)] = []
     for i, child in n.children {
-      if child.id == "#list-marker" && eliminate {
-        children[i] = { ..child, text: None, }
+      // The painter appends a synthetic text leaf containing a copy of
+      // the entire item style. It has no layout slot or DOM identity.
+      // Suppressing just the glyph would leave the background and border
+      // as an extra box in the margin. Visible markers inherit text only.
+      if child.id == "#list-marker" {
+        let omit = eliminate || s.display is (None | Contents)
+        let p = child.paint
+        let ink = {
+          ..@model.PaintProperties::default(),
+          visibility: if omit { Hidden } else { p.visibility },
+          color: p.color,
+          font_size: p.font_size,
+          line_height: p.line_height,
+          letter_spacing: p.letter_spacing,
+          word_spacing: p.word_spacing,
+          font_weight: p.font_weight,
+          is_bold: p.is_bold,
+          font_family: p.font_family,
+        }
+        let marker = { ..child, paint: ink }
+        children[i] = if omit {
+          marker
+        } else {
+          decimal_marker(
+            marker, uid, hints.markers, s.writing_mode == HorizontalTb && s.direction == Ltr,
+          )
+        }
         continue
       }
       j = matching_child(src, j)

@@ -300,3 +300,33 @@ test "letter spacing moves later glyphs, keeps the first in place and rejects ov
   }
   assert_true(raster_text(cmd, "mmmm", "DejaVu Sans", 400, 65536, spacing=1024) is None)
 }
+
+///|
+test "a monospace fallback preserves primary ink without changing terminal cells" {
+  guard @linux_text.require_grayscale_raster() is Ok(_) else { return }
+  let cmd = make_cmd(
+    5,
+    10.5,
+    10,
+    130,
+    24,
+    0x334455aaU,
+    font_size=14,
+    text_len=5U,
+  )
+  for
+    family in [
+      "monospace,serif", "DejaVu Sans Mono,monospace", "DejaVu Sans Mono,monospace,Noto Sans CJK JP",
+    ] {
+    assert_true(raster_text(cmd, "Frame", family, 400, 65536) is None)
+  }
+  fn render(family : String) -> Bytes raise {
+    guard raster_text(cmd, "Frame", family, 400, 65536)
+      is Some((_, _, _, pixels)) else {
+      fail("proportional run did not render")
+    }
+    pixels
+  }
+  let primary = render("DejaVu Sans")
+  assert_true(primary == render("DejaVu Sans,DejaVu Sans Mono,monospace"))
+}

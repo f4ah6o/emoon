@@ -1,0 +1,55 @@
+<!doctype html>
+<meta charset="utf-8" />
+<title>List markers</title>
+<style>
+  body { margin: 0; font: 16px/24px Arial; color: #203342; background: white }
+  #panel {
+    position: absolute; left: 24px; top: 24px; width: 300px; height: 120px;
+    overflow: auto; scrollbar-width: none; background: #eff3f9;
+  }
+  ul, ol { margin: 0; padding: 0; width: 268px }
+  ul { list-style: none }
+  li {
+    margin-left: 48px; padding-left: 12px; height: 40px; line-height: 40px;
+    background: #c5e9dd; border-radius: 12px;
+  }
+  ul li:hover { background: #71c5ef }
+  ol { position: absolute; left: 24px; top: 176px }
+  ol li { background: #ffd4ac }
+  #list-marker {
+    position: absolute; left: 354px; top: 24px; width: 160px; height: 40px;
+    text-align: center; line-height: 40px; background: #183f76; color: white;
+  }
+  #status { position: absolute; left: 354px; top: 91px }
+</style>
+<div id="panel">
+  <ul>
+    <li id="first">North</li>
+    <li>East</li>
+    <li>South</li>
+    <li>West</li>
+    <li id="last">Home</li>
+  </ul>
+</div>
+<ol>
+  <li id="alpha">First item</li>
+  <li id="beta">Second item</li>
+</ol>
+<div id="list-marker" role="button">Action</div>
+<div id="status">Ready</div>
+<script>
+  const statusBox = document.getElementById('status')
+  let panelClicks = 0
+  let buttonClicks = 0
+  function report() {
+    statusBox.textContent = 'Panel ' + panelClicks + ' Button ' + buttonClicks
+  }
+  document.getElementById('panel').addEventListener('click', () => {
+    panelClicks++
+    report()
+  })
+  document.getElementById('list-marker').addEventListener('click', () => {
+    buttonClicks++
+    report()
+  })
+</script>

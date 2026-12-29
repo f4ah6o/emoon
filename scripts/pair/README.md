@@ -102,6 +102,10 @@ node cli.mjs run --scenario examples/panes.json --app examples/panes-app \
 
 `examples/svg-definitions.json` では、SVG の定義を参照する2つのアイコンを表示します。左だけ参照を切り替えて戻し、定義とその子の矩形は 0×0 のまま、右のアイコンとボタンは移動しないことを調べます。
 
+`examples/font-fallback.json` では、未導入のフォントを先頭にした CSS の候補リストと、使用するフォントを直接指定したラベルの幅を比較します。横に32px 移動し、等幅から可変幅に切り替えた直後の `scrollLeft` と `scrollWidth`、等幅に戻したときの位置を検査します。Linux では Liberation フォントを使用します。
+
+`examples/list-markers.json` は、リスト記号を消したパネルと、番号を表示するリストを使います。スクロール前後で行の左余白を押し、`id="list-marker"` を持つ別のボタンが反応しないこと、番号を除く項目名、ホバーとスクロール位置を確認します。
+
 `examples/color-wheels.json` では、インライン SVG の図形で切り抜いた円すいグラデーションと、負の原点を持つ図形を表示します。内部のパネルをスクロールし、幅を縮小して戻る方向へ移動したときの色、重なり、位置を比較します。
 
 `examples/orientation.json` は、回転した SVG の向きと、回転前後で異なる寸法を比較します。幅を縮めて戻すたびに、`getBoundingClientRect()` の外接矩形、`clientWidth`、`offsetWidth`、`ResizeObserver` の枠線と内容の寸法を確認します。
@@ -141,6 +145,10 @@ node cli.mjs run --scenario examples/ipc-primary.json --app ../../tests/fixtures
   --electron "$ELECTRON_BIN" --emoon "$EMOON_BIN" --repeat 3 --out ipc-primary
 node cli.mjs run --scenario examples/svg-definitions.json --app examples/svg-definitions-app \
   --electron "$ELECTRON_BIN" --emoon "$EMOON_BIN" --repeat 3 --out svg-definitions
+node cli.mjs run --scenario examples/font-fallback.json --app examples/font-fallback-app \
+  --electron "$ELECTRON_BIN" --emoon "$EMOON_BIN" --repeat 3 --out font-fallback
+node cli.mjs run --scenario examples/list-markers.json --app examples/list-markers-app \
+  --electron "$ELECTRON_BIN" --emoon "$EMOON_BIN" --repeat 3 --out list-markers
 node cli.mjs run --scenario examples/color-wheels.json --app examples/color-wheels-app \
   --electron "$ELECTRON_BIN" --emoon "$EMOON_BIN" --repeat 3 --out color-wheels
 node cli.mjs run --scenario examples/orientation.json --app examples/orientation-app \

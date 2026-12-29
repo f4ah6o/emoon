@@ -11,7 +11,7 @@ priv enum WebLeading {
 ///|
 // A later font:inherit needs the parent's leading (fixed or relative)
 // and weight, even if both came from a shorthand. Only read absolute
-// font sizes here. Leave family names and relative weights to Crater.
+// font sizes here. Relative weights still belong to Crater.
 fn shorthand_metrics(value : String) -> (String?, WebLeading?) {
   let slash = value.find("/").unwrap_or(value.length())
   let mut weight = None
@@ -44,11 +44,14 @@ fn shorthand_metrics(value : String) -> (String?, WebLeading?) {
 ///|
 // Hints lost when Crater resolves CSS to lengths and intrinsic control sizes.
 priv struct TextLayoutHints {
+  families : Map[Int, String]
   normal_text : Map[Int, Bool]
   auto_inputs : Map[Int, Bool]
   autospace : Map[Int, Bool]
   clip_svg : Map[Int, Bool]
   wrapped : Map[Int, WrappedText]
+  markers : Map[Int, DecimalMarker]
+  borders : Map[Int, @values.Rect[@values.Color?]]
 }
 
 ///|
@@ -70,13 +73,16 @@ fn resolve_display_vars(
   effects : Map[Int,ScrollStyle],
   hints : TextLayoutHints,
 ) -> Unit {
+  let available : Map[String, String] = Map([])
   let names : Map[String,Bool] = Map([])
   let mut scrollbar = false
   let mut effects_found = false
+  let mut display_rules = false
   let mut pointer = false
   let mut typography = false
   let mut inputs = false
   let mut mixes = false
+  let mut border_colors = false
   let mut shadow_vars = false
   let hide_scrollbars = @env.get_env_var("EMOON_HIDE_SCROLLBARS") == Some("1")
   fn gutter_prop(key : String) -> Bool {
@@ -105,14 +111,20 @@ fn resolve_display_vars(
           mixes = true
           collect(v)
         }
+        if border_color_property(decl.property) && decl.value is Value(v) &&
+          (decl.property.has_suffix("-color") || v.contains("rgb") || v.contains("var(") || v.contains("color-mix(")) {
+          border_colors = true
+          collect(v)
+        }
         if decl.property == "box-shadow" && decl.value is Value(v) && v.contains("var(") {
           shadow_vars = true
           collect(v)
         }
         if gutter_prop(decl.property) { scrollbar = true }
         if effect_prop(decl.property) { effects_found = true }
+        if decl.property == "display" && !bar { display_rules = true }
         if ((bar && decl.property is ("width" | "height")) || gutter_prop(decl.property) || effect_prop(decl.property) ||
-            decl.property is ("display" | "font" | "font-size" | "font-weight" | "line-height" | "text-autospace")) && decl.value is Value(v) {
+            decl.property is ("display" | "font" | "font-family" | "font-size" | "font-weight" | "line-height" | "text-autospace")) && decl.value is Value(v) {
           collect(v)
         }
       }
@@ -128,6 +140,10 @@ fn resolve_display_vars(
   // PaintNode retains tag#id only. Reserve existing IDs before temporarily
   // tagging anonymous masks; these keys must not enter the hit-test map.
   let reserved : Map[String,Bool] = Map([])
+  let ordered : Array[@html.Element] = []
+  // A local use can precede or follow its template. Reserve every ID as
+  // usual, even in templates which will not need a display cascade.
+  let uses : Map[String,Bool] = Map([])
   fn reserve(el : @html.Element) -> Unit {
     // Both the first HTML paint and later live snapshots need the same
     // empty caret line. Add it only to the private rendering tree, after
@@ -137,9 +153,14 @@ fn resolve_display_vars(
       !(el.tag is ("input" | "textarea" | "select" | "img" | "svg" | "br" | "hr")) {
       el.children.push(Text("\u{200b}"))
     }
+    if el.tag == "ol" { ordered.push(el) }
     if el.tag == "input" { inputs = true }
     if el.tag == "button" { typography = true }
     if el.tag == "svg" { scrollbar = true }
+    if el.tag == "use" {
+      if el.attributes.get("href") is Some(ref_id) { uses[ref_id] = true }
+      if el.attributes.get("xlink:href") is Some(ref_id) { uses[ref_id] = true }
+    }
     el.attributes.remove("data-emoon-scrollbar")
     if el.attributes.get(@renderer.crater_dom_id_attr) is Some(id) { reserved[id] = true }
     if el.attributes.contains("data-emoon-focus") { effects_found = true }
@@ -148,8 +169,15 @@ fn resolve_display_vars(
         shadow_vars = true
         collect(style)
       }
+      if style.contains("border") && (style.contains("-color") || style.contains("rgb") || style.contains("var(") || style.contains("color-mix(")) {
+        border_colors = true
+        collect(style)
+      }
       if style.contains("-webkit-line-clamp") { clamps = true }
-      if style.contains("font") || style.contains("line-height") || style.contains("text-autospace") { typography = true }
+      if style.contains("font") || style.contains("line-height") || style.contains("text-autospace") {
+        typography = true
+        collect(style)
+      }
       if style.contains("overflow") || style.contains("scrollbar-") { scrollbar = true }
       if style.contains("position") || style.contains("translate") || style.contains("overscroll") || style.contains("clip-path") || style.contains("list-style") { effects_found = true }
     }
@@ -159,6 +187,21 @@ fn resolve_display_vars(
     for child in el.children { if child is Element(e) { reserve(e) } }
   }
   reserve(root)
+  let mut serial = 0
+  // The live renderer already supplied a stable id. Static documents may
+  // need a private id as well. It is excluded from selector matching.
+  fn layout_id(el : @html.Element) -> Int {
+    if el.attributes.get(@renderer.crater_dom_id_attr) is Some(value) {
+      let uid = @string.parse_int(value) catch { _ => -1 }
+      if uid >= 0 { return uid }
+    }
+    while reserved.contains(serial.to_string()) { serial += 1 }
+    let uid = serial
+    serial += 1
+    el.attributes[@renderer.crater_dom_id_attr] = uid.to_string()
+    uid
+  }
+  for list in ordered { collect_ordered_items(list, layout_id, hints.markers) }
   for _ in 0..<4 {
     let before = names.length()
     for sheet in prepared.stylesheets {
@@ -178,9 +221,10 @@ fn resolve_display_vars(
           { ..d, property: match d.property { "width" => "-emoon-scrollbar-size"; "height" => "-emoon-scrollbar-height"; _ => "-emoon-scrollbar-display" } }
         })
       } else { rule.declarations.filter(fn(d) {
-        if d.property is ("text-align" | "font-weight" | "line-height" | "font" | "text-autospace") { typography = true; return true }
+        if d.property is ("text-align" | "font-family" | "font-weight" | "line-height" | "font" | "text-autospace") { typography = true; return true }
         if d.property == "pointer-events" { pointer = true; return true }
         if shadow_vars && d.property == "box-shadow" { return true }
+        if border_colors && border_color_property(d.property) { return true }
         if mixes && d.property is ("background" | "background-color") { return true }
         if gutter_prop(d.property) || effect_prop(d.property) { return true }
         if mask_prop(d.property) { has_masks = true; return true }
@@ -194,12 +238,11 @@ fn resolve_display_vars(
       }
     }
   }
-  if !inputs && !typography && !has_masks && names.is_empty() && !clamps && !scrollbar && !effects_found && !pointer { return }
-  let mut serial = 0
+  if !inputs && !display_rules && !border_colors && !typography && !has_masks && names.is_empty() && !clamps && !scrollbar && !effects_found && !pointer { return }
   let sheets = [@css.IndexedStylesheet::new(index)]
   narrow_style_candidates(root, sheets, scrollbars=scrollbar)
   let media = Some(@css.MediaEnvironment::with_color_scheme(ctx.viewport_width, ctx.viewport_height, ctx.color_scheme))
-  fn visit(el : @html.Element, parent : @css.Element?, inherited : Map[String,String], parent_leading : WebLeading?, centered : Bool, weight : String?, blocked : Bool, inherited_spacing : Bool) -> @html.Element {
+  fn visit(el : @html.Element, parent : @css.Element?, inherited : Map[String,String], parent_leading : WebLeading?, centered : Bool, weight : String?, blocked : Bool, inherited_spacing : Bool, inherited_family : String?, in_svg : Bool) -> @html.Element {
     let mut sel = @css.Element::with_classes(el.tag, el.classes)
     if el.id is Some(id) { sel = sel.set_id(id) }
     if parent is Some(p) { sel = sel.set_parent(p) }
@@ -211,12 +254,14 @@ fn resolve_display_vars(
       ("" | "text" | "number" | "tel" | "email" | "url" | "password" | "search")
     let inline_mask = inline.contains("mask") && el.children.is_empty()
     let inline_font = inline.contains("font") || inline.contains("line-height") || inline.contains("text-autospace")
+    let inline_border = border_colors && inline.contains("border")
     let inline_shadow = shadow_vars && inline.contains("box-shadow")
     let inline_clamp = clamps && (inline.contains("display") || inline.contains("-webkit-"))
-    let declarations = if !inline.is_empty() && (inline.contains("pointer-events") || inline_mask || text_input || inline_font || inline_shadow || inline_clamp || scrollbar || effects_found) && @css.parse_stylesheet("*{" + inline + "}").rules is [rule] {
+    let declarations = if !inline.is_empty() && (inline.contains("pointer-events") || inline_mask || text_input || inline_font || inline_shadow || inline_border || inline_clamp || scrollbar || effects_found) && @css.parse_stylesheet("*{" + inline + "}").rules is [rule] {
       rule.declarations.filter(fn(d) { mask_prop(d.property) || gutter_prop(d.property) || effect_prop(d.property) || d.property == "pointer-events" ||
         (inline_shadow && d.property == "box-shadow") ||
-        (inline_font && d.property is ("font" | "font-size" | "font-weight" | "line-height" | "text-autospace")) ||
+        (inline_border && border_color_property(d.property)) ||
+        (inline_font && d.property is ("font" | "font-family" | "font-size" | "font-weight" | "line-height" | "text-autospace")) ||
         (inline_clamp && d.property is ("display" | "-webkit-line-clamp" | "-webkit-box-orient")) ||
         (text_input && d.property is ("box-sizing" | "width")) })
     } else { [] }
@@ -243,33 +288,23 @@ fn resolve_display_vars(
       }
     }
     let mut vars = inherited
-    if inline.contains("--") || rules.properties().any(fn(k) { names.contains(k) }) { vars = inherited.copy() }
-    for key in rules.properties() {
+    let properties = rules.properties()
+    if inline.contains("--") || properties.any(fn(k) { names.contains(k) }) { vars = inherited.copy() }
+    for key in properties {
       if names.contains(key) && rules.get_value(key) is Some(v) { vars[key] = v }
     }
     let mut explicit = false
+    let mut positioned = false
     if inline != "" {
       for part in inline.split(";") {
         let decl = part.trim().to_owned()
         if decl.find(":") is Some(i) {
           let key = decl[:i].trim().to_owned()
-          if key == "display" { explicit = true }
+          if key.to_lower() == "display" { explicit = true }
+          if key.to_lower() == "position" { positioned = true }
           if names.contains(key) { vars[key] = decl[i+1:].trim().to_owned() }
         }
       }
-    }
-    // The live renderer already supplied a stable id. Static documents may
-    // need a private id as well. It is excluded from selector matching.
-    fn dom_id() -> Int {
-      if el.attributes.get(@renderer.crater_dom_id_attr) is Some(value) {
-        let uid = @string.parse_int(value) catch { _ => -1 }
-        if uid >= 0 { return uid }
-      }
-      while reserved.contains(serial.to_string()) { serial += 1 }
-      let uid = serial
-      serial += 1
-      el.attributes[@renderer.crater_dom_id_attr] = uid.to_string()
-      uid
     }
     fn resolved(key : String, fallback : String) -> String {
       match rules.get_value(key) {
@@ -282,7 +317,7 @@ fn resolve_display_vars(
     if el.tag == "svg" && parent is Some(_) &&
       el.attributes.get("overflow").unwrap_or("hidden") == "hidden" &&
       !rules.has("overflow") && !rules.has("overflow-x") && !rules.has("overflow-y") {
-      hints.clip_svg[dom_id()] = true
+      hints.clip_svg[layout_id(el)] = true
     }
     if effects_found {
       let focus = el.tag is ("textarea"|"input") && el.attributes.contains("data-emoon-focus") &&
@@ -297,7 +332,7 @@ fn resolve_display_vars(
       let stop_x = resolved("overscroll-behavior-x",if parts.is_empty() { "auto" } else { parts[0].to_owned() }) is ("contain" | "none")
       let stop_y = resolved("overscroll-behavior-y",if parts.is_empty() { "auto" } else { parts[parts.length()-1].to_owned() }) is ("contain" | "none")
       if focus || sticky || translate != "" || stop_x || stop_y || none || clip.has_prefix("inset(") {
-        effects[dom_id()] = { focus, sticky, translate, stop_x, stop_y, no_marker: none, clip }
+        effects[layout_id(el)] = { focus, sticky, translate, stop_x, stop_y, no_marker: none, clip }
       }
     }
     if scrollbar && (rules.has("scrollbar-gutter") || rules.has("overflow") || rules.has("overflow-y") || rules.has("overflow-x")) &&
@@ -314,11 +349,15 @@ fn resolve_display_vars(
       if (!hide_scrollbars || gutter != "auto") &&
          gutter is ("auto" | "stable" | "stable both-edges" | "both-edges stable") &&
          mode is ("auto" | "thin") {
-        gutters[dom_id()] = { width:size("-emoon-scrollbar-size"), height:size("-emoon-scrollbar-height"),
+        gutters[layout_id(el)] = { width:size("-emoon-scrollbar-size"), height:size("-emoon-scrollbar-height"),
           stable: gutter != "auto", both: gutter.contains("both-edges"),
           custom: rules.has("-emoon-scrollbar-size") || rules.has("-emoon-scrollbar-height"),
           vertical:false, horizontal:false }
       }
+    }
+    if border_colors && properties.any(border_color_property) &&
+       border_color_hints(rules, vars) is Some(colors) {
+      hints.borders[layout_id(el)] = colors
     }
     let mut style = inline
     // Scoped custom properties can only be expanded after the cascade.
@@ -355,7 +394,7 @@ fn resolve_display_vars(
       if !rules.has("box-sizing") && input_type != "search" {
         style += ";box-sizing:content-box"
       }
-      if resolved("width", "auto") == "auto" { hints.auto_inputs[dom_id()] = true }
+      if resolved("width", "auto") == "auto" { hints.auto_inputs[layout_id(el)] = true }
     }
     // Chromium centers a button's label by default. An author declaration
     // (including start, inherit or initial) takes precedence over this UA rule.
@@ -383,6 +422,28 @@ fn resolve_display_vars(
     }
     let font = rules.get_value("font")
     let inherit_font = font is Some("inherit" | "unset")
+    let family = if rules.has("font-family") && !reset_by_font("font-family") {
+      match resolved("font-family", "") {
+        "inherit" | "unset" => inherited_family
+        value => web_family_stack(value, available)
+      }
+    } else if inherit_font {
+      inherited_family
+    } else if font is Some(raw) {
+      let resolved_font = @css_prepare.resolve_css_variables(raw, vars)
+      let reset = reset_by_font("font-family")
+      if (reset || resolved_font.contains(",")) && shorthand_families(resolved_font) is Some(list) {
+        web_family_stack(list, available, reset~)
+      } else { None }
+    } else if el.tag is ("textarea" | "input" | "select" | "button" | "code" |
+                         "pre" | "samp" | "kbd" | "tt") {
+      None
+    } else { inherited_family }
+    // Inline formatting also uses the parent face for its baseline,
+    // even when all the text belongs to an inline child.
+    if family is Some(f) && !el.children.is_empty() {
+      hints.families[layout_id(el)] = f
+    }
     let (short_weight, short_leading) = match font {
       Some(value) if !inherit_font => shorthand_metrics(value)
       _ => (None, None)
@@ -481,23 +542,49 @@ fn resolve_display_vars(
       _ => inherited_spacing
     }
     if spacing && el.children.any(fn(c) { c is Text(_) }) {
-      hints.autospace[dom_id()] = true
+      hints.autospace[layout_id(el)] = true
     }
     if leading is Some(FontMetrics) && el.children.any(fn(c) { c is Text(_) }) {
-      hints.normal_text[dom_id()] = true
+      hints.normal_text[layout_id(el)] = true
     }
-    if !explicit && rules.get_value("display") is Some(raw) && raw.has_prefix("var(") {
-      let display = @css_prepare.resolve_css_variables(raw, vars).trim().to_owned()
-      if display is ("none" | "block" | "inline" | "inline-block" | "flex" | "inline-flex" | "grid" | "contents") {
+    // Crater tests an inline child in isolation before combining its
+    // text with the parent. A descendant selector is invisible there.
+    // Carry the winning structural declarations on the private style
+    // only, leaving the author's attributes and selector matches intact.
+    let plain_inline = el.id is None && el.classes.is_empty() && !in_svg &&
+      el.tag is ("abbr" | "bdi" | "bdo" | "cite" | "code" | "data" | "dfn" |
+        "em" | "i" | "kbd" | "label" | "mark" | "output" | "q" | "samp" |
+        "small" | "span" | "sub" | "sup" | "time" | "var")
+    if !explicit && rules.get_value("display") is Some(raw) &&
+       (plain_inline || raw.has_prefix("var(")) {
+      let display = @css_prepare.resolve_css_variables(raw, vars).trim().to_owned().to_lower()
+      if display is ("none" | "block" | "inline-block" | "flex" | "inline-flex" | "grid" | "inline-grid") ||
+         (raw.has_prefix("var(") && display is ("inline" | "contents")) {
         style += ";display:" + display
       }
     }
+    if plain_inline && !positioned {
+      let position = resolved("position", "").to_lower()
+      if position is ("absolute" | "fixed" | "relative" | "sticky") {
+        style += ";position:" + position
+      }
+    }
+    // Only outer, definitions-only SVGs are cleared by resolve_sprite_icons.
+    // Keep the markup intact for selector matching and instance expansion.
+    let definitions = !in_svg && el.tag == "svg" && only_symbol_definitions(el.children)
+    let nested = in_svg || el.tag is ("svg" | "symbol")
     for i, child in el.children {
-      if child is Element(e) { el.children[i] = Element(visit(e, Some(sel), vars, leading, center, inherited_weight, disabled, spacing)) }
+      if child is Element(e) {
+        if definitions && !(e.id is Some(id) && uses.contains("#" + id)) {
+          continue
+        }
+        el.children[i] = Element(visit(e, Some(sel), vars, leading, center,
+          inherited_weight, disabled, spacing, family, nested))
+      }
     }
     if style == inline { element } else { { ..element, style: Some(style) } }
   }
-  ignore(visit(root, None, Map([]), Some(DefaultNormal), false, None, false, false))
+  ignore(visit(root, None, Map([]), Some(DefaultNormal), false, None, false, false, None, false))
 }
 
 ///|

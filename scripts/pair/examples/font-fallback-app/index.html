@@ -1,0 +1,36 @@
+<!doctype html>
+<meta charset="utf-8" />
+<title>Font fallback</title>
+<style>
+  body {
+    margin: 0; font: 16px/24px Arial; color: #203342; background: white;
+    --stack: "Missing, deliberately", "Liberation Mono", monospace;
+  }
+  nav { position: absolute; left: 24px; top: 24px; display: flex; gap: 12px }
+  button {
+    width: 112px; height: 40px; padding: 0; border: none;
+    background: #254686; color: white; font: inherit;
+  }
+  #clip {
+    position: absolute; left: 24px; top: 92px; width: 96px; height: 32px;
+    overflow: auto; scrollbar-width: none; white-space: nowrap;
+    background: #e6f3f8; font-family: var(--stack);
+  }
+  #clip.plain { font-family: "Absent Face", Arial, monospace }
+  span { display: inline-flex; background: #b7e4db }
+  #direct, #status, #phase { position: absolute; left: 24px }
+  #direct { top: 144px; font-family: "Liberation Mono" }
+  #direct.plain { font-family: Arial }
+  #status { top: 192px }
+  #phase { top: 232px }
+</style>
+<nav>
+  <button id="pan">Move</button>
+  <button id="plain">Plain</button>
+  <button id="code">Code</button>
+</nav>
+<div id="clip"><span id="label">iiiiiiiiiiiiiiiiiiii</span></div>
+<div id="direct"><span id="sample">iiiiiiiiiiiiiiiiiiii</span></div>
+<div id="status"></div>
+<div id="phase"></div>
+<script src="renderer.js"></script>

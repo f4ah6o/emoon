@@ -1,0 +1,41 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Square border joins and anonymous descendants</title>
+<style>
+body { margin:0; background:white; color:#203342; font:16px/24px Arial }
+#panel { position:absolute; left:20px; top:20px; width:220px; height:90px;
+  overflow:auto; scrollbar-width:none; background:white }
+.card { position:relative; width:180px; height:140px }
+.card > span { position:absolute; left:12px; top:70px; width:50px; height:40px; background:#bbd5f0 }
+.card > strong { position:absolute; left:80px; top:70px }
+.card > i { display:block; position:absolute; left:12px; top:12px; width:54px; height:24px; background:#304560 }
+.card > i[style] { background:#ff0000 }
+.card.off > i { display:none }
+#seam { position:absolute; box-sizing:border-box; left:300px; top:20px; width:40px; height:24px;
+  border:4px solid transparent; border-top-color:#de2040; border-bottom-color:#309590 }
+#mixed { position:absolute; box-sizing:border-box; left:360px; top:20px; width:40px; height:24px;
+  border:2px solid #ff000080; border-left:4px solid #0000ff80; border-right:4px solid #ff000080 }
+#chip { position:absolute; box-sizing:border-box; left:300px; top:64px; width:80px; height:50px;
+  border-top:4px solid #d83230; border-left:4px solid #705ab1 }
+main.selected #chip { border-left-color:#18c2f9; border-top-color:transparent }
+#toggle { position:absolute; left:20px; top:132px; width:140px; height:40px;
+  background:#d8e5f7; line-height:40px; text-align:center }
+#status { position:absolute; left:20px; top:190px }
+</style>
+<main id="root">
+  <div id="panel"><div id="card" class="card"><i></i><span></span><strong id="label">Apply</strong></div></div>
+  <div id="seam"></div><div id="mixed"></div><div id="chip"></div>
+  <div id="toggle" role="button">Toggle styles</div><div id="status">Ready</div>
+</main>
+<script>
+const base=document.getElementById('root')
+const card=document.getElementById('card')
+const statusBox=document.getElementById('status')
+let changed=false
+document.getElementById('toggle').addEventListener('click',()=>{
+ changed=!changed
+ base.className=changed?'selected':''
+ card.className=changed?'card off':'card'
+ statusBox.textContent=changed?'Changed':'Restored'
+})
+</script>

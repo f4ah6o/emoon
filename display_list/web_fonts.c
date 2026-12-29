@@ -218,6 +218,45 @@ static PangoLayout *web_layout(WebFonts *fonts, const uint8_t *text, int len,
 #endif
 #endif
 
+/* Pango can substitute the desktop default for an unknown name. Return
+ * the actual family to the CSS resolver so it can distinguish that case
+ * from a match or a standard alias. Copy only the bounded UTF-8 name. */
+int32_t emoon_web_local_family(const uint8_t *name, int32_t len,
+                               uint8_t *out, int32_t capacity) {
+#ifndef EMOON_FRACTIONAL_PANGO
+  (void)name; (void)len; (void)out; (void)capacity;
+  return 0;
+#else
+  if (!name || len <= 0 || len > 160 || !out || capacity != 160 ||
+      !g_utf8_validate((const gchar *)name, len, NULL)) return 0;
+  WebFonts *fonts = web_fonts();
+  if (!fonts) return 0;
+  PangoContext *ctx = pango_font_map_create_context(fonts->map);
+  if (!ctx) return 0;
+  pango_context_set_language(ctx, pango_language_from_string("en"));
+  PangoFontDescription *desc = pango_font_description_new();
+  char family[161];
+  memcpy(family, name, len);
+  family[len] = 0;
+  pango_font_description_set_family(desc, family);
+  pango_font_description_set_absolute_size(desc, 16 * PANGO_SCALE);
+  PangoFont *font = pango_context_load_font(ctx, desc);
+  pango_font_description_free(desc);
+  g_object_unref(ctx);
+  if (!font) return 0;
+  desc = pango_font_describe(font);
+  const char *selected = pango_font_description_get_family(desc);
+  size_t n = selected ? strlen(selected) : 0;
+  if (n > 0 && n <= (size_t)capacity && !strchr(selected, ','))
+    memcpy(out, selected, n);
+  else
+    n = 0;
+  pango_font_description_free(desc);
+  g_object_unref(font);
+  return (int32_t)n;
+#endif
+}
+
 /* Geometry for an unwrapped *native* text run. Keep Pango's default
  * glyph rounding and spacing for the GPUI ink box. Intrinsic widths and
  * line breaking use the fractional CSS path below. Share only the thread's

@@ -93,7 +93,8 @@ fn diagnostic_boxes(
     for _ in aliases { rows.push(Json::null()) }
   }
   let text = StringBuilder()
-  if node.text is Some(value) {
+  // Generated numbering is painted but is not part of DOM textContent.
+  if node.id != "#list-marker" && node.text is Some(value) {
     text.write_string(value)
   }
   for child in node.children {
