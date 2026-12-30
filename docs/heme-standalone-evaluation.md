@@ -41,7 +41,7 @@ Executed via `scripts/e4_abba_eval.mjs` in 10 interleaved `ABBA` blocks (`ABBAAB
 | Peak RSS (`VmHWM`) | 190,988 kB (186.51 MiB) | 191,336 kB (190,200–191,420) | **149,640 kB (146.13 MiB)** | 150,336 kB (149,200–150,388) | **0.78x (−21.65%)** |
 
 Key observations:
-- **Interactive IPC latency & shutdown are at parity** (`1.02x` click-to-IPC-render, `1.01x` quit-to-exit).
+- **Automated X11 end-to-end interaction & shutdown are within 2% of parity** (`1.02x` click-to-IPC-render, `1.01x` quit-to-exit; note that both timed intervals include `xdotool` focus/click dispatch and `25 ms` `xwd` polling overhead, forming a ~130–140 ms harness floor on both backends).
 - **Single-session peak RSS is 21.65% lower on `heme`** (`146.13 MiB` vs. `186.51 MiB`) because no V8 isolate/snapshot heap is mapped.
 - **Cold startup is 2.32x slower (`+420 ms` to first frame)** because `heme` initializes 3 separate Pure MoonBit JS contexts (Main, Preload, Renderer) by interpreting their JS bootstrap/globals without a pre-serialized heap snapshot.
 

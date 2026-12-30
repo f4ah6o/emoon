@@ -12,7 +12,7 @@
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import { join, resolve } from 'node:path'
 import { performance } from 'node:perf_hooks'
@@ -215,9 +215,6 @@ async function runVerticalSample(backend, binary, sampleDir) {
       assert.match(log, /emoon: renderer_backend id=1 backend=heme v8_renderer_contexts=0(?:\s|$)/)
     }
 
-    rmSync(xwdBefore, { force: true })
-    rmSync(xwdAfter, { force: true })
-
     return {
       backend,
       launchToWindowMs: round2(tWin - t0),
@@ -230,11 +227,16 @@ async function runVerticalSample(backend, binary, sampleDir) {
     }
   } catch (err) {
     if (exited === null) {
-      child.kill('SIGTERM')
+      try { child.kill('SIGTERM') } catch {}
       await sleep(300)
-      if (exited === null) child.kill('SIGKILL')
+      if (exited === null) {
+        try { child.kill('SIGKILL') } catch {}
+      }
     }
     throw err
+  } finally {
+    rmSync(xwdBefore, { force: true })
+    rmSync(xwdAfter, { force: true })
   }
 }
 
@@ -284,28 +286,36 @@ async function runLeakCheck(backend, binary, leakDir) {
     },
   )
 
-  let stdout = '', stderr = ''
+  let stdout = '', stderr = '', stdoutLineBuf = ''
   const rssMilestonesKb = {}
   let peakHwmKb = 0
   let completedCycles = 0
 
+  const processStdoutLine = (line) => {
+    const match = /E4_CYCLE\s+(\d+)\/(\d+)/.exec(line)
+    if (!match) return
+    const c = Number(match[1])
+    if (c > completedCycles) completedCycles = c
+    const mem = readProcMemoryKb(child.pid)
+    if (mem && mem.vmRssKb > 0) {
+      rssMilestonesKb[`c${c}`] = mem.vmRssKb
+      if (mem.vmHwmKb > peakHwmKb) peakHwmKb = mem.vmHwmKb
+    }
+  }
+
   child.stdout.on('data', (chunk) => {
     const text = String(chunk)
     stdout += text
-    writeFileSync(stdoutLog, stdout)
-    for (const match of text.matchAll(/E4_CYCLE\s+(\d+)\/(\d+)/g)) {
-      const c = Number(match[1])
-      if (c > completedCycles) completedCycles = c
-      const mem = readProcMemoryKb(child.pid)
-      if (mem) {
-        rssMilestonesKb[`c${c}`] = mem.vmRssKb
-        if (mem.vmHwmKb > peakHwmKb) peakHwmKb = mem.vmHwmKb
-      }
-    }
+    appendFileSync(stdoutLog, text)
+    stdoutLineBuf += text
+    const lines = stdoutLineBuf.split('\n')
+    stdoutLineBuf = lines.pop() ?? ''
+    for (const line of lines) processStdoutLine(line)
   })
   child.stderr.on('data', (chunk) => {
-    stderr += chunk
-    writeFileSync(stderrLog, stderr)
+    const text = String(chunk)
+    stderr += text
+    appendFileSync(stderrLog, text)
   })
 
   let exited = null
@@ -317,12 +327,25 @@ async function runLeakCheck(backend, binary, leakDir) {
 
   try {
     await waitFor(() => exited !== null, 120000, 50, `${backend} ${leakCycles}x leak check`)
+    if (stdoutLineBuf) {
+      processStdoutLine(stdoutLineBuf)
+      stdoutLineBuf = ''
+    }
     assert.equal(exited.code, 0, `${backend} leak check exit failed: ${JSON.stringify(exited)}\n${stdout}\n${stderr}`)
     assert.equal(exited.signal, null, `${backend} leak check killed by signal: ${exited.signal}`)
     assert.equal(completedCycles, leakCycles, `${backend} expected ${leakCycles} cycles, completed ${completedCycles}`)
 
-    const c10 = rssMilestonesKb.c10 ?? rssMilestonesKb.c1 ?? 0
-    const cEnd = rssMilestonesKb[`c${leakCycles}`] ?? 0
+    if (backend === 'heme') {
+      const log = `${stdout}\n${stderr}`
+      assert.match(log, /emoon: main_backend backend=heme libnode=false v8_main_contexts=0(?:\s|$)/)
+      assert.match(log, /emoon: preload_backend id=1 backend=heme v8_preload_contexts=0(?:\s|$)/)
+      assert.match(log, /emoon: renderer_backend id=1 backend=heme v8_renderer_contexts=0(?:\s|$)/)
+    }
+
+    const c10 = rssMilestonesKb.c10 ?? rssMilestonesKb.c1
+    const cEnd = rssMilestonesKb[`c${leakCycles}`]
+    assert.ok(Number.isFinite(c10) && c10 > 0, `${backend} missing baseline RSS milestone (c10/c1): ${JSON.stringify(rssMilestonesKb)}`)
+    assert.ok(Number.isFinite(cEnd) && cEnd > 0, `${backend} missing final RSS milestone (c${leakCycles}): ${JSON.stringify(rssMilestonesKb)}`)
     const growthKb = cEnd - c10
     const growthPerCycleKb = leakCycles > 10 ? round2(growthKb / (leakCycles - 10)) : 0
 
@@ -340,9 +363,11 @@ async function runLeakCheck(backend, binary, leakDir) {
     }
   } catch (err) {
     if (exited === null) {
-      child.kill('SIGTERM')
+      try { child.kill('SIGTERM') } catch {}
       await sleep(300)
-      if (exited === null) child.kill('SIGKILL')
+      if (exited === null) {
+        try { child.kill('SIGKILL') } catch {}
+      }
     }
     throw err
   }
