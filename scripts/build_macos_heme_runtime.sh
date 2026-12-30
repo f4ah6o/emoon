@@ -105,6 +105,7 @@ dialog_helper="$(dirname "$exe")/emoon-open-dialog"
 /usr/bin/lipo "$exe" -verify_arch arm64 >&2
 /usr/bin/lipo "$dialog_helper" -verify_arch arm64 >&2
 /usr/bin/codesign --verify --strict "$exe" >&2
+/usr/bin/codesign --verify --strict "$dialog_helper" >&2
 ELECTRON_RUN_AS_NODE=1 "$exe" -e 'const a = require("node:assert/strict"); a.equal(process.platform, "darwin"); a.equal(process.arch, "arm64");' >&2
 
 printf '%s\n' "$exe"

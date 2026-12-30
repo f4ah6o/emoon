@@ -12,13 +12,15 @@ for arg; do
   args+=("$arg")
 done
 if [ "$is_compile" = 0 ] && [ "$has_output" = 1 ]; then
-  if [ -f "$EMOON_BUILD_ROOT/shim/libgpui_macos_native.a" ]; then
-    args+=("-Wl,-force_load,$EMOON_BUILD_ROOT/shim/libgpui_macos_native.a")
+  if [ ! -f "$EMOON_BUILD_ROOT/shim/libgpui_macos_native.a" ]; then
+    echo "macos_heme_cc.sh: missing required $EMOON_BUILD_ROOT/shim/libgpui_macos_native.a" >&2
+    exit 1
   fi
+  args+=("-Wl,-force_load,$EMOON_BUILD_ROOT/shim/libgpui_macos_native.a")
   args+=(
     -framework AppKit -framework QuartzCore -framework Metal
     -framework CoreText -framework CoreGraphics -framework CoreFoundation
     -framework Security -framework UniformTypeIdentifiers
   )
 fi
-"$EMOON_REAL_CC" -isysroot "$EMOON_SDKROOT" "${args[@]}"
+"$EMOON_REAL_CC" -arch arm64 -isysroot "$EMOON_SDKROOT" "${args[@]}"

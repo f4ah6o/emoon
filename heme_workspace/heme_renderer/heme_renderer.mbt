@@ -211,6 +211,39 @@ fn esm_runner_bootstrap_js() -> String {
     #|    }
     #|    return i;
     #|  }
+    #|  function skipRegex(src, i) {
+    #|    i++; // opening /
+    #|    let inClass = false;
+    #|    while (i < src.length) {
+    #|      const c = src[i++];
+    #|      if (c === '\\') { i++; continue; }
+    #|      if (c === '\n' || c === '\r') return i;
+    #|      if (inClass) {
+    #|        if (c === ']') inClass = false;
+    #|        continue;
+    #|      }
+    #|      if (c === '[') { inClass = true; continue; }
+    #|      if (c === '/') {
+    #|        while (i < src.length && /[A-Za-z]/.test(src[i])) i++;
+    #|        return i;
+    #|      }
+    #|    }
+    #|    return i;
+    #|  }
+    #|  const REGEX_PREV_KW = new Set([
+    #|    'return', 'throw', 'case', 'in', 'instanceof', 'typeof', 'void',
+    #|    'delete', 'new', 'else', 'do', 'of', 'await', 'yield',
+    #|  ]);
+    #|  function canStartRegex(prevTok) {
+    #|    if (!prevTok) return true;
+    #|    if (REGEX_PREV_KW.has(prevTok)) return true;
+    #|    return '([{,;:?=!&|^~+-*/%<>'.includes(prevTok[prevTok.length - 1]);
+    #|  }
+    #|  function isIdentChar(ch) {
+    #|    if (!ch) return false;
+    #|    const c = ch.charCodeAt(0);
+    #|    return (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95 || c === 36;
+    #|  }
     #|  function skipTemplate(src, i) {
     #|    i++; // `
     #|    while (i < src.length) {
@@ -220,24 +253,213 @@ fn esm_runner_bootstrap_js() -> String {
     #|      if (c === '$' && src[i] === '{') {
     #|        i++;
     #|        let depth = 1;
+    #|        let prevTok = '{';
     #|        while (i < src.length && depth > 0) {
     #|          const ch = src[i];
-    #|          if (ch === '\'' || ch === '"') { i = skipString(src, i); continue; }
-    #|          if (ch === '`') { i = skipTemplate(src, i); continue; }
+    #|          if (ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n') { i++; continue; }
+    #|          if (ch === '\'' || ch === '"') { i = skipString(src, i); prevTok = 'str'; continue; }
+    #|          if (ch === '`') { i = skipTemplate(src, i); prevTok = 'str'; continue; }
     #|          if (ch === '/' && src[i + 1] === '/') { while (i < src.length && src[i] !== '\n') i++; continue; }
     #|          if (ch === '/' && src[i + 1] === '*') { i += 2; while (i < src.length && !(src[i] === '*' && src[i + 1] === '/')) i++; i += 2; continue; }
+    #|          if (ch === '/' && canStartRegex(prevTok)) { i = skipRegex(src, i); prevTok = 're'; continue; }
+    #|          if (isIdentChar(ch)) {
+    #|            let j = i + 1;
+    #|            while (j < src.length && isIdentChar(src[j])) j++;
+    #|            prevTok = src.slice(i, j);
+    #|            i = j;
+    #|            continue;
+    #|          }
     #|          if (ch === '{') depth++;
     #|          else if (ch === '}') depth--;
+    #|          prevTok = ch;
     #|          i++;
     #|        }
     #|      }
     #|    }
     #|    return i;
     #|  }
-    #|  function isIdentChar(ch) {
-    #|    if (!ch) return false;
-    #|    const c = ch.charCodeAt(0);
-    #|    return (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95 || c === 36;
+    #|  function parseBindingPattern(src, pos, names) {
+    #|    const n = src.length;
+    #|    function ws(p) {
+    #|      while (p < n) {
+    #|        const c = src[p];
+    #|        if (c === ' ' || c === '\t' || c === '\r' || c === '\n') { p++; continue; }
+    #|        if (c === '/' && src[p + 1] === '/') { p += 2; while (p < n && src[p] !== '\n') p++; continue; }
+    #|        if (c === '/' && src[p + 1] === '*') { p += 2; while (p < n && !(src[p] === '*' && src[p + 1] === '/')) p++; p += 2; continue; }
+    #|        break;
+    #|      }
+    #|      return p;
+    #|    }
+    #|    function skipExprUntil(p, stopChars) {
+    #|      let paren = 0, brack = 0, brace = 0;
+    #|      let prevTok = '=';
+    #|      while (p < n) {
+    #|        const ch = src[p];
+    #|        if (ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n') { p++; continue; }
+    #|        if (ch === '\'' || ch === '"') { p = skipString(src, p); prevTok = 'str'; continue; }
+    #|        if (ch === '`') { p = skipTemplate(src, p); prevTok = 'str'; continue; }
+    #|        if (ch === '/' && src[p + 1] === '/') { p += 2; while (p < n && src[p] !== '\n') p++; continue; }
+    #|        if (ch === '/' && src[p + 1] === '*') { p += 2; while (p < n && !(src[p] === '*' && src[p + 1] === '/')) p++; p += 2; continue; }
+    #|        if (ch === '/' && canStartRegex(prevTok)) { p = skipRegex(src, p); prevTok = 're'; continue; }
+    #|        if (paren === 0 && brack === 0 && brace === 0 && stopChars.includes(ch)) return p;
+    #|        if (ch === '(') paren++;
+    #|        else if (ch === ')') paren = Math.max(0, paren - 1);
+    #|        else if (ch === '[') brack++;
+    #|        else if (ch === ']') brack = Math.max(0, brack - 1);
+    #|        else if (ch === '{') brace++;
+    #|        else if (ch === '}') brace = Math.max(0, brace - 1);
+    #|        if (isIdentChar(ch)) {
+    #|          let j = p + 1;
+    #|          while (j < n && isIdentChar(src[j])) j++;
+    #|          prevTok = src.slice(p, j);
+    #|          p = j;
+    #|          continue;
+    #|        }
+    #|        prevTok = ch;
+    #|        p++;
+    #|      }
+    #|      return p;
+    #|    }
+    #|    pos = ws(pos);
+    #|    if (pos >= n) return pos;
+    #|    const ch = src[pos];
+    #|    if (ch === '{') {
+    #|      pos++;
+    #|      while (pos < n) {
+    #|        pos = ws(pos);
+    #|        if (pos >= n || src[pos] === '}') { if (src[pos] === '}') pos++; break; }
+    #|        if (src.startsWith('...', pos)) {
+    #|          pos = parseBindingPattern(src, pos + 3, names);
+    #|          pos = ws(pos);
+    #|          if (src[pos] === ',') pos++;
+    #|          continue;
+    #|        }
+    #|        let keyIdent = null;
+    #|        if (src[pos] === '[') {
+    #|          pos = skipExprUntil(pos + 1, ']') + 1;
+    #|        } else if (src[pos] === '\'' || src[pos] === '"') {
+    #|          pos = skipString(src, pos);
+    #|        } else if (isIdentChar(src[pos])) {
+    #|          const s0 = pos;
+    #|          while (pos < n && isIdentChar(src[pos])) pos++;
+    #|          keyIdent = src.slice(s0, pos);
+    #|        } else {
+    #|          pos++;
+    #|          continue;
+    #|        }
+    #|        pos = ws(pos);
+    #|        if (src[pos] === ':') {
+    #|          pos = parseBindingPattern(src, pos + 1, names);
+    #|        } else if (keyIdent) {
+    #|          names.push(keyIdent);
+    #|        }
+    #|        pos = ws(pos);
+    #|        if (src[pos] === '=') {
+    #|          pos = skipExprUntil(pos + 1, ',}');
+    #|        }
+    #|        pos = ws(pos);
+    #|        if (src[pos] === ',') pos++;
+    #|      }
+    #|      return pos;
+    #|    }
+    #|    if (ch === '[') {
+    #|      pos++;
+    #|      while (pos < n) {
+    #|        pos = ws(pos);
+    #|        if (pos >= n || src[pos] === ']') { if (src[pos] === ']') pos++; break; }
+    #|        if (src[pos] === ',') { pos++; continue; }
+    #|        if (src.startsWith('...', pos)) {
+    #|          pos = parseBindingPattern(src, pos + 3, names);
+    #|        } else {
+    #|          pos = parseBindingPattern(src, pos, names);
+    #|        }
+    #|        pos = ws(pos);
+    #|        if (src[pos] === '=') {
+    #|          pos = skipExprUntil(pos + 1, ',]');
+    #|        }
+    #|        pos = ws(pos);
+    #|        if (src[pos] === ',') pos++;
+    #|      }
+    #|      return pos;
+    #|    }
+    #|    if (isIdentChar(ch)) {
+    #|      const s0 = pos;
+    #|      while (pos < n && isIdentChar(src[pos])) pos++;
+    #|      names.push(src.slice(s0, pos));
+    #|      return pos;
+    #|    }
+    #|    return pos;
+    #|  }
+    #|  function collectVarDeclNames(src, afterKwPos) {
+    #|    const n = src.length;
+    #|    const names = [];
+    #|    let pos = afterKwPos;
+    #|    function ws(p) {
+    #|      while (p < n) {
+    #|        const c = src[p];
+    #|        if (c === ' ' || c === '\t' || c === '\r' || c === '\n') { p++; continue; }
+    #|        if (c === '/' && src[p + 1] === '/') { p += 2; while (p < n && src[p] !== '\n') p++; continue; }
+    #|        if (c === '/' && src[p + 1] === '*') { p += 2; while (p < n && !(src[p] === '*' && src[p + 1] === '/')) p++; p += 2; continue; }
+    #|        break;
+    #|      }
+    #|      return p;
+    #|    }
+    #|    function skipInitializer(p) {
+    #|      let paren = 0, brack = 0, brace = 0;
+    #|      let prevTok = '=';
+    #|      while (p < n) {
+    #|        const ch = src[p];
+    #|        if (ch === ' ' || ch === '\t' || ch === '\r') { p++; continue; }
+    #|        if (ch === '\n') {
+    #|          if (paren === 0 && brack === 0 && brace === 0) {
+    #|            const next = ws(p + 1);
+    #|            const nc = src[next] || '';
+    #|            if (nc === '' || nc === ';' || nc === '}' || (isIdentChar(nc) && !src.startsWith('in', next) && !src.startsWith('instanceof', next))) {
+    #|              if (!'([{,;:?=!&|^~+-*/%<>'.includes(prevTok[prevTok.length - 1])) return p;
+    #|            }
+    #|          }
+    #|          p++; continue;
+    #|        }
+    #|        if (ch === '\'' || ch === '"') { p = skipString(src, p); prevTok = 'str'; continue; }
+    #|        if (ch === '`') { p = skipTemplate(src, p); prevTok = 'str'; continue; }
+    #|        if (ch === '/' && src[p + 1] === '/') { p += 2; while (p < n && src[p] !== '\n') p++; continue; }
+    #|        if (ch === '/' && src[p + 1] === '*') { p += 2; while (p < n && !(src[p] === '*' && src[p + 1] === '/')) p++; p += 2; continue; }
+    #|        if (ch === '/' && canStartRegex(prevTok)) { p = skipRegex(src, p); prevTok = 're'; continue; }
+    #|        if (paren === 0 && brack === 0 && brace === 0 && (ch === ',' || ch === ';')) return p;
+    #|        if (ch === '(') paren++;
+    #|        else if (ch === ')') paren = Math.max(0, paren - 1);
+    #|        else if (ch === '[') brack++;
+    #|        else if (ch === ']') brack = Math.max(0, brack - 1);
+    #|        else if (ch === '{') brace++;
+    #|        else if (ch === '}') brace = Math.max(0, brace - 1);
+    #|        if (isIdentChar(ch)) {
+    #|          let j = p + 1;
+    #|          while (j < n && isIdentChar(src[j])) j++;
+    #|          prevTok = src.slice(p, j);
+    #|          p = j;
+    #|          continue;
+    #|        }
+    #|        prevTok = ch;
+    #|        p++;
+    #|      }
+    #|      return p;
+    #|    }
+    #|    while (pos < n) {
+    #|      const before = names.length;
+    #|      pos = parseBindingPattern(src, pos, names);
+    #|      if (names.length === before) break;
+    #|      pos = ws(pos);
+    #|      if (src[pos] === '=') {
+    #|        pos = skipInitializer(pos + 1);
+    #|      }
+    #|      pos = ws(pos);
+    #|      if (src[pos] === ',') {
+    #|        pos++;
+    #|        continue;
+    #|      }
+    #|      break;
+    #|    }
+    #|    return names;
     #|  }
     #|  function transformEsm(source, modUrl) {
     #|    let out = '';
@@ -257,8 +479,9 @@ fn esm_runner_bootstrap_js() -> String {
     #|      return pos;
     #|    }
     #|    function parseSpecList(inner) {
+    #|      const cleaned = inner.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
     #|      const items = [];
-    #|      for (const raw of inner.split(',')) {
+    #|      for (const raw of cleaned.split(',')) {
     #|        const part = raw.trim();
     #|        if (!part) continue;
     #|        const m = /^([A-Za-z_$][\w$]*)\s+as\s+([A-Za-z_$][\w$]*)$/.exec(part);
@@ -267,18 +490,26 @@ fn esm_runner_bootstrap_js() -> String {
     #|      }
     #|      return items;
     #|    }
+    #|    let prevTok = '';
     #|    while (i < n) {
     #|      const ch = source[i];
+    #|      if (ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n') {
+    #|        out += ch;
+    #|        i++;
+    #|        continue;
+    #|      }
     #|      if (ch === '\'' || ch === '"') {
     #|        const end = skipString(source, i);
     #|        out += source.slice(i, end);
     #|        i = end;
+    #|        prevTok = 'str';
     #|        continue;
     #|      }
     #|      if (ch === '`') {
     #|        const end = skipTemplate(source, i);
     #|        out += source.slice(i, end);
     #|        i = end;
+    #|        prevTok = 'str';
     #|        continue;
     #|      }
     #|      if (ch === '/' && source[i + 1] === '/') {
@@ -294,6 +525,13 @@ fn esm_runner_bootstrap_js() -> String {
     #|        end = Math.min(n, end + 2);
     #|        out += source.slice(i, end);
     #|        i = end;
+    #|        continue;
+    #|      }
+    #|      if (ch === '/' && canStartRegex(prevTok)) {
+    #|        const end = skipRegex(source, i);
+    #|        out += source.slice(i, end);
+    #|        i = end;
+    #|        prevTok = 're';
     #|        continue;
     #|      }
     #|      const prev = i > 0 ? source[i - 1] : '';
@@ -430,25 +668,47 @@ fn esm_runner_bootstrap_js() -> String {
     #|                  continue;
     #|                }
     #|              } else {
-    #|                let repl = '';
     #|                for (const [local, expName] of parseSpecList(inner)) {
-    #|                  repl += '__exports[' + JSON.stringify(expName) + ']=' + local + ';';
+    #|                  deferredExports.push('__exports[' + JSON.stringify(expName) + ']=' + local + ';');
     #|                }
-    #|                out += repl;
     #|                i = closeIdx + 1;
+    #|                prevTok = ';';
     #|                continue;
     #|              }
     #|            }
     #|          }
-    #|          const declM = /^(async\s+function|function|class|const|let|var)\s+([A-Za-z_$][\w$]*)/.exec(source.slice(p));
-    #|          if (declM) {
-    #|            deferredExports.push('__exports[' + JSON.stringify(declM[2]) + ']=' + declM[2] + ';');
+    #|          const fnClassM = /^(async\s+function|function|class)\s+([A-Za-z_$][\w$]*)/.exec(source.slice(p));
+    #|          if (fnClassM) {
+    #|            deferredExports.push('__exports[' + JSON.stringify(fnClassM[2]) + ']=' + fnClassM[2] + ';');
     #|            i = p;
+    #|            prevTok = ';';
     #|            continue;
+    #|          }
+    #|          const varKwM = /^(const|let|var)(?![A-Za-z0-9_$])/.exec(source.slice(p));
+    #|          if (varKwM) {
+    #|            const boundNames = collectVarDeclNames(source, p + varKwM[1].length);
+    #|            if (boundNames.length > 0) {
+    #|              for (const nm of boundNames) {
+    #|                deferredExports.push('__exports[' + JSON.stringify(nm) + ']=' + nm + ';');
+    #|              }
+    #|              i = p;
+    #|              prevTok = ';';
+    #|              continue;
+    #|            }
     #|          }
     #|        }
     #|      }
+    #|      if (isIdentChar(ch)) {
+    #|        let j = i + 1;
+    #|        while (j < n && isIdentChar(source[j])) j++;
+    #|        const ident = source.slice(i, j);
+    #|        out += ident;
+    #|        prevTok = ident;
+    #|        i = j;
+    #|        continue;
+    #|      }
     #|      out += ch;
+    #|      prevTok = ch;
     #|      i++;
     #|    }
     #|    if (deferredExports.length > 0) {

@@ -183,3 +183,55 @@ test "heme renderer realm supports ES modules (named, default, namespace, re-exp
     Some("\"lazy-ok\""),
   )
 }
+
+///|
+test "heme renderer ESM scanner preserves regex literals and handles multi/destructured/deferred exports" {
+  let realm = match create_heme_renderer_realm() {
+    Ok(r) => r
+    Err(e) => fail(e)
+  }
+  defer {
+    (realm.dispose)()
+  }
+  let mod_src =
+    #|export { lateVal };
+    #|export const a = 1, b = 2;
+    #|export const { p, q: qAlias } = { p: 10, q: 20 };
+    #|export const [first, second] = [3, 4];
+    #|const reQuote = /don't/;
+    #|const reKeyword = /export default /;
+    #|export const regexOk = reQuote.test("don't") && reKeyword.test("export default 1");
+    #|const lateVal = 99;
+  assert_true(
+    (realm.register_module)(
+      "file:///app/edge-entry.js",
+      "./edge.js",
+      "file:///app/edge.js",
+      mod_src,
+    )
+      is Ok(_),
+  )
+  let entry =
+    #|import { a /* keep */, b, p, qAlias, first, second, regexOk, lateVal } from './edge.js';
+    #|globalThis.__esmEdge = {
+    #|  sum: a + b + p + qAlias + first + second,
+    #|  regexOk,
+    #|  lateVal,
+    #|};
+  match (realm.eval_module)(entry, "file:///app/edge-entry.js") {
+    Ok(_) => ()
+    Err(e) => fail(e)
+  }
+  assert_eq(
+    (realm.eval_json)("globalThis.__esmEdge.sum", "<check>"),
+    Some("40"),
+  )
+  assert_eq(
+    (realm.eval_json)("globalThis.__esmEdge.regexOk", "<check>"),
+    Some("true"),
+  )
+  assert_eq(
+    (realm.eval_json)("globalThis.__esmEdge.lateVal", "<check>"),
+    Some("99"),
+  )
+}
