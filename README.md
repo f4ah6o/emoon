@@ -127,6 +127,8 @@ The application can be distributed as a single executable, although additional d
 | Repository | Role |
 | --- | --- |
 | [`f4ah6o/emoon`](https://github.com/f4ah6o/emoon) | Electron compatibility layer, runtime integration, rendering pipeline, and single-binary packaging |
+| [`f4ah6o/heme`](https://github.com/f4ah6o/heme) | Pure MoonBit JavaScript engine used by the standalone zero-`libnode` runtime path (`scripts/build_emoon_heme.mjs`) |
+| [`f4ah6o/bmoon`](https://github.com/f4ah6o/bmoon) | Underlying MoonBit JavaScript engine substrate used by `heme` |
 | [`f4ah6o/nodecute`](https://github.com/f4ah6o/nodecute) | Selective static `libnode` builder that removes unused Node.js subsystems |
 | [`f4ah6o/node.mbt`](https://github.com/f4ah6o/node.mbt) | Experimental MoonBit-based Node.js runtime for selected child processes |
 | [`f4ah6o/qute`](https://github.com/f4ah6o/qute) | Experimental QuickJS ahead-of-time compiler project for `node.mbt` (design stage) |
@@ -197,6 +199,17 @@ They do not establish compatibility with live DeepSeek API sessions or guarantee
 The executable sizes include the application's own assets and dependencies.
 Actual distribution sizes vary by application and build configuration.
 
+### Standalone `f4ah6o/heme` Runtime (Partial Migration)
+
+`emoon` also includes a standalone pure-MoonBit JavaScript runtime built with [`f4ah6o/heme`](https://github.com/f4ah6o/heme) (`node scripts/build_emoon_heme.mjs`), running Main, Preload, and Renderer in three isolated `heme` contexts with zero runtime dependency on `libnode`, V8, QuickJS, `nodecute`, or external `node`/`electron` binaries.
+
+Verified in the [Heme Standalone Verification Workflow](https://github.com/f4ah6o/emoon/actions/workflows/e1-heme-renderer.yml) (run [`52802516483`](https://github.com/f4ah6o/emoon/actions/runs/52802516483)):
+
+- **Targets verified on `heme` standalone**: `app-dir-e0-vertical` (5/5 runs), unmodified `electron/minimal-repro` (`3a4fa9365b6278a7a4165295b1e667ddf479b53a`, 5/5 runs + single-binary zstd packed), and unmodified Electron Fiddle `v0.39.0` (5/5 runs on Linux x86_64).
+- **Zero-dependency footprint**: Linux x86_64 standalone runtime `11.40 MiB` (16 OS shared libraries only; `0` prohibited `libnode`/V8/QuickJS findings vs `11` categories detected on the `libnode` positive control); macOS arm64 standalone runtime `9.75 MiB` and packed `e0-vertical` `9.92 MiB` (Apple system frameworks/dylibs only, `0` prohibited findings).
+- **Linux x86_64 ABBA & long-run checks**: vs `libnode` (`80.78 MiB` -> `11.40 MiB`, `-85.88%`), `launchToFirstFrameMs` p50 `318.31 ms` -> `213.17 ms` (`0.67x`), `peakRssKb` p50 `190,808 kB` -> `147,186 kB` (`0.77x`), 1,000x reload `40.45 kB/cycle` with bounded live context/handle/host-function/cache counters, and 3x no-op steady-state idle runs at `0 kB` drift.
+- **Why `libnode` remains active for DeepSeek Harness Desktop**: Unmodified DeepSeek Harness Desktop (`5cbf6b8d614020bb10f4c1343b0f26c61a40767f`) currently fails to boot on `heme` standalone (`SyntaxError: Unexpected identifier 'fs'` when loading its bundled ESM entry `resources/app/lib/main.js`) because `heme_main_host.mbt` does not yet support Main-process ESM (`import` / `"type": "module"`). Config A/B (`libnode`) therefore remains the default for DeepSeek Harness Desktop until Main-process ESM and remaining Node/Electron API gaps are closed.
+
 ## Known Limitations
 
 ### Everyday Usage
@@ -266,15 +279,16 @@ Automated adapter, protocol, and direct text input tests under Xvfb do not estab
 
 ### Platform Support
 
-Single-binary packaging and execution are currently supported on Linux x86_64 only.
+`libnode`-based single-binary packaging (including DeepSeek Harness Desktop) is currently supported on Linux x86_64 only.
 
-macOS support is partial and experimental.
+The standalone `f4ah6o/heme` runtime and single-binary packaging path are verified on both Linux x86_64 and Apple Silicon macOS (experimental).
 
 ## Documentation and Verification
 
 - [Linux Build and Packaging Guide](docs/linux-packed-runtime.md) — Building the runtime, packaging applications, and understanding cache behavior.
 - [Release Candidate Verification Manifests](adoption/rc-main/README.md) — Pinned repository revisions, verification scope, and known compatibility differences.
 - [Delivery Verification Workflow](https://github.com/f4ah6o/emoon/actions/workflows/dsh-delivery-verify.yml) — Automated packaging and end-to-end verification.
+- [Heme Standalone Verification Workflow](https://github.com/f4ah6o/emoon/actions/workflows/e1-heme-renderer.yml) — Zero-`libnode` Linux x86_64 & macOS arm64 standalone/single-binary, ABBA, 1,000x reload, and Electron Fiddle verification.
 - [Target Application API Audit](docs/target-app-audit.md) — Electron API usage and compatibility analysis.
 - [Visual Comparison](docs/visual-comparison.md) — Rendering comparisons and visual verification.
 - [MoonBit Packaging Verification](docs/emoon-pack-linux-x64-verification.md) — The separately verified experimental MoonBit packaging implementation.
