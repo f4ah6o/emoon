@@ -96,10 +96,10 @@ assert.ok(cmdPkg.includes('import {'), 'cmd/emoon/moon.pkg missing import block'
 cmdPkg = cmdPkg.replace('import {\n', 'import {\n  "f4ah6o/emoon/heme_renderer",\n')
 writeFileSync(cmdPkgPath, cmdPkg)
 
-// Activate heme renderer backend at startup.
+// Activate heme Preload + Renderer backends (separate Contexts) at startup.
 writeFileSync(
   join(outDir, 'cmd', 'emoon', 'renderer_backend_default.mbt'),
-  `///|\nfn register_build_renderer_backend() -> Unit {\n  @heme_renderer.register_heme_renderer_backend()\n}\n`,
+  `///|\nfn register_build_renderer_backend() -> Unit {\n  @heme_renderer.register_heme_window_backends()\n}\n`,
 )
 
 const ccWrapDir = join(outDir, 'native', 'libnode_shim', 'build', 'cc-wrap')

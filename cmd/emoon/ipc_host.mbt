@@ -161,13 +161,13 @@ fn ipc_settle_preload(
     ", " +
     Json::string(payload).stringify() +
     ")"
-  let evaluated = match win.preload_ctx.eval_script(code, "<ipc-settle>") {
+  let evaluated = match win.preload_eval_script(code, "<ipc-settle>") {
     Ok(_) => true
     Err(_) => false
   }
   // V8 kAuto microtask policy drains the entire microtask queue recursively in one checkpoint.
   ignore(win.perform_microtask_checkpoint())
-  match win.preload_ctx.eval_json("__emoonTakeIpcOutcomes()", "<ipc-outcome>") {
+  match win.preload_eval_json("__emoonTakeIpcOutcomes()", "<ipc-outcome>") {
     Some(outcomes_json) =>
       match ipc_embedded_json_array(Some(outcomes_json)) {
         Some(outcomes) => {
@@ -226,7 +226,7 @@ fn ipc_stage_outbox(
     win.ipc_document_token() != current_doc {
     win.set_ipc_document(current_doc)
   }
-  match win.preload_ctx.eval_json("__emoonTakeIpcOutbox()", "<ipc-outbox>") {
+  match win.preload_eval_json("__emoonTakeIpcOutbox()", "<ipc-outbox>") {
     Some(outbox_json) =>
       match ipc_embedded_json_array(Some(outbox_json)) {
         Some(items) => {
@@ -410,7 +410,7 @@ fn ipc_handle_notification(
     ", " +
     notification.send_id.to_string() +
     ")"
-  let evaluated = match win.preload_ctx.eval_script(code, "<ipc-notify>") {
+  let evaluated = match win.preload_eval_script(code, "<ipc-notify>") {
     Ok(_) => true
     Err(_) => false
   }
@@ -424,7 +424,7 @@ fn ipc_handle_notification(
   }
   // V8 kAuto microtask policy drains the entire microtask queue recursively in one checkpoint.
   ignore(win.perform_microtask_checkpoint())
-  match win.preload_ctx.eval_json(
+  match win.preload_eval_json(
     "__emoonTakeIpcNotifyOutcomes()",
     "<ipc-notify-outcome>",
   ) {

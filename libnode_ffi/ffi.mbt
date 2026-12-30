@@ -30,6 +30,12 @@ pub struct V8Context {
 }
 
 ///|
+/// Construct a zero-handle placeholder V8Isolate for non-V8 window backends.
+pub fn V8Isolate::empty() -> V8Isolate {
+  { raw: 0UL }
+}
+
+///|
 /// Construct a zero-handle placeholder V8Context for non-V8 renderer backends.
 pub fn V8Context::empty(kind : ContextKind) -> V8Context {
   { raw: 0UL, kind }
@@ -160,6 +166,9 @@ pub fn isolate_create() -> Result[V8Isolate, String] {
 
 ///|
 pub fn V8Isolate::destroy(self : V8Isolate) -> Result[Unit, String] {
+  if self.raw == 0UL {
+    return Ok(())
+  }
   let code = c_isolate_destroy(self.raw)
   if code == 0 {
     Ok(())
@@ -185,6 +194,9 @@ pub fn V8Isolate::create_context(
 pub fn V8Isolate::perform_microtask_checkpoint(
   self : V8Isolate,
 ) -> Result[Unit, String] {
+  if self.raw == 0UL {
+    return Ok(())
+  }
   let code = c_perform_microtask_checkpoint(self.raw)
   if code == 0 {
     Ok(())
@@ -208,6 +220,9 @@ pub fn V8Context::install_measure(self : V8Context, handler : (String) -> String
 
 ///|
 pub fn V8Context::revoke_handles(self : V8Context) -> Result[Unit, String] {
+  if self.raw == 0UL {
+    return Ok(())
+  }
   let code = c_context_revoke_handles(self.raw)
   if code == 0 {
     Ok(())
@@ -218,6 +233,9 @@ pub fn V8Context::revoke_handles(self : V8Context) -> Result[Unit, String] {
 
 ///|
 pub fn V8Context::destroy(self : V8Context) -> Result[Unit, String] {
+  if self.raw == 0UL {
+    return Ok(())
+  }
   let code = c_context_destroy(self.raw)
   if code == 0 {
     Ok(())

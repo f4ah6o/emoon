@@ -431,6 +431,7 @@ pub struct ManagedWindow {
   mut isolate : @libnode_ffi.V8Isolate
   mut preload_ctx : @libnode_ffi.V8Context
   mut renderer_ctx : @libnode_ffi.V8Context
+  mut preload_realm : RendererRealm?
   mut renderer_realm : RendererRealm?
   mut bridge_installed : Bool
   mut bridge_token : String
@@ -521,7 +522,17 @@ pub struct ElectronV2Runtime {
   mut next_image_id : UInt
   mut shutting_down : Bool
   mut session_auth : ScopedSessionAuth?
+  v8_preload_contexts_base : Int
   v8_renderer_contexts_base : Int
+}
+
+///|
+/// Number of V8 Preload contexts created by this runtime instance (0 when a
+/// non-V8 Preload backend such as `heme` is active).
+pub fn ElectronV2Runtime::v8_preload_contexts_created(
+  self : ElectronV2Runtime,
+) -> Int {
+  v8_preload_contexts_total.val - self.v8_preload_contexts_base
 }
 
 ///|
@@ -600,6 +611,7 @@ pub fn ElectronV2Runtime::start(
     next_image_id: 1U,
     shutting_down: false,
     session_auth: None,
+    v8_preload_contexts_base: v8_preload_contexts_total.val,
     v8_renderer_contexts_base: v8_renderer_contexts_total.val,
   })
 }
@@ -655,33 +667,102 @@ pub fn ElectronV2Runtime::has_scheme(
 }
 
 ///|
-fn new_document() -> Result[(@libnode_ffi.V8Isolate, @libnode_ffi.V8Context, @libnode_ffi.V8Context, RendererRealm?), String] {
-  let isolate = match @libnode_ffi.isolate_create() {
-    Ok(i) => i
-    Err(e) => {
-      return Err(e)
+fn new_document() -> Result[(@libnode_ffi.V8Isolate, @libnode_ffi.V8Context, @libnode_ffi.V8Context, RendererRealm?, RendererRealm?), String] {
+  match (registered_preload_backend.val, registered_renderer_backend.val) {
+    (Some(preload_backend), Some(renderer_backend)) => {
+      let preload_realm = match (preload_backend.create_realm)() {
+        Ok(r) => r
+        Err(e) => return Err(e)
+      }
+      match (renderer_backend.create_realm)() {
+        Ok(renderer_realm) =>
+          Ok((
+            @libnode_ffi.V8Isolate::empty(),
+            @libnode_ffi.V8Context::empty(@libnode_ffi.ContextKind::Preload),
+            @libnode_ffi.V8Context::empty(@libnode_ffi.ContextKind::Renderer),
+            Some(preload_realm),
+            Some(renderer_realm),
+          ))
+        Err(e) => {
+          (preload_realm.dispose)()
+          Err(e)
+        }
+      }
     }
-  }
-  let preload_ctx = match
-    isolate.create_context(@libnode_ffi.ContextKind::Preload) {
-    Ok(c) => c
-    Err(e) => {
-      let _ = isolate.destroy()
-      return Err(e)
+    (Some(preload_backend), None) => {
+      let preload_realm = match (preload_backend.create_realm)() {
+        Ok(r) => r
+        Err(e) => return Err(e)
+      }
+      let isolate = match @libnode_ffi.isolate_create() {
+        Ok(i) => i
+        Err(e) => {
+          (preload_realm.dispose)()
+          return Err(e)
+        }
+      }
+      let renderer_ctx = match
+        isolate.create_context(@libnode_ffi.ContextKind::Renderer) {
+        Ok(c) => c
+        Err(e) => {
+          let _ = isolate.destroy()
+          (preload_realm.dispose)()
+          return Err(e)
+        }
+      }
+      v8_renderer_contexts_total.val = v8_renderer_contexts_total.val + 1
+      Ok((
+        isolate,
+        @libnode_ffi.V8Context::empty(@libnode_ffi.ContextKind::Preload),
+        renderer_ctx,
+        Some(preload_realm),
+        None,
+      ))
     }
-  }
-  match registered_renderer_backend.val {
-    Some(backend) =>
-      match (backend.create_realm)() {
+    (None, Some(renderer_backend)) => {
+      let isolate = match @libnode_ffi.isolate_create() {
+        Ok(i) => i
+        Err(e) => return Err(e)
+      }
+      let preload_ctx = match
+        isolate.create_context(@libnode_ffi.ContextKind::Preload) {
+        Ok(c) => c
+        Err(e) => {
+          let _ = isolate.destroy()
+          return Err(e)
+        }
+      }
+      v8_preload_contexts_total.val = v8_preload_contexts_total.val + 1
+      match (renderer_backend.create_realm)() {
         Ok(realm) =>
-          Ok((isolate, preload_ctx, @libnode_ffi.V8Context::empty(@libnode_ffi.ContextKind::Renderer), Some(realm)))
+          Ok((
+            isolate,
+            preload_ctx,
+            @libnode_ffi.V8Context::empty(@libnode_ffi.ContextKind::Renderer),
+            None,
+            Some(realm),
+          ))
         Err(e) => {
           let _ = preload_ctx.destroy()
           let _ = isolate.destroy()
           Err(e)
         }
       }
-    None => {
+    }
+    (None, None) => {
+      let isolate = match @libnode_ffi.isolate_create() {
+        Ok(i) => i
+        Err(e) => return Err(e)
+      }
+      let preload_ctx = match
+        isolate.create_context(@libnode_ffi.ContextKind::Preload) {
+        Ok(c) => c
+        Err(e) => {
+          let _ = isolate.destroy()
+          return Err(e)
+        }
+      }
+      v8_preload_contexts_total.val = v8_preload_contexts_total.val + 1
       let renderer_ctx = match
         isolate.create_context(@libnode_ffi.ContextKind::Renderer) {
         Ok(c) => c
@@ -692,13 +773,13 @@ fn new_document() -> Result[(@libnode_ffi.V8Isolate, @libnode_ffi.V8Context, @li
         }
       }
       v8_renderer_contexts_total.val = v8_renderer_contexts_total.val + 1
-      Ok((isolate, preload_ctx, renderer_ctx, None))
+      Ok((isolate, preload_ctx, renderer_ctx, None, None))
     }
   }
 }
 
 ///|
-/// The isolate owns both realms, including queued microtasks and bridge proxies.
+/// The isolate (or custom realms) owns both realms, including queued microtasks and bridge proxies.
 pub fn ManagedWindow::discard_document(self : ManagedWindow) -> Result[Unit, String] {
   self.redraw_pending = false
   self.layout_resync_pending = false
@@ -708,7 +789,15 @@ pub fn ManagedWindow::discard_document(self : ManagedWindow) -> Result[Unit, Str
   self.bridge_installed = false
   self.bridge_token = ""
   self.flushing_bridge = false
-  let _ = self.preload_ctx.destroy()
+  match self.preload_realm {
+    Some(realm) => {
+      (realm.dispose)()
+      self.preload_realm = None
+    }
+    None => {
+      let _ = self.preload_ctx.destroy()
+    }
+  }
   match self.renderer_realm {
     Some(realm) => {
       (realm.dispose)()
@@ -736,14 +825,15 @@ pub fn ManagedWindow::begin_document(self : ManagedWindow) -> Result[Unit, Strin
   guard self.discard_document() is Ok(_) else { return Err("document teardown failed") }
   match new_document() {
     Err(e) => Err(e)
-    Ok((isolate, preload, renderer, realm)) => {
+    Ok((isolate, preload, renderer, preload_realm, renderer_realm)) => {
       self.isolate = isolate
       self.preload_ctx = preload
       self.renderer_ctx = renderer
-      self.renderer_realm = realm
+      self.preload_realm = preload_realm
+      self.renderer_realm = renderer_realm
       self.bridge_installed = false
-  self.bridge_token = ""
-  self.flushing_bridge = false
+      self.bridge_token = ""
+      self.flushing_bridge = false
       Ok(())
     }
   }
@@ -768,7 +858,7 @@ pub fn ElectronV2Runtime::create_window(
     Ok(w) => w
     Err(e) => return Err(e)
   }
-  let (isolate, preload_ctx, renderer_ctx, renderer_realm) = match new_document() {
+  let (isolate, preload_ctx, renderer_ctx, preload_realm, renderer_realm) = match new_document() {
     Ok(doc) => doc
     Err(e) => {
       let _ = self.gpui_host.destroy_window(gpui_window)
@@ -789,6 +879,7 @@ pub fn ElectronV2Runtime::create_window(
     isolate,
     preload_ctx,
     renderer_ctx,
+    preload_realm,
     renderer_realm,
     bridge_installed: false,
     bridge_token: "",

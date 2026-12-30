@@ -28,7 +28,13 @@ pub(all) struct RendererBackend {
 }
 
 ///|
+let registered_preload_backend : Ref[RendererBackend?] = { val: None }
+
+///|
 let registered_renderer_backend : Ref[RendererBackend?] = { val: None }
+
+///|
+let v8_preload_contexts_total : Ref[Int] = { val: 0 }
 
 ///|
 let v8_renderer_contexts_total : Ref[Int] = { val: 0 }
@@ -41,6 +47,24 @@ fn alloc_bridge_token() -> String {
   let seq = next_bridge_token_seq.val
   next_bridge_token_seq.val = seq + 1UL
   "emoon_bt_" + seq.to_string() + "_k9x7q2"
+}
+
+///|
+pub fn register_preload_backend(backend : RendererBackend?) -> Unit {
+  registered_preload_backend.val = backend
+}
+
+///|
+pub fn active_preload_backend_name() -> String {
+  match registered_preload_backend.val {
+    Some(b) => b.name
+    None => "v8"
+  }
+}
+
+///|
+pub fn v8_preload_contexts_created_total() -> Int {
+  v8_preload_contexts_total.val
 }
 
 ///|
@@ -59,6 +83,64 @@ pub fn active_renderer_backend_name() -> String {
 ///|
 pub fn v8_renderer_contexts_created_total() -> Int {
   v8_renderer_contexts_total.val
+}
+
+///|
+pub fn ManagedWindow::preload_backend_name(self : ManagedWindow) -> String {
+  match self.preload_realm {
+    Some(r) => r.backend_name
+    None => "v8"
+  }
+}
+
+///|
+pub fn ManagedWindow::has_custom_preload_realm(self : ManagedWindow) -> Bool {
+  self.preload_realm is Some(_)
+}
+
+///|
+pub fn ManagedWindow::preload_eval_script(
+  self : ManagedWindow,
+  source : String,
+  filename : String,
+) -> Result[Unit, String] {
+  match self.preload_realm {
+    Some(r) => (r.eval_script)(source, filename)
+    None => self.preload_ctx.eval_script(source, filename)
+  }
+}
+
+///|
+pub fn ManagedWindow::preload_eval_json(
+  self : ManagedWindow,
+  source : String,
+  filename : String,
+) -> String? {
+  match self.preload_realm {
+    Some(r) => (r.eval_json)(source, filename)
+    None => self.preload_ctx.eval_json(source, filename)
+  }
+}
+
+///|
+pub fn ManagedWindow::preload_install_send_sync(
+  self : ManagedWindow,
+  window_id : Int,
+) -> Bool {
+  match self.preload_realm {
+    Some(_) => false
+    None => self.preload_ctx.install_send_sync(window_id)
+  }
+}
+
+///|
+pub fn ManagedWindow::preload_drain_microtasks(
+  self : ManagedWindow,
+) -> Result[Unit, String] {
+  match self.preload_realm {
+    Some(r) => (r.drain_microtasks)()
+    None => self.isolate.perform_microtask_checkpoint()
+  }
 }
 
 ///|
@@ -136,22 +218,22 @@ pub fn ManagedWindow::renderer_install_measure(
 }
 
 ///|
-/// Drain microtasks in the preload V8 isolate and, when a non-V8 RendererRealm
-/// is active, flush explicit serialized contextBridge settlements/callbacks
-/// and drain Renderer microtasks in lockstep.
+/// Drain microtasks in the preload realm (V8 or custom) and, when a non-V8
+/// RendererRealm is active, flush explicit serialized contextBridge
+/// settlements/callbacks and drain Renderer microtasks in lockstep.
 pub fn ManagedWindow::perform_microtask_checkpoint(
   self : ManagedWindow,
 ) -> Result[Unit, String] {
-  let iso_res = self.isolate.perform_microtask_checkpoint()
+  let preload_res = self.preload_drain_microtasks()
   match self.renderer_realm {
     Some(realm) => {
       ignore(self.flush_bridge_settlements())
       match (realm.drain_microtasks)() {
-        Ok(_) => iso_res
+        Ok(_) => preload_res
         Err(e) => Err(e)
       }
     }
-    None => iso_res
+    None => preload_res
   }
 }
 
@@ -161,6 +243,7 @@ fn preload_serialized_bridge_js() -> String {
     #|(() => {
   #|  if (globalThis.__emoonHemeBridge) return true;
   #|  const fns = new Map();
+  #|  const cbWrappers = new Map();
   #|  let nextFnId = 1;
   #|  let nextCallId = 1;
   #|  const settlements = [];
@@ -216,10 +299,15 @@ fn preload_serialized_bridge_js() -> String {
   #|    }
   #|    if (desc.t === 'cb') {
   #|      const cbId = Number(desc.id);
-  #|      return function (...cbArgs) {
-  #|        const packed = cbArgs.map(a => serializeValue(a, new Set(), 0));
-  #|        cbOutbox.push([cbId, packed]);
-  #|      };
+  #|      let wrapper = cbWrappers.get(cbId);
+  #|      if (!wrapper) {
+  #|        wrapper = function (...cbArgs) {
+  #|          const packed = cbArgs.map(a => serializeValue(a, new Set(), 0));
+  #|          cbOutbox.push([cbId, packed]);
+  #|        };
+  #|        cbWrappers.set(cbId, wrapper);
+  #|      }
+  #|      return wrapper;
   #|    }
   #|    if (desc.t === 'arr') return (desc.items || []).map(hydrateArg);
   #|    if (desc.t === 'obj') {
@@ -294,6 +382,7 @@ fn renderer_serialized_bridge_js(token : String) -> String {
   #|  if (typeof rawCall !== 'function') throw Error('Missing __emoonBridgeCall host hook');
   #|  const pending = new Map();
   #|  const callbacks = new Map();
+  #|  const cbToId = new Map();
   #|  let nextCbId = 1;
   #|  function makeError(info) {
   #|    const name = info && typeof info.name === 'string' ? info.name : 'Error';
@@ -320,8 +409,12 @@ fn renderer_serialized_bridge_js(token : String) -> String {
   #|      return { t: 'prim', v: val };
   #|    }
   #|    if (ty === 'function') {
-  #|      const id = nextCbId++;
-  #|      callbacks.set(id, val);
+  #|      let id = cbToId.get(val);
+  #|      if (id === undefined) {
+  #|        id = nextCbId++;
+  #|        cbToId.set(val, id);
+  #|        callbacks.set(id, val);
+  #|      }
   #|      return { t: 'cb', id };
   #|    }
   #|    if (ty === 'object') {
@@ -437,7 +530,7 @@ fn ManagedWindow::ensure_serialized_bridge(
   if self.bridge_installed {
     return Ok(())
   }
-  match self.preload_ctx.eval_script(preload_serialized_bridge_js(), "<bridge-preload>") {
+  match self.preload_eval_script(preload_serialized_bridge_js(), "<bridge-preload>") {
     Ok(_) => ()
     Err(e) => return Err("bridge preload install failed: " + e)
   }
@@ -456,11 +549,11 @@ fn ManagedWindow::ensure_serialized_bridge(
             "," +
             Json::string(args_json).stringify() +
             ")"
-          let resp = match self.preload_ctx.eval_json(call_script, "<bridge-invoke>") {
+          let resp = match self.preload_eval_json(call_script, "<bridge-invoke>") {
             Some(s) => s
             None => "{\"t\":\"err\",\"name\":\"Error\",\"message\":\"Preload bridge invoke failed\"}"
           }
-          ignore(self.isolate.perform_microtask_checkpoint())
+          ignore(self.preload_drain_microtasks())
           resp
         }
         _ => "{\"t\":\"err\",\"name\":\"TypeError\",\"message\":\"Malformed bridge call\"}"
@@ -499,7 +592,7 @@ pub fn ManagedWindow::expose_serialized_bridge(
     "," +
     preload_expr +
     ")"
-  let desc_json = match self.preload_ctx.eval_json(reg_script, "<bridge-register>") {
+  let desc_json = match self.preload_eval_json(reg_script, "<bridge-register>") {
     Some(s) => s
     None => return Err("failed to serialize contextBridge descriptor for " + api_key)
   }
@@ -528,7 +621,7 @@ pub fn ManagedWindow::flush_bridge_settlements(self : ManagedWindow) -> Bool {
   while round < 16 {
     round = round + 1
     let mut round_work = false
-    match self.preload_ctx.eval_json("__emoonHemeBridge.takeSettlements()", "<bridge-take-settle>") {
+    match self.preload_eval_json("__emoonHemeBridge.takeSettlements()", "<bridge-take-settle>") {
       Some(json) if json != "[]" =>
         match (try { @json.parse(json) } catch { _ => Json::null() }) {
           Array(items) if !items.is_empty() => {
@@ -564,7 +657,7 @@ pub fn ManagedWindow::flush_bridge_settlements(self : ManagedWindow) -> Bool {
         }
       _ => ()
     }
-    match self.preload_ctx.eval_json("__emoonHemeBridge.takeCallbacks()", "<bridge-take-cb>") {
+    match self.preload_eval_json("__emoonHemeBridge.takeCallbacks()", "<bridge-take-cb>") {
       Some(json) if json != "[]" =>
         match (try { @json.parse(json) } catch { _ => Json::null() }) {
           Array(items) if !items.is_empty() => {
@@ -594,7 +687,7 @@ pub fn ManagedWindow::flush_bridge_settlements(self : ManagedWindow) -> Bool {
       break
     }
     ignore((realm.drain_microtasks)())
-    ignore(self.isolate.perform_microtask_checkpoint())
+    ignore(self.preload_drain_microtasks())
   }
   self.flushing_bridge = false
   any_work

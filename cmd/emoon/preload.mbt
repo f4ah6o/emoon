@@ -310,18 +310,18 @@ fn run_preload(
     ";\n" +
     preload_script
   // Compile CommonJS separately in the isolated preload document realm.
-  guard win.preload_ctx.eval_script(
+  guard win.preload_eval_script(
     renderer_dom_bootstrap() + ";" + @electron_v2.web_primitives_js() +
     ";\n" + @electron_v2.svg_parser_js(),
     "<preload-document>",
   ) is Ok(_) else { return -5 }
-  ignore(win.preload_ctx.install_send_sync(id.to_int()))
-  guard win.preload_ctx.eval_script(setup, path) is Ok(_) else { return -5 }
+  ignore(win.preload_install_send_sync(id.to_int()))
+  guard win.preload_eval_script(setup, path) is Ok(_) else { return -5 }
   for source in scripts {
     let run_code = "Function('require', " +
       Json::Json(source).stringify() +
       ")(__emoonPreload.require)"
-    match win.preload_ctx.eval_script(run_code, path) {
+    match win.preload_eval_script(run_code, path) {
       Ok(_) => ()
       Err(e) => {
         if @env.get_env_var("EMOON_RENDERER_DIAGNOSTICS") == Some("1") {
@@ -331,14 +331,20 @@ fn run_preload(
       }
     }
   }
-  ignore(win.isolate.perform_microtask_checkpoint())
-  guard win.preload_ctx.eval_json("__emoonPreload.names()", path) is Some(json) else { return -5 }
+  ignore(win.perform_microtask_checkpoint())
+  guard win.preload_eval_json("__emoonPreload.names()", path) is Some(json) else { return -5 }
   let keys = @json.parse(json) catch { _ => return -5 }
   guard keys is Array(names) else { return -5 }
   for name in names {
     guard name is String(key) else { return -5 }
     let expr = "__emoonPreload.get(" + name.stringify() + ")"
     guard rt.expose_in_main_world(id, key, expr) is Ok(_) else { return -5 }
+  }
+  if win.has_custom_preload_realm() ||
+    @env.get_env_var("EMOON_RENDERER_DIAGNOSTICS") == Some("1") {
+    println(
+      "emoon: preload_backend id=\{id} backend=\{win.preload_backend_name()} v8_preload_contexts=\{rt.v8_preload_contexts_created()}",
+    )
   }
   println("emoon: executed preload id=\{id} exposed=\{names.length()}")
   0
