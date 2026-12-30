@@ -743,5 +743,159 @@ jobs:
             _work/macos-heme-standalone/audit-macos-runtime.json
             _work/macos-heme-standalone/audit-macos-packed.json
 
+  m2-fiddle-heme-standalone-x11:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      FIDDLE_VERSION: "0.39.0"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install native X11/graphics & audit dependencies (NO libnode/V8/QuickJS)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential binutils pkg-config \
+            libx11-dev libssl-dev libzstd-dev \
+            libegl1-mesa-dev libgles2-mesa-dev libxkbcommon-dev \
+            libpango1.0-dev libfontconfig1-dev fontconfig \
+            fonts-dejavu-core fonts-noto-cjk fonts-liberation xvfb xauth xdotool x11-apps x11-utils mesa-utils
+
+      - name: Setup Node.js 24 (test harness only; NOT linked)
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Install MoonBit CLI
+        run: |
+          curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
+          echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
+
+      - name: Build native packed unpack library & standalone heme emoon (ZERO libnode)
+        run: |
+          set -euo pipefail
+          moon update
+          make -C native/packed
+          HEME_REPO="$(jq -r '.repository' heme_workspace/heme.lock.json)"
+          HEME_SHA="$(jq -r '.pinned_commit' heme_workspace/heme.lock.json)"
+          rm -rf /tmp/heme
+          git init /tmp/heme
+          git -C /tmp/heme remote add origin "https://github.com/${HEME_REPO}.git"
+          git -C /tmp/heme fetch --depth 1 origin "$HEME_SHA"
+          git -C /tmp/heme checkout --detach FETCH_HEAD
+          test "$(git -C /tmp/heme rev-parse HEAD)" = "$HEME_SHA"
+          node scripts/build_emoon_heme.mjs --standalone --heme-dir /tmp/heme --out-dir /tmp/emoon-heme-standalone
+          mkdir -p _work/m2-fiddle-heme
+          node scripts/audit_no_libnode.mjs \
+            --binary /tmp/emoon-heme-standalone/emoon-heme-standalone.exe \
+            --out _work/m2-fiddle-heme/audit-standalone.json
+
+      - name: Download and unpack unmodified Electron Fiddle v0.39.0 (amd64 Linux)
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/fiddle-deb /tmp/fiddle-app
+          DEB_URL="https://github.com/electron/fiddle/releases/download/v${FIDDLE_VERSION}/electron-fiddle_${FIDDLE_VERSION}_amd64.deb"
+          curl -fsSL "$DEB_URL" -o /tmp/electron-fiddle.deb
+          dpkg-deb -x /tmp/electron-fiddle.deb /tmp/fiddle-deb
+          ASAR_PATH="/tmp/fiddle-deb/usr/lib/electron-fiddle/resources/app.asar"
+          test -f "$ASAR_PATH"
+          npx --yes @electron/asar extract "$ASAR_PATH" /tmp/fiddle-app
+          if [ -d "${ASAR_PATH}.unpacked" ]; then
+            cp -a "${ASAR_PATH}.unpacked/." /tmp/fiddle-app/
+          fi
+
+      - name: Boot unmodified Electron Fiddle on heme standalone (5 consecutive runs incl. restarts, Xvfb)
+        run: |
+          set -euo pipefail
+          rm -rf /tmp/fiddle-userdata _work/m2-fiddle-heme/run-*
+          mkdir -p /tmp/fiddle-userdata _work/m2-fiddle-heme
+          test -f _work/m2-fiddle-heme/audit-standalone.json
+          export EMOON_USER_DATA_DIR=/tmp/fiddle-userdata
+          export EMOON_STARTUP_PROFILE=1
+          export EMOON_RENDERER_DIAGNOSTICS=1
+          export LIBGL_ALWAYS_SOFTWARE=1
+          export MESA_GL_VERSION_OVERRIDE=3.3
+
+          for run in 1 2 3 4 5; do
+            RUN_DIR="_work/m2-fiddle-heme/run-${run}"
+            mkdir -p "$RUN_DIR"
+            xvfb-run -a -s "-screen 0 1280x800x24 -nolisten tcp" bash -c '
+              set +e
+              RUN_DIR="$1"
+              PATH="/usr/bin:/bin" stdbuf -oL -eL /tmp/emoon-heme-standalone/emoon-heme-standalone.exe \
+                --app-dir /tmp/fiddle-app \
+                > "$RUN_DIR/fiddle.log" 2>&1 &
+              APP_PID=$!
+              XWIN_CHILDREN=0
+              for i in $(seq 1 45); do
+                if ! kill -0 "$APP_PID" 2>/dev/null; then
+                  break
+                fi
+                TREE="$(xwininfo -root -tree 2>/dev/null || true)"
+                if echo "$TREE" | grep -Eq "1 child|[2-9] children|[1-9][0-9]+ children"; then
+                  XWIN_CHILDREN=1
+                  echo "$TREE" > "$RUN_DIR/xwininfo.txt"
+                  break
+                fi
+                sleep 1
+              done
+              if [ "$XWIN_CHILDREN" -eq 1 ]; then
+                for j in $(seq 1 6); do
+                  if ! kill -0 "$APP_PID" 2>/dev/null; then
+                    break
+                  fi
+                  if grep -Fq "emoon: renderer_backend id=1 backend=heme" "$RUN_DIR/fiddle.log" 2>/dev/null; then
+                    break
+                  fi
+                  sleep 1
+                done
+                xwininfo -root -tree > "$RUN_DIR/xwininfo.txt" 2>&1 || true
+              else
+                xwininfo -root -tree > "$RUN_DIR/xwininfo.txt" 2>&1 || true
+              fi
+              if kill -0 "$APP_PID" 2>/dev/null; then
+                kill -TERM "$APP_PID" 2>/dev/null || true
+                sleep 1
+                kill -KILL "$APP_PID" 2>/dev/null || true
+                RC=143
+              else
+                wait "$APP_PID"
+                RC=$?
+              fi
+              echo "RC=$RC XWIN_CHILDREN=$XWIN_CHILDREN" > "$RUN_DIR/status.txt"
+            ' _ "$RUN_DIR"
+
+            echo "=== Run ${run}/5 ==="
+            cat "$RUN_DIR/status.txt"
+            cat "$RUN_DIR/xwininfo.txt" || true
+            if [ "$run" -eq 1 ]; then
+              echo "=== run-1 fiddle.log (last 120 lines) ==="
+              tail -n 120 "$RUN_DIR/fiddle.log" || true
+            fi
+
+            grep -Fq "emoon: main_backend backend=heme libnode=false v8_main_contexts=0" "$RUN_DIR/fiddle.log"
+            grep -Fq "emoon: renderer_backend id=1 backend=heme" "$RUN_DIR/fiddle.log"
+            grep -Fq "emoon: ipcMain.handle registered" "$RUN_DIR/fiddle.log"
+            grep -Fq "Creating main window" "$RUN_DIR/fiddle.log"
+            grep -Fq "XWIN_CHILDREN=1" "$RUN_DIR/status.txt"
+            grep -Fq "gpui.mbt" "$RUN_DIR/xwininfo.txt"
+            if grep -Eq "heme main entry error|manifest resolve error|failed to launch app entry|startup error" "$RUN_DIR/fiddle.log"; then
+              echo "ERROR: fatal heme startup error detected on run ${run}" >&2
+              exit 1
+            fi
+          done
+
+      - name: Upload M2 Electron Fiddle heme standalone evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: m2-fiddle-heme-standalone-x11-evidence
+          if-no-files-found: warn
+          path: |
+            _work/m2-fiddle-heme/audit-standalone.json
+            _work/m2-fiddle-heme/run-*/status.txt
+            _work/m2-fiddle-heme/run-*/xwininfo.txt
+            _work/m2-fiddle-heme/run-*/fiddle.log
+
 
 

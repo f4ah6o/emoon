@@ -94,12 +94,18 @@ fn heme_main_bootstrap_js() -> String {
     #|    if (v instanceof Error) return v.stack || `${v.name}: ${v.message}`;
     #|    try { return JSON.stringify(v); } catch { return String(v); }
     #|  }
+    #|  globalThis.global = globalThis;
     #|  globalThis.console = {
     #|    log: (...a) => rawLog(JSON.stringify(['log', a.map(formatArg).join(' ')])),
     #|    info: (...a) => rawLog(JSON.stringify(['log', a.map(formatArg).join(' ')])),
     #|    warn: (...a) => rawLog(JSON.stringify(['err', a.map(formatArg).join(' ')])),
     #|    error: (...a) => rawLog(JSON.stringify(['err', a.map(formatArg).join(' ')])),
     #|    debug: (...a) => rawLog(JSON.stringify(['log', a.map(formatArg).join(' ')])),
+    #|    dir: (v) => rawLog(JSON.stringify(['log', formatArg(v)])),
+    #|    trace: (...a) => rawLog(JSON.stringify(['err', 'Trace: ' + a.map(formatArg).join(' ')])),
+    #|    assert: (cond, ...a) => { if (!cond) rawLog(JSON.stringify(['err', 'Assertion failed: ' + a.map(formatArg).join(' ')])); },
+    #|    time: () => {},
+    #|    timeEnd: () => {},
     #|  };
     #|
     #|  // Timers backed by host monotonic clock.
@@ -108,26 +114,41 @@ fn heme_main_bootstrap_js() -> String {
     #|  const immediates = [];
     #|  const cancelledImmediates = new Set();
     #|  let nextImmediateId = 1;
+    #|  function makeTimerHandle(id, entry) {
+    #|    return {
+    #|      _id: id,
+    #|      ref() { entry.keepAlive = true; return this; },
+    #|      unref() { entry.keepAlive = false; return this; },
+    #|      hasRef() { return Boolean(entry.keepAlive); },
+    #|      refresh() { entry.due = nowMs() + entry.delay; return this; },
+    #|      [Symbol.toPrimitive]() { return id; },
+    #|    };
+    #|  }
+    #|  function timerIdOf(id) {
+    #|    return id && typeof id === 'object' && typeof id._id === 'number' ? id._id : Number(id);
+    #|  }
     #|  globalThis.setTimeout = (fn, delay = 0, ...args) => {
     #|    const id = nextTimerId++;
     #|    const ms = Math.max(0, Number(delay) || 0);
-    #|    timers.set(id, { fn, args, due: nowMs() + ms, interval: 0, keepAlive: ms < 2147483000 });
-    #|    return id;
+    #|    const entry = { fn, args, delay: ms, due: nowMs() + ms, interval: 0, keepAlive: ms < 2147483000 };
+    #|    timers.set(id, entry);
+    #|    return makeTimerHandle(id, entry);
     #|  };
-    #|  globalThis.clearTimeout = (id) => { timers.delete(Number(id)); };
+    #|  globalThis.clearTimeout = (id) => { timers.delete(timerIdOf(id)); };
     #|  globalThis.setInterval = (fn, delay = 0, ...args) => {
     #|    const id = nextTimerId++;
     #|    const ms = Math.max(1, Number(delay) || 1);
-    #|    timers.set(id, { fn, args, due: nowMs() + ms, interval: ms, keepAlive: ms < 2147483000 });
-    #|    return id;
+    #|    const entry = { fn, args, delay: ms, due: nowMs() + ms, interval: ms, keepAlive: ms < 2147483000 };
+    #|    timers.set(id, entry);
+    #|    return makeTimerHandle(id, entry);
     #|  };
-    #|  globalThis.clearInterval = (id) => { timers.delete(Number(id)); };
+    #|  globalThis.clearInterval = (id) => { timers.delete(timerIdOf(id)); };
     #|  globalThis.setImmediate = (fn, ...args) => {
     #|    const id = nextImmediateId++;
     #|    immediates.push({ id, fn, args });
-    #|    return id;
+    #|    return { _id: id, ref() { return this; }, unref() { return this; }, hasRef() { return true; }, [Symbol.toPrimitive]() { return id; } };
     #|  };
-    #|  globalThis.clearImmediate = (id) => { cancelledImmediates.add(Number(id)); };
+    #|  globalThis.clearImmediate = (id) => { cancelledImmediates.add(timerIdOf(id)); };
     #|  if (typeof globalThis.queueMicrotask !== 'function') {
     #|    globalThis.queueMicrotask = (fn) => { Promise.resolve().then(fn); };
     #|  }
@@ -223,8 +244,29 @@ fn heme_main_bootstrap_js() -> String {
     #|      for (let i = k; i < f.length; i++) up.push('..');
     #|      return [...up, ...t.slice(k)].join('/');
     #|    },
+    #|    parse: (p) => {
+    #|      const s = String(p || '');
+    #|      const root = s.startsWith('/') ? '/' : '';
+    #|      const trimmed = s.length > 1 && s.endsWith('/') ? s.replace(/\/+$/, '') : s;
+    #|      const i = trimmed.lastIndexOf('/');
+    #|      const dir = i < 0 ? '' : (i === 0 ? '/' : trimmed.slice(0, i));
+    #|      const base = i < 0 ? trimmed : trimmed.slice(i + 1);
+    #|      const dot = base.lastIndexOf('.');
+    #|      const ext = dot > 0 ? base.slice(dot) : '';
+    #|      const name = dot > 0 ? base.slice(0, dot) : base;
+    #|      return { root, dir, base, ext, name };
+    #|    },
+    #|    format: (obj) => {
+    #|      if (!obj || typeof obj !== 'object') return '';
+    #|      const dir = obj.dir || obj.root || '';
+    #|      const base = obj.base || ((obj.name || '') + (obj.ext || ''));
+    #|      if (!dir) return base;
+    #|      return dir.endsWith('/') ? dir + base : dir + '/' + base;
+    #|    },
+    #|    toNamespacedPath: (p) => String(p || ''),
     #|  };
     #|  pathMod.posix = pathMod;
+    #|  pathMod.win32 = pathMod;
     #|
     #|  // Minimal URL / URLSearchParams polyfill if absent.
     #|  if (typeof globalThis.URLSearchParams !== 'function') {
@@ -318,7 +360,151 @@ fn heme_main_bootstrap_js() -> String {
     #|      }
     #|    };
     #|  }
+    #|  if (typeof globalThis.AbortSignal !== 'function') {
+    #|    class AbortSignalImpl {
+    #|      constructor() {
+    #|        this.aborted = false;
+    #|        this.reason = undefined;
+    #|        this.onabort = null;
+    #|        this._listeners = [];
+    #|      }
+    #|      addEventListener(type, fn, opts) {
+    #|        if (type !== 'abort' || typeof fn !== 'function') return;
+    #|        const once = Boolean(opts && typeof opts === 'object' && opts.once);
+    #|        this._listeners.push({ fn, once });
+    #|      }
+    #|      removeEventListener(type, fn) {
+    #|        if (type !== 'abort') return;
+    #|        this._listeners = this._listeners.filter((l) => l.fn !== fn);
+    #|      }
+    #|      throwIfAborted() {
+    #|        if (this.aborted) throw this.reason;
+    #|      }
+    #|      _abort(reason) {
+    #|        if (this.aborted) return;
+    #|        this.aborted = true;
+    #|        const err = reason !== undefined ? reason : Object.assign(new Error('This operation was aborted'), { name: 'AbortError' });
+    #|        this.reason = err;
+    #|        const ev = { type: 'abort', target: this };
+    #|        if (typeof this.onabort === 'function') this.onabort(ev);
+    #|        const list = this._listeners.splice(0, this._listeners.length);
+    #|        for (const item of list) {
+    #|          if (!item.once) this._listeners.push(item);
+    #|          item.fn(ev);
+    #|        }
+    #|      }
+    #|      static abort(reason) {
+    #|        const s = new AbortSignalImpl();
+    #|        s._abort(reason);
+    #|        return s;
+    #|      }
+    #|      static timeout(ms) {
+    #|        const s = new AbortSignalImpl();
+    #|        const t = setTimeout(() => s._abort(Object.assign(new Error('The operation timed out'), { name: 'TimeoutError' })), Math.max(0, Number(ms) || 0));
+    #|        if (t && typeof t.unref === 'function') t.unref();
+    #|        return s;
+    #|      }
+    #|    }
+    #|    globalThis.AbortSignal = AbortSignalImpl;
+    #|  }
+    #|  if (typeof globalThis.AbortController !== 'function') {
+    #|    globalThis.AbortController = class AbortController {
+    #|      constructor() { this.signal = new globalThis.AbortSignal(); }
+    #|      abort(reason) { this.signal._abort(reason); }
+    #|    };
+    #|  }
     #|
+    #|  const querystringMod = {
+    #|    escape: (s) => encodeURIComponent(String(s == null ? '' : s)),
+    #|    unescape: (s) => {
+    #|      try { return decodeURIComponent(String(s == null ? '' : s).replace(/\+/g, ' ')); }
+    #|      catch { return String(s == null ? '' : s); }
+    #|    },
+    #|    parse(str, sep = '&', eq = '=') {
+    #|      const out = Object.create(null);
+    #|      const s = String(str == null ? '' : str);
+    #|      if (!s) return out;
+    #|      for (const part of s.split(sep)) {
+    #|        if (!part) continue;
+    #|        const idx = part.indexOf(eq);
+    #|        const k = querystringMod.unescape(idx >= 0 ? part.slice(0, idx) : part);
+    #|        const v = querystringMod.unescape(idx >= 0 ? part.slice(idx + eq.length) : '');
+    #|        if (Object.prototype.hasOwnProperty.call(out, k)) {
+    #|          if (Array.isArray(out[k])) out[k].push(v);
+    #|          else out[k] = [out[k], v];
+    #|        } else {
+    #|          out[k] = v;
+    #|        }
+    #|      }
+    #|      return out;
+    #|    },
+    #|    stringify(obj, sep = '&', eq = '=') {
+    #|      if (!obj || typeof obj !== 'object') return '';
+    #|      const parts = [];
+    #|      for (const [k, v] of Object.entries(obj)) {
+    #|        if (v === undefined) continue;
+    #|        const ek = querystringMod.escape(k);
+    #|        if (Array.isArray(v)) {
+    #|          for (const item of v) parts.push(`${ek}${eq}${querystringMod.escape(item)}`);
+    #|        } else {
+    #|          parts.push(`${ek}${eq}${querystringMod.escape(v)}`);
+    #|        }
+    #|      }
+    #|      return parts.join(sep);
+    #|    },
+    #|  };
+    #|  querystringMod.encode = querystringMod.stringify;
+    #|  querystringMod.decode = querystringMod.parse;
+    #|
+    #|  function parseLegacyUrl(input, parseQueryString = false) {
+    #|    const raw = String(input || '');
+    #|    const m = /^(?:([a-zA-Z][a-zA-Z0-9+.-]*):)?(\/\/([^/?#]*))?([^?#]*)(\?([^#]*))?(#.*)?$/.exec(raw);
+    #|    const protocol = m && m[1] ? m[1].toLowerCase() + ':' : null;
+    #|    const slashes = Boolean(m && m[2]);
+    #|    let host = m && m[3] !== undefined ? m[3] : null;
+    #|    let auth = null;
+    #|    if (host && host.includes('@')) {
+    #|      const at = host.lastIndexOf('@');
+    #|      auth = host.slice(0, at);
+    #|      host = host.slice(at + 1);
+    #|    }
+    #|    let hostname = host;
+    #|    let port = null;
+    #|    if (host) {
+    #|      const colon = host.lastIndexOf(':');
+    #|      if (colon >= 0 && !host.endsWith(']')) {
+    #|        hostname = host.slice(0, colon);
+    #|        port = host.slice(colon + 1) || null;
+    #|      }
+    #|    }
+    #|    const pathname = m && m[4] ? m[4] : (slashes ? '/' : null);
+    #|    const search = m && m[5] ? m[5] : null;
+    #|    const rawQuery = m && m[6] !== undefined ? m[6] : null;
+    #|    const query = parseQueryString ? querystringMod.parse(rawQuery || '') : rawQuery;
+    #|    const hash = m && m[7] ? m[7] : null;
+    #|    const path = (pathname || '') + (search || '') || null;
+    #|    return { protocol, slashes, auth, host, port, hostname, hash, search, query, pathname, path, href: raw };
+    #|  }
+    #|  function formatLegacyUrl(obj) {
+    #|    if (typeof obj === 'string') return obj;
+    #|    if (obj instanceof globalThis.URL) return obj.href;
+    #|    if (!obj || typeof obj !== 'object') return '';
+    #|    const proto = obj.protocol ? (obj.protocol.endsWith(':') ? obj.protocol : obj.protocol + ':') : '';
+    #|    const slashes = obj.slashes || proto === 'http:' || proto === 'https:' || proto === 'file:' ? '//' : '';
+    #|    const auth = obj.auth ? `${obj.auth}@` : '';
+    #|    const host = obj.host || (obj.hostname ? (obj.port ? `${obj.hostname}:${obj.port}` : obj.hostname) : '');
+    #|    const pathname = obj.pathname || '';
+    #|    let search = obj.search || '';
+    #|    if (!search && obj.query) {
+    #|      search = typeof obj.query === 'string' ? (obj.query.startsWith('?') ? obj.query : '?' + obj.query) : ('?' + querystringMod.stringify(obj.query));
+    #|    }
+    #|    const hash = obj.hash ? (obj.hash.startsWith('#') ? obj.hash : '#' + obj.hash) : '';
+    #|    return `${proto}${slashes}${auth}${host}${pathname}${search}${hash}`;
+    #|  }
+    #|  function resolveLegacyUrl(from, to) {
+    #|    try { return new globalThis.URL(String(to), String(from)).href; }
+    #|    catch { return String(to); }
+    #|  }
     #|  function pathToFileURL(p) {
     #|    const abs = pathMod.resolve(p);
     #|    return new URL('file://' + encodeURI(abs).replace(/#/g, '%23').replace(/\?/g, '%3F'));
@@ -328,10 +514,20 @@ fn heme_main_bootstrap_js() -> String {
     #|    if (url.protocol !== 'file:') throw new TypeError('The URL must be of scheme file');
     #|    return decodeURIComponent(url.pathname);
     #|  }
-    #|  const urlMod = { URL: globalThis.URL, URLSearchParams: globalThis.URLSearchParams, pathToFileURL, fileURLToPath };
+    #|  const urlMod = {
+    #|    URL: globalThis.URL,
+    #|    URLSearchParams: globalThis.URLSearchParams,
+    #|    pathToFileURL,
+    #|    fileURLToPath,
+    #|    parse: parseLegacyUrl,
+    #|    format: formatLegacyUrl,
+    #|    resolve: resolveLegacyUrl,
+    #|  };
     #|
     #|  class EventEmitter {
-    #|    constructor() { this._events = new Map(); }
+    #|    constructor() { this._events = new Map(); this._maxListeners = 10; }
+    #|    setMaxListeners(n) { this._maxListeners = Number(n) || 0; return this; }
+    #|    getMaxListeners() { return this._maxListeners; }
     #|    on(ev, fn) {
     #|      if (typeof fn !== 'function') return this;
     #|      let list = this._events.get(ev);
@@ -340,11 +536,24 @@ fn heme_main_bootstrap_js() -> String {
     #|      return this;
     #|    }
     #|    addListener(ev, fn) { return this.on(ev, fn); }
+    #|    prependListener(ev, fn) {
+    #|      if (typeof fn !== 'function') return this;
+    #|      let list = this._events.get(ev);
+    #|      if (!list) { list = []; this._events.set(ev, list); }
+    #|      list.unshift(fn);
+    #|      return this;
+    #|    }
     #|    once(ev, fn) {
     #|      if (typeof fn !== 'function') return this;
     #|      const wrapped = (...a) => { this.off(ev, wrapped); fn(...a); };
     #|      wrapped._orig = fn;
     #|      return this.on(ev, wrapped);
+    #|    }
+    #|    prependOnceListener(ev, fn) {
+    #|      if (typeof fn !== 'function') return this;
+    #|      const wrapped = (...a) => { this.off(ev, wrapped); fn(...a); };
+    #|      wrapped._orig = fn;
+    #|      return this.prependListener(ev, wrapped);
     #|    }
     #|    off(ev, fn) {
     #|      const list = this._events.get(ev);
@@ -365,6 +574,11 @@ fn heme_main_bootstrap_js() -> String {
     #|      const list = this._events.get(ev);
     #|      return list ? list.map(f => f._orig || f) : [];
     #|    }
+    #|    rawListeners(ev) {
+    #|      const list = this._events.get(ev);
+    #|      return list ? [...list] : [];
+    #|    }
+    #|    eventNames() { return [...this._events.keys()]; }
     #|    listenerCount(ev) {
     #|      const list = this._events.get(ev);
     #|      return list ? list.length : 0;
@@ -376,7 +590,16 @@ fn heme_main_bootstrap_js() -> String {
     #|      return true;
     #|    }
     #|  }
-    #|  const eventsMod = { EventEmitter, default: EventEmitter };
+    #|  EventEmitter.defaultMaxListeners = 10;
+    #|  EventEmitter.EventEmitter = EventEmitter;
+    #|  EventEmitter.default = EventEmitter;
+    #|  EventEmitter.once = (emitter, name) => new Promise((res, rej) => {
+    #|    const onEv = (...args) => { emitter.off('error', onErr); res(args); };
+    #|    const onErr = (err) => { emitter.off(name, onEv); rej(err); };
+    #|    emitter.once(name, onEv);
+    #|    if (name !== 'error') emitter.once('error', onErr);
+    #|  });
+    #|  const eventsMod = EventEmitter;
     #|
     #|  const B64_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
     #|  const B64_LUT = new Int16Array(128).fill(-1);
@@ -502,9 +725,33 @@ fn heme_main_bootstrap_js() -> String {
     #|      }
     #|      return true;
     #|    }
+    #|    static isEncoding(enc) {
+    #|      const e = String(enc || '').toLowerCase();
+    #|      return e === 'utf8' || e === 'utf-8' || e === 'hex' || e === 'base64' || e === 'base64url' || e === 'latin1' || e === 'binary' || e === 'ascii';
+    #|    }
+    #|    write(str, offset = 0, length = this.length - offset, enc = 'utf8') {
+    #|      if (typeof offset === 'string') { enc = offset; offset = 0; length = this.length; }
+    #|      else if (typeof length === 'string') { enc = length; length = this.length - offset; }
+    #|      const bytes = BufferImpl.from(String(str), enc);
+    #|      const n = Math.min(bytes.length, Math.max(0, length), Math.max(0, this.length - offset));
+    #|      this.set(bytes.subarray(0, n), offset);
+    #|      return n;
+    #|    }
+    #|    copy(target, targetStart = 0, sourceStart = 0, sourceEnd = this.length) {
+    #|      const slice = this.subarray(sourceStart, sourceEnd);
+    #|      const n = Math.min(slice.length, Math.max(0, target.length - targetStart));
+    #|      target.set(slice.subarray(0, n), targetStart);
+    #|      return n;
+    #|    }
+    #|    readUInt8(off = 0) { return this[off] & 0xff; }
+    #|    readUInt16BE(off = 0) { return ((this[off] << 8) | this[off + 1]) >>> 0; }
+    #|    readUInt16LE(off = 0) { return (this[off] | (this[off + 1] << 8)) >>> 0; }
+    #|    readUInt32BE(off = 0) { return (((this[off] << 24) >>> 0) + ((this[off + 1] << 16) | (this[off + 2] << 8) | this[off + 3])) >>> 0; }
+    #|    readUInt32LE(off = 0) { return ((this[off] | (this[off + 1] << 8) | (this[off + 2] << 16)) + ((this[off + 3] << 24) >>> 0)) >>> 0; }
+    #|    toJSON() { return { type: 'Buffer', data: Array.from(this) }; }
     #|  }
     #|  globalThis.Buffer = BufferImpl;
-    #|  const bufferMod = { Buffer: BufferImpl };
+    #|  const bufferMod = { Buffer: BufferImpl, SlowBuffer: BufferImpl };
     #|
     #|  const envObj = (() => {
     #|    try {
@@ -520,6 +767,18 @@ fn heme_main_bootstrap_js() -> String {
     #|    tmpdir: () => envObj.TMPDIR || '/tmp',
     #|    platform: () => hostPlatform,
     #|    arch: () => hostArch,
+    #|    type: () => (hostPlatform === 'darwin' ? 'Darwin' : 'Linux'),
+    #|    release: () => (hostPlatform === 'darwin' ? '24.0.0' : '6.8.0'),
+    #|    hostname: () => envObj.HOSTNAME || 'localhost',
+    #|    endianness: () => 'LE',
+    #|    cpus: () => [{ model: 'heme-host', speed: 2400, times: { user: 0, nice: 0, sys: 0, idle: 0, irq: 0 } }],
+    #|    totalmem: () => 8 * 1024 * 1024 * 1024,
+    #|    freemem: () => 4 * 1024 * 1024 * 1024,
+    #|    uptime: () => Math.floor(nowMs() / 1000),
+    #|    userInfo: () => ({ username: envObj.USER || 'user', uid: 1000, gid: 1000, shell: envObj.SHELL || '/bin/sh', homedir: envObj.HOME || '/tmp' }),
+    #|    networkInterfaces: () => ({}),
+    #|    constants: { signals: { SIGINT: 2, SIGTERM: 15, SIGKILL: 9 }, errno: {} },
+    #|    devNull: '/dev/null',
     #|    EOL: '\n',
     #|  };
     #|  function makeStatObj(raw) {
@@ -555,15 +814,16 @@ fn heme_main_bootstrap_js() -> String {
     #|  const fsMod = {
     #|    existsSync: (p) => rawFsExists(String(p)) === 'true',
     #|    readFileSync: (p, opts) => {
-    #|      const r = JSON.parse(rawFsRead(String(p)));
-    #|      if (!r.ok) {
+    #|      const r = rawFsRead(String(p));
+    #|      if (!r || r[0] !== '1') {
     #|        const e = new Error(`ENOENT: no such file: ${p}`);
     #|        e.code = 'ENOENT';
     #|        throw e;
     #|      }
+    #|      const data = r.slice(1);
     #|      const enc = typeof opts === 'string' ? opts : (opts && typeof opts === 'object' ? opts.encoding : null);
-    #|      if (enc) return r.data;
-    #|      return BufferImpl.from(r.data, 'utf8');
+    #|      if (enc) return data;
+    #|      return BufferImpl.from(data, 'utf8');
     #|    },
     #|    writeFileSync: (p, data) => {
     #|      const str = data instanceof Uint8Array ? BufferImpl.from(data).toString('utf8') : String(data);
@@ -573,8 +833,8 @@ fn heme_main_bootstrap_js() -> String {
     #|    appendFileSync: (p, data) => {
     #|      let prev = '';
     #|      if (rawFsExists(String(p)) === 'true') {
-    #|        const rd = JSON.parse(rawFsRead(String(p)));
-    #|        if (rd.ok) prev = rd.data;
+    #|        const rd = rawFsRead(String(p));
+    #|        if (rd && rd[0] === '1') prev = rd.slice(1);
     #|      }
     #|      const add = data instanceof Uint8Array ? BufferImpl.from(data).toString('utf8') : String(data);
     #|      const r = JSON.parse(rawFsWrite(JSON.stringify([String(p), prev + add])));
@@ -649,7 +909,49 @@ fn heme_main_bootstrap_js() -> String {
     #|      }
     #|      return r.path;
     #|    },
+    #|    accessSync: (p) => {
+    #|      if (rawFsExists(String(p)) !== 'true') {
+    #|        const e = new Error(`ENOENT: no such file or directory, access '${p}'`);
+    #|        e.code = 'ENOENT';
+    #|        throw e;
+    #|      }
+    #|    },
+    #|    chmodSync: () => {},
+    #|    utimesSync: () => {},
+    #|    constants: { F_OK: 0, R_OK: 4, W_OK: 2, X_OK: 1, COPYFILE_EXCL: 1, COPYFILE_FICLONE: 2, COPYFILE_FICLONE_FORCE: 4 },
+    #|    F_OK: 0, R_OK: 4, W_OK: 2, X_OK: 1,
+    #|    watch: () => { const w = new EventEmitter(); w.close = () => {}; return w; },
+    #|    watchFile: () => {},
+    #|    unwatchFile: () => {},
     #|  };
+    #|  function fsAsyncWrap(syncFn) {
+    #|    return (...args) => {
+    #|      const cb = typeof args[args.length - 1] === 'function' ? args.pop() : null;
+    #|      setTimeout(() => {
+    #|        try {
+    #|          const res = syncFn(...args);
+    #|          if (cb) cb(null, res);
+    #|        } catch (err) {
+    #|          if (cb) cb(err);
+    #|        }
+    #|      }, 0);
+    #|    };
+    #|  }
+    #|  fsMod.readFile = fsAsyncWrap(fsMod.readFileSync);
+    #|  fsMod.writeFile = fsAsyncWrap(fsMod.writeFileSync);
+    #|  fsMod.appendFile = fsAsyncWrap(fsMod.appendFileSync);
+    #|  fsMod.readdir = fsAsyncWrap(fsMod.readdirSync);
+    #|  fsMod.mkdir = fsAsyncWrap(fsMod.mkdirSync);
+    #|  fsMod.unlink = fsAsyncWrap(fsMod.unlinkSync);
+    #|  fsMod.rmdir = fsAsyncWrap(fsMod.rmdirSync);
+    #|  fsMod.rm = fsAsyncWrap(fsMod.rmSync);
+    #|  fsMod.rename = fsAsyncWrap(fsMod.renameSync);
+    #|  fsMod.copyFile = fsAsyncWrap(fsMod.copyFileSync);
+    #|  fsMod.stat = fsAsyncWrap(fsMod.statSync);
+    #|  fsMod.lstat = fsAsyncWrap(fsMod.lstatSync);
+    #|  fsMod.realpath = fsAsyncWrap(fsMod.realpathSync);
+    #|  fsMod.access = fsAsyncWrap(fsMod.accessSync);
+    #|  fsMod.exists = (p, cb) => { setTimeout(() => { if (typeof cb === 'function') cb(fsMod.existsSync(p)); }, 0); };
     #|  const fsPromisesMod = {
     #|    readFile: async (p, opts) => fsMod.readFileSync(p, opts),
     #|    writeFile: async (p, data) => fsMod.writeFileSync(p, data),
@@ -862,18 +1164,638 @@ fn heme_main_bootstrap_js() -> String {
     #|  assertFn.strict = assertFn;
     #|  const assertMod = assertFn;
     #|
+    #|  const promisifyCustom = Symbol.for('nodejs.util.promisify.custom');
+    #|  const inspectCustom = Symbol.for('nodejs.util.inspect.custom');
+    #|  function utilInspect(v) { return formatArg(v); }
+    #|  utilInspect.custom = inspectCustom;
+    #|  function utilPromisify(fn) {
+    #|    if (fn && typeof fn[promisifyCustom] === 'function') return fn[promisifyCustom];
+    #|    return (...args) => new Promise((res, rej) => fn(...args, (e, v) => (e ? rej(e) : res(v))));
+    #|  }
+    #|  utilPromisify.custom = promisifyCustom;
     #|  const utilMod = {
     #|    format: (...a) => a.map(formatArg).join(' '),
-    #|    inspect: (v) => formatArg(v),
-    #|    promisify: (fn) => (...args) => new Promise((res, rej) => fn(...args, (e, v) => (e ? rej(e) : res(v)))),
-    #|    types: { isUint8Array: (v) => v instanceof Uint8Array },
+    #|    inspect: utilInspect,
+    #|    promisify: utilPromisify,
+    #|    callbackify: (fn) => (...args) => {
+    #|      const cb = args.pop();
+    #|      Promise.resolve().then(() => fn(...args)).then((v) => cb(null, v), (e) => cb(e));
+    #|    },
+    #|    inherits: (ctor, superCtor) => {
+    #|      if (ctor && superCtor) {
+    #|        ctor.super_ = superCtor;
+    #|        Object.setPrototypeOf(ctor.prototype, superCtor.prototype);
+    #|      }
+    #|    },
+    #|    deprecate: (fn) => fn,
+    #|    debuglog: () => () => {},
+    #|    TextEncoder: globalThis.TextEncoder,
+    #|    TextDecoder: globalThis.TextDecoder,
+    #|    isArray: Array.isArray,
+    #|    isBuffer: BufferImpl.isBuffer,
+    #|    isDate: (v) => v instanceof Date,
+    #|    isError: (v) => v instanceof Error,
+    #|    isFunction: (v) => typeof v === 'function',
+    #|    isNull: (v) => v === null,
+    #|    isNullOrUndefined: (v) => v === null || v === undefined,
+    #|    isObject: (v) => typeof v === 'object' && v !== null,
+    #|    isRegExp: (v) => v instanceof RegExp,
+    #|    isString: (v) => typeof v === 'string',
+    #|    isUndefined: (v) => v === undefined,
+    #|    types: {
+    #|      isUint8Array: (v) => v instanceof Uint8Array,
+    #|      isDate: (v) => v instanceof Date,
+    #|      isRegExp: (v) => v instanceof RegExp,
+    #|      isPromise: (v) => v instanceof Promise,
+    #|      isArrayBuffer: (v) => v instanceof ArrayBuffer,
+    #|      isMap: (v) => v instanceof Map,
+    #|      isSet: (v) => v instanceof Set,
+    #|      isNativeError: (v) => v instanceof Error,
+    #|    },
     #|  };
     #|  const timersPromisesMod = {
     #|    setTimeout: (ms = 0, val) => new Promise((res) => setTimeout(() => res(val), ms)),
     #|    setImmediate: (val) => new Promise((res) => setImmediate(() => res(val))),
     #|  };
-    #|  class Readable extends EventEmitter {}
-    #|  const streamMod = { Readable };
+    #|  const timersMod = {
+    #|    setTimeout: globalThis.setTimeout,
+    #|    clearTimeout: globalThis.clearTimeout,
+    #|    setInterval: globalThis.setInterval,
+    #|    clearInterval: globalThis.clearInterval,
+    #|    setImmediate: globalThis.setImmediate,
+    #|    clearImmediate: globalThis.clearImmediate,
+    #|    promises: timersPromisesMod,
+    #|  };
+    #|  class StringDecoder {
+    #|    constructor(enc = 'utf8') { this.encoding = String(enc || 'utf8').toLowerCase(); }
+    #|    write(buf) { return BufferImpl.isBuffer(buf) ? buf.toString(this.encoding) : BufferImpl.from(buf).toString(this.encoding); }
+    #|    end(buf) { return buf !== undefined ? this.write(buf) : ''; }
+    #|  }
+    #|  const stringDecoderMod = { StringDecoder };
+    #|  class Stream extends EventEmitter {
+    #|    pipe(dest, opts) {
+    #|      this.on('data', (chunk) => { if (dest && typeof dest.write === 'function') dest.write(chunk); });
+    #|      if (!opts || opts.end !== false) {
+    #|        this.on('end', () => { if (dest && typeof dest.end === 'function') dest.end(); });
+    #|      }
+    #|      return dest;
+    #|    }
+    #|  }
+    #|  class Readable extends Stream {
+    #|    constructor(opts = {}) { super(); this._encoding = null; this.readable = true; if (opts && typeof opts.read === 'function') this._read = opts.read; }
+    #|    setEncoding(enc) { this._encoding = enc; return this; }
+    #|    push(chunk) {
+    #|      if (chunk === null) { this.emit('end'); return false; }
+    #|      const out = this._encoding && BufferImpl.isBuffer(chunk) ? chunk.toString(this._encoding) : chunk;
+    #|      this.emit('data', out);
+    #|      return true;
+    #|    }
+    #|    pause() { return this; }
+    #|    resume() { return this; }
+    #|    destroy(err) { if (err) this.emit('error', err); this.emit('close'); return this; }
+    #|    static from(iterable) {
+    #|      const r = new Readable();
+    #|      setTimeout(() => {
+    #|        try {
+    #|          for (const item of iterable) r.push(item);
+    #|          r.push(null);
+    #|        } catch (e) { r.destroy(e); }
+    #|      }, 0);
+    #|      return r;
+    #|    }
+    #|  }
+    #|  class Writable extends Stream {
+    #|    constructor(opts = {}) {
+    #|      super();
+    #|      this.writable = true;
+    #|      this._pendingWrites = 0;
+    #|      this._ending = false;
+    #|      this._finished = false;
+    #|      this._endCbs = [];
+    #|      if (opts && typeof opts.write === 'function') this._write = opts.write;
+    #|      if (opts && typeof opts.final === 'function') this._final = opts.final;
+    #|    }
+    #|    _maybeFinish() {
+    #|      if (!this._ending || this._finished || this._pendingWrites > 0) return;
+    #|      this._finished = true;
+    #|      const done = (err) => {
+    #|        const cbs = this._endCbs.splice(0, this._endCbs.length);
+    #|        if (err) {
+    #|          this.emit('error', err);
+    #|          for (const f of cbs) f(err);
+    #|          return;
+    #|        }
+    #|        this.emit('finish');
+    #|        for (const f of cbs) f();
+    #|      };
+    #|      if (typeof this._final === 'function') {
+    #|        try { this._final(done); } catch (e) { done(e); }
+    #|      } else {
+    #|        done();
+    #|      }
+    #|    }
+    #|    write(chunk, enc, cb) {
+    #|      if (typeof enc === 'function') { cb = enc; enc = 'utf8'; }
+    #|      if (typeof this._write === 'function') {
+    #|        this._pendingWrites++;
+    #|        let settled = false;
+    #|        const onDone = (err) => {
+    #|          if (settled) return;
+    #|          settled = true;
+    #|          this._pendingWrites--;
+    #|          if (err) this.emit('error', err);
+    #|          if (typeof cb === 'function') cb(err);
+    #|          this._maybeFinish();
+    #|        };
+    #|        try { this._write(chunk, enc || 'utf8', onDone); } catch (e) { onDone(e); }
+    #|      } else if (typeof cb === 'function') {
+    #|        cb();
+    #|      }
+    #|      return true;
+    #|    }
+    #|    end(chunk, enc, cb) {
+    #|      if (typeof chunk === 'function') { cb = chunk; chunk = undefined; }
+    #|      else if (typeof enc === 'function') { cb = enc; enc = 'utf8'; }
+    #|      if (this._finished) {
+    #|        if (typeof cb === 'function') cb();
+    #|        return this;
+    #|      }
+    #|      if (typeof cb === 'function') this._endCbs.push(cb);
+    #|      this._ending = true;
+    #|      if (chunk !== undefined) this.write(chunk, enc);
+    #|      this._maybeFinish();
+    #|      return this;
+    #|    }
+    #|    destroy(err) { if (err) this.emit('error', err); this.emit('close'); return this; }
+    #|  }
+    #|  class Duplex extends Readable {
+    #|    constructor(opts = {}) {
+    #|      super(opts);
+    #|      this.writable = true;
+    #|      this._pendingWrites = 0;
+    #|      this._ending = false;
+    #|      this._finished = false;
+    #|      this._endCbs = [];
+    #|      if (opts && typeof opts.write === 'function') this._write = opts.write;
+    #|      if (opts && typeof opts.final === 'function') this._final = opts.final;
+    #|    }
+    #|    _maybeFinish() {
+    #|      if (!this._ending || this._finished || this._pendingWrites > 0) return;
+    #|      this._finished = true;
+    #|      const done = (err) => {
+    #|        const cbs = this._endCbs.splice(0, this._endCbs.length);
+    #|        if (err) {
+    #|          this.emit('error', err);
+    #|          for (const f of cbs) f(err);
+    #|          return;
+    #|        }
+    #|        this.emit('finish');
+    #|        for (const f of cbs) f();
+    #|      };
+    #|      if (typeof this._final === 'function') {
+    #|        try { this._final(done); } catch (e) { done(e); }
+    #|      } else {
+    #|        done();
+    #|      }
+    #|    }
+    #|    write(chunk, enc, cb) {
+    #|      if (typeof enc === 'function') { cb = enc; enc = 'utf8'; }
+    #|      if (typeof this._write === 'function') {
+    #|        this._pendingWrites++;
+    #|        let settled = false;
+    #|        const onDone = (err) => {
+    #|          if (settled) return;
+    #|          settled = true;
+    #|          this._pendingWrites--;
+    #|          if (err) this.emit('error', err);
+    #|          if (typeof cb === 'function') cb(err);
+    #|          this._maybeFinish();
+    #|        };
+    #|        try { this._write(chunk, enc || 'utf8', onDone); } catch (e) { onDone(e); }
+    #|      } else if (typeof cb === 'function') {
+    #|        cb();
+    #|      }
+    #|      return true;
+    #|    }
+    #|    end(chunk, enc, cb) {
+    #|      if (typeof chunk === 'function') { cb = chunk; chunk = undefined; }
+    #|      else if (typeof enc === 'function') { cb = enc; enc = 'utf8'; }
+    #|      if (this._finished) {
+    #|        if (typeof cb === 'function') cb();
+    #|        return this;
+    #|      }
+    #|      if (typeof cb === 'function') this._endCbs.push(cb);
+    #|      this._ending = true;
+    #|      if (chunk !== undefined) this.write(chunk, enc);
+    #|      this._maybeFinish();
+    #|      return this;
+    #|    }
+    #|  }
+    #|  class Transform extends Duplex {
+    #|    constructor(opts = {}) {
+    #|      super(opts);
+    #|      if (opts && typeof opts.transform === 'function') this._transform = opts.transform;
+    #|      if (opts && typeof opts.flush === 'function') this._flush = opts.flush;
+    #|    }
+    #|    _write(chunk, enc, cb) {
+    #|      if (typeof this._transform === 'function') {
+    #|        this._transform(chunk, enc, (err, data) => {
+    #|          if (!err && data !== undefined && data !== null) this.push(data);
+    #|          cb(err);
+    #|        });
+    #|      } else {
+    #|        this.push(chunk);
+    #|        cb();
+    #|      }
+    #|    }
+    #|    _final(cb) {
+    #|      const finish = (err, data) => {
+    #|        if (!err && data !== undefined && data !== null) this.push(data);
+    #|        if (!err) this.push(null);
+    #|        cb(err);
+    #|      };
+    #|      if (typeof this._flush === 'function') {
+    #|        try { this._flush(finish); } catch (e) { finish(e); }
+    #|      } else {
+    #|        finish();
+    #|      }
+    #|    }
+    #|  }
+    #|  class PassThrough extends Transform {}
+    #|  Stream.Stream = Stream;
+    #|  Stream.Readable = Readable;
+    #|  Stream.Writable = Writable;
+    #|  Stream.Duplex = Duplex;
+    #|  Stream.Transform = Transform;
+    #|  Stream.PassThrough = PassThrough;
+    #|  Stream.finished = (s, cb) => {
+    #|    if (typeof cb !== 'function') return () => {};
+    #|    let settled = false;
+    #|    const needRead = Boolean(s.readable);
+    #|    const needWrite = Boolean(s.writable);
+    #|    let readDone = !needRead;
+    #|    let writeDone = !needWrite;
+    #|    const done = (err) => {
+    #|      if (settled) return;
+    #|      settled = true;
+    #|      cleanup();
+    #|      cb(err);
+    #|    };
+    #|    const onEnd = () => { readDone = true; if (readDone && writeDone) done(); };
+    #|    const onFinish = () => { writeDone = true; if (readDone && writeDone) done(); };
+    #|    const onClose = () => done();
+    #|    const onErr = (e) => done(e);
+    #|    const cleanup = () => {
+    #|      s.off('end', onEnd);
+    #|      s.off('finish', onFinish);
+    #|      s.off('close', onClose);
+    #|      s.off('error', onErr);
+    #|    };
+    #|    s.once('end', onEnd);
+    #|    s.once('finish', onFinish);
+    #|    s.once('close', onClose);
+    #|    s.once('error', onErr);
+    #|    return cleanup;
+    #|  };
+    #|  Stream.pipeline = (...args) => {
+    #|    const cb = typeof args[args.length - 1] === 'function' ? args.pop() : null;
+    #|    const streams = args.length === 1 && Array.isArray(args[0]) ? args[0] : args;
+    #|    if (streams.length === 0) {
+    #|      if (cb) cb();
+    #|      return undefined;
+    #|    }
+    #|    let settled = false;
+    #|    const finish = (err) => {
+    #|      if (settled) return;
+    #|      settled = true;
+    #|      for (const s of streams) {
+    #|        if (s && typeof s.off === 'function') s.off('error', finish);
+    #|      }
+    #|      if (err) {
+    #|        for (const s of streams) {
+    #|          if (s && typeof s.destroy === 'function') {
+    #|            try { s.destroy(); } catch {}
+    #|          }
+    #|        }
+    #|      }
+    #|      if (cb) cb(err);
+    #|    };
+    #|    for (const s of streams) {
+    #|      if (s && typeof s.on === 'function') s.on('error', finish);
+    #|    }
+    #|    for (let i = 0; i + 1 < streams.length; i++) streams[i].pipe(streams[i + 1]);
+    #|    const dest = streams[streams.length - 1];
+    #|    Stream.finished(dest, finish);
+    #|    return dest;
+    #|  };
+    #|  const streamMod = Stream;
+    #|
+    #|  fsMod.ReadStream = Readable;
+    #|  fsMod.WriteStream = Writable;
+    #|  fsMod.mkdtempSync = (prefix) => {
+    #|    const dir = String(prefix || '/tmp/emoon-') + cryptoMod.randomBytes(6).toString('hex');
+    #|    fsMod.mkdirSync(dir);
+    #|    return dir;
+    #|  };
+    #|  fsMod.mkdtemp = fsAsyncWrap(fsMod.mkdtempSync);
+    #|  fsPromisesMod.mkdtemp = async (prefix) => fsMod.mkdtempSync(prefix);
+    #|  fsMod.createReadStream = (p, opts = {}) => {
+    #|    const r = new Readable();
+    #|    const enc = typeof opts === 'string' ? opts : (opts && opts.encoding) || null;
+    #|    setTimeout(() => {
+    #|      try {
+    #|        const data = fsMod.readFileSync(p, enc || undefined);
+    #|        r.push(data);
+    #|        r.push(null);
+    #|      } catch (e) { r.destroy(e); }
+    #|    }, 0);
+    #|    return r;
+    #|  };
+    #|  fsMod.createWriteStream = (p) => {
+    #|    const chunks = [];
+    #|    const w = new Writable({
+    #|      write(chunk, enc, cb) {
+    #|        chunks.push(BufferImpl.isBuffer(chunk) ? chunk : BufferImpl.from(String(chunk), enc || 'utf8'));
+    #|        cb();
+    #|      },
+    #|      final(cb) {
+    #|        let err = null;
+    #|        try {
+    #|          fsMod.writeFileSync(p, BufferImpl.concat(chunks));
+    #|        } catch (e) {
+    #|          err = e;
+    #|        }
+    #|        cb(err);
+    #|        w.emit('close');
+    #|      },
+    #|    });
+    #|    return w;
+    #|  };
+    #|
+    #|  const ttyMod = {
+    #|    isatty: () => false,
+    #|    ReadStream: Readable,
+    #|    WriteStream: Writable,
+    #|  };
+    #|  const perfHooksMod = {
+    #|    performance: { now: () => nowMs(), timeOrigin: Date.now() },
+    #|  };
+    #|  function isIPv4(s) {
+    #|    const parts = String(s || '').split('.');
+    #|    if (parts.length !== 4) return false;
+    #|    return parts.every((p) => /^\d+$/.test(p) && Number(p) >= 0 && Number(p) <= 255 && (p.length === 1 || !p.startsWith('0')));
+    #|  }
+    #|  function isIPv6(s) {
+    #|    const str = String(s || '');
+    #|    if (!str.includes(':')) return false;
+    #|    return /^[0-9a-fA-F:]+$/.test(str) && str.split('::').length <= 2;
+    #|  }
+    #|  function unimplementedErr(name) {
+    #|    const err = new Error(`emoon: ${name} is unavailable in heme standalone mode`);
+    #|    err.code = 'EMOON_UNIMPLEMENTED_API';
+    #|    return err;
+    #|  }
+    #|  class NetSocket extends Duplex {
+    #|    constructor(opts = {}) {
+    #|      super(opts);
+    #|      this._handle = null;
+    #|      this.remoteAddress = undefined;
+    #|      this.remotePort = undefined;
+    #|      this.localAddress = undefined;
+    #|      this.localPort = undefined;
+    #|    }
+    #|    setTimeout() { return this; }
+    #|    setNoDelay() { return this; }
+    #|    setKeepAlive() { return this; }
+    #|    ref() { return this; }
+    #|    unref() { return this; }
+    #|    address() { return {}; }
+    #|  }
+    #|  class JSStreamSocket extends NetSocket {
+    #|    constructor(stream) {
+    #|      super();
+    #|      this.stream = stream || null;
+    #|    }
+    #|  }
+    #|  class TLSSocket extends NetSocket {
+    #|    constructor(socket, opts = {}) {
+    #|      super(opts);
+    #|      const parentWrap = socket instanceof JSStreamSocket ? socket : new JSStreamSocket(socket);
+    #|      this._handle = { _parentWrap: parentWrap };
+    #|      this._parent = socket || null;
+    #|      this.encrypted = true;
+    #|      this.authorized = false;
+    #|    }
+    #|  }
+    #|  class HttpAgent extends EventEmitter {
+    #|    constructor(opts = {}) {
+    #|      super();
+    #|      this.options = opts || {};
+    #|      this.maxSockets = opts && opts.maxSockets != null ? opts.maxSockets : Infinity;
+    #|      this.maxFreeSockets = opts && opts.maxFreeSockets != null ? opts.maxFreeSockets : 256;
+    #|      this.requests = {};
+    #|      this.sockets = {};
+    #|      this.freeSockets = {};
+    #|    }
+    #|    createConnection() { throw unimplementedErr('node:http.Agent.createConnection'); }
+    #|    destroy() {}
+    #|  }
+    #|  const netMod = {
+    #|    isIPv4,
+    #|    isIPv6,
+    #|    isIP: (s) => (isIPv4(s) ? 4 : isIPv6(s) ? 6 : 0),
+    #|    Socket: NetSocket,
+    #|    Server: EventEmitter,
+    #|    connect: () => { throw unimplementedErr('node:net.connect'); },
+    #|    createConnection: () => { throw unimplementedErr('node:net.createConnection'); },
+    #|    createServer: () => { throw unimplementedErr('node:net.createServer'); },
+    #|  };
+    #|  const httpMod = {
+    #|    METHODS: ['GET', 'HEAD', 'POST', 'PUT', 'DELETE', 'CONNECT', 'OPTIONS', 'TRACE', 'PATCH'],
+    #|    STATUS_CODES: { 200: 'OK', 201: 'Created', 204: 'No Content', 301: 'Moved Permanently', 302: 'Found', 304: 'Not Modified', 400: 'Bad Request', 401: 'Unauthorized', 403: 'Forbidden', 404: 'Not Found', 500: 'Internal Server Error' },
+    #|    Agent: HttpAgent,
+    #|    globalAgent: new HttpAgent(),
+    #|    Server: EventEmitter,
+    #|    IncomingMessage: Readable,
+    #|    ClientRequest: Writable,
+    #|    request: () => { throw unimplementedErr('node:http.request'); },
+    #|    get: () => { throw unimplementedErr('node:http.get'); },
+    #|    createServer: () => { throw unimplementedErr('node:http.createServer'); },
+    #|  };
+    #|  const httpsMod = {
+    #|    Agent: HttpAgent,
+    #|    globalAgent: new HttpAgent(),
+    #|    Server: EventEmitter,
+    #|    request: () => { throw unimplementedErr('node:https.request'); },
+    #|    get: () => { throw unimplementedErr('node:https.get'); },
+    #|    createServer: () => { throw unimplementedErr('node:https.createServer'); },
+    #|  };
+    #|  const tlsMod = {
+    #|    TLSSocket,
+    #|    Server: EventEmitter,
+    #|    DEFAULT_ECDH_CURVE: 'auto',
+    #|    DEFAULT_MIN_VERSION: 'TLSv1.2',
+    #|    DEFAULT_MAX_VERSION: 'TLSv1.3',
+    #|    rootCertificates: [],
+    #|    connect: () => { throw unimplementedErr('node:tls.connect'); },
+    #|    createSecureContext: () => ({}),
+    #|  };
+    #|  const dnsMod = {
+    #|    lookup: (_h, _o, cb) => { const f = typeof _o === 'function' ? _o : cb; if (f) f(unimplementedErr('node:dns.lookup')); },
+    #|    promises: { lookup: async () => { throw unimplementedErr('node:dns.promises.lookup'); } },
+    #|  };
+    #|  const zlibMod = {
+    #|    constants: { Z_NO_FLUSH: 0, Z_FINISH: 4, Z_DEFAULT_COMPRESSION: -1 },
+    #|    gzipSync: () => { throw unimplementedErr('node:zlib.gzipSync'); },
+    #|    gunzipSync: () => { throw unimplementedErr('node:zlib.gunzipSync'); },
+    #|    inflateSync: () => { throw unimplementedErr('node:zlib.inflateSync'); },
+    #|    deflateSync: () => { throw unimplementedErr('node:zlib.deflateSync'); },
+    #|    createGunzip: () => { throw unimplementedErr('node:zlib.createGunzip'); },
+    #|    createGzip: () => { throw unimplementedErr('node:zlib.createGzip'); },
+    #|  };
+    #|  const vmMod = {
+    #|    runInThisContext: (code) => (new Function(String(code)))(),
+    #|    runInNewContext: (code, sandbox = {}) => {
+    #|      const keys = Object.keys(sandbox || {});
+    #|      const vals = keys.map((k) => sandbox[k]);
+    #|      return (new Function(...keys, String(code)))(...vals);
+    #|    },
+    #|  };
+    #|  const readlineMod = {
+    #|    createInterface: () => { const rl = new EventEmitter(); rl.close = () => {}; rl.question = () => {}; return rl; },
+    #|  };
+    #|  const constantsMod = { ...fsMod.constants, ...osMod.constants.signals };
+    #|  const streamPromisesMod = {
+    #|    finished: (s) => new Promise((res, rej) => Stream.finished(s, (e) => (e ? rej(e) : res()))),
+    #|    pipeline: (...args) => new Promise((res, rej) => Stream.pipeline(...args, (e) => (e ? rej(e) : res()))),
+    #|  };
+    #|  const workerEnvData = new Map();
+    #|  class MessagePort extends EventEmitter {
+    #|    constructor() { super(); this._peer = null; this._closed = false; }
+    #|    postMessage(value) {
+    #|      if (this._closed || !this._peer || this._peer._closed) return;
+    #|      const peer = this._peer;
+    #|      Promise.resolve().then(() => { if (!peer._closed) peer.emit('message', value); });
+    #|    }
+    #|    start() {}
+    #|    close() {
+    #|      if (this._closed) return;
+    #|      this._closed = true;
+    #|      this.emit('close');
+    #|    }
+    #|    ref() { return this; }
+    #|    unref() { return this; }
+    #|  }
+    #|  class MessageChannel {
+    #|    constructor() {
+    #|      this.port1 = new MessagePort();
+    #|      this.port2 = new MessagePort();
+    #|      this.port1._peer = this.port2;
+    #|      this.port2._peer = this.port1;
+    #|    }
+    #|  }
+    #|  class WorkerStub extends EventEmitter {
+    #|    constructor() { super(); throw unimplementedErr('node:worker_threads.Worker'); }
+    #|  }
+    #|  const workerThreadsMod = {
+    #|    isMainThread: true,
+    #|    threadId: 0,
+    #|    parentPort: null,
+    #|    workerData: null,
+    #|    resourceLimits: {},
+    #|    SHARE_ENV: Symbol.for('nodejs.worker_threads.SHARE_ENV'),
+    #|    MessagePort,
+    #|    MessageChannel,
+    #|    Worker: WorkerStub,
+    #|    getEnvironmentData: (k) => workerEnvData.get(k),
+    #|    setEnvironmentData: (k, v) => { if (v === undefined) workerEnvData.delete(k); else workerEnvData.set(k, v); },
+    #|  };
+    #|  class AsyncLocalStorage {
+    #|    constructor() { this._store = undefined; }
+    #|    getStore() { return this._store; }
+    #|    disable() { this._store = undefined; }
+    #|    enterWith(store) { this._store = store; }
+    #|    run(store, cb, ...args) {
+    #|      const prev = this._store;
+    #|      this._store = store;
+    #|      try { return cb(...args); }
+    #|      finally { this._store = prev; }
+    #|    }
+    #|    exit(cb, ...args) { return this.run(undefined, cb, ...args); }
+    #|  }
+    #|  class AsyncResource {
+    #|    constructor(type) { this.type = String(type || ''); }
+    #|    runInAsyncScope(fn, thisArg, ...args) { return fn.apply(thisArg, args); }
+    #|    emitDestroy() { return this; }
+    #|    asyncId() { return 1; }
+    #|    triggerAsyncId() { return 0; }
+    #|    static bind(fn, _type, thisArg) { return thisArg !== undefined ? fn.bind(thisArg) : fn; }
+    #|  }
+    #|  const asyncHooksMod = {
+    #|    AsyncLocalStorage,
+    #|    AsyncResource,
+    #|    executionAsyncId: () => 1,
+    #|    triggerAsyncId: () => 0,
+    #|    createHook: () => ({ enable() { return this; }, disable() { return this; } }),
+    #|  };
+    #|  const diagChannels = new Map();
+    #|  class DiagChannel {
+    #|    constructor(name) { this.name = name; this._subs = []; }
+    #|    get hasSubscribers() { return this._subs.length > 0; }
+    #|    subscribe(fn) { if (typeof fn === 'function') this._subs.push(fn); }
+    #|    unsubscribe(fn) {
+    #|      const i = this._subs.indexOf(fn);
+    #|      if (i >= 0) { this._subs.splice(i, 1); return true; }
+    #|      return false;
+    #|    }
+    #|    publish(msg) { for (const fn of [...this._subs]) fn(msg, this.name); }
+    #|  }
+    #|  function getDiagChannel(name) {
+    #|    let ch = diagChannels.get(name);
+    #|    if (!ch) { ch = new DiagChannel(name); diagChannels.set(name, ch); }
+    #|    return ch;
+    #|  }
+    #|  const diagnosticsChannelMod = {
+    #|    Channel: DiagChannel,
+    #|    channel: getDiagChannel,
+    #|    hasSubscribers: (name) => Boolean(diagChannels.get(name) && diagChannels.get(name).hasSubscribers),
+    #|    subscribe: (name, fn) => getDiagChannel(name).subscribe(fn),
+    #|    unsubscribe: (name, fn) => Boolean(diagChannels.get(name) && diagChannels.get(name).unsubscribe(fn)),
+    #|  };
+    #|  const clusterMod = Object.assign(new EventEmitter(), {
+    #|    isPrimary: true,
+    #|    isMaster: true,
+    #|    isWorker: false,
+    #|    workers: {},
+    #|    fork: () => { throw unimplementedErr('node:cluster.fork'); },
+    #|  });
+    #|  const v8Mod = {
+    #|    getHeapStatistics: () => ({ total_heap_size: 0, used_heap_size: 0, heap_size_limit: 0 }),
+    #|    getHeapSpaceStatistics: () => [],
+    #|    serialize: () => { throw unimplementedErr('node:v8.serialize'); },
+    #|    deserialize: () => { throw unimplementedErr('node:v8.deserialize'); },
+    #|  };
+    #|  const dgramMod = {
+    #|    createSocket: () => { throw unimplementedErr('node:dgram.createSocket'); },
+    #|  };
+    #|  const http2Mod = {
+    #|    constants: { HTTP2_HEADER_STATUS: ':status', HTTP2_HEADER_METHOD: ':method', HTTP2_HEADER_PATH: ':path' },
+    #|    Http2Session: EventEmitter,
+    #|    ClientHttp2Session: EventEmitter,
+    #|    ServerHttp2Session: EventEmitter,
+    #|    Http2Stream: Duplex,
+    #|    ClientHttp2Stream: Duplex,
+    #|    ServerHttp2Stream: Duplex,
+    #|    getDefaultSettings: () => ({}),
+    #|    getPackedSettings: () => BufferImpl.alloc(0),
+    #|    getUnpackedSettings: () => ({}),
+    #|    connect: () => { throw unimplementedErr('node:http2.connect'); },
+    #|    createServer: () => { throw unimplementedErr('node:http2.createServer'); },
+    #|  };
+    #|  const punycodeMod = {
+    #|    toASCII: (s) => String(s || ''),
+    #|    toUnicode: (s) => String(s || ''),
+    #|  };
     #|
     #|  const activeDocs = new Map();
     #|  const latestDocByWindow = new Map();
@@ -920,6 +1842,34 @@ fn heme_main_bootstrap_js() -> String {
     #|    return false;
     #|  };
     #|
+    #|  const pkgTypeCache = new Map();
+    #|  function isEsmFile(absPath) {
+    #|    if (absPath.endsWith('.mjs')) return true;
+    #|    if (absPath.endsWith('.cjs') || absPath.endsWith('.json')) return false;
+    #|    let cur = pathMod.dirname(absPath);
+    #|    const visited = [];
+    #|    while (true) {
+    #|      if (pkgTypeCache.has(cur)) {
+    #|        const v = pkgTypeCache.get(cur);
+    #|        for (const d of visited) pkgTypeCache.set(d, v);
+    #|        return v;
+    #|      }
+    #|      visited.push(cur);
+    #|      const pkgPath = pathMod.join(cur, 'package.json');
+    #|      if (fsMod.existsSync(pkgPath) && rawFsIsDir(pkgPath) !== 'true') {
+    #|        let isMod = false;
+    #|        try { isMod = JSON.parse(fsMod.readFileSync(pkgPath, 'utf8')).type === 'module'; } catch {}
+    #|        for (const d of visited) pkgTypeCache.set(d, isMod);
+    #|        return isMod;
+    #|      }
+    #|      const parent = pathMod.dirname(cur);
+    #|      if (parent === cur) {
+    #|        for (const d of visited) pkgTypeCache.set(d, false);
+    #|        return false;
+    #|      }
+    #|      cur = parent;
+    #|    }
+    #|  }
     #|  function transformEsmToCjs(src) {
     #|    if (!/^[ \t]*(import|export)\s/m.test(src)) return src;
     #|    let out = src;
@@ -941,49 +1891,264 @@ fn heme_main_bootstrap_js() -> String {
     #|    return out;
     #|  }
     #|
-    #|  globalThis.__emoonMainBoot = (cfgJson) => {
-    #|    const cfg = JSON.parse(String(cfgJson));
-    #|    const appRoot = pathMod.resolve(cfg.appDir);
-    #|    globalThis.process = {
+    #|  function createProcessObject(opts) {
+    #|    const proc = new EventEmitter();
+    #|    let currentCwd = opts.cwd;
+    #|    const bootMs = nowMs();
+    #|    const hrtime = (prev) => {
+    #|      const elapsedMs = nowMs() - bootMs;
+    #|      let sec = Math.floor(elapsedMs / 1000);
+    #|      let ns = Math.floor((elapsedMs - sec * 1000) * 1e6);
+    #|      if (Array.isArray(prev) && prev.length >= 2) {
+    #|        sec -= prev[0];
+    #|        ns -= prev[1];
+    #|        if (ns < 0) { sec -= 1; ns += 1e9; }
+    #|      }
+    #|      return [sec, ns];
+    #|    };
+    #|    hrtime.bigint = () => BigInt(Math.floor(nowMs() - bootMs)) * 1000000n;
+    #|    const stdout = new EventEmitter();
+    #|    stdout.write = (s) => { rawStdout(String(s)); return true; };
+    #|    stdout.isTTY = false;
+    #|    stdout.columns = 80;
+    #|    stdout.rows = 24;
+    #|    const stderr = new EventEmitter();
+    #|    stderr.write = (s) => { rawStderr(String(s)); return true; };
+    #|    stderr.isTTY = false;
+    #|    stderr.columns = 80;
+    #|    stderr.rows = 24;
+    #|    const stdin = new EventEmitter();
+    #|    stdin.isTTY = false;
+    #|    stdin.resume = () => stdin;
+    #|    stdin.pause = () => stdin;
+    #|    stdin.setEncoding = () => stdin;
+    #|    Object.assign(proc, {
     #|      platform: hostPlatform,
     #|      arch: hostArch,
-    #|      type: 'browser',
-    #|      defaultApp: !cfg.isPackaged,
-    #|      mas: false,
-    #|      windowsStore: false,
-    #|      execPath: cfg.execPath,
-    #|      resourcesPath: cfg.resourcesPath,
-    #|      argv: [cfg.execPath, ...(cfg.isPackaged ? [] : [appRoot]), ...(cfg.appArgs || [])],
+    #|      pid: 1000,
+    #|      ppid: 1,
+    #|      title: 'emoon',
+    #|      argv0: opts.execPath,
+    #|      execPath: opts.execPath,
+    #|      execArgv: [],
+    #|      argv: opts.argv,
     #|      env: envObj,
     #|      exitCode: 0,
     #|      version: 'v26.15.0',
-    #|      versions: Object.freeze({
+    #|      versions: Object.freeze(opts.versions),
+    #|      stdout,
+    #|      stderr,
+    #|      stdin,
+    #|      cwd: () => currentCwd,
+    #|      chdir: (dir) => {
+    #|        const next = pathMod.resolve(currentCwd, String(dir));
+    #|        if (rawFsIsDir(next) !== 'true') {
+    #|          const e = new Error(`ENOENT: no such file or directory, chdir '${dir}'`);
+    #|          e.code = 'ENOENT';
+    #|          throw e;
+    #|        }
+    #|        currentCwd = next;
+    #|      },
+    #|      hrtime,
+    #|      uptime: () => (nowMs() - bootMs) / 1000,
+    #|      memoryUsage: () => ({ rss: 0, heapTotal: 0, heapUsed: 0, external: 0, arrayBuffers: 0 }),
+    #|      cpuUsage: () => ({ user: 0, system: 0 }),
+    #|      umask: () => 18,
+    #|      emitWarning: (w) => console.warn(String(w)),
+    #|      nextTick: (fn, ...a) => Promise.resolve().then(() => fn(...a)),
+    #|      exit: (code) => {
+    #|        const c = code === undefined ? (Number(proc.exitCode) || 0) : (Number(code) || 0);
+    #|        rawExit(String(c));
+    #|      },
+    #|    });
+    #|    if (opts.extra) Object.assign(proc, opts.extra);
+    #|    return proc;
+    #|  }
+    #|
+    #|  function createModuleLoader(builtins, defaultBaseDir) {
+    #|    const moduleCache = Object.create(null);
+    #|    function resolveAsFileOrDir(candBase) {
+    #|      const fileTries = [candBase, candBase + '.js', candBase + '.cjs', candBase + '.mjs', candBase + '.json'];
+    #|      for (const p of fileTries) {
+    #|        if (fsMod.existsSync(p) && rawFsIsDir(p) !== 'true') return p;
+    #|      }
+    #|      if (rawFsIsDir(candBase) === 'true') {
+    #|        const pkgPath = pathMod.join(candBase, 'package.json');
+    #|        if (fsMod.existsSync(pkgPath) && rawFsIsDir(pkgPath) !== 'true') {
+    #|          try {
+    #|            const pkg = JSON.parse(fsMod.readFileSync(pkgPath, 'utf8'));
+    #|            if (pkg && typeof pkg.main === 'string' && pkg.main) {
+    #|              const mainBase = pathMod.resolve(candBase, pkg.main);
+    #|              const mainTries = [mainBase, mainBase + '.js', mainBase + '.cjs', mainBase + '.mjs', mainBase + '.json', pathMod.join(mainBase, 'index.js'), pathMod.join(mainBase, 'index.cjs'), pathMod.join(mainBase, 'index.json')];
+    #|              for (const mp of mainTries) {
+    #|                if (fsMod.existsSync(mp) && rawFsIsDir(mp) !== 'true') return mp;
+    #|              }
+    #|            }
+    #|          } catch {}
+    #|        }
+    #|        const dirTries = [pathMod.join(candBase, 'index.js'), pathMod.join(candBase, 'index.cjs'), pathMod.join(candBase, 'index.mjs'), pathMod.join(candBase, 'index.json')];
+    #|        for (const dp of dirTries) {
+    #|          if (fsMod.existsSync(dp) && rawFsIsDir(dp) !== 'true') return dp;
+    #|        }
+    #|      }
+    #|      return null;
+    #|    }
+    #|    function resolveFile(baseDir, spec) {
+    #|      if (spec.startsWith('/') || spec.startsWith('./') || spec.startsWith('../') || spec === '.' || spec === '..') {
+    #|        const candBase = spec.startsWith('/') ? pathMod.normalize(spec) : pathMod.resolve(baseDir, spec);
+    #|        const found = resolveAsFileOrDir(candBase);
+    #|        if (found) return found;
+    #|      } else {
+    #|        let cur = pathMod.resolve(baseDir);
+    #|        while (true) {
+    #|          const cand = pathMod.join(cur, 'node_modules', spec);
+    #|          const found = resolveAsFileOrDir(cand);
+    #|          if (found) return found;
+    #|          const parent = pathMod.dirname(cur);
+    #|          if (parent === cur) break;
+    #|          cur = parent;
+    #|        }
+    #|      }
+    #|      const err = new Error(`Cannot find module '${spec}' from '${baseDir}'`);
+    #|      err.code = 'MODULE_NOT_FOUND';
+    #|      throw err;
+    #|    }
+    #|    let mainModule = null;
+    #|    function makeRequire(dir) {
+    #|      const req = (spec) => {
+    #|        if (Object.prototype.hasOwnProperty.call(builtins, spec)) return builtins[spec];
+    #|        return loadModule(resolveFile(dir, spec));
+    #|      };
+    #|      req.resolve = (spec) => {
+    #|        if (Object.prototype.hasOwnProperty.call(builtins, spec)) return spec;
+    #|        return resolveFile(dir, spec);
+    #|      };
+    #|      req.cache = moduleCache;
+    #|      Object.defineProperty(req, 'main', { enumerable: true, get: () => mainModule });
+    #|      return req;
+    #|    }
+    #|    let loadTraceCount = 0;
+    #|    function loadModule(absPath) {
+    #|      if (Object.prototype.hasOwnProperty.call(moduleCache, absPath)) return moduleCache[absPath].exports;
+    #|      const trace = envObj.EMOON_STARTUP_PROFILE === '1';
+    #|      const traceThis = trace && loadTraceCount < 30;
+    #|      if (trace) loadTraceCount++;
+    #|      const t0 = trace ? nowMs() : 0;
+    #|      const dir = pathMod.dirname(absPath);
+    #|      const mod = { exports: {}, filename: absPath, id: absPath, loaded: false, children: [], paths: [] };
+    #|      if (!mainModule) mainModule = mod;
+    #|      moduleCache[absPath] = mod;
+    #|      try {
+    #|        if (traceThis) rawStderr(`EMOON_PROFILE module.begin file=${absPath}\n`);
+    #|        const src = fsMod.readFileSync(absPath, 'utf8');
+    #|        if (absPath.endsWith('.json')) {
+    #|          mod.exports = JSON.parse(src);
+    #|          mod.loaded = true;
+    #|          return mod.exports;
+    #|        }
+    #|        const localReq = makeRequire(dir);
+    #|        mod.require = localReq;
+    #|        const esm = isEsmFile(absPath);
+    #|        const t1 = trace ? nowMs() : 0;
+    #|        if (trace && (traceThis || src.length > 65536)) rawStderr(`EMOON_PROFILE module.read file=${absPath} bytes=${src.length} esm=${esm} ms=${Math.round(t1 - t0)}\n`);
+    #|        const code = esm ? transformEsmToCjs(src) : src;
+    #|        const fn = new Function('exports', 'require', 'module', '__filename', '__dirname', code);
+    #|        const t2 = trace ? nowMs() : 0;
+    #|        if (trace && (traceThis || src.length > 65536)) rawStderr(`EMOON_PROFILE module.compile file=${absPath} ms=${Math.round(t2 - t1)}\n`);
+    #|        fn(mod.exports, localReq, mod, absPath, dir);
+    #|        const t3 = trace ? nowMs() : 0;
+    #|        if (trace && (traceThis || src.length > 65536)) rawStderr(`EMOON_PROFILE module.exec file=${absPath} ms=${Math.round(t3 - t2)}\n`);
+    #|        mod.loaded = true;
+    #|        return mod.exports;
+    #|      } catch (err) {
+    #|        delete moduleCache[absPath];
+    #|        throw err;
+    #|      }
+    #|    }
+    #|    const moduleMod = {
+    #|      builtinModules: Object.keys(builtins),
+    #|      createRequire: (fromPath) => {
+    #|        const base = fromPath && String(fromPath).startsWith('file://') ? fileURLToPath(fromPath) : String(fromPath || defaultBaseDir);
+    #|        const dir = rawFsIsDir(base) === 'true' ? base : pathMod.dirname(base);
+    #|        return makeRequire(dir);
+    #|      },
+    #|    };
+    #|    builtins.module = moduleMod;
+    #|    builtins['node:module'] = moduleMod;
+    #|    return { loadModule, makeRequire, resolveFile };
+    #|  }
+    #|
+    #|  function createBaseBuiltins(proc) {
+    #|    return {
+    #|      path: pathMod, 'node:path': pathMod,
+    #|      os: osMod, 'node:os': osMod,
+    #|      fs: fsMod, 'node:fs': fsMod,
+    #|      'fs/promises': fsPromisesMod, 'node:fs/promises': fsPromisesMod,
+    #|      'original-fs': fsMod, 'original-fs/promises': fsPromisesMod,
+    #|      url: urlMod, 'node:url': urlMod,
+    #|      querystring: querystringMod, 'node:querystring': querystringMod,
+    #|      string_decoder: stringDecoderMod, 'node:string_decoder': stringDecoderMod,
+    #|      events: eventsMod, 'node:events': eventsMod,
+    #|      stream: streamMod, 'node:stream': streamMod,
+    #|      'stream/promises': streamPromisesMod, 'node:stream/promises': streamPromisesMod,
+    #|      worker_threads: workerThreadsMod, 'node:worker_threads': workerThreadsMod,
+    #|      async_hooks: asyncHooksMod, 'node:async_hooks': asyncHooksMod,
+    #|      diagnostics_channel: diagnosticsChannelMod, 'node:diagnostics_channel': diagnosticsChannelMod,
+    #|      cluster: clusterMod, 'node:cluster': clusterMod,
+    #|      v8: v8Mod, 'node:v8': v8Mod,
+    #|      dgram: dgramMod, 'node:dgram': dgramMod,
+    #|      http2: http2Mod, 'node:http2': http2Mod,
+    #|      punycode: punycodeMod, 'node:punycode': punycodeMod,
+    #|      crypto: cryptoMod, 'node:crypto': cryptoMod,
+    #|      buffer: bufferMod, 'node:buffer': bufferMod,
+    #|      assert: assertMod, 'node:assert': assertMod,
+    #|      'assert/strict': assertMod, 'node:assert/strict': assertMod,
+    #|      util: utilMod, 'node:util': utilMod,
+    #|      timers: timersMod, 'node:timers': timersMod,
+    #|      'timers/promises': timersPromisesMod, 'node:timers/promises': timersPromisesMod,
+    #|      child_process: childProcessMod, 'node:child_process': childProcessMod,
+    #|      tty: ttyMod, 'node:tty': ttyMod,
+    #|      perf_hooks: perfHooksMod, 'node:perf_hooks': perfHooksMod,
+    #|      constants: constantsMod, 'node:constants': constantsMod,
+    #|      net: netMod, 'node:net': netMod,
+    #|      http: httpMod, 'node:http': httpMod,
+    #|      https: httpsMod, 'node:https': httpsMod,
+    #|      tls: tlsMod, 'node:tls': tlsMod,
+    #|      dns: dnsMod, 'node:dns': dnsMod,
+    #|      zlib: zlibMod, 'node:zlib': zlibMod,
+    #|      vm: vmMod, 'node:vm': vmMod,
+    #|      readline: readlineMod, 'node:readline': readlineMod,
+    #|      process: proc, 'node:process': proc,
+    #|    };
+    #|  }
+    #|
+    #|  globalThis.__emoonMainBoot = (cfgJson) => {
+    #|    const cfg = JSON.parse(String(cfgJson));
+    #|    const appRoot = pathMod.resolve(cfg.appDir);
+    #|    globalThis.process = createProcessObject({
+    #|      cwd: appRoot,
+    #|      execPath: cfg.execPath,
+    #|      argv: [cfg.execPath, ...(cfg.isPackaged ? [] : [appRoot]), ...(cfg.appArgs || [])],
+    #|      versions: {
     #|        electron: '40.0.0',
     #|        chrome: '134.0.0.0',
     #|        node: '26.15.0',
     #|        heme: '0.1.0',
-    #|      }),
-    #|      stdout: { write: (s) => { rawStdout(String(s)); return true; }, isTTY: false },
-    #|      stderr: { write: (s) => { rawStderr(String(s)); return true; }, isTTY: false },
-    #|      cwd: () => appRoot,
-    #|      nextTick: (fn, ...a) => Promise.resolve().then(() => fn(...a)),
-    #|      exit: (code) => {
-    #|        const c = code === undefined ? (Number(globalThis.process.exitCode) || 0) : (Number(code) || 0);
-    #|        rawExit(String(c));
     #|      },
-    #|    };
+    #|      extra: {
+    #|        type: 'browser',
+    #|        defaultApp: !cfg.isPackaged,
+    #|        mas: false,
+    #|        windowsStore: false,
+    #|        noAsar: false,
+    #|        resourcesPath: cfg.resourcesPath,
+    #|      },
+    #|    });
     #|
-    #|    const httpStub = {
-    #|      request() {
-    #|        const err = new Error('emoon: node:http.request is unavailable in heme standalone mode');
-    #|        err.code = 'EMOON_UNIMPLEMENTED_API';
-    #|        throw err;
-    #|      },
-    #|    };
     #|    const factoryFn = globalThis.__emoonCreateElectronModule;
     #|    delete globalThis.__emoonCreateElectronModule;
     #|    const createElectronModule = factoryFn(
-    #|      httpStub,
+    #|      httpMod,
     #|      cryptoMod,
     #|      childProcessMod.execFile,
     #|      EventEmitter,
@@ -1106,67 +2271,11 @@ fn heme_main_bootstrap_js() -> String {
     #|      electronApi.app.quit();
     #|    };
     #|
-    #|    const builtins = {
-    #|      electron: electronApi,
-    #|      path: pathMod, 'node:path': pathMod,
-    #|      os: osMod, 'node:os': osMod,
-    #|      fs: fsMod, 'node:fs': fsMod,
-    #|      'fs/promises': fsPromisesMod, 'node:fs/promises': fsPromisesMod,
-    #|      url: urlMod, 'node:url': urlMod,
-    #|      events: eventsMod, 'node:events': eventsMod,
-    #|      stream: streamMod, 'node:stream': streamMod,
-    #|      crypto: cryptoMod, 'node:crypto': cryptoMod,
-    #|      buffer: bufferMod, 'node:buffer': bufferMod,
-    #|      assert: assertMod, 'node:assert': assertMod,
-    #|      'assert/strict': assertMod, 'node:assert/strict': assertMod,
-    #|      util: utilMod, 'node:util': utilMod,
-    #|      'timers/promises': timersPromisesMod, 'node:timers/promises': timersPromisesMod,
-    #|      child_process: childProcessMod, 'node:child_process': childProcessMod,
-    #|      process: globalThis.process, 'node:process': globalThis.process,
-    #|    };
-    #|    const moduleCache = new Map();
-    #|    function resolveFile(baseDir, spec) {
-    #|      const candBase = spec.startsWith('/') ? spec : pathMod.resolve(baseDir, spec);
-    #|      const tries = [candBase, candBase + '.js', candBase + '.cjs', candBase + '.mjs', candBase + '.json', pathMod.join(candBase, 'index.js')];
-    #|      for (const p of tries) {
-    #|        if (fsMod.existsSync(p) && rawFsIsDir(p) !== 'true') return p;
-    #|      }
-    #|      throw Error(`Cannot find module '${spec}' from '${baseDir}'`);
-    #|    }
-    #|    function loadModule(absPath) {
-    #|      if (moduleCache.has(absPath)) return moduleCache.get(absPath).exports;
-    #|      const mod = { exports: {}, filename: absPath, id: absPath, loaded: false };
-    #|      moduleCache.set(absPath, mod);
-    #|      const src = fsMod.readFileSync(absPath, 'utf8');
-    #|      if (absPath.endsWith('.json')) {
-    #|        mod.exports = JSON.parse(src);
-    #|        mod.loaded = true;
-    #|        return mod.exports;
-    #|      }
-    #|      const dir = pathMod.dirname(absPath);
-    #|      const localReq = (spec) => {
-    #|        if (Object.prototype.hasOwnProperty.call(builtins, spec)) return builtins[spec];
-    #|        return loadModule(resolveFile(dir, spec));
-    #|      };
-    #|      const code = transformEsmToCjs(src);
-    #|      const fn = new Function('exports', 'require', 'module', '__filename', '__dirname', code);
-    #|      fn(mod.exports, localReq, mod, absPath, dir);
-    #|      mod.loaded = true;
-    #|      return mod.exports;
-    #|    }
-    #|    const moduleMod = {
-    #|      builtinModules: Object.keys(builtins),
-    #|      createRequire: (fromPath) => {
-    #|        const base = fromPath && String(fromPath).startsWith('file://') ? fileURLToPath(fromPath) : String(fromPath || appRoot);
-    #|        const dir = pathMod.dirname(base);
-    #|        return (spec) => {
-    #|          if (Object.prototype.hasOwnProperty.call(builtins, spec)) return builtins[spec];
-    #|          return loadModule(resolveFile(dir, spec));
-    #|        };
-    #|      },
-    #|    };
-    #|    builtins.module = moduleMod;
-    #|    builtins['node:module'] = moduleMod;
+    #|    const builtins = createBaseBuiltins(globalThis.process);
+    #|    builtins.electron = electronApi;
+    #|    builtins['electron/main'] = electronApi;
+    #|    builtins['electron/common'] = electronApi;
+    #|    const { loadModule } = createModuleLoader(builtins, appRoot);
     #|
     #|    const entryPath = pathMod.resolve(appRoot, cfg.entry);
     #|    loadModule(entryPath);
@@ -1177,91 +2286,19 @@ fn heme_main_bootstrap_js() -> String {
     #|    const cfg = JSON.parse(String(cfgJson));
     #|    const cwdPath = cfg.cwd || '/';
     #|    const rawArgs = Array.isArray(cfg.args) ? cfg.args : [];
-    #|    globalThis.process = {
-    #|      platform: hostPlatform,
-    #|      arch: hostArch,
+    #|    globalThis.process = createProcessObject({
+    #|      cwd: cwdPath,
     #|      execPath: cfg.execPath,
     #|      argv: [cfg.execPath, ...rawArgs],
-    #|      env: envObj,
-    #|      exitCode: 0,
-    #|      version: 'v26.15.0',
-    #|      versions: Object.freeze({
+    #|      versions: {
     #|        node: '26.15.0',
     #|        heme: '0.1.0',
-    #|      }),
-    #|      stdout: { write: (s) => { rawStdout(String(s)); return true; }, isTTY: false },
-    #|      stderr: { write: (s) => { rawStderr(String(s)); return true; }, isTTY: false },
-    #|      cwd: () => cwdPath,
-    #|      nextTick: (fn, ...a) => Promise.resolve().then(() => fn(...a)),
-    #|      exit: (code) => {
-    #|        const c = code === undefined ? (Number(globalThis.process.exitCode) || 0) : (Number(code) || 0);
-    #|        rawExit(String(c));
     #|      },
-    #|    };
+    #|    });
     #|
-    #|    const builtins = {
-    #|      path: pathMod, 'node:path': pathMod,
-    #|      os: osMod, 'node:os': osMod,
-    #|      fs: fsMod, 'node:fs': fsMod,
-    #|      'fs/promises': fsPromisesMod, 'node:fs/promises': fsPromisesMod,
-    #|      url: urlMod, 'node:url': urlMod,
-    #|      events: eventsMod, 'node:events': eventsMod,
-    #|      stream: streamMod, 'node:stream': streamMod,
-    #|      crypto: cryptoMod, 'node:crypto': cryptoMod,
-    #|      buffer: bufferMod, 'node:buffer': bufferMod,
-    #|      assert: assertMod, 'node:assert': assertMod,
-    #|      'assert/strict': assertMod, 'node:assert/strict': assertMod,
-    #|      util: utilMod, 'node:util': utilMod,
-    #|      'timers/promises': timersPromisesMod, 'node:timers/promises': timersPromisesMod,
-    #|      child_process: childProcessMod, 'node:child_process': childProcessMod,
-    #|      process: globalThis.process, 'node:process': globalThis.process,
-    #|    };
-    #|    const moduleCache = new Map();
-    #|    function resolveFile(baseDir, spec) {
-    #|      const candBase = spec.startsWith('/') ? spec : pathMod.resolve(baseDir, spec);
-    #|      const tries = [candBase, candBase + '.js', candBase + '.cjs', candBase + '.mjs', candBase + '.json', pathMod.join(candBase, 'index.js')];
-    #|      for (const p of tries) {
-    #|        if (fsMod.existsSync(p) && rawFsIsDir(p) !== 'true') return p;
-    #|      }
-    #|      throw Error(`Cannot find module '${spec}' from '${baseDir}'`);
-    #|    }
-    #|    function loadModule(absPath) {
-    #|      if (moduleCache.has(absPath)) return moduleCache.get(absPath).exports;
-    #|      const mod = { exports: {}, filename: absPath, id: absPath, loaded: false };
-    #|      moduleCache.set(absPath, mod);
-    #|      const src = fsMod.readFileSync(absPath, 'utf8');
-    #|      if (absPath.endsWith('.json')) {
-    #|        mod.exports = JSON.parse(src);
-    #|        mod.loaded = true;
-    #|        return mod.exports;
-    #|      }
-    #|      const dir = pathMod.dirname(absPath);
-    #|      const localReq = (spec) => {
-    #|        if (Object.prototype.hasOwnProperty.call(builtins, spec)) return builtins[spec];
-    #|        return loadModule(resolveFile(dir, spec));
-    #|      };
-    #|      const code = transformEsmToCjs(src);
-    #|      const fn = new Function('exports', 'require', 'module', '__filename', '__dirname', code);
-    #|      fn(mod.exports, localReq, mod, absPath, dir);
-    #|      mod.loaded = true;
-    #|      return mod.exports;
-    #|    }
-    #|    const rootReq = (spec) => {
-    #|      if (Object.prototype.hasOwnProperty.call(builtins, spec)) return builtins[spec];
-    #|      return loadModule(resolveFile(cwdPath, spec));
-    #|    };
-    #|    builtins.module = {
-    #|      builtinModules: Object.keys(builtins),
-    #|      createRequire: (fromPath) => {
-    #|        const base = fromPath && String(fromPath).startsWith('file://') ? fileURLToPath(fromPath) : String(fromPath || cwdPath);
-    #|        const dir = pathMod.dirname(base);
-    #|        return (spec) => {
-    #|          if (Object.prototype.hasOwnProperty.call(builtins, spec)) return builtins[spec];
-    #|          return loadModule(resolveFile(dir, spec));
-    #|        };
-    #|      },
-    #|    };
-    #|    builtins['node:module'] = builtins.module;
+    #|    const builtins = createBaseBuiltins(globalThis.process);
+    #|    const { loadModule, makeRequire } = createModuleLoader(builtins, cwdPath);
+    #|    const rootReq = makeRequire(cwdPath);
     #|
     #|    let evalCode = null;
     #|    let printResult = false;
@@ -1355,9 +2392,9 @@ fn install_heme_os_host_functions(
   ignore((realm.install_host_function)("__emoonMainFsRead", fn(path) {
     try {
       let data = @fs.read_file_to_string(path)
-      Json::object(Map([("ok", Json::boolean(true)), ("data", Json::string(data))])).stringify()
+      "1" + data
     } catch {
-      _ => "{\"ok\":false}"
+      _ => "0"
     }
   }))
   ignore((realm.install_host_function)("__emoonMainFsExists", fn(path) {
@@ -1784,7 +2821,7 @@ fn run_heme_main_backend(
   match (main_realm.eval_script)(boot_call, manifest.main_entry) {
     Ok(_) => ()
     Err(e) => {
-      println("emoon: heme main entry error: " + e)
+      @libnode_ffi.stderr_write("emoon: heme main entry error: " + e + "\n")
       return Some(1)
     }
   }
