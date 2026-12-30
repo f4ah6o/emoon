@@ -186,6 +186,47 @@ const path = require('node:path')
   assert.equal(loaded.answer, 42)
   assert.equal(loaded.hasImport, true)
 
+  // M2 review P1/P2 regressions: require.cache plain object, Stream.pipeline error+return,
+  // async Transform/Writable end ordering, fs.createWriteStream error propagation, events.default
+  assert.equal(EventEmitter.default, EventEmitter)
+  const resolvedIdx = require.resolve(path.join(appDir, 'index.js'))
+  assert.equal(require.cache instanceof Map, false)
+  assert.equal(require.cache[resolvedIdx].exports, loaded)
+  delete require.cache[resolvedIdx]
+  assert.equal(Object.prototype.hasOwnProperty.call(require.cache, resolvedIdx), false)
+
+  const stream = require('node:stream')
+  const asyncChunks = []
+  const asyncTx = new stream.Transform({
+    transform(chunk, _enc, cb) {
+      setTimeout(() => cb(null, String(chunk).toUpperCase()), 5)
+    },
+  })
+  asyncTx.on('data', (c) => asyncChunks.push(String(c)))
+  await new Promise((res, rej) => {
+    asyncTx.on('error', rej)
+    asyncTx.write('hi')
+    asyncTx.end((e) => (e ? rej(e) : res()))
+  })
+  assert.equal(asyncChunks.join(''), 'HI')
+
+  const srcErr = new stream.Readable()
+  const dstSink = new stream.PassThrough()
+  let dstClosed = false
+  dstSink.on('close', () => { dstClosed = true })
+  let pipeErr = null
+  const pipeRet = stream.pipeline(srcErr, dstSink, (e) => { pipeErr = e })
+  assert.equal(pipeRet, dstSink)
+  srcErr.destroy(new Error('boom-upstream'))
+  assert.ok(pipeErr && pipeErr.message === 'boom-upstream')
+  assert.equal(dstClosed, true)
+
+  const badWs = fs.createWriteStream(path.join(root, 'no-such-dir', 'x.txt'))
+  let wsEndErr = null
+  badWs.on('error', () => {})
+  badWs.end('data', (e) => { wsEndErr = e })
+  assert.ok(wsEndErr instanceof Error)
+
   process.stdout.write(JSON.stringify({ ok: true, platform: os.platform(), arch: os.arch() }) + '\\n')
 })().catch((e) => {
   process.stderr.write(String(e && e.stack ? e.stack : e) + '\\n')

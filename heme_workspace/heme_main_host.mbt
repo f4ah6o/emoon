@@ -539,6 +539,7 @@ fn heme_main_bootstrap_js() -> String {
     #|  }
     #|  EventEmitter.defaultMaxListeners = 10;
     #|  EventEmitter.EventEmitter = EventEmitter;
+    #|  EventEmitter.default = EventEmitter;
     #|  EventEmitter.once = (emitter, name) => new Promise((res, rej) => {
     #|    const onEv = (...args) => { emitter.off('error', onErr); res(args); };
     #|    const onErr = (err) => { emitter.off(name, onEv); rej(err); };
@@ -1211,58 +1212,152 @@ fn heme_main_bootstrap_js() -> String {
     #|    }
     #|  }
     #|  class Writable extends Stream {
-    #|    constructor(opts = {}) { super(); this.writable = true; if (opts && typeof opts.write === 'function') this._write = opts.write; }
+    #|    constructor(opts = {}) {
+    #|      super();
+    #|      this.writable = true;
+    #|      this._pendingWrites = 0;
+    #|      this._ending = false;
+    #|      this._finished = false;
+    #|      this._endCbs = [];
+    #|      if (opts && typeof opts.write === 'function') this._write = opts.write;
+    #|      if (opts && typeof opts.final === 'function') this._final = opts.final;
+    #|    }
+    #|    _maybeFinish() {
+    #|      if (!this._ending || this._finished || this._pendingWrites > 0) return;
+    #|      this._finished = true;
+    #|      const done = (err) => {
+    #|        const cbs = this._endCbs.splice(0, this._endCbs.length);
+    #|        if (err) {
+    #|          this.emit('error', err);
+    #|          for (const f of cbs) f(err);
+    #|          return;
+    #|        }
+    #|        this.emit('finish');
+    #|        for (const f of cbs) f();
+    #|      };
+    #|      if (typeof this._final === 'function') {
+    #|        try { this._final(done); } catch (e) { done(e); }
+    #|      } else {
+    #|        done();
+    #|      }
+    #|    }
     #|    write(chunk, enc, cb) {
     #|      if (typeof enc === 'function') { cb = enc; enc = 'utf8'; }
-    #|      if (typeof this._write === 'function') this._write(chunk, enc || 'utf8', cb || (() => {}));
-    #|      else if (typeof cb === 'function') cb();
+    #|      if (typeof this._write === 'function') {
+    #|        this._pendingWrites++;
+    #|        let settled = false;
+    #|        const onDone = (err) => {
+    #|          if (settled) return;
+    #|          settled = true;
+    #|          this._pendingWrites--;
+    #|          if (err) this.emit('error', err);
+    #|          if (typeof cb === 'function') cb(err);
+    #|          this._maybeFinish();
+    #|        };
+    #|        try { this._write(chunk, enc || 'utf8', onDone); } catch (e) { onDone(e); }
+    #|      } else if (typeof cb === 'function') {
+    #|        cb();
+    #|      }
     #|      return true;
     #|    }
     #|    end(chunk, enc, cb) {
     #|      if (typeof chunk === 'function') { cb = chunk; chunk = undefined; }
     #|      else if (typeof enc === 'function') { cb = enc; enc = 'utf8'; }
+    #|      if (typeof cb === 'function') this._endCbs.push(cb);
+    #|      this._ending = true;
     #|      if (chunk !== undefined) this.write(chunk, enc);
-    #|      this.emit('finish');
-    #|      if (typeof cb === 'function') cb();
+    #|      this._maybeFinish();
     #|      return this;
     #|    }
     #|    destroy(err) { if (err) this.emit('error', err); this.emit('close'); return this; }
     #|  }
     #|  class Duplex extends Readable {
-    #|    constructor(opts = {}) { super(opts); this.writable = true; if (opts && typeof opts.write === 'function') this._write = opts.write; }
+    #|    constructor(opts = {}) {
+    #|      super(opts);
+    #|      this.writable = true;
+    #|      this._pendingWrites = 0;
+    #|      this._ending = false;
+    #|      this._finished = false;
+    #|      this._endCbs = [];
+    #|      if (opts && typeof opts.write === 'function') this._write = opts.write;
+    #|      if (opts && typeof opts.final === 'function') this._final = opts.final;
+    #|    }
+    #|    _maybeFinish() {
+    #|      if (!this._ending || this._finished || this._pendingWrites > 0) return;
+    #|      this._finished = true;
+    #|      const done = (err) => {
+    #|        const cbs = this._endCbs.splice(0, this._endCbs.length);
+    #|        if (err) {
+    #|          this.emit('error', err);
+    #|          for (const f of cbs) f(err);
+    #|          return;
+    #|        }
+    #|        this.emit('finish');
+    #|        for (const f of cbs) f();
+    #|      };
+    #|      if (typeof this._final === 'function') {
+    #|        try { this._final(done); } catch (e) { done(e); }
+    #|      } else {
+    #|        done();
+    #|      }
+    #|    }
     #|    write(chunk, enc, cb) {
     #|      if (typeof enc === 'function') { cb = enc; enc = 'utf8'; }
-    #|      if (typeof this._write === 'function') this._write(chunk, enc || 'utf8', cb || (() => {}));
-    #|      else if (typeof cb === 'function') cb();
+    #|      if (typeof this._write === 'function') {
+    #|        this._pendingWrites++;
+    #|        let settled = false;
+    #|        const onDone = (err) => {
+    #|          if (settled) return;
+    #|          settled = true;
+    #|          this._pendingWrites--;
+    #|          if (err) this.emit('error', err);
+    #|          if (typeof cb === 'function') cb(err);
+    #|          this._maybeFinish();
+    #|        };
+    #|        try { this._write(chunk, enc || 'utf8', onDone); } catch (e) { onDone(e); }
+    #|      } else if (typeof cb === 'function') {
+    #|        cb();
+    #|      }
     #|      return true;
     #|    }
     #|    end(chunk, enc, cb) {
     #|      if (typeof chunk === 'function') { cb = chunk; chunk = undefined; }
     #|      else if (typeof enc === 'function') { cb = enc; enc = 'utf8'; }
+    #|      if (typeof cb === 'function') this._endCbs.push(cb);
+    #|      this._ending = true;
     #|      if (chunk !== undefined) this.write(chunk, enc);
-    #|      this.emit('finish');
-    #|      if (typeof cb === 'function') cb();
+    #|      this._maybeFinish();
     #|      return this;
     #|    }
     #|  }
     #|  class Transform extends Duplex {
-    #|    constructor(opts = {}) { super(opts); if (opts && typeof opts.transform === 'function') this._transform = opts.transform; }
+    #|    constructor(opts = {}) {
+    #|      super(opts);
+    #|      if (opts && typeof opts.transform === 'function') this._transform = opts.transform;
+    #|      if (opts && typeof opts.flush === 'function') this._flush = opts.flush;
+    #|    }
     #|    _write(chunk, enc, cb) {
     #|      if (typeof this._transform === 'function') {
     #|        this._transform(chunk, enc, (err, data) => {
-    #|          if (err) this.emit('error', err);
-    #|          else if (data !== undefined && data !== null) this.push(data);
-    #|          cb();
+    #|          if (!err && data !== undefined && data !== null) this.push(data);
+    #|          cb(err);
     #|        });
     #|      } else {
     #|        this.push(chunk);
     #|        cb();
     #|      }
     #|    }
-    #|    end(chunk, enc, cb) {
-    #|      const r = super.end(chunk, enc, cb);
-    #|      this.push(null);
-    #|      return r;
+    #|    _final(cb) {
+    #|      const finish = (err, data) => {
+    #|        if (!err && data !== undefined && data !== null) this.push(data);
+    #|        if (!err) this.push(null);
+    #|        cb(err);
+    #|      };
+    #|      if (typeof this._flush === 'function') {
+    #|        try { this._flush(finish); } catch (e) { finish(e); }
+    #|      } else {
+    #|        finish();
+    #|      }
     #|    }
     #|  }
     #|  class PassThrough extends Transform {}
@@ -1272,11 +1367,51 @@ fn heme_main_bootstrap_js() -> String {
     #|  Stream.Duplex = Duplex;
     #|  Stream.Transform = Transform;
     #|  Stream.PassThrough = PassThrough;
-    #|  Stream.finished = (s, cb) => { if (typeof cb === 'function') { s.once('end', () => cb()); s.once('finish', () => cb()); s.once('error', cb); } };
+    #|  Stream.finished = (s, cb) => {
+    #|    if (typeof cb !== 'function') return () => {};
+    #|    let settled = false;
+    #|    const done = (err) => {
+    #|      if (settled) return;
+    #|      settled = true;
+    #|      cleanup();
+    #|      cb(err);
+    #|    };
+    #|    const onEnd = () => done();
+    #|    const onFinish = () => done();
+    #|    const onErr = (e) => done(e);
+    #|    const cleanup = () => {
+    #|      s.off('end', onEnd);
+    #|      s.off('finish', onFinish);
+    #|      s.off('error', onErr);
+    #|    };
+    #|    s.once('end', onEnd);
+    #|    s.once('finish', onFinish);
+    #|    s.once('error', onErr);
+    #|    return cleanup;
+    #|  };
     #|  Stream.pipeline = (...args) => {
     #|    const cb = typeof args[args.length - 1] === 'function' ? args.pop() : null;
-    #|    for (let i = 0; i + 1 < args.length; i++) args[i].pipe(args[i + 1]);
-    #|    if (cb && args.length > 0) Stream.finished(args[args.length - 1], cb);
+    #|    const streams = args.length === 1 && Array.isArray(args[0]) ? args[0] : args;
+    #|    let settled = false;
+    #|    const finish = (err) => {
+    #|      if (settled) return;
+    #|      settled = true;
+    #|      if (err) {
+    #|        for (const s of streams) {
+    #|          if (s && typeof s.destroy === 'function') {
+    #|            try { s.destroy(); } catch {}
+    #|          }
+    #|        }
+    #|      }
+    #|      if (cb) cb(err);
+    #|    };
+    #|    for (const s of streams) {
+    #|      if (s && typeof s.on === 'function') s.on('error', finish);
+    #|    }
+    #|    for (let i = 0; i + 1 < streams.length; i++) streams[i].pipe(streams[i + 1]);
+    #|    const dest = streams.length > 0 ? streams[streams.length - 1] : undefined;
+    #|    if (dest) Stream.finished(dest, finish);
+    #|    return dest;
     #|  };
     #|  const streamMod = Stream;
     #|
@@ -1308,10 +1443,15 @@ fn heme_main_bootstrap_js() -> String {
     #|        chunks.push(BufferImpl.isBuffer(chunk) ? chunk : BufferImpl.from(String(chunk), enc || 'utf8'));
     #|        cb();
     #|      },
-    #|    });
-    #|    w.on('finish', () => {
-    #|      try { fsMod.writeFileSync(p, BufferImpl.concat(chunks)); w.emit('close'); }
-    #|      catch (e) { w.emit('error', e); }
+    #|      final(cb) {
+    #|        try {
+    #|          fsMod.writeFileSync(p, BufferImpl.concat(chunks));
+    #|          cb();
+    #|          w.emit('close');
+    #|        } catch (e) {
+    #|          cb(e);
+    #|        }
+    #|      },
     #|    });
     #|    return w;
     #|  };
@@ -1750,7 +1890,7 @@ fn heme_main_bootstrap_js() -> String {
     #|  }
     #|
     #|  function createModuleLoader(builtins, defaultBaseDir) {
-    #|    const moduleCache = new Map();
+    #|    const moduleCache = Object.create(null);
     #|    function resolveAsFileOrDir(candBase) {
     #|      const fileTries = [candBase, candBase + '.js', candBase + '.cjs', candBase + '.mjs', candBase + '.json'];
     #|      for (const p of fileTries) {
@@ -1808,12 +1948,12 @@ fn heme_main_bootstrap_js() -> String {
     #|        return resolveFile(dir, spec);
     #|      };
     #|      req.cache = moduleCache;
-    #|      req.main = mainModule;
+    #|      Object.defineProperty(req, 'main', { enumerable: true, get: () => mainModule });
     #|      return req;
     #|    }
     #|    let loadTraceCount = 0;
     #|    function loadModule(absPath) {
-    #|      if (moduleCache.has(absPath)) return moduleCache.get(absPath).exports;
+    #|      if (Object.prototype.hasOwnProperty.call(moduleCache, absPath)) return moduleCache[absPath].exports;
     #|      const trace = envObj.EMOON_STARTUP_PROFILE === '1';
     #|      const traceThis = trace && loadTraceCount < 30;
     #|      if (trace) loadTraceCount++;
@@ -1821,7 +1961,7 @@ fn heme_main_bootstrap_js() -> String {
     #|      const dir = pathMod.dirname(absPath);
     #|      const mod = { exports: {}, filename: absPath, id: absPath, loaded: false, children: [], paths: [] };
     #|      if (!mainModule) mainModule = mod;
-    #|      moduleCache.set(absPath, mod);
+    #|      moduleCache[absPath] = mod;
     #|      if (traceThis) rawStderr(`EMOON_PROFILE module.begin file=${absPath}\n`);
     #|      const src = fsMod.readFileSync(absPath, 'utf8');
     #|      if (absPath.endsWith('.json')) {
