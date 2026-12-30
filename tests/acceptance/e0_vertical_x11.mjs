@@ -204,7 +204,8 @@ for (let i = 1; i <= runs; i++) {
 
     if (expectRendererBackend) {
       const log = `${stdout}\n${stderr}`
-      const re = new RegExp(`emoon: renderer_backend id=1 backend=${expectRendererBackend} v8_renderer_contexts=0`)
+      const escaped = expectRendererBackend.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+      const re = new RegExp(`emoon: renderer_backend id=1 backend=${escaped} v8_renderer_contexts=0(?:\\s|$)`)
       assert.match(log, re, `run-${i} expected backend=${expectRendererBackend} with v8_renderer_contexts=0:\n${log}`)
     }
 

@@ -433,6 +433,8 @@ pub struct ManagedWindow {
   mut renderer_ctx : @libnode_ffi.V8Context
   mut renderer_realm : RendererRealm?
   mut bridge_installed : Bool
+  mut bridge_token : String
+  mut flushing_bridge : Bool
   layout : @display_list.LiveDomLayout
   mut css : Array[String]
   dom_ime : DomImeState
@@ -704,6 +706,8 @@ pub fn ManagedWindow::discard_document(self : ManagedWindow) -> Result[Unit, Str
   self.ipc_document = 0UL
   self.ipc_pending.clear()
   self.bridge_installed = false
+  self.bridge_token = ""
+  self.flushing_bridge = false
   let _ = self.preload_ctx.destroy()
   match self.renderer_realm {
     Some(realm) => {
@@ -738,6 +742,8 @@ pub fn ManagedWindow::begin_document(self : ManagedWindow) -> Result[Unit, Strin
       self.renderer_ctx = renderer
       self.renderer_realm = realm
       self.bridge_installed = false
+  self.bridge_token = ""
+  self.flushing_bridge = false
       Ok(())
     }
   }
@@ -785,6 +791,8 @@ pub fn ElectronV2Runtime::create_window(
     renderer_ctx,
     renderer_realm,
     bridge_installed: false,
+    bridge_token: "",
+    flushing_bridge: false,
     layout: @display_list.LiveDomLayout::new(width, height),
     css: [],
     dom_ime: DomImeState::new(),

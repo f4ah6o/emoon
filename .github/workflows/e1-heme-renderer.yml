@@ -91,14 +91,14 @@ jobs:
         run: |
           set -euo pipefail
           node scripts/build_emoon_heme.mjs --heme-dir /tmp/heme --out-dir /tmp/emoon-heme-build
-          ls -lh /tmp/emoon-heme-build/_build/native/release/build/cmd/emoon/emoon.exe
+          ls -lhL /tmp/emoon-heme-build/emoon-heme.exe
 
       - name: Verify E1 heme Renderer on real X11/Xvfb (5 consecutive runs + v8_renderer_contexts=0)
         run: |
           set -euo pipefail
           xvfb-run -a -s "-screen 0 1024x768x24 -nolisten tcp" \
             node tests/acceptance/e0_vertical_x11.mjs \
-            --binary /tmp/emoon-heme-build/_build/native/release/build/cmd/emoon/emoon.exe \
+            --binary /tmp/emoon-heme-build/emoon-heme.exe \
             --runs 5 \
             --expect-renderer-backend heme \
             --out _work/e1-heme-renderer-verify

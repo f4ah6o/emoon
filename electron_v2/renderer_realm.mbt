@@ -34,6 +34,16 @@ let registered_renderer_backend : Ref[RendererBackend?] = { val: None }
 let v8_renderer_contexts_total : Ref[Int] = { val: 0 }
 
 ///|
+let next_bridge_token_seq : Ref[UInt64] = { val: 1UL }
+
+///|
+fn alloc_bridge_token() -> String {
+  let seq = next_bridge_token_seq.val
+  next_bridge_token_seq.val = seq + 1UL
+  "emoon_bt_" + seq.to_string() + "_k9x7q2"
+}
+
+///|
 pub fn register_renderer_backend(backend : RendererBackend?) -> Unit {
   registered_renderer_backend.val = backend
 }
@@ -147,7 +157,8 @@ pub fn ManagedWindow::perform_microtask_checkpoint(
 
 ///|
 fn preload_serialized_bridge_js() -> String {
-  #|(() => {
+  let s =
+    #|(() => {
   #|  if (globalThis.__emoonHemeBridge) return true;
   #|  const fns = new Map();
   #|  let nextFnId = 1;
@@ -268,12 +279,16 @@ fn preload_serialized_bridge_js() -> String {
   #|  });
   #|  return true;
   #|})()
+  s
 }
 
 ///|
-fn renderer_serialized_bridge_js() -> String {
-  #|(() => {
-  #|  if (globalThis.__emoonHemeRendererBridge) return true;
+fn renderer_serialized_bridge_js(token : String) -> String {
+  let prefix = "(() => {\n  const expectedToken = " +
+    Json::string(token).stringify() +
+    ";\n"
+  let body =
+    #|  if (globalThis.__emoonHemeRendererBridge) return true;
   #|  const rawCall = globalThis.__emoonBridgeCall;
   #|  delete globalThis.__emoonBridgeCall;
   #|  if (typeof rawCall !== 'function') throw Error('Missing __emoonBridgeCall host hook');
@@ -374,7 +389,8 @@ fn renderer_serialized_bridge_js() -> String {
   #|  }
   #|  Object.defineProperty(globalThis, '__emoonHemeRendererBridge', {
   #|    value: Object.freeze({
-  #|      install(apiKey, desc) {
+  #|      install(tok, apiKey, desc) {
+  #|        if (tok !== expectedToken) throw new TypeError('Forbidden');
   #|        const value = hydrate(desc);
   #|        Object.defineProperty(globalThis, String(apiKey), {
   #|          value,
@@ -384,7 +400,8 @@ fn renderer_serialized_bridge_js() -> String {
   #|        });
   #|        return true;
   #|      },
-  #|      settle(callId, ok, payload) {
+  #|      settle(tok, callId, ok, payload) {
+  #|        if (tok !== expectedToken) throw new TypeError('Forbidden');
   #|        const entry = pending.get(Number(callId));
   #|        if (!entry) return false;
   #|        pending.delete(Number(callId));
@@ -392,7 +409,8 @@ fn renderer_serialized_bridge_js() -> String {
   #|        else entry.reject(makeError(payload));
   #|        return true;
   #|      },
-  #|      invokeCallback(cbId, argsDescs) {
+  #|      invokeCallback(tok, cbId, argsDescs) {
+  #|        if (tok !== expectedToken) throw new TypeError('Forbidden');
   #|        const cb = callbacks.get(Number(cbId));
   #|        if (typeof cb !== 'function') return false;
   #|        const args = Array.isArray(argsDescs) ? argsDescs.map(hydrate) : [];
@@ -406,6 +424,7 @@ fn renderer_serialized_bridge_js() -> String {
   #|  });
   #|  return true;
   #|})()
+  prefix + body
 }
 
 ///|
@@ -451,8 +470,10 @@ fn ManagedWindow::ensure_serialized_bridge(
   if !installed {
     return Err("failed to install __emoonBridgeCall host hook")
   }
-  match (realm.eval_script)(renderer_serialized_bridge_js(), "<bridge-renderer>") {
+  let token = alloc_bridge_token()
+  match (realm.eval_script)(renderer_serialized_bridge_js(token), "<bridge-renderer>") {
     Ok(_) => {
+      self.bridge_token = token
       self.bridge_installed = true
       Ok(())
     }
@@ -483,6 +504,8 @@ pub fn ManagedWindow::expose_serialized_bridge(
     None => return Err("failed to serialize contextBridge descriptor for " + api_key)
   }
   let install_script = "__emoonHemeRendererBridge.install(" +
+    Json::string(self.bridge_token).stringify() +
+    "," +
     Json::string(api_key).stringify() +
     "," +
     desc_json +
@@ -495,9 +518,11 @@ pub fn ManagedWindow::expose_serialized_bridge(
 /// Preload side of the explicit serialized contextBridge into the Renderer
 /// realm, looping until quiescent (bounded to 16 rounds).
 pub fn ManagedWindow::flush_bridge_settlements(self : ManagedWindow) -> Bool {
-  guard self.renderer_realm is Some(realm) && self.bridge_installed else {
+  guard self.renderer_realm is Some(realm) && self.bridge_installed && !self.flushing_bridge else {
     return false
   }
+  self.flushing_bridge = true
+  let tok_lit = Json::string(self.bridge_token).stringify()
   let mut any_work = false
   let mut round = 0
   while round < 16 {
@@ -513,6 +538,8 @@ pub fn ManagedWindow::flush_bridge_settlements(self : ManagedWindow) -> Bool {
               match item {
                 Array([Number(call_id, ..), True, payload]) => {
                   let script = "__emoonHemeRendererBridge.settle(" +
+                    tok_lit +
+                    "," +
                     call_id.to_int().to_string() +
                     ",true," +
                     payload.stringify() +
@@ -521,6 +548,8 @@ pub fn ManagedWindow::flush_bridge_settlements(self : ManagedWindow) -> Bool {
                 }
                 Array([Number(call_id, ..), False, payload]) => {
                   let script = "__emoonHemeRendererBridge.settle(" +
+                    tok_lit +
+                    "," +
                     call_id.to_int().to_string() +
                     ",false," +
                     payload.stringify() +
@@ -545,6 +574,8 @@ pub fn ManagedWindow::flush_bridge_settlements(self : ManagedWindow) -> Bool {
               match item {
                 Array([Number(cb_id, ..), args]) => {
                   let script = "__emoonHemeRendererBridge.invokeCallback(" +
+                    tok_lit +
+                    "," +
                     cb_id.to_int().to_string() +
                     "," +
                     args.stringify() +
@@ -565,5 +596,6 @@ pub fn ManagedWindow::flush_bridge_settlements(self : ManagedWindow) -> Bool {
     ignore((realm.drain_microtasks)())
     ignore(self.isolate.perform_microtask_checkpoint())
   }
+  self.flushing_bridge = false
   any_work
 }

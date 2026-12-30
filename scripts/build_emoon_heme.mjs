@@ -115,6 +115,13 @@ const run = (cmd, argv) =>
 run('moon', ['test', '--target', 'native', '-p', 'f4ah6o/emoon/heme_renderer'])
 run('moon', ['build', '--target', 'native', '--release', 'cmd/emoon'])
 
-const binPath = join(outDir, '_build', 'native', 'release', 'build', 'cmd', 'emoon', 'emoon.exe')
-assert.ok(existsSync(binPath), `built binary not found: ${binPath}`)
-console.log(`EMOON_HEME_BINARY=${binPath}`)
+const candidates = [
+  join(outDir, '_build', 'native', 'release', 'build', 'f4ah6o', 'emoon', 'cmd', 'emoon', 'emoon.exe'),
+  join(outDir, '_build', 'native', 'release', 'build', 'cmd', 'emoon', 'emoon.exe'),
+]
+const binPath = candidates.find((p) => existsSync(p))
+assert.ok(binPath, `built binary not found in: ${candidates.join(', ')}`)
+const stableBin = join(outDir, 'emoon-heme.exe')
+rmSync(stableBin, { force: true })
+symlinkSync(binPath, stableBin)
+console.log(`EMOON_HEME_BINARY=${stableBin} -> ${binPath}`)
