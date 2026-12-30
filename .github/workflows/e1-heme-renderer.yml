@@ -9,6 +9,8 @@ on:
       - "cmd/emoon/**"
       - "heme_workspace/**"
       - "scripts/build_emoon_heme.mjs"
+      - "scripts/build_macos_heme_runtime.sh"
+      - "scripts/macos_heme_cc.sh"
       - "scripts/audit_no_libnode.mjs"
       - "scripts/e4_abba_eval.mjs"
       - "scripts/e45_single_binary_eval.mjs"
@@ -656,4 +658,90 @@ jobs:
             _work/e45-single-binary/third-party/cold-1/stdout.log
             _work/e45-single-binary/third-party/cold-1/stderr.log
             _work/e45-single-binary/negative-controls/*/output.log
+
+  e3-heme-standalone-macos-arm64:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Install MoonBit CLI
+        run: |
+          curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
+          echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
+          echo "MOON_HOME=$HOME/.moon" >> "$GITHUB_ENV"
+
+      - name: Prepare locked workspace & checkout pinned f4ah6o/heme
+        run: |
+          set -euo pipefail
+          bash scripts/bootstrap_workspace.sh --mode locked --lock "$PWD/integration.lock.json"
+          moon update
+          HEME_REPO="$(jq -r '.repository' heme_workspace/heme.lock.json)"
+          HEME_SHA="$(jq -r '.pinned_commit' heme_workspace/heme.lock.json)"
+          rm -rf /tmp/heme
+          git init /tmp/heme
+          git -C /tmp/heme remote add origin "https://github.com/${HEME_REPO}.git"
+          git -C /tmp/heme fetch --depth 1 origin "$HEME_SHA"
+          git -C /tmp/heme checkout --detach FETCH_HEAD
+          test "$(git -C /tmp/heme rev-parse HEAD)" = "$HEME_SHA"
+
+      - name: Build Apple Silicon macOS standalone heme runtime (ZERO libnode)
+        run: |
+          set -euo pipefail
+          bash scripts/build_macos_heme_runtime.sh --heme-dir /tmp/heme "$RUNNER_TEMP/heme-macos" | tee "$RUNNER_TEMP/build.log"
+          exe="$(tail -n 1 "$RUNNER_TEMP/build.log")"
+          mkdir -p "$RUNNER_TEMP/dist"
+          cp "$exe" "$RUNNER_TEMP/dist/emoon"
+          cp "$(dirname "$exe")/emoon-open-dialog" "$RUNNER_TEMP/dist/emoon-open-dialog"
+          ls -lh "$RUNNER_TEMP/dist/emoon" "$RUNNER_TEMP/dist/emoon-open-dialog"
+          shasum -a 256 "$RUNNER_TEMP/dist/emoon"
+          otool -L "$RUNNER_TEMP/dist/emoon"
+
+      - name: Audit macOS arm64 binary for zero libnode/V8/QuickJS & verify CLI/builtins
+        run: |
+          set -euo pipefail
+          mkdir -p _work/macos-heme-standalone
+          node scripts/audit_no_libnode.mjs \
+            --binary "$RUNNER_TEMP/dist/emoon" \
+            --out _work/macos-heme-standalone/audit-macos-runtime.json
+          node tests/acceptance/node_mode_reentry.mjs "$RUNNER_TEMP/dist/emoon"
+          node tests/acceptance/heme_run_as_node.mjs --binary "$RUNNER_TEMP/dist/emoon"
+          node tests/acceptance/heme_builtins_m2.mjs --binary "$RUNNER_TEMP/dist/emoon"
+
+      - name: Pack macOS arm64 single-binary app & verify isolated execution
+        run: |
+          set -euo pipefail
+          bash scripts/pack_macos.sh \
+            "$RUNNER_TEMP/dist/emoon" \
+            "$PWD/tests/fixtures/app-dir-e0-vertical" \
+            "$RUNNER_TEMP/packed/e0-vertical-macos"
+          mkdir -p "$RUNNER_TEMP/isolated-app"
+          cp "$RUNNER_TEMP/packed/e0-vertical-macos" "$RUNNER_TEMP/isolated-app/e0-vertical-macos"
+          codesign --verify --strict "$RUNNER_TEMP/isolated-app/e0-vertical-macos"
+          lipo "$RUNNER_TEMP/isolated-app/e0-vertical-macos" -verify_arch arm64
+          shasum -a 256 "$RUNNER_TEMP/isolated-app/e0-vertical-macos"
+          node scripts/audit_no_libnode.mjs \
+            --binary "$RUNNER_TEMP/isolated-app/e0-vertical-macos" \
+            --out _work/macos-heme-standalone/audit-macos-packed.json
+          PATH=/nonexistent ELECTRON_RUN_AS_NODE=1 "$RUNNER_TEMP/isolated-app/e0-vertical-macos" \
+            -e 'const a = require("node:assert/strict"); a.equal(process.platform, "darwin"); a.equal(process.arch, "arm64"); console.log("macos-packed-ok");' \
+            | grep -Fx "macos-packed-ok"
+
+      - name: Upload macOS arm64 standalone heme evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e3-heme-standalone-macos-arm64-evidence
+          if-no-files-found: warn
+          path: |
+            _work/macos-heme-standalone/audit-macos-runtime.json
+            _work/macos-heme-standalone/audit-macos-packed.json
+
+
 

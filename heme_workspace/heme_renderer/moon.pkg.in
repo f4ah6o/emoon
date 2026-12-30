@@ -3,6 +3,7 @@ import {
   "f4ah6o/emoon/electron_v2",
   "f4ah6o/emoon/libnode_ffi",
   "moonbitlang/core/env",
+  "moonbitlang/core/json",
 }
 
 supported_targets = "native"
