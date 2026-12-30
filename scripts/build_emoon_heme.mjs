@@ -9,16 +9,20 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
 import {
+  chmodSync,
   cpSync,
   existsSync,
   mkdirSync,
+  mkdtempSync,
   readFileSync,
   readdirSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { tmpdir } from 'node:os'
+import { basename, dirname, join, resolve } from 'node:path'
 
 const ROOT = resolve(import.meta.dirname, '..')
 const args = process.argv.slice(2)
@@ -32,8 +36,29 @@ const hemeDir = resolve(opt('--heme-dir', ''))
 const outDir = resolve(opt('--out-dir', '/tmp/emoon-heme-build'))
 const skipShaCheck = hasFlag('--skip-sha-check')
 const standalone = hasFlag('--standalone')
+const packAppArg = opt('--pack-app', '')
+const packAppDir = packAppArg ? resolve(packAppArg) : ''
+const packOutArg = opt('--pack-out', '')
+const packOut = packOutArg ? resolve(packOutArg) : join(outDir, 'emoon-heme-standalone-packed')
+const packLevel = Number(opt('--pack-level', '3'))
+const packerBin = resolve(opt('--packer', join(ROOT, 'native', 'packed', 'build', 'emoon-pack')))
 
 assert.ok(hemeDir && existsSync(join(hemeDir, 'moon.mod')), `missing --heme-dir with moon.mod: ${hemeDir}`)
+if (packAppDir) {
+  assert.ok(standalone, '--pack-app requires --standalone')
+  assert.ok(
+    existsSync(join(packAppDir, 'package.json')),
+    `missing --pack-app directory with package.json: ${packAppDir}`,
+  )
+  assert.ok(
+    existsSync(packerBin),
+    `emoon-pack binary not found (run \`make -C native/packed\` first): ${packerBin}`,
+  )
+  assert.ok(
+    Number.isInteger(packLevel) && packLevel >= 1 && packLevel <= 19,
+    `invalid --pack-level (expected integer 1..19): ${packLevel}`,
+  )
+}
 const lockPath = join(ROOT, 'heme_workspace', 'heme.lock.json')
 const lock = JSON.parse(readFileSync(lockPath, 'utf8'))
 
@@ -202,3 +227,30 @@ const stableBin = join(outDir, stableName)
 rmSync(stableBin, { force: true })
 symlinkSync(binPath, stableBin)
 console.log(`EMOON_HEME_BINARY=${stableBin} -> ${binPath}`)
+
+if (packAppDir) {
+  const stageDir = mkdtempSync(join(tmpdir(), 'emoon-heme-pack-stage-'))
+  try {
+    mkdirSync(join(stageDir, 'resources'), { recursive: true })
+    cpSync(packAppDir, join(stageDir, 'resources', 'app'), {
+      recursive: true,
+      filter: (p) => basename(p) !== '.git',
+    })
+    mkdirSync(dirname(packOut), { recursive: true })
+    const realRuntime = realpathSync(binPath)
+    const packRes = spawnSync(
+      packerBin,
+      ['--runtime', realRuntime, '--dir', stageDir, '--level', String(packLevel), '--out', packOut],
+      { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 },
+    )
+    assert.equal(
+      packRes.status,
+      0,
+      `emoon-pack failed (status=${packRes.status}): ${packRes.stderr || packRes.stdout}`,
+    )
+    chmodSync(packOut, 0o755)
+    console.log(`EMOON_HEME_PACKED_BINARY=${packOut}`)
+  } finally {
+    rmSync(stageDir, { recursive: true, force: true })
+  }
+}
