@@ -67,3 +67,37 @@ test "separate heme preload and renderer contexts isolate globals, symbols, and 
     Some("\"undefined\""),
   )
 }
+
+///|
+test "CompiledScript cache shares AST across realms without leaking mutable state" {
+  // Build a script >= 1024 bytes to exercise the CompiledScript cache path.
+  let pad = StringBuilder::new()
+  for i = 0; i < 60; i = i + 1 {
+    pad.write_string("// padding comment line for cache threshold " + i.to_string() + "\n")
+  }
+  let shared_script = pad.to_string() +
+    "globalThis.__cachedCounter = (globalThis.__cachedCounter || 0) + 1; globalThis.__arr = [1, 2, 3];"
+  assert_true(shared_script.length() >= 1024)
+
+  let r1 = match create_heme_renderer_realm() {
+    Ok(r) => r
+    Err(e) => fail(e)
+  }
+  let r2 = match create_heme_renderer_realm() {
+    Ok(r) => r
+    Err(e) => fail(e)
+  }
+  defer {
+    (r1.dispose)()
+    (r2.dispose)()
+  }
+
+  assert_true((r1.eval_script)(shared_script, "<shared-bootstrap>") is Ok(_))
+  assert_true((r1.eval_script)("globalThis.__arr.push(99);", "<mutate>") is Ok(_))
+  assert_eq((r1.eval_json)("globalThis.__arr.length", "<check>"), Some("4"))
+
+  // Second realm must hit CompiledScript cache and still get fresh isolated state.
+  assert_true((r2.eval_script)(shared_script, "<shared-bootstrap>") is Ok(_))
+  assert_eq((r2.eval_json)("globalThis.__cachedCounter", "<check>"), Some("1"))
+  assert_eq((r2.eval_json)("globalThis.__arr.length", "<check>"), Some("3"))
+}

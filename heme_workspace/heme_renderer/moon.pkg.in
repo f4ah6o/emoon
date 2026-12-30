@@ -1,6 +1,8 @@
 import {
   "f4ah6o/heme/engine",
   "f4ah6o/emoon/electron_v2",
+  "f4ah6o/emoon/libnode_ffi",
+  "moonbitlang/core/env",
 }
 
 supported_targets = "native"
