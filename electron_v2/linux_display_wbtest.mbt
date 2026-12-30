@@ -225,3 +225,50 @@ test "plan_linux_display keeps native_window=false deterministic regardless of W
   assert_eq(plan.attempts, [Headless])
   assert_eq(plan.diagnostic, None)
 }
+
+///|
+test "linux_fallback_diagnostic reports XWayland-to-headless fallback only when Auto WaylandWithXWayland falls back" {
+  let xwayland_auto = match
+    plan_linux_display(
+      true,
+      make_linux_env(wayland_display=Some("wayland-0"), display=Some(":0")),
+    ) {
+    Ok(p) => p
+    Err(e) => fail(e)
+  }
+  assert_eq(linux_fallback_diagnostic(xwayland_auto, X11), None)
+  assert_true(
+    match linux_fallback_diagnostic(xwayland_auto, Headless) {
+      Some(msg) => msg.contains("XWayland") && msg.contains("headless EGL")
+      None => false
+    },
+  )
+
+  let x11_auto = match
+    plan_linux_display(true, make_linux_env(display=Some(":99"))) {
+    Ok(p) => p
+    Err(e) => fail(e)
+  }
+  assert_eq(linux_fallback_diagnostic(x11_auto, Headless), None)
+
+  let wayland_only = match
+    plan_linux_display(true, make_linux_env(wayland_display=Some("wayland-0"))) {
+    Ok(p) => p
+    Err(e) => fail(e)
+  }
+  assert_eq(linux_fallback_diagnostic(wayland_only, Headless), None)
+
+  let forced_headless = match
+    plan_linux_display(
+      true,
+      make_linux_env(
+        wayland_display=Some("wayland-0"),
+        display=Some(":0"),
+        backend_override=Some("headless"),
+      ),
+    ) {
+    Ok(p) => p
+    Err(e) => fail(e)
+  }
+  assert_eq(linux_fallback_diagnostic(forced_headless, Headless), None)
+}

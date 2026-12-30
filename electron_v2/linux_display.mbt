@@ -194,3 +194,17 @@ fn plan_linux_display(
       })
   }
 }
+
+///|
+/// Secondary diagnostic emitted only when an Auto Wayland+XWayland plan falls
+/// back from `X11` to `Headless` after `@x11.Host::start()` fails.
+fn linux_fallback_diagnostic(
+  plan : LinuxDisplayPlan,
+  selected : LinuxBackendCandidate,
+) -> String? {
+  match (plan.session, plan.preference, selected) {
+    (WaylandWithXWayland, Auto, Headless) =>
+      Some("XWayland (gpui-x11) startup failed; falling back to headless EGL")
+    _ => None
+  }
+}
