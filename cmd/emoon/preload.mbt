@@ -65,7 +65,7 @@ fn run_preload(
   ).stringify()
   let platform_json = Json::string(platform).stringify()
   let preload_location_json = Json::string(location_data_json).stringify()
-  let preload_script =
+  let setup =
     #|const __emoonPreload = ((preloadArgs, preloadPlatform, preloadLocationJson) => {
     #|  'use strict';
     #|  if (typeof require !== 'undefined' || typeof module !== 'undefined' ||
@@ -324,7 +324,7 @@ fn run_preload(
   ignore(win.preload_install_send_sync(id.to_int()))
   let t_setup0 = if profile { @libnode_ffi.now_ms() } else { 0UL }
   guard win.preload_eval_script(preload_vars, "<preload-vars>") is Ok(_) else { return -5 }
-  guard win.preload_eval_script(preload_script, "<preload-setup>") is Ok(_) else { return -5 }
+  guard win.preload_eval_script(setup, path) is Ok(_) else { return -5 }
   if profile {
     println("EMOON_PROFILE preload.setup_eval ms=" + (@libnode_ffi.now_ms() - t_setup0).to_string())
   }

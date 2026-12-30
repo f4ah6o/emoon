@@ -85,7 +85,14 @@ fn resolve_json_stringify_handle(
     let json_val = ctx.get_global("JSON")
     match json_val {
       Object(json_h) => {
-        let fn_val = ctx.get_property(json_h, "stringify")
+        let fn_val = try {
+          ctx.get_property(json_h, "stringify")
+        } catch {
+          @engine.EngineError(e) => {
+            ctx.release_handle(json_h)
+            return Err("heme: JSON.stringify lookup failed: " + format_engine_error(e))
+          }
+        }
         ctx.release_handle(json_h)
         match fn_val {
           Function(h) => Ok(h)
