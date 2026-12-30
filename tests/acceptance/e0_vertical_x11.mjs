@@ -22,6 +22,7 @@ const fixture = resolve(opt('--fixture', join(ROOT, 'tests/fixtures/app-dir-e0-v
 const outDir = resolve(opt('--out', join(ROOT, '_work/e0-vertical-verify')))
 const runs = Number(opt('--runs', '5'))
 const expectRendererBackend = opt('--expect-renderer-backend', '')
+const expectPreloadBackend = opt('--expect-preload-backend', '')
 
 assert.ok(Number.isInteger(runs) && runs >= 1, `invalid --runs: ${runs}`)
 assert.ok(existsSync(binary), `emoon binary not found: ${binary}`)
@@ -209,6 +210,13 @@ for (let i = 1; i <= runs; i++) {
       assert.match(log, re, `run-${i} expected backend=${expectRendererBackend} with v8_renderer_contexts=0:\n${log}`)
     }
 
+    if (expectPreloadBackend) {
+      const log = `${stdout}\n${stderr}`
+      const escaped = expectPreloadBackend.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+      const re = new RegExp(`emoon: preload_backend id=1 backend=${escaped} v8_preload_contexts=0(?:\\s|$)`)
+      assert.match(log, re, `run-${i} expected preload backend=${expectPreloadBackend} with v8_preload_contexts=0:\n${log}`)
+    }
+
     results.push({
       run: i,
       status: 'PASS',
@@ -230,7 +238,9 @@ for (let i = 1; i <= runs; i++) {
 }
 
 const summary = {
-  phase: expectRendererBackend ? 'E1' : 'E0',
+  phase: expectPreloadBackend ? 'E2' : expectRendererBackend ? 'E1' : 'E0',
+  preloadBackend: expectPreloadBackend || 'v8',
+  v8PreloadContexts: expectPreloadBackend ? 0 : undefined,
   rendererBackend: expectRendererBackend || 'v8',
   v8RendererContexts: expectRendererBackend ? 0 : undefined,
   binary,
