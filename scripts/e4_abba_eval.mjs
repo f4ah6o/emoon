@@ -32,6 +32,7 @@ const expectedThirdPartyCommit = opt('--expected-third-party-commit', '')
 const abbaBlocks = Number(opt('--abba-blocks', '10'))
 const functionalRuns = Number(opt('--functional-runs', '5'))
 const leakCycles = Number(opt('--leak-cycles', '100'))
+const maxHemeRssGrowthPerCycleKb = Number(opt('--max-heme-rss-growth-per-cycle-kb', '250'))
 const outDir = resolve(opt('--out', join(ROOT, '_work/e4-abba-eval')))
 
 const verticalFixture = join(ROOT, 'tests/fixtures/app-dir-e0-vertical')
@@ -46,6 +47,7 @@ assert.ok(existsSync(join(thirdPartyDir, 'package.json')), `third-party app miss
 assert.ok(Number.isInteger(abbaBlocks) && abbaBlocks >= 1, `invalid --abba-blocks: ${abbaBlocks}`)
 assert.ok(Number.isInteger(functionalRuns) && functionalRuns >= 1, `invalid --functional-runs: ${functionalRuns}`)
 assert.ok(Number.isInteger(leakCycles) && leakCycles >= 10, `invalid --leak-cycles: ${leakCycles}`)
+assert.ok(Number.isFinite(maxHemeRssGrowthPerCycleKb) && maxHemeRssGrowthPerCycleKb > 0, `invalid --max-heme-rss-growth-per-cycle-kb: ${maxHemeRssGrowthPerCycleKb}`)
 if (process.platform !== 'linux' || !process.env.DISPLAY) {
   throw Error('requires Linux X11 DISPLAY')
 }
@@ -454,6 +456,10 @@ const funcSummary = (rel) => JSON.parse(readFileSync(join(outDir, 'functional', 
 // 4. 100x reload + IPC stability & RSS leak check on both backends
 const leakLibnode = await runLeakCheck('libnode', libnodeBin, join(outDir, 'leak/libnode'))
 const leakHeme = await runLeakCheck('heme', hemeBin, join(outDir, 'leak/heme'))
+assert.ok(
+  leakHeme.rssGrowthPerCycleKb <= maxHemeRssGrowthPerCycleKb,
+  `heme 100x reload RSS growth regression: ${leakHeme.rssGrowthPerCycleKb} kB/cycle > ${maxHemeRssGrowthPerCycleKb} kB/cycle (c10->c${leakCycles}: +${leakHeme.rssGrowthC10ToEndKb} kB)`,
+)
 
 const summary = {
   phase: 'E4-abba-evaluation',
