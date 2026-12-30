@@ -1,7 +1,7 @@
 ///|
 test "register_renderer_backend skips V8 renderer context creation and invokes dispose" {
-  let created = { val: 0 }
-  let disposed = { val: 0 }
+  let created : Ref[Int] = { val: 0 }
+  let disposed : Ref[Int] = { val: 0 }
   let evals : Array[String] = []
   let backend : RendererBackend = {
     name: "test-custom-renderer",
