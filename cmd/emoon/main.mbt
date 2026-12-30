@@ -149,6 +149,9 @@ fn main {
   if @libnode_ffi.should_run_as_node() {
     perf_trace("main.start", "run_as_node")
     maybe_handoff_child_runtime(args)
+    if run_build_node_cli(args) is Some(heme_code) {
+      c_exit(heme_code)
+    }
     perf_trace("main.run_as_node_cli", "libnode")
     let code = @libnode_ffi.run_as_node_cli(args)
     c_exit(code)

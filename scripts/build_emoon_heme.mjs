@@ -135,9 +135,10 @@ if (standalone) {
     join(outDir, 'libnode_ffi', 'emoon_node_ffi_stub.c'),
   )
   rmSync(join(outDir, 'libnode_ffi', 'owner_reply.c'), { force: true })
+  const linkFlags = process.platform === 'darwin' ? '-lpthread -lm' : '-lpthread -ldl -lm'
   writeFileSync(
     join(outDir, 'libnode_ffi', 'moon.pkg'),
-    `import {\n  "moonbitlang/core/encoding/utf8",\n}\n\nsupported_targets = "native"\n\npkgtype(kind: "library")\n\noptions(\n  "native-stub": [ "emoon_node_ffi_stub.c" ],\n  link: {\n    "native": {\n      "stub-cc-flags": "-O2 -std=c11",\n      "cc-link-flags": "-lpthread -ldl -lm",\n    },\n  },\n)\n`,
+    `import {\n  "moonbitlang/core/encoding/utf8",\n}\n\nsupported_targets = "native"\n\npkgtype(kind: "library")\n\noptions(\n  "native-stub": [ "emoon_node_ffi_stub.c", "posix_os_helpers.c" ],\n  link: {\n    "native": {\n      "stub-cc-flags": "-O2 -std=c11",\n      "cc-link-flags": "${linkFlags}",\n    },\n  },\n)\n`,
   )
   for (const relPkg of [
     join('electron_v2', 'moon.pkg'),
@@ -163,6 +164,10 @@ if (standalone) {
   hookSrc = hookSrc.replace(
     'fn register_build_renderer_backend() -> Unit {\n  ()\n}',
     'fn register_build_renderer_backend() -> Unit {\n  @heme_renderer.register_heme_window_backends()\n}',
+  )
+  hookSrc = hookSrc.replace(
+    'fn run_build_node_cli(_args : Array[String]) -> Int? {\n  None\n}',
+    'fn run_build_node_cli(args : Array[String]) -> Int? {\n  run_heme_node_cli(args)\n}',
   )
   hookSrc = hookSrc.replace(
     /fn run_build_main_backend\([\s\S]*?\) -> Int\? \{\n  None\n\}/,
