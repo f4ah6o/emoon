@@ -271,6 +271,20 @@ function parseProfileLog(stdout) {
   return { phases, realms, jsEvals }
 }
 
+function parseCounterLine(line) {
+  if (!line.startsWith('EMOON_COUNTERS ')) return null
+  const kv = {}
+  for (const part of line.trim().split(/\s+/).slice(1)) {
+    const eq = part.indexOf('=')
+    if (eq > 0) {
+      const k = part.slice(0, eq)
+      const v = part.slice(eq + 1)
+      kv[k] = /^-?\d+$/.test(v) ? Number(v) : v
+    }
+  }
+  return kv
+}
+
 async function runReload1000(binary, reloadDir) {
   const home = join(reloadDir, 'home')
   const tmp = join(reloadDir, 'tmp')
@@ -305,6 +319,9 @@ async function runReload1000(binary, reloadDir) {
   const rssMilestonesKb = {}
   const counterMilestones = {}
   let latestCounters = null
+  let minLiveContexts = Infinity
+  let minLiveHandles = Infinity
+  let minLiveHostFunctions = Infinity
   let maxLiveContexts = 0
   let maxLiveHandles = 0
   let maxLiveHostFunctions = 0
@@ -312,32 +329,21 @@ async function runReload1000(binary, reloadDir) {
   let peakHwmKb = 0
   let completedCycles = 0
 
-  const parseCounterLine = (line) => {
-    if (!line.startsWith('EMOON_COUNTERS ')) return null
-    const kv = {}
-    for (const part of line.trim().split(/\s+/).slice(1)) {
-      const eq = part.indexOf('=')
-      if (eq > 0) {
-        const k = part.slice(0, eq)
-        const v = part.slice(eq + 1)
-        kv[k] = /^-?\d+$/.test(v) ? Number(v) : v
-      }
-    }
-    return kv
-  }
-
   const processStdoutLine = (line) => {
     const cnt = parseCounterLine(line)
     if (cnt) {
       latestCounters = cnt
-      if (typeof cnt.live_contexts === 'number' && cnt.live_contexts > maxLiveContexts) {
-        maxLiveContexts = cnt.live_contexts
+      if (typeof cnt.live_contexts === 'number') {
+        if (cnt.live_contexts < minLiveContexts) minLiveContexts = cnt.live_contexts
+        if (cnt.live_contexts > maxLiveContexts) maxLiveContexts = cnt.live_contexts
       }
-      if (typeof cnt.live_handles === 'number' && cnt.live_handles > maxLiveHandles) {
-        maxLiveHandles = cnt.live_handles
+      if (typeof cnt.live_handles === 'number') {
+        if (cnt.live_handles < minLiveHandles) minLiveHandles = cnt.live_handles
+        if (cnt.live_handles > maxLiveHandles) maxLiveHandles = cnt.live_handles
       }
-      if (typeof cnt.live_host_functions === 'number' && cnt.live_host_functions > maxLiveHostFunctions) {
-        maxLiveHostFunctions = cnt.live_host_functions
+      if (typeof cnt.live_host_functions === 'number') {
+        if (cnt.live_host_functions < minLiveHostFunctions) minLiveHostFunctions = cnt.live_host_functions
+        if (cnt.live_host_functions > maxLiveHostFunctions) maxLiveHostFunctions = cnt.live_host_functions
       }
       if (typeof cnt.compiled_cache_entries === 'number' && cnt.compiled_cache_entries > maxCompiledCacheEntries) {
         maxCompiledCacheEntries = cnt.compiled_cache_entries
@@ -408,9 +414,21 @@ async function runReload1000(binary, reloadDir) {
       `1000x reload RSS slope regression: ${slopeC10ToEndKb} kB/cycle > ${maxReloadSlopeKb} kB/cycle`,
     )
     assert.ok(latestCounters !== null, 'missing EMOON_COUNTERS output during reload convergence check')
+    assert.ok(minLiveContexts >= 0, `live_contexts underflow detected: ${minLiveContexts}`)
+    assert.ok(minLiveHandles >= 0, `live_handles underflow detected: ${minLiveHandles}`)
+    assert.ok(minLiveHostFunctions >= 0, `live_host_functions underflow detected: ${minLiveHostFunctions}`)
     assert.ok(maxLiveContexts <= 4, `live context leak detected: maxLiveContexts=${maxLiveContexts}`)
     assert.ok(maxLiveHandles <= 4, `live handle leak detected: maxLiveHandles=${maxLiveHandles}`)
+    assert.ok(maxLiveHostFunctions <= 128, `live host function leak detected: maxLiveHostFunctions=${maxLiveHostFunctions}`)
     assert.ok(maxCompiledCacheEntries <= 64, `compiled cache exceeded bound: ${maxCompiledCacheEntries}`)
+    assert.equal(latestCounters.live_contexts, 0, `expected 0 live_contexts at exit, got ${latestCounters.live_contexts}`)
+    assert.equal(latestCounters.live_handles, 0, `expected 0 live_handles at exit, got ${latestCounters.live_handles}`)
+    assert.equal(latestCounters.live_host_functions, 0, `expected 0 live_host_functions at exit, got ${latestCounters.live_host_functions}`)
+    assert.equal(
+      latestCounters.total_created,
+      latestCounters.total_disposed,
+      `realm create/dispose mismatch at exit: created=${latestCounters.total_created} disposed=${latestCounters.total_disposed}`,
+    )
     assert.ok(
       (latestCounters.total_disposed ?? 0) >= Math.max(0, reloadCycles * 2 - 2),
       `expected >= ${reloadCycles * 2 - 2} disposed realms, got ${latestCounters.total_disposed}`,
@@ -574,17 +592,30 @@ async function runNoopControls(binary, noopDir, runs) {
       assert.equal(exited.code, 0, `noop-${r} expected exit 0, got ${JSON.stringify(exited)}\n${stderr}`)
       const counterLines = stdout.split('\n').filter((l) => l.startsWith('EMOON_COUNTERS '))
       const lastLine = counterLines[counterLines.length - 1] ?? ''
-      const liveMatch = /live_contexts=(-?\d+)/.exec(lastLine)
-      const liveContextsAtExit = liveMatch ? Number(liveMatch[1]) : null
-      assert.equal(liveContextsAtExit, 0, `noop-${r} expected 0 live_contexts at exit, got ${liveContextsAtExit}`)
+      const finalCounters = parseCounterLine(lastLine)
+      assert.ok(finalCounters !== null, `noop-${r} missing EMOON_COUNTERS output`)
+      assert.equal(finalCounters.live_contexts, 0, `noop-${r} expected 0 live_contexts at exit, got ${finalCounters.live_contexts}`)
+      assert.equal(finalCounters.live_handles, 0, `noop-${r} expected 0 live_handles at exit, got ${finalCounters.live_handles}`)
+      assert.equal(finalCounters.live_host_functions, 0, `noop-${r} expected 0 live_host_functions at exit, got ${finalCounters.live_host_functions}`)
+      assert.equal(
+        finalCounters.total_created,
+        finalCounters.total_disposed,
+        `noop-${r} create/dispose mismatch: created=${finalCounters.total_created} disposed=${finalCounters.total_disposed}`,
+      )
+      const deltaIdleKb = memAfterIdle.vmRssKb - memInitial.vmRssKb
+      assert.ok(
+        Math.abs(deltaIdleKb) <= 4096,
+        `noop-${r} idle RSS drift exceeded 4096 kB: deltaIdleKb=${deltaIdleKb}`,
+      )
       results.push({
         run: r,
         idleMs: 2000,
         rssInitialKb: memInitial.vmRssKb,
         rssAfterIdleKb: memAfterIdle.vmRssKb,
-        deltaIdleKb: memAfterIdle.vmRssKb - memInitial.vmRssKb,
+        deltaIdleKb,
         peakHwmKb: memAfterIdle.vmHwmKb,
-        liveContextsAtExit,
+        liveContextsAtExit: finalCounters.live_contexts,
+        finalCounters,
       })
     } finally {
       if (exited === null) {
@@ -606,6 +637,17 @@ async function runNoopControls(binary, noopDir, runs) {
 function runNegativeControls(binary, info) {
   const prohibitedNeeded = info.neededLibs.filter((lib) => /libnode|libv8|quickjs|libqjs/i.test(lib))
   assert.equal(prohibitedNeeded.length, 0, `prohibited shared libraries found: ${prohibitedNeeded.join(', ')}`)
+
+  const auditScript = join(ROOT, 'scripts/audit_no_libnode.mjs')
+  const auditRun = spawnSync(process.execPath, [auditScript, '--binary', binary], {
+    encoding: 'utf8',
+    timeout: 30000,
+  })
+  assert.equal(
+    auditRun.status,
+    0,
+    `negative control failed: audit_no_libnode.mjs reported prohibited symbols/deps:\n${auditRun.stdout}\n${auditRun.stderr}`,
+  )
 
   const extNode = spawnSync('/bin/sh', ['-c', 'node -v'], {
     env: { PATH: '/nonexistent', LANG: 'C.UTF-8' },
@@ -632,6 +674,7 @@ function runNegativeControls(binary, info) {
   return {
     passed: true,
     legacyLibnodeNeededCount: prohibitedNeeded.length,
+    auditNoLibnodeExitCode: auditRun.status,
     externalNodeEmptyPathExitCode: extNode.status,
     hemeIsolatedEmptyPathExitCode: isolatedRun.status,
     missingScriptRejectExitCode: missingScript.status,

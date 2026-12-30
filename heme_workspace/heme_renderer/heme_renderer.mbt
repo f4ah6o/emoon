@@ -819,6 +819,7 @@ pub fn create_heme_renderer_realm() -> Result[@electron_v2.RendererRealm, String
   let ctx = @engine.Context::new()
   live_contexts.val += 1
   total_contexts_created.val += 1
+  emit_resource_counters("create")
   if profile {
     let clone_ms = startup_profile_now_ms() - t_clone0
     startup_profile_log(
@@ -846,7 +847,7 @@ pub fn create_heme_renderer_realm() -> Result[@electron_v2.RendererRealm, String
   let measure_installed : Ref[Bool] = { val: false }
   let esm_installed : Ref[Bool] = { val: false }
   let disposed : Ref[Bool] = { val: false }
-  let installed_host_fns : Ref[Int] = { val: 0 }
+  let installed_host_fn_names : Map[String, Bool] = {}
   let mod_sources : Map[String, String] = {}
   let mod_specifiers : Map[String, String] = {}
   let install_host_fn : (String, (String) -> String) -> Bool = fn(name, handler) {
@@ -872,8 +873,10 @@ pub fn create_heme_renderer_realm() -> Result[@electron_v2.RendererRealm, String
         }
         @engine.JsValue::String(handler(arg_str))
       })
-      installed_host_fns.val += 1
-      live_host_functions.val += 1
+      if !installed_host_fn_names.contains(name) {
+        installed_host_fn_names.set(name, true)
+        live_host_functions.val += 1
+      }
       true
     } catch {
       _ => false
@@ -1032,9 +1035,10 @@ pub fn create_heme_renderer_realm() -> Result[@electron_v2.RendererRealm, String
           }
           None => ()
         }
-        if installed_host_fns.val > 0 {
-          live_host_functions.val -= installed_host_fns.val
-          installed_host_fns.val = 0
+        let host_fn_count = installed_host_fn_names.length()
+        if host_fn_count > 0 {
+          live_host_functions.val -= host_fn_count
+          installed_host_fn_names.clear()
         }
         ctx.dispose()
         live_contexts.val -= 1
