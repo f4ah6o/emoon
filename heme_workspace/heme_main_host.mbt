@@ -754,15 +754,16 @@ fn heme_main_bootstrap_js() -> String {
     #|  const fsMod = {
     #|    existsSync: (p) => rawFsExists(String(p)) === 'true',
     #|    readFileSync: (p, opts) => {
-    #|      const r = JSON.parse(rawFsRead(String(p)));
-    #|      if (!r.ok) {
+    #|      const r = rawFsRead(String(p));
+    #|      if (!r || r[0] !== '1') {
     #|        const e = new Error(`ENOENT: no such file: ${p}`);
     #|        e.code = 'ENOENT';
     #|        throw e;
     #|      }
+    #|      const data = r.slice(1);
     #|      const enc = typeof opts === 'string' ? opts : (opts && typeof opts === 'object' ? opts.encoding : null);
-    #|      if (enc) return r.data;
-    #|      return BufferImpl.from(r.data, 'utf8');
+    #|      if (enc) return data;
+    #|      return BufferImpl.from(data, 'utf8');
     #|    },
     #|    writeFileSync: (p, data) => {
     #|      const str = data instanceof Uint8Array ? BufferImpl.from(data).toString('utf8') : String(data);
@@ -772,8 +773,8 @@ fn heme_main_bootstrap_js() -> String {
     #|    appendFileSync: (p, data) => {
     #|      let prev = '';
     #|      if (rawFsExists(String(p)) === 'true') {
-    #|        const rd = JSON.parse(rawFsRead(String(p)));
-    #|        if (rd.ok) prev = rd.data;
+    #|        const rd = rawFsRead(String(p));
+    #|        if (rd && rd[0] === '1') prev = rd.slice(1);
     #|      }
     #|      const add = data instanceof Uint8Array ? BufferImpl.from(data).toString('utf8') : String(data);
     #|      const r = JSON.parse(rawFsWrite(JSON.stringify([String(p), prev + add])));
@@ -1603,14 +1604,18 @@ fn heme_main_bootstrap_js() -> String {
     #|      req.main = mainModule;
     #|      return req;
     #|    }
+    #|    let loadTraceCount = 0;
     #|    function loadModule(absPath) {
     #|      if (moduleCache.has(absPath)) return moduleCache.get(absPath).exports;
     #|      const trace = envObj.EMOON_STARTUP_PROFILE === '1';
+    #|      const traceThis = trace && loadTraceCount < 30;
+    #|      if (trace) loadTraceCount++;
     #|      const t0 = trace ? nowMs() : 0;
     #|      const dir = pathMod.dirname(absPath);
     #|      const mod = { exports: {}, filename: absPath, id: absPath, loaded: false, children: [], paths: [] };
     #|      if (!mainModule) mainModule = mod;
     #|      moduleCache.set(absPath, mod);
+    #|      if (traceThis) rawStderr(`EMOON_PROFILE module.begin file=${absPath}\n`);
     #|      const src = fsMod.readFileSync(absPath, 'utf8');
     #|      if (absPath.endsWith('.json')) {
     #|        mod.exports = JSON.parse(src);
@@ -1621,14 +1626,14 @@ fn heme_main_bootstrap_js() -> String {
     #|      mod.require = localReq;
     #|      const esm = isEsmFile(absPath);
     #|      const t1 = trace ? nowMs() : 0;
-    #|      if (trace && src.length > 65536) rawStderr(`EMOON_PROFILE module.read file=${absPath} bytes=${src.length} esm=${esm} ms=${Math.round(t1 - t0)}\n`);
+    #|      if (trace && (traceThis || src.length > 65536)) rawStderr(`EMOON_PROFILE module.read file=${absPath} bytes=${src.length} esm=${esm} ms=${Math.round(t1 - t0)}\n`);
     #|      const code = esm ? transformEsmToCjs(src) : src;
     #|      const fn = new Function('exports', 'require', 'module', '__filename', '__dirname', code);
     #|      const t2 = trace ? nowMs() : 0;
-    #|      if (trace && src.length > 65536) rawStderr(`EMOON_PROFILE module.compile file=${absPath} ms=${Math.round(t2 - t1)}\n`);
+    #|      if (trace && (traceThis || src.length > 65536)) rawStderr(`EMOON_PROFILE module.compile file=${absPath} ms=${Math.round(t2 - t1)}\n`);
     #|      fn(mod.exports, localReq, mod, absPath, dir);
     #|      const t3 = trace ? nowMs() : 0;
-    #|      if (trace && src.length > 65536) rawStderr(`EMOON_PROFILE module.exec file=${absPath} ms=${Math.round(t3 - t2)}\n`);
+    #|      if (trace && (traceThis || src.length > 65536)) rawStderr(`EMOON_PROFILE module.exec file=${absPath} ms=${Math.round(t3 - t2)}\n`);
     #|      mod.loaded = true;
     #|      return mod.exports;
     #|    }
@@ -1947,9 +1952,9 @@ fn install_heme_os_host_functions(
   ignore((realm.install_host_function)("__emoonMainFsRead", fn(path) {
     try {
       let data = @fs.read_file_to_string(path)
-      Json::object(Map([("ok", Json::boolean(true)), ("data", Json::string(data))])).stringify()
+      "1" + data
     } catch {
-      _ => "{\"ok\":false}"
+      _ => "0"
     }
   }))
   ignore((realm.install_host_function)("__emoonMainFsExists", fn(path) {

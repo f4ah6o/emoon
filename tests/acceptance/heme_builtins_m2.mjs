@@ -124,7 +124,12 @@ const path = require('node:path')
   await fsp.writeFile(path.join(appDir, 'package.json'), JSON.stringify({ name: 'cjs-app' }))
   await fsp.writeFile(path.join(appDir, 'node_modules', 'demo-pkg', 'package.json'), JSON.stringify({ name: 'demo-pkg', main: 'lib/entry.js' }))
   await fsp.writeFile(path.join(pkgLib, 'entry.js'), 'module.exports = { answer: 42 };\\n')
-  await fsp.writeFile(path.join(appDir, 'index.js'), 'const dp = require("demo-pkg");\\nconst tmpl = "line1\\\\nimport foo from \\"nonexistent\\"\\\\nexport default 1";\\nmodule.exports = { answer: dp.answer, hasImport: tmpl.includes("import foo") };\\n')
+  await fsp.writeFile(
+    path.join(appDir, 'index.js'),
+    'const dp = require("demo-pkg");\\n' +
+    'const tmpl = ' + JSON.stringify('line1\\nimport foo from "nonexistent"\\nexport default 1') + ';\\n' +
+    'module.exports = { answer: dp.answer, hasImport: tmpl.includes("import foo") };\\n'
+  )
   const loaded = require(path.join(appDir, 'index.js'))
   assert.equal(loaded.answer, 42)
   assert.equal(loaded.hasImport, true)
