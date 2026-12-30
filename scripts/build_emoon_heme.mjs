@@ -1,7 +1,11 @@
 #!/usr/bin/env node
 // Build an isolated copy of f4ah6o/emoon with the Pure MoonBit `f4ah6o/heme`
-// Renderer backend enabled (E1). Never mutates the source git tree, never
-// fetches blood-browser, and never auto-regenerates transpiled code.
+// backend enabled.
+//   Default (E1/E2): Preload + Renderer on `heme`, Main on `libnode`.
+//   --standalone (E3): Main + Preload + Renderer all on `heme` with ZERO
+//                      `libnode`, ZERO V8, and ZERO QuickJS linked.
+// Never mutates the source git tree, never fetches blood-browser, and never
+// auto-regenerates transpiled code.
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import {
@@ -27,6 +31,7 @@ const hasFlag = (name) => args.includes(name)
 const hemeDir = resolve(opt('--heme-dir', ''))
 const outDir = resolve(opt('--out-dir', '/tmp/emoon-heme-build'))
 const skipShaCheck = hasFlag('--skip-sha-check')
+const standalone = hasFlag('--standalone')
 
 assert.ok(hemeDir && existsSync(join(hemeDir, 'moon.mod')), `missing --heme-dir with moon.mod: ${hemeDir}`)
 const lockPath = join(ROOT, 'heme_workspace', 'heme.lock.json')
@@ -44,7 +49,7 @@ if (!skipShaCheck) {
 rmSync(outDir, { recursive: true, force: true })
 mkdirSync(outDir, { recursive: true })
 
-const SKIP = new Set(['.git', '_build', '_work', 'node_modules', 'heme_workspace'])
+const SKIP = new Set(['.git', '_build', '_work', 'node_modules', 'heme_workspace', 'third_party'])
 for (const entry of readdirSync(ROOT)) {
   if (SKIP.has(entry)) continue
   const src = join(ROOT, entry)
@@ -52,6 +57,7 @@ for (const entry of readdirSync(ROOT)) {
   if (entry === 'native') {
     mkdirSync(dst, { recursive: true })
     for (const sub of readdirSync(src)) {
+      if (standalone && sub === 'libnode_shim') continue
       const subSrc = join(src, sub)
       const subDst = join(dst, sub)
       cpSync(subSrc, subDst, {
@@ -96,23 +102,73 @@ assert.ok(cmdPkg.includes('import {'), 'cmd/emoon/moon.pkg missing import block'
 cmdPkg = cmdPkg.replace('import {\n', 'import {\n  "f4ah6o/emoon/heme_renderer",\n')
 writeFileSync(cmdPkgPath, cmdPkg)
 
-// Activate heme Preload + Renderer backends (separate Contexts) at startup.
-writeFileSync(
-  join(outDir, 'cmd', 'emoon', 'renderer_backend_default.mbt'),
-  `///|\nfn register_build_renderer_backend() -> Unit {\n  @heme_renderer.register_heme_window_backends()\n}\n`,
-)
+if (standalone) {
+  // E3 Standalone no-libnode mode: replace libnode FFI stub with pure POSIX
+  // fail-closed stub and strip all libnode_shim/libnode.rsp linker flags.
+  cpSync(
+    join(ROOT, 'heme_workspace', 'nolibnode_ffi_stub.c'),
+    join(outDir, 'libnode_ffi', 'emoon_node_ffi_stub.c'),
+  )
+  rmSync(join(outDir, 'libnode_ffi', 'owner_reply.c'), { force: true })
+  writeFileSync(
+    join(outDir, 'libnode_ffi', 'moon.pkg'),
+    `import {\n  "moonbitlang/core/encoding/utf8",\n}\n\nsupported_targets = "native"\n\npkgtype(kind: "library")\n\noptions(\n  "native-stub": [ "emoon_node_ffi_stub.c" ],\n  link: {\n    "native": {\n      "stub-cc-flags": "-O2 -std=c11",\n      "cc-link-flags": "-lpthread -ldl -lm",\n    },\n  },\n)\n`,
+  )
+  for (const relPkg of [
+    join('electron_v2', 'moon.pkg'),
+    join('cmd', 'emoon', 'moon.pkg'),
+  ]) {
+    const p = join(outDir, relPkg)
+    let txt = readFileSync(p, 'utf8')
+    txt = txt.replace(
+      /-L\.\/native\/libnode_shim\/build\s+-lemoon_node_shim\s+@\.\/native\/libnode_shim\/build\/libnode\.rsp\s*/g,
+      '',
+    )
+    writeFileSync(p, txt)
+  }
 
-const ccWrapDir = join(outDir, 'native', 'libnode_shim', 'build', 'cc-wrap')
+  // Stage Pure MoonBit heme Main host and wire both window + main hooks.
+  cpSync(
+    join(ROOT, 'heme_workspace', 'heme_main_host.mbt'),
+    join(outDir, 'cmd', 'emoon', 'heme_main_host.mbt'),
+  )
+  const hookPath = join(outDir, 'cmd', 'emoon', 'renderer_backend_default.mbt')
+  let hookSrc = readFileSync(hookPath, 'utf8')
+  hookSrc = hookSrc.replace(
+    'fn register_build_renderer_backend() -> Unit {\n  ()\n}',
+    'fn register_build_renderer_backend() -> Unit {\n  @heme_renderer.register_heme_window_backends()\n}',
+  )
+  hookSrc = hookSrc.replace(
+    /fn run_build_main_backend\([\s\S]*?\) -> Int\? \{\n  None\n\}/,
+    `fn run_build_main_backend(\n  rt : @electron_v2.ElectronV2Runtime,\n  app_dir : String,\n  manifest : @electron_v2.AppManifest,\n  user_data_dir : String,\n  exec_path : String,\n  packaged : Bool,\n  app_args : Array[String],\n  test_driver : String,\n) -> Int? {\n  run_heme_main_backend(\n    rt, app_dir, manifest, user_data_dir, exec_path, packaged, app_args, test_driver,\n  )\n}`,
+  )
+  writeFileSync(hookPath, hookSrc)
+} else {
+  // E2 mode: Preload + Renderer on heme, Main on libnode.
+  const hookPath = join(outDir, 'cmd', 'emoon', 'renderer_backend_default.mbt')
+  let hookSrc = readFileSync(hookPath, 'utf8')
+  hookSrc = hookSrc.replace(
+    'fn register_build_renderer_backend() -> Unit {\n  ()\n}',
+    'fn register_build_renderer_backend() -> Unit {\n  @heme_renderer.register_heme_window_backends()\n}',
+  )
+  writeFileSync(hookPath, hookSrc)
+}
+
 const buildEnv = { ...process.env }
-if (existsSync(join(ccWrapDir, 'cc'))) {
-  buildEnv.EMOON_REAL_CC = execFileSync('sh', ['-c', 'command -v cc'], { encoding: 'utf8' }).trim()
-  buildEnv.PATH = `${ccWrapDir}:${buildEnv.PATH ?? ''}`
+if (!standalone) {
+  const ccWrapDir = join(outDir, 'native', 'libnode_shim', 'build', 'cc-wrap')
+  if (existsSync(join(ccWrapDir, 'cc'))) {
+    buildEnv.EMOON_REAL_CC = execFileSync('sh', ['-c', 'command -v cc'], { encoding: 'utf8' }).trim()
+    buildEnv.PATH = `${ccWrapDir}:${buildEnv.PATH ?? ''}`
+  }
 }
 
 const run = (cmd, argv) =>
   execFileSync(cmd, argv, { cwd: outDir, stdio: 'inherit', env: buildEnv })
 
-run('moon', ['test', '--target', 'native', '-p', 'f4ah6o/emoon/heme_renderer'])
+if (!standalone) {
+  run('moon', ['test', '--target', 'native', '-p', 'f4ah6o/emoon/heme_renderer'])
+}
 run('moon', ['build', '--target', 'native', '--release', 'cmd/emoon'])
 
 const candidates = [
@@ -121,7 +177,8 @@ const candidates = [
 ]
 const binPath = candidates.find((p) => existsSync(p))
 assert.ok(binPath, `built binary not found in: ${candidates.join(', ')}`)
-const stableBin = join(outDir, 'emoon-heme.exe')
+const stableName = standalone ? 'emoon-heme-standalone.exe' : 'emoon-heme.exe'
+const stableBin = join(outDir, stableName)
 rmSync(stableBin, { force: true })
 symlinkSync(binPath, stableBin)
 console.log(`EMOON_HEME_BINARY=${stableBin} -> ${binPath}`)
