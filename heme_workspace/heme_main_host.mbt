@@ -1373,6 +1373,128 @@ fn heme_main_bootstrap_js() -> String {
     #|    createInterface: () => { const rl = new EventEmitter(); rl.close = () => {}; rl.question = () => {}; return rl; },
     #|  };
     #|  const constantsMod = { ...fsMod.constants, ...osMod.constants.signals };
+    #|  const streamPromisesMod = {
+    #|    finished: (s) => new Promise((res, rej) => Stream.finished(s, (e) => (e ? rej(e) : res()))),
+    #|    pipeline: (...args) => new Promise((res, rej) => Stream.pipeline(...args, (e) => (e ? rej(e) : res()))),
+    #|  };
+    #|  const workerEnvData = new Map();
+    #|  class MessagePort extends EventEmitter {
+    #|    constructor() { super(); this._peer = null; this._closed = false; }
+    #|    postMessage(value) {
+    #|      if (this._closed || !this._peer || this._peer._closed) return;
+    #|      const peer = this._peer;
+    #|      Promise.resolve().then(() => { if (!peer._closed) peer.emit('message', value); });
+    #|    }
+    #|    start() {}
+    #|    close() {
+    #|      if (this._closed) return;
+    #|      this._closed = true;
+    #|      this.emit('close');
+    #|    }
+    #|    ref() { return this; }
+    #|    unref() { return this; }
+    #|  }
+    #|  class MessageChannel {
+    #|    constructor() {
+    #|      this.port1 = new MessagePort();
+    #|      this.port2 = new MessagePort();
+    #|      this.port1._peer = this.port2;
+    #|      this.port2._peer = this.port1;
+    #|    }
+    #|  }
+    #|  class WorkerStub extends EventEmitter {
+    #|    constructor() { super(); throw unimplementedErr('node:worker_threads.Worker'); }
+    #|  }
+    #|  const workerThreadsMod = {
+    #|    isMainThread: true,
+    #|    threadId: 0,
+    #|    parentPort: null,
+    #|    workerData: null,
+    #|    resourceLimits: {},
+    #|    SHARE_ENV: Symbol.for('nodejs.worker_threads.SHARE_ENV'),
+    #|    MessagePort,
+    #|    MessageChannel,
+    #|    Worker: WorkerStub,
+    #|    getEnvironmentData: (k) => workerEnvData.get(k),
+    #|    setEnvironmentData: (k, v) => { if (v === undefined) workerEnvData.delete(k); else workerEnvData.set(k, v); },
+    #|  };
+    #|  class AsyncLocalStorage {
+    #|    constructor() { this._store = undefined; }
+    #|    getStore() { return this._store; }
+    #|    disable() { this._store = undefined; }
+    #|    enterWith(store) { this._store = store; }
+    #|    run(store, cb, ...args) {
+    #|      const prev = this._store;
+    #|      this._store = store;
+    #|      try { return cb(...args); }
+    #|      finally { this._store = prev; }
+    #|    }
+    #|    exit(cb, ...args) { return this.run(undefined, cb, ...args); }
+    #|  }
+    #|  class AsyncResource {
+    #|    constructor(type) { this.type = String(type || ''); }
+    #|    runInAsyncScope(fn, thisArg, ...args) { return fn.apply(thisArg, args); }
+    #|    emitDestroy() { return this; }
+    #|    asyncId() { return 1; }
+    #|    triggerAsyncId() { return 0; }
+    #|    static bind(fn, _type, thisArg) { return thisArg !== undefined ? fn.bind(thisArg) : fn; }
+    #|  }
+    #|  const asyncHooksMod = {
+    #|    AsyncLocalStorage,
+    #|    AsyncResource,
+    #|    executionAsyncId: () => 1,
+    #|    triggerAsyncId: () => 0,
+    #|    createHook: () => ({ enable() { return this; }, disable() { return this; } }),
+    #|  };
+    #|  const diagChannels = new Map();
+    #|  class DiagChannel {
+    #|    constructor(name) { this.name = name; this._subs = []; }
+    #|    get hasSubscribers() { return this._subs.length > 0; }
+    #|    subscribe(fn) { if (typeof fn === 'function') this._subs.push(fn); }
+    #|    unsubscribe(fn) {
+    #|      const i = this._subs.indexOf(fn);
+    #|      if (i >= 0) { this._subs.splice(i, 1); return true; }
+    #|      return false;
+    #|    }
+    #|    publish(msg) { for (const fn of [...this._subs]) fn(msg, this.name); }
+    #|  }
+    #|  function getDiagChannel(name) {
+    #|    let ch = diagChannels.get(name);
+    #|    if (!ch) { ch = new DiagChannel(name); diagChannels.set(name, ch); }
+    #|    return ch;
+    #|  }
+    #|  const diagnosticsChannelMod = {
+    #|    Channel: DiagChannel,
+    #|    channel: getDiagChannel,
+    #|    hasSubscribers: (name) => Boolean(diagChannels.get(name) && diagChannels.get(name).hasSubscribers),
+    #|    subscribe: (name, fn) => getDiagChannel(name).subscribe(fn),
+    #|    unsubscribe: (name, fn) => Boolean(diagChannels.get(name) && diagChannels.get(name).unsubscribe(fn)),
+    #|  };
+    #|  const clusterMod = Object.assign(new EventEmitter(), {
+    #|    isPrimary: true,
+    #|    isMaster: true,
+    #|    isWorker: false,
+    #|    workers: {},
+    #|    fork: () => { throw unimplementedErr('node:cluster.fork'); },
+    #|  });
+    #|  const v8Mod = {
+    #|    getHeapStatistics: () => ({ total_heap_size: 0, used_heap_size: 0, heap_size_limit: 0 }),
+    #|    getHeapSpaceStatistics: () => [],
+    #|    serialize: () => { throw unimplementedErr('node:v8.serialize'); },
+    #|    deserialize: () => { throw unimplementedErr('node:v8.deserialize'); },
+    #|  };
+    #|  const dgramMod = {
+    #|    createSocket: () => { throw unimplementedErr('node:dgram.createSocket'); },
+    #|  };
+    #|  const http2Mod = {
+    #|    constants: { HTTP2_HEADER_STATUS: ':status', HTTP2_HEADER_METHOD: ':method', HTTP2_HEADER_PATH: ':path' },
+    #|    connect: () => { throw unimplementedErr('node:http2.connect'); },
+    #|    createServer: () => { throw unimplementedErr('node:http2.createServer'); },
+    #|  };
+    #|  const punycodeMod = {
+    #|    toASCII: (s) => String(s || ''),
+    #|    toUnicode: (s) => String(s || ''),
+    #|  };
     #|
     #|  const activeDocs = new Map();
     #|  const latestDocByWindow = new Map();
@@ -1661,6 +1783,15 @@ fn heme_main_bootstrap_js() -> String {
     #|      string_decoder: stringDecoderMod, 'node:string_decoder': stringDecoderMod,
     #|      events: eventsMod, 'node:events': eventsMod,
     #|      stream: streamMod, 'node:stream': streamMod,
+    #|      'stream/promises': streamPromisesMod, 'node:stream/promises': streamPromisesMod,
+    #|      worker_threads: workerThreadsMod, 'node:worker_threads': workerThreadsMod,
+    #|      async_hooks: asyncHooksMod, 'node:async_hooks': asyncHooksMod,
+    #|      diagnostics_channel: diagnosticsChannelMod, 'node:diagnostics_channel': diagnosticsChannelMod,
+    #|      cluster: clusterMod, 'node:cluster': clusterMod,
+    #|      v8: v8Mod, 'node:v8': v8Mod,
+    #|      dgram: dgramMod, 'node:dgram': dgramMod,
+    #|      http2: http2Mod, 'node:http2': http2Mod,
+    #|      punycode: punycodeMod, 'node:punycode': punycodeMod,
     #|      crypto: cryptoMod, 'node:crypto': cryptoMod,
     #|      buffer: bufferMod, 'node:buffer': bufferMod,
     #|      assert: assertMod, 'node:assert': assertMod,

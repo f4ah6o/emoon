@@ -116,6 +116,31 @@ const path = require('node:path')
   assert.equal(net.isIP('::1'), 6)
   assert.equal(net.isIP('not-an-ip'), 0)
 
+  // M2: worker_threads (Electron Fiddle real-trace), async_hooks, diagnostics_channel, stream/promises
+  const wt = require('node:worker_threads')
+  assert.equal(wt.isMainThread, true)
+  assert.equal(wt.threadId, 0)
+  assert.equal(wt.parentPort, null)
+  wt.setEnvironmentData('k', 'v')
+  assert.equal(wt.getEnvironmentData('k'), 'v')
+  const mc = new wt.MessageChannel()
+  const mcMsg = await new Promise((res) => { mc.port2.on('message', res); mc.port1.postMessage('ping-wt') })
+  assert.equal(mcMsg, 'ping-wt')
+  mc.port1.close(); mc.port2.close()
+  assert.throws(() => new wt.Worker('x.js'))
+
+  const { AsyncLocalStorage } = require('node:async_hooks')
+  const als = new AsyncLocalStorage()
+  assert.equal(als.run('ctx-1', () => als.getStore()), 'ctx-1')
+  assert.equal(als.getStore(), undefined)
+
+  const dc = require('node:diagnostics_channel')
+  const ch = dc.channel('emoon:test')
+  let dcVal = null
+  ch.subscribe((m) => { dcVal = m })
+  ch.publish('hello-dc')
+  assert.equal(dcVal, 'hello-dc')
+
   // M2: CJS bundle containing literal import/export strings must NOT be corrupted by ESM transform,
   // and upward node_modules package.json main resolution must work.
   const appDir = path.join(root, 'cjs-pkg-test')
