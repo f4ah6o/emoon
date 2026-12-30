@@ -17,6 +17,15 @@ runBtn.addEventListener('click', async () => {
     if (typeof globalThis.contextBridge !== 'undefined') throw Error('contextBridge leaked')
     if (typeof globalThis.process !== 'undefined') throw Error('process leaked')
     if (typeof globalThis.require !== 'undefined') throw Error('require leaked')
+    if (typeof globalThis.__emoonHemeBridge !== 'undefined') throw Error('__emoonHemeBridge leaked')
+    if (typeof globalThis.__emoonBridgeCall !== 'undefined') throw Error('__emoonBridgeCall leaked')
+    if (globalThis.__emoonHemeRendererBridge) {
+      let spoofBlocked = 0
+      try { globalThis.__emoonHemeRendererBridge.install('emoon_bt_1_k9x7q2', 'spoof', { t: 'prim', v: 1 }) } catch (e) { if (e instanceof TypeError) spoofBlocked++ }
+      try { globalThis.__emoonHemeRendererBridge.settle('emoon_bt_1_k9x7q2', 1, true, { t: 'null' }) } catch (e) { if (e instanceof TypeError) spoofBlocked++ }
+      try { globalThis.__emoonHemeRendererBridge.invokeCallback('emoon_bt_1_k9x7q2', 1, []) } catch (e) { if (e instanceof TypeError) spoofBlocked++ }
+      if (spoofBlocked !== 3) throw Error('bridge token spoofing was not blocked')
+    }
 
     // 2. Exposed API must be deeply frozen.
     if (!Object.isFrozen(window.e2Bridge)) throw Error('e2Bridge not frozen')

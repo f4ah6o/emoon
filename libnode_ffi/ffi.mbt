@@ -42,6 +42,21 @@ pub fn V8Context::empty(kind : ContextKind) -> V8Context {
 }
 
 ///|
+extern "C" fn c_random_hex_16() -> Bytes = "emoon_ffi_random_hex_16"
+
+///|
+/// Return 16 CSPRNG bytes encoded as 32 lowercase hex characters, or None if
+/// OS entropy could not be read.
+pub fn random_hex_16() -> String? {
+  let bytes = c_random_hex_16()
+  if bytes.length() != 32 {
+    None
+  } else {
+    Some(@utf8.decode_lossy(bytes[:]))
+  }
+}
+
+///|
 extern "C" fn c_should_run_as_node() -> Int = "emoon_ffi_should_run_as_node"
 
 ///|
@@ -182,6 +197,9 @@ pub fn V8Isolate::create_context(
   self : V8Isolate,
   kind : ContextKind,
 ) -> Result[V8Context, String] {
+  if self.raw == 0UL {
+    return Err("emoon_v8_context_create called on empty V8Isolate")
+  }
   let raw = c_context_create(self.raw, kind.to_int())
   if raw == 0UL {
     Err("emoon_v8_context_create failed")
@@ -215,6 +233,9 @@ extern "C" fn c_install_measure(
 
 ///|
 pub fn V8Context::install_measure(self : V8Context, handler : (String) -> String) -> Bool {
+  if self.raw == 0UL {
+    return false
+  }
   c_install_measure(self.raw, handler, (f, b) => @utf8.encode(f(@utf8.decode_lossy(b[:])))) == 0
 }
 
@@ -251,6 +272,9 @@ pub fn context_bridge_expose(
   api_key : String,
   descriptor_json : String,
 ) -> Result[Unit, String] {
+  if preload.raw == 0UL || renderer.raw == 0UL {
+    return Err("emoon_v8_context_bridge_expose called on empty V8Context")
+  }
   let key_bytes = @utf8.encode(api_key)
   let desc_bytes = @utf8.encode(descriptor_json)
   let code = c_context_bridge_expose(
@@ -284,6 +308,9 @@ pub fn V8Context::eval_script(
   source : String,
   filename : String,
 ) -> Result[Unit, String] {
+  if self.raw == 0UL {
+    return Err("emoon_v8_eval_script called on empty V8Context")
+  }
   let src_bytes = @utf8.encode(source)
   let name_bytes = @utf8.encode(filename)
   let code = c_eval_script(
@@ -316,6 +343,9 @@ pub fn V8Context::eval_module(
   source : String,
   specifier : String,
 ) -> Result[Unit, String] {
+  if self.raw == 0UL {
+    return Err("emoon_v8_eval_module called on empty V8Context")
+  }
   let src_bytes = @utf8.encode(source)
   let name_bytes = @utf8.encode(specifier)
   let code = c_eval_module(
@@ -356,6 +386,9 @@ pub fn V8Context::register_module(
   url : String,
   source : String,
 ) -> Result[Unit, String] {
+  if self.raw == 0UL {
+    return Err("emoon_node_module_register called on empty V8Context")
+  }
   let parent_bytes = @utf8.encode(parent)
   let specifier_bytes = @utf8.encode(specifier)
   let url_bytes = @utf8.encode(url)
@@ -665,6 +698,9 @@ extern "C" fn c_install_send_sync(ctx : UInt64, window_id : Int) -> Int = "emoon
 ///|
 /// Install synchronous IPC host callback (`__emoonSendSync`) on a Preload Context.
 pub fn V8Context::install_send_sync(self : V8Context, window_id : Int) -> Bool {
+  if self.raw == 0UL {
+    return false
+  }
   c_install_send_sync(self.raw, window_id) == 0
 }
 
@@ -685,6 +721,9 @@ pub fn V8Context::eval_json(
   source : String,
   filename : String,
 ) -> String? {
+  if self.raw == 0UL {
+    return None
+  }
   let src = @utf8.encode(source)
   let name = @utf8.encode(filename)
   let bytes = c_eval_json(self.raw, src, src.length(), name, name.length())

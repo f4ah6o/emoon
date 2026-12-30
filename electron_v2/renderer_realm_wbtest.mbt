@@ -123,3 +123,45 @@ test "register_preload_backend and register_renderer_backend skip all V8 window 
   assert_eq(disposed.val, 4)
   assert_true(rt.shutdown() is Ok(_))
 }
+
+///|
+test "custom preload without custom renderer is rejected cleanly" {
+  let backend : RendererBackend = {
+    name: "test-preload-only",
+    create_realm: fn() {
+      Ok({
+        backend_name: "test-preload-only",
+        eval_script: fn(_src, _file) { Ok(()) },
+        eval_module: fn(_src, _spec) { Ok(()) },
+        register_module: fn(_p, _s, _u, _src) { Ok(()) },
+        eval_json: fn(_src, _file) { Some("true") },
+        install_measure: fn(_h) { true },
+        install_host_function: fn(_name, _h) { true },
+        drain_microtasks: fn() { Ok(()) },
+        dispose: fn() { () },
+      })
+    },
+  }
+  register_preload_backend(Some(backend))
+  register_renderer_backend(None)
+  defer {
+    register_preload_backend(None)
+    register_renderer_backend(None)
+  }
+  assert_true(new_document() is Err(_))
+}
+
+///|
+test "alloc_bridge_token produces unpredictable 128-bit hex tokens" {
+  let t1 = match alloc_bridge_token() {
+    Ok(t) => t
+    Err(e) => fail(e)
+  }
+  let t2 = match alloc_bridge_token() {
+    Ok(t) => t
+    Err(e) => fail(e)
+  }
+  assert_true(t1.has_prefix("emoon_bt_"))
+  assert_eq(t1.length(), 41)
+  assert_true(t1 != t2)
+}

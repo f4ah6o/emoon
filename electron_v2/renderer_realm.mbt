@@ -40,13 +40,11 @@ let v8_preload_contexts_total : Ref[Int] = { val: 0 }
 let v8_renderer_contexts_total : Ref[Int] = { val: 0 }
 
 ///|
-let next_bridge_token_seq : Ref[UInt64] = { val: 1UL }
-
-///|
-fn alloc_bridge_token() -> String {
-  let seq = next_bridge_token_seq.val
-  next_bridge_token_seq.val = seq + 1UL
-  "emoon_bt_" + seq.to_string() + "_k9x7q2"
+fn alloc_bridge_token() -> Result[String, String] {
+  match @libnode_ffi.random_hex_16() {
+    Some(hex) => Ok("emoon_bt_" + hex)
+    None => Err("failed to obtain CSPRNG bridge token")
+  }
 }
 
 ///|
@@ -244,6 +242,7 @@ fn preload_serialized_bridge_js() -> String {
   #|  if (globalThis.__emoonHemeBridge) return true;
   #|  const fns = new Map();
   #|  const cbWrappers = new Map();
+  #|  const MAX_BRIDGE_CALLBACKS = 4096;
   #|  let nextFnId = 1;
   #|  let nextCallId = 1;
   #|  const settlements = [];
@@ -301,6 +300,10 @@ fn preload_serialized_bridge_js() -> String {
   #|      const cbId = Number(desc.id);
   #|      let wrapper = cbWrappers.get(cbId);
   #|      if (!wrapper) {
+  #|        if (cbWrappers.size >= MAX_BRIDGE_CALLBACKS) {
+  #|          const oldest = cbWrappers.keys().next().value;
+  #|          cbWrappers.delete(oldest);
+  #|        }
   #|        wrapper = function (...cbArgs) {
   #|          const packed = cbArgs.map(a => serializeValue(a, new Set(), 0));
   #|          cbOutbox.push([cbId, packed]);
@@ -382,7 +385,8 @@ fn renderer_serialized_bridge_js(token : String) -> String {
   #|  if (typeof rawCall !== 'function') throw Error('Missing __emoonBridgeCall host hook');
   #|  const pending = new Map();
   #|  const callbacks = new Map();
-  #|  const cbToId = new Map();
+  #|  const cbToId = typeof WeakMap === 'function' ? new WeakMap() : new Map();
+  #|  const MAX_BRIDGE_CALLBACKS = 4096;
   #|  let nextCbId = 1;
   #|  function makeError(info) {
   #|    const name = info && typeof info.name === 'string' ? info.name : 'Error';
@@ -410,7 +414,13 @@ fn renderer_serialized_bridge_js(token : String) -> String {
   #|    }
   #|    if (ty === 'function') {
   #|      let id = cbToId.get(val);
-  #|      if (id === undefined) {
+  #|      if (id === undefined || !callbacks.has(id)) {
+  #|        if (callbacks.size >= MAX_BRIDGE_CALLBACKS) {
+  #|          const oldestId = callbacks.keys().next().value;
+  #|          const oldestFn = callbacks.get(oldestId);
+  #|          callbacks.delete(oldestId);
+  #|          if (oldestFn !== undefined) cbToId.delete(oldestFn);
+  #|        }
   #|        id = nextCbId++;
   #|        cbToId.set(val, id);
   #|        callbacks.set(id, val);
@@ -563,7 +573,10 @@ fn ManagedWindow::ensure_serialized_bridge(
   if !installed {
     return Err("failed to install __emoonBridgeCall host hook")
   }
-  let token = alloc_bridge_token()
+  let token = match alloc_bridge_token() {
+    Ok(t) => t
+    Err(e) => return Err(e)
+  }
   match (realm.eval_script)(renderer_serialized_bridge_js(token), "<bridge-renderer>") {
     Ok(_) => {
       self.bridge_token = token

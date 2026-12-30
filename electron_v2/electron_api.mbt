@@ -689,36 +689,8 @@ fn new_document() -> Result[(@libnode_ffi.V8Isolate, @libnode_ffi.V8Context, @li
         }
       }
     }
-    (Some(preload_backend), None) => {
-      let preload_realm = match (preload_backend.create_realm)() {
-        Ok(r) => r
-        Err(e) => return Err(e)
-      }
-      let isolate = match @libnode_ffi.isolate_create() {
-        Ok(i) => i
-        Err(e) => {
-          (preload_realm.dispose)()
-          return Err(e)
-        }
-      }
-      let renderer_ctx = match
-        isolate.create_context(@libnode_ffi.ContextKind::Renderer) {
-        Ok(c) => c
-        Err(e) => {
-          let _ = isolate.destroy()
-          (preload_realm.dispose)()
-          return Err(e)
-        }
-      }
-      v8_renderer_contexts_total.val = v8_renderer_contexts_total.val + 1
-      Ok((
-        isolate,
-        @libnode_ffi.V8Context::empty(@libnode_ffi.ContextKind::Preload),
-        renderer_ctx,
-        Some(preload_realm),
-        None,
-      ))
-    }
+    (Some(_), None) =>
+      Err("custom preload backend requires a custom renderer backend")
     (None, Some(renderer_backend)) => {
       let isolate = match @libnode_ffi.isolate_create() {
         Ok(i) => i

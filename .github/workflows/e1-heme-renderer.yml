@@ -10,7 +10,11 @@ on:
       - "scripts/build_emoon_heme.mjs"
       - "tests/acceptance/e0_vertical_x11.mjs"
       - "tests/acceptance/e2_heme_bridge_isolation_x11.mjs"
+      - "tests/acceptance/app_dir_ipc.mjs"
+      - "tests/acceptance/app_dir_notify.mjs"
       - "tests/fixtures/app-dir-e2-isolation/**"
+      - "tests/fixtures/app-dir-ipc/**"
+      - "tests/fixtures/app-dir-notify/**"
       - ".github/workflows/e1-heme-renderer.yml"
   workflow_dispatch:
 
