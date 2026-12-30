@@ -120,18 +120,19 @@ test "plan_linux_display honors explicit EMOON_DISPLAY_BACKEND overrides and fai
   assert_eq(x11_only.attempts, [X11])
 
   // Explicit x11 without DISPLAY fails closed
-  assert_true(
+  match
     plan_linux_display(
       true,
       make_linux_env(
         wayland_display=Some("wayland-0"),
         backend_override=Some("x11"),
       ),
-    )
-    is Err(_),
-  )
+    ) {
+    Err(msg) => assert_true(msg.contains("requires DISPLAY"))
+    Ok(_) => fail("expected explicit x11 without DISPLAY to fail closed")
+  }
 
-  // Explicit wayland fails closed with gpui.mbt blocker detail
+  // Explicit wayland fails closed with gpui.mbt blocker detail (Wayland session)
   match
     plan_linux_display(
       true,
@@ -148,6 +149,41 @@ test "plan_linux_display honors explicit EMOON_DISPLAY_BACKEND overrides and fai
     Ok(_) => fail("expected explicit wayland override to fail closed")
   }
 
+  // Explicit wayland on non-Wayland session also reports missing Wayland env
+  match
+    plan_linux_display(
+      true,
+      make_linux_env(display=Some(":0"), backend_override=Some("wayland")),
+    ) {
+    Err(msg) =>
+      assert_true(
+        msg.contains("WAYLAND_DISPLAY") && msg.contains("gpui.mbt"),
+      )
+    Ok(_) => fail("expected explicit wayland on X11-only to fail closed")
+  }
+
+  // Explicit auto and whitespace-only override normalize to Auto
+  let explicit_auto = match
+    plan_linux_display(
+      true,
+      make_linux_env(display=Some(":0"), backend_override=Some(" AUTO ")),
+    ) {
+    Ok(p) => p
+    Err(e) => fail(e)
+  }
+  assert_eq(explicit_auto.preference, Auto)
+  assert_eq(explicit_auto.attempts, [X11, Headless])
+
+  let blank_auto = match
+    plan_linux_display(
+      true,
+      make_linux_env(display=Some(":0"), backend_override=Some("   ")),
+    ) {
+    Ok(p) => p
+    Err(e) => fail(e)
+  }
+  assert_eq(blank_auto.preference, Auto)
+
   // Explicit headless bypasses X11 even when DISPLAY is set
   let forced_headless = match
     plan_linux_display(
@@ -159,14 +195,15 @@ test "plan_linux_display honors explicit EMOON_DISPLAY_BACKEND overrides and fai
   }
   assert_eq(forced_headless.attempts, [Headless])
 
-  // Invalid override fails closed
-  assert_true(
+  // Invalid override fails closed with diagnostic
+  match
     plan_linux_display(
       true,
       make_linux_env(display=Some(":0"), backend_override=Some("mir")),
-    )
-    is Err(_),
-  )
+    ) {
+    Err(msg) => assert_true(msg.contains("invalid EMOON_DISPLAY_BACKEND"))
+    Ok(_) => fail("expected invalid override to fail closed")
+  }
 }
 
 ///|
@@ -183,6 +220,8 @@ test "plan_linux_display keeps native_window=false deterministic regardless of W
     Ok(p) => p
     Err(e) => fail(e)
   }
+  assert_eq(plan.session, WaylandWithXWayland)
+  assert_eq(plan.preference, Headless)
   assert_eq(plan.attempts, [Headless])
   assert_eq(plan.diagnostic, None)
 }

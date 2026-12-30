@@ -1,27 +1,30 @@
 ///|
 /// Linux display session classification parsed from process environment variables.
+#derive(Eq, Debug)
 priv enum LinuxDisplaySession {
   WaylandOnly
   WaylandWithXWayland
   X11Only
   Headless
-} derive(Eq, Show)
+}
 
 ///|
 /// Explicit Linux display backend preference from `EMOON_DISPLAY_BACKEND`.
+#derive(Eq, Debug)
 priv enum LinuxDisplayPreference {
   Auto
   X11
   Wayland
   Headless
-} derive(Eq, Show)
+}
 
 ///|
 /// Ordered Linux GPUI host backend candidate to attempt at startup.
+#derive(Eq, Debug)
 priv enum LinuxBackendCandidate {
   X11
   Headless
-} derive(Eq, Show)
+}
 
 ///|
 /// Snapshot of Linux display environment variables read at the process boundary.
@@ -40,7 +43,7 @@ priv struct LinuxDisplayPlan {
   preference : LinuxDisplayPreference
   attempts : Array[LinuxBackendCandidate]
   diagnostic : String?
-} derive(Eq, Show)
+}
 
 ///|
 let wayland_gpui_blocker_detail : String = "native Wayland is blocked on gpui.mbt ubuntu backend (missing wayland-scanner protocol stubs in published f4ah6o/gpui, single-window limit, and missing visibility API)"
