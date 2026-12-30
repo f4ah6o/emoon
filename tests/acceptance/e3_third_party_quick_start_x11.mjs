@@ -109,6 +109,43 @@ function findVisibleWindow(pid) {
   return null
 }
 
+function sendWmDeleteWindow(winId) {
+  const py = [
+    'import ctypes, os, sys',
+    "x11 = ctypes.CDLL('libX11.so.6')",
+    'x11.XOpenDisplay.restype = ctypes.c_void_p',
+    'x11.XOpenDisplay.argtypes = [ctypes.c_char_p]',
+    'x11.XInternAtom.restype = ctypes.c_ulong',
+    'x11.XInternAtom.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int]',
+    'x11.XSendEvent.restype = ctypes.c_int',
+    'x11.XSendEvent.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int, ctypes.c_long, ctypes.c_void_p]',
+    'x11.XFlush.argtypes = [ctypes.c_void_p]',
+    'x11.XCloseDisplay.argtypes = [ctypes.c_void_p]',
+    'class XClientMessageEvent(ctypes.Structure):',
+    '  _fields_ = [("type", ctypes.c_int), ("serial", ctypes.c_ulong), ("send_event", ctypes.c_int), ("display", ctypes.c_void_p), ("window", ctypes.c_ulong), ("message_type", ctypes.c_ulong), ("format", ctypes.c_int), ("data", ctypes.c_long * 5), ("_pad", ctypes.c_long * 12)]',
+    "dpy = x11.XOpenDisplay(os.environ['DISPLAY'].encode())",
+    "assert dpy, 'XOpenDisplay failed'",
+    'win = int(sys.argv[1])',
+    "wm_protocols = x11.XInternAtom(dpy, b'WM_PROTOCOLS', 0)",
+    "wm_delete = x11.XInternAtom(dpy, b'WM_DELETE_WINDOW', 0)",
+    'ev = XClientMessageEvent()',
+    'ev.type = 33',
+    'ev.send_event = 1',
+    'ev.display = dpy',
+    'ev.window = win',
+    'ev.message_type = wm_protocols',
+    'ev.format = 32',
+    'ev.data[0] = wm_delete',
+    'ev.data[1] = 0',
+    'rc = x11.XSendEvent(dpy, win, 0, 0, ctypes.byref(ev))',
+    "assert rc != 0, 'XSendEvent failed'",
+    'x11.XFlush(dpy)',
+    'x11.XCloseDisplay(dpy)',
+  ].join('\n')
+  const r = spawnSync('python3', ['-c', py, String(winId)], { encoding: 'utf8' })
+  assert.equal(r.status, 0, `WM_DELETE_WINDOW send failed: ${r.stderr}`)
+}
+
 rmSync(outDir, { recursive: true, force: true })
 mkdirSync(outDir, { recursive: true })
 const results = []
@@ -159,17 +196,12 @@ for (let i = 1; i <= runs; i++) {
       return null
     }, 15000, 150, `run-${i} non-blank rendered frame`)
 
-    // Send real X11 Alt+F4 close keystroke using core X11 focus/raise
-    // (no EWMH _NET_ACTIVE_WINDOW required under bare xvfb-run) so unmodified
+    // Send real ICCCM X11 WM_DELETE_WINDOW ClientMessage directly to the
+    // window (works on bare Xvfb without an EWMH window manager) so unmodified
     // main.js receives window-all-closed and calls app.quit().
-    const closeRes = spawnSync(
-      'xdotool',
-      ['windowraise', String(win.id), 'windowfocus', '--sync', String(win.id), 'key', 'alt+F4'],
-      { encoding: 'utf8' },
-    )
-    assert.equal(closeRes.status, 0, `xdotool alt+F4 close failed: ${closeRes.stderr}`)
+    sendWmDeleteWindow(win.id)
 
-    await waitFor(() => exited !== null, 15000, 50, `run-${i} clean exit after alt+F4 close`)
+    await waitFor(() => exited !== null, 15000, 50, `run-${i} clean exit after WM_DELETE_WINDOW`)
     assert.equal(exited.code, 0, `run-${i} expected exit code 0, got ${JSON.stringify(exited)}\n${stdout}\n${stderr}`)
     assert.equal(exited.signal, null, `run-${i} expected null signal, got ${JSON.stringify(exited)}`)
 
