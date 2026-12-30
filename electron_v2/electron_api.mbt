@@ -534,6 +534,28 @@ pub fn ElectronV2Runtime::v8_renderer_contexts_created(
 }
 
 ///|
+fn start_linux_gpui_host(
+  plan : LinuxDisplayPlan,
+) -> Result[GpuiBackendHost, String] {
+  let mut last_error = "no Linux GPUI backend candidates available"
+  for candidate in plan.attempts {
+    match candidate {
+      X11 =>
+        match @x11.Host::start() {
+          Ok(h) => return Ok(X11(h))
+          Err(_) => last_error = "gpui x11 Host::start failed"
+        }
+      Headless =>
+        match @headless_egl.Host::start() {
+          Ok(h) => return Ok(Headless(h))
+          Err(_) => last_error = "gpui headless_egl Host::start failed"
+        }
+    }
+  }
+  Err(last_error)
+}
+
+///|
 fn start_gpui_host(native_window : Bool) -> Result[GpuiBackendHost, String] {
   let macos_res = if native_window {
     @macos.Host::start()
@@ -551,22 +573,15 @@ fn start_gpui_host(native_window : Bool) -> Result[GpuiBackendHost, String] {
         }
       }
   }
-  if native_window {
-    let has_display = match @env.get_env_var("DISPLAY") {
-      Some(d) => d != ""
-      None => false
-    }
-    if has_display {
-      match @x11.Host::start() {
-        Ok(h) => return Ok(X11(h))
-        Err(_) => ()
-      }
-    }
+  let plan = match
+    plan_linux_display(native_window, LinuxDisplayEnv::from_process()) {
+    Ok(p) => p
+    Err(msg) => return Err(msg)
   }
-  match @headless_egl.Host::start() {
-    Ok(h) => Ok(Headless(h))
-    Err(_) => Err("gpui headless_egl Host::start failed")
+  if plan.diagnostic is Some(msg) {
+    println("emoon: " + msg)
   }
+  start_linux_gpui_host(plan)
 }
 
 ///|

@@ -73,6 +73,8 @@ static int bind_or_raise(xcb_connection_t *c, int screen, uint32_t id, int raise
 int32_t emoon_x11_window_action(int32_t id, int32_t raise) {
 #if defined(__linux__)
   if (id <= 0) return -1;
+  const char *display = getenv("DISPLAY");
+  if (!display || !display[0]) return -1;
   int screen = 0;
   xcb_connection_t *c = xcb_connect(NULL, &screen);
   if (!c) return -1;
