@@ -442,23 +442,23 @@ fn heme_main_bootstrap_js() -> String {
     #|  };
     #|
     #|  function transformEsmToCjs(src) {
-    #|    if (!/(^|\n)\s*(import|export)\s/.test(src)) return src;
+    #|    if (!/^[ \t]*(import|export)\s/m.test(src)) return src;
     #|    let out = src;
-    #|    out = out.replace(/(^|\n)\s*import\s*\{([^}]+)\}\s*from\s*['"]([^'"]+)['"]\s*;?/g, (_m, nl, names, spec) => {
+    #|    out = out.replace(/^[ \t]*import\s*\{([^}]+)\}\s*from\s*['"]([^'"]+)['"][ \t]*;?[ \t]*$/gm, (_m, names, spec) => {
     #|      const mapped = names.replace(/\s+as\s+/g, ': ');
-    #|      return `${nl}const {${mapped}} = require(${JSON.stringify(spec)});`;
+    #|      return `const {${mapped}} = require(${JSON.stringify(spec)});`;
     #|    });
-    #|    out = out.replace(/(^|\n)\s*import\s+\*\s+as\s+([A-Za-z_$][\w$]*)\s+from\s*['"]([^'"]+)['"]\s*;?/g, (_m, nl, id, spec) => {
-    #|      return `${nl}const ${id} = require(${JSON.stringify(spec)});`;
+    #|    out = out.replace(/^[ \t]*import\s+\*\s+as\s+([A-Za-z_$][\w$]*)\s+from\s*['"]([^'"]+)['"][ \t]*;?[ \t]*$/gm, (_m, id, spec) => {
+    #|      return `const ${id} = require(${JSON.stringify(spec)});`;
     #|    });
-    #|    out = out.replace(/(^|\n)\s*import\s+([A-Za-z_$][\w$]*)\s+from\s*['"]([^'"]+)['"]\s*;?/g, (_m, nl, id, spec) => {
-    #|      return `${nl}const ${id} = (() => { const m = require(${JSON.stringify(spec)}); return m && m.__esModule && 'default' in m ? m.default : m; })();`;
+    #|    out = out.replace(/^[ \t]*import\s+([A-Za-z_$][\w$]*)\s+from\s*['"]([^'"]+)['"][ \t]*;?[ \t]*$/gm, (_m, id, spec) => {
+    #|      return `const ${id} = (() => { const m = require(${JSON.stringify(spec)}); return m && m.__esModule && 'default' in m ? m.default : m; })();`;
     #|    });
-    #|    out = out.replace(/(^|\n)\s*import\s+['"]([^'"]+)['"]\s*;?/g, (_m, nl, spec) => {
-    #|      return `${nl}require(${JSON.stringify(spec)});`;
+    #|    out = out.replace(/^[ \t]*import\s+['"]([^'"]+)['"][ \t]*;?[ \t]*$/gm, (_m, spec) => {
+    #|      return `require(${JSON.stringify(spec)});`;
     #|    });
-    #|    out = out.replace(/(^|\n)\s*export\s+default\s+/g, '$1module.exports = ');
-    #|    out = out.replace(/(^|\n)\s*export\s+(const|let|var|function|async\s+function|class)\s+([A-Za-z_$][\w$]*)/g, '$1$2 $3');
+    #|    out = out.replace(/^[ \t]*export\s+default\s+/gm, 'module.exports = ');
+    #|    out = out.replace(/^[ \t]*export\s+(const|let|var|function|async\s+function|class)\s+([A-Za-z_$][\w$]*)/gm, '$1 $2');
     #|    return out;
     #|  }
     #|
@@ -492,14 +492,31 @@ fn heme_main_bootstrap_js() -> String {
     #|    };
     #|
     #|    const factoryBody = String(cfg.electronFactory)
-    #|      .replace(/(^|\n)\s*import\s+[^\n;]+;\s*/g, '$1')
+    #|      .replace(/^[ \t]*import\s+[^\n;]+;?[ \t]*$/gm, '')
     #|      .replace(/\bexport\s+function\s+createElectronModule\b/, 'function createElectronModule')
     #|      + '\nreturn createElectronModule;';
+    #|    const httpStub = {
+    #|      request() {
+    #|        const err = new Error('emoon: node:http.request is unavailable in heme standalone mode');
+    #|        err.code = 'EMOON_UNIMPLEMENTED_API';
+    #|        throw err;
+    #|      },
+    #|    };
+    #|    const cryptoStub = {
+    #|      randomBytes(n) { return new Uint8Array(Number(n) || 0); },
+    #|      createHash() {
+    #|        const err = new Error('emoon: node:crypto.createHash is unavailable in heme standalone mode');
+    #|        err.code = 'EMOON_UNIMPLEMENTED_API';
+    #|        throw err;
+    #|      },
+    #|    };
     #|    const createElectronModule = new Function(
-    #|      'execFile', 'EventEmitter', 'Readable', 'homedir', 'tmpdir',
+    #|      'http', 'crypto', 'execFile', 'EventEmitter', 'Readable', 'homedir', 'tmpdir',
     #|      'dirname', 'isAbsolute', 'join', 'resolve', 'fileURLToPath', 'pathToFileURL',
     #|      factoryBody,
     #|    )(
+    #|      httpStub,
+    #|      cryptoStub,
     #|      childProcessMod.execFile,
     #|      EventEmitter,
     #|      Readable,
