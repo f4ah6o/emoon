@@ -328,7 +328,7 @@ async function runLeakCheck(backend, binary, leakDir) {
   })
 
   try {
-    await waitFor(() => exited !== null, 120000, 50, `${backend} ${leakCycles}x leak check`)
+    await waitFor(() => exited !== null, Math.max(120000, leakCycles * 1500), 50, `${backend} ${leakCycles}x leak check`)
     if (stdoutLineBuf) {
       processStdoutLine(stdoutLineBuf)
       stdoutLineBuf = ''

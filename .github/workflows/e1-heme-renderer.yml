@@ -11,7 +11,9 @@ on:
       - "scripts/build_emoon_heme.mjs"
       - "scripts/audit_no_libnode.mjs"
       - "scripts/e4_abba_eval.mjs"
+      - "scripts/e5_startup_eval.mjs"
       - "docs/heme-standalone-evaluation.md"
+      - "docs/heme-e5-startup-optimization.md"
       - "tests/acceptance/e0_vertical_x11.mjs"
       - "tests/acceptance/e2_heme_bridge_isolation_x11.mjs"
       - "tests/acceptance/e3_third_party_quick_start_x11.mjs"
@@ -443,4 +445,102 @@ jobs:
             _work/e4-abba-eval/leak/libnode/stderr.log
             _work/e4-abba-eval/leak/heme/stdout.log
             _work/e4-abba-eval/leak/heme/stderr.log
+
+  e5-startup-eval-x11:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install native X11/graphics & audit dependencies (NO libnode/V8/QuickJS)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential binutils pkg-config \
+            libx11-dev libssl-dev libzstd-dev \
+            libegl1-mesa-dev libgles2-mesa-dev libxkbcommon-dev \
+            libpango1.0-dev libfontconfig1-dev fontconfig \
+            fonts-dejavu-core fonts-noto-cjk fonts-liberation xvfb xauth xdotool x11-apps x11-utils mesa-utils
+
+      - name: Setup Node.js 24 (test runner only)
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Install MoonBit CLI
+        run: |
+          curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
+          echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
+
+      - name: Build native packed unpack library
+        run: |
+          set -euo pipefail
+          moon update
+          make -C native/packed
+
+      - name: Build baseline heme standalone (emoon@c96f1fee + heme@5bed16c4) on same runner
+        run: |
+          set -euo pipefail
+          BASE_EMOON_SHA="c96f1fee2ae21a08c231c17e1c91d717e6e834a1"
+          BASE_HEME_SHA="5bed16c43abb0d9487ae904b0018135990bb03a7"
+          rm -rf /tmp/emoon-base-src /tmp/heme-base /tmp/emoon-e5-baseline
+          git worktree add --detach /tmp/emoon-base-src "$BASE_EMOON_SHA"
+          make -C /tmp/emoon-base-src/native/packed
+          git init /tmp/heme-base
+          git -C /tmp/heme-base remote add origin "https://github.com/f4ah6o/heme.git"
+          git -C /tmp/heme-base fetch --depth 1 origin "$BASE_HEME_SHA"
+          git -C /tmp/heme-base checkout --detach FETCH_HEAD
+          (cd /tmp/emoon-base-src && node scripts/build_emoon_heme.mjs --standalone --heme-dir /tmp/heme-base --out-dir /tmp/emoon-e5-baseline)
+          ls -lhL /tmp/emoon-e5-baseline/emoon-heme-standalone.exe
+          git worktree remove --force /tmp/emoon-base-src
+
+      - name: Build optimized heme standalone (PR HEAD + pinned heme) on same runner
+        run: |
+          set -euo pipefail
+          HEME_REPO="$(jq -r '.repository' heme_workspace/heme.lock.json)"
+          HEME_SHA="$(jq -r '.pinned_commit' heme_workspace/heme.lock.json)"
+          rm -rf /tmp/heme-opt /tmp/emoon-e5-optimized
+          git init /tmp/heme-opt
+          git -C /tmp/heme-opt remote add origin "https://github.com/${HEME_REPO}.git"
+          git -C /tmp/heme-opt fetch --depth 1 origin "$HEME_SHA"
+          git -C /tmp/heme-opt checkout --detach FETCH_HEAD
+          test "$(git -C /tmp/heme-opt rev-parse HEAD)" = "$HEME_SHA"
+          node scripts/build_emoon_heme.mjs --standalone --heme-dir /tmp/heme-opt --out-dir /tmp/emoon-e5-optimized
+          ls -lhL /tmp/emoon-e5-optimized/emoon-heme-standalone.exe
+
+      - name: Audit optimized standalone binary for zero libnode/V8/QuickJS
+        run: |
+          set -euo pipefail
+          mkdir -p _work/e5-startup-eval
+          node scripts/audit_no_libnode.mjs \
+            --binary /tmp/emoon-e5-optimized/emoon-heme-standalone.exe \
+            --out _work/e5-startup-eval/audit-optimized.json
+
+      - name: Run Phase E5 decomposed profile, same-runner before/after ABBA (20/variant), and 1,000x reload convergence on X11/Xvfb
+        run: |
+          set -euo pipefail
+          xvfb-run -a -s "-screen 0 1024x768x24 -nolisten tcp" \
+            node scripts/e5_startup_eval.mjs \
+            --baseline-heme-bin /tmp/emoon-e5-baseline/emoon-heme-standalone.exe \
+            --optimized-heme-bin /tmp/emoon-e5-optimized/emoon-heme-standalone.exe \
+            --abba-blocks 10 \
+            --profile-runs 5 \
+            --reload-cycles 1000 \
+            --out _work/e5-startup-eval
+
+      - name: Upload Phase E5 startup evaluation evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e5-startup-eval-evidence
+          if-no-files-found: warn
+          path: |
+            _work/e5-startup-eval/summary.json
+            _work/e5-startup-eval/audit-optimized.json
+            _work/e5-startup-eval/profile/run-1/stdout.log
+            _work/e5-startup-eval/profile/run-1/stderr.log
+            _work/e5-startup-eval/reload1000/stdout.log
+            _work/e5-startup-eval/reload1000/stderr.log
 

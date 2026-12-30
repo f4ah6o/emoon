@@ -491,10 +491,6 @@ fn heme_main_bootstrap_js() -> String {
     #|      },
     #|    };
     #|
-    #|    const factoryBody = String(cfg.electronFactory)
-    #|      .replace(/^[ \t]*import\s+[^\n;]+;?[ \t]*$/gm, '')
-    #|      .replace(/\bexport\s+function\s+createElectronModule\b/, 'function createElectronModule')
-    #|      + '\nreturn createElectronModule;';
     #|    const httpStub = {
     #|      request() {
     #|        const err = new Error('emoon: node:http.request is unavailable in heme standalone mode');
@@ -514,11 +510,9 @@ fn heme_main_bootstrap_js() -> String {
     #|        throw err;
     #|      },
     #|    };
-    #|    const createElectronModule = new Function(
-    #|      'http', 'crypto', 'execFile', 'EventEmitter', 'Readable', 'homedir', 'tmpdir',
-    #|      'dirname', 'isAbsolute', 'join', 'resolve', 'fileURLToPath', 'pathToFileURL',
-    #|      factoryBody,
-    #|    )(
+    #|    const factoryFn = globalThis.__emoonCreateElectronModule;
+    #|    delete globalThis.__emoonCreateElectronModule;
+    #|    const createElectronModule = factoryFn(
     #|      httpStub,
     #|      cryptoStub,
     #|      childProcessMod.execFile,
@@ -694,6 +688,33 @@ fn heme_main_bootstrap_js() -> String {
 }
 
 ///|
+fn prepare_electron_factory_js(raw : String) -> String {
+  let buf = StringBuilder::new()
+  buf.write_string(
+    "globalThis.__emoonCreateElectronModule = function(http, crypto, execFile, EventEmitter, Readable, homedir, tmpdir, dirname, isAbsolute, join, resolve, fileURLToPath, pathToFileURL) {\n",
+  )
+  for line_view in raw.split("\n") {
+    let line = line_view.to_owned()
+    if line.trim().to_owned().has_prefix("import ") {
+      continue
+    }
+    if line.contains("export function createElectronModule") {
+      buf.write_string(
+        line.replace_all(
+          old="export function createElectronModule",
+          new="function createElectronModule",
+        ),
+      )
+    } else {
+      buf.write_string(line)
+    }
+    buf.write_string("\n")
+  }
+  buf.write_string("return createElectronModule;\n};\n")
+  buf.to_string()
+}
+
+///|
 fn run_heme_main_backend(
   rt : @electron_v2.ElectronV2Runtime,
   app_dir : String,
@@ -708,12 +729,18 @@ fn run_heme_main_backend(
     println("emoon: heme standalone mode requires --app-dir")
     return Some(1)
   }
+  let profile = @heme_renderer.startup_profile_enabled()
+  let t_main0 = if profile { @heme_renderer.startup_profile_now_ms() } else { 0UL }
   let main_realm = match @heme_renderer.create_heme_renderer_realm() {
     Ok(r) => r
     Err(e) => {
       println("emoon: failed to create heme main realm: " + e)
       return Some(1)
     }
+  }
+  if profile {
+    let dt = @heme_renderer.startup_profile_now_ms() - t_main0
+    @heme_renderer.startup_profile_log("main.realm_create", "ms=" + dt.to_string())
   }
   println("emoon: main_backend backend=heme libnode=false v8_main_contexts=0")
 
@@ -773,6 +800,7 @@ fn run_heme_main_backend(
     (main_realm.dispose)()
   }
 
+  let t_host0 = if profile { @heme_renderer.startup_profile_now_ms() } else { 0UL }
   ignore((main_realm.install_host_function)("__emoonMainWindowCall", fn(req_json) {
     layouts.flush()
     let parsed = try { @json.parse(req_json) } catch { _ => Json::null() }
@@ -869,13 +897,38 @@ fn run_heme_main_backend(
     exit_code.val = Some(parse_int_decimal(code_str))
     ""
   }))
+  if profile {
+    let dt = @heme_renderer.startup_profile_now_ms() - t_host0
+    @heme_renderer.startup_profile_log("main.host_register", "ms=" + dt.to_string())
+  }
 
+  let t_boot0 = if profile { @heme_renderer.startup_profile_now_ms() } else { 0UL }
   match (main_realm.eval_script)(heme_main_bootstrap_js(), "<heme-main-bootstrap>") {
     Ok(_) => ()
     Err(e) => {
       println("emoon: heme main bootstrap error: " + e)
       return Some(1)
     }
+  }
+  if profile {
+    let dt = @heme_renderer.startup_profile_now_ms() - t_boot0
+    @heme_renderer.startup_profile_log("main.bootstrap_eval", "ms=" + dt.to_string())
+  }
+
+  let t_fac0 = if profile { @heme_renderer.startup_profile_now_ms() } else { 0UL }
+  let electron_factory_src = prepare_electron_factory_js(
+    @electron_v2.electron_virtual_module_js(),
+  )
+  match (main_realm.eval_script)(electron_factory_src, "<electron-virtual-module>") {
+    Ok(_) => ()
+    Err(e) => {
+      println("emoon: heme electron module error: " + e)
+      return Some(1)
+    }
+  }
+  if profile {
+    let dt = @heme_renderer.startup_profile_now_ms() - t_fac0
+    @heme_renderer.startup_profile_log("main.electron_factory_eval", "ms=" + dt.to_string())
   }
 
   let cfg_json = Json::object(
@@ -889,10 +942,10 @@ fn run_heme_main_backend(
       ("execPath", Json::string(exec_path)),
       ("isPackaged", Json::boolean(packaged)),
       ("appArgs", Json::array(app_args.map(fn(a) { Json::string(a) }))),
-      ("electronFactory", Json::string(@electron_v2.electron_virtual_module_js())),
     ]),
   ).stringify()
 
+  let t_entry0 = if profile { @heme_renderer.startup_profile_now_ms() } else { 0UL }
   let boot_call = "__emoonMainBoot(" + Json::string(cfg_json).stringify() + ")"
   match (main_realm.eval_script)(boot_call, manifest.main_entry) {
     Ok(_) => ()
@@ -902,6 +955,10 @@ fn run_heme_main_backend(
     }
   }
   ignore((main_realm.drain_microtasks)())
+  if profile {
+    let dt = @heme_renderer.startup_profile_now_ms() - t_entry0
+    @heme_renderer.startup_profile_log("main.entry_eval", "ms=" + dt.to_string())
+  }
 
   while exit_code.val is None {
     let mut did_work = false
