@@ -208,3 +208,7 @@ moonbit_bytes_t emoon_ffi_eval_json(
 int32_t emoon_v8_install_module_root(uint64_t ctx, moonbit_bytes_t root, int32_t length) {
   (void)ctx; (void)root; (void)length; return -1;
 }
+
+int32_t emoon_node_test_reply(moonbit_bytes_t data, int32_t len) {
+  (void)data; (void)len; return -1;
+}

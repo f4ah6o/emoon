@@ -7,7 +7,7 @@
 // Never mutates the source git tree, never fetches blood-browser, and never
 // auto-regenerates transpiled code.
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import {
   cpSync,
   existsSync,
@@ -163,8 +163,27 @@ if (!standalone) {
   }
 }
 
-const run = (cmd, argv) =>
-  execFileSync(cmd, argv, { cwd: outDir, stdio: 'inherit', env: buildEnv })
+const run = (cmd, argv) => {
+  const res = spawnSync(cmd, argv, { cwd: outDir, encoding: 'utf8', env: buildEnv, maxBuffer: 64 * 1024 * 1024 })
+  if (res.status !== 0) {
+    const combined = `${res.stdout ?? ''}\n${res.stderr ?? ''}`
+    const filtered = []
+    let inWarning = false
+    for (const line of combined.split('\n')) {
+      if (/^Warning: \[/.test(line)) {
+        inWarning = true
+        continue
+      }
+      if (inWarning) {
+        if (/^\s*─+╯\s*$/.test(line)) inWarning = false
+        continue
+      }
+      filtered.push(line)
+    }
+    console.error(filtered.join('\n').slice(-20000))
+    process.exit(res.status ?? 1)
+  }
+}
 
 if (!standalone) {
   run('moon', ['test', '--target', 'native', '-p', 'f4ah6o/emoon/heme_renderer'])
