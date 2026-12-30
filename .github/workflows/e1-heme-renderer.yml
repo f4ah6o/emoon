@@ -5,11 +5,14 @@ on:
     paths:
       - "electron_v2/renderer_realm*.mbt"
       - "electron_v2/electron_api.mbt"
+      - "libnode_ffi/**"
       - "cmd/emoon/**"
       - "heme_workspace/**"
       - "scripts/build_emoon_heme.mjs"
+      - "scripts/audit_no_libnode.mjs"
       - "tests/acceptance/e0_vertical_x11.mjs"
       - "tests/acceptance/e2_heme_bridge_isolation_x11.mjs"
+      - "tests/acceptance/e3_third_party_quick_start_x11.mjs"
       - "tests/acceptance/app_dir_ipc.mjs"
       - "tests/acceptance/app_dir_notify.mjs"
       - "tests/fixtures/app-dir-e2-isolation/**"
@@ -135,6 +138,14 @@ jobs:
             --binary /tmp/emoon-heme-build/emoon-heme.exe \
             --out _work/e2-notify-verify
 
+      - name: Positive-control prohibited-dependency audit on libnode emoon-heme.exe
+        run: |
+          set -euo pipefail
+          node scripts/audit_no_libnode.mjs \
+            --binary /tmp/emoon-heme-build/emoon-heme.exe \
+            --expect-prohibited \
+            --out _work/e1-heme-renderer-verify/audit-positive-control.json
+
       - name: Upload E1/E2 heme Preload+Renderer X11 evidence
         if: always()
         uses: actions/upload-artifact@v4
@@ -143,6 +154,7 @@ jobs:
           if-no-files-found: warn
           path: |
             _work/e1-heme-renderer-verify/summary.json
+            _work/e1-heme-renderer-verify/audit-positive-control.json
             _work/e1-heme-renderer-verify/run-*/*.png
             _work/e1-heme-renderer-verify/run-*/stdout.log
             _work/e1-heme-renderer-verify/run-*/stderr.log
@@ -155,3 +167,147 @@ jobs:
             _work/e2-notify-verify/run-1/summary.json
             _work/e2-notify-verify/run-1/stdout.log
             _work/e2-notify-verify/run-1/stderr.log
+
+  e3-heme-standalone-x11:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install native X11/graphics & audit dependencies (NO libnode/V8/QuickJS)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential binutils pkg-config \
+            libx11-dev libssl-dev libzstd-dev \
+            libegl1-mesa-dev libgles2-mesa-dev libxkbcommon-dev \
+            libpango1.0-dev libfontconfig1-dev fontconfig \
+            fonts-dejavu-core fonts-noto-cjk fonts-liberation xvfb xauth xdotool x11-apps x11-utils mesa-utils
+
+      - name: Setup Node.js 24 (test runner only; NOT linked or in app PATH)
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Install MoonBit CLI
+        run: |
+          curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
+          echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
+
+      - name: Build native packed unpack library only (ZERO libnode download or build)
+        run: |
+          set -euo pipefail
+          moon update
+          make -C native/packed
+
+      - name: Checkout pinned f4ah6o/heme (no upstream blood-browser fetch or regen)
+        run: |
+          set -euo pipefail
+          HEME_REPO="$(jq -r '.repository' heme_workspace/heme.lock.json)"
+          HEME_SHA="$(jq -r '.pinned_commit' heme_workspace/heme.lock.json)"
+          rm -rf /tmp/heme
+          git init /tmp/heme
+          git -C /tmp/heme remote add origin "https://github.com/${HEME_REPO}.git"
+          git -C /tmp/heme fetch --depth 1 origin "$HEME_SHA"
+          git -C /tmp/heme checkout --detach FETCH_HEAD
+          test "$(git -C /tmp/heme rev-parse HEAD)" = "$HEME_SHA"
+
+      - name: Build standalone emoon-heme-standalone.exe (Main+Preload+Renderer on heme, ZERO libnode)
+        run: |
+          set -euo pipefail
+          node scripts/build_emoon_heme.mjs --standalone --heme-dir /tmp/heme --out-dir /tmp/emoon-heme-standalone
+          ls -lhL /tmp/emoon-heme-standalone/emoon-heme-standalone.exe
+
+      - name: Audit emoon-heme-standalone.exe for zero libnode/V8/QuickJS dependencies
+        run: |
+          set -euo pipefail
+          node scripts/audit_no_libnode.mjs \
+            --binary /tmp/emoon-heme-standalone/emoon-heme-standalone.exe \
+            --out _work/e3-standalone/audit-standalone.json
+
+      - name: Verify E3 standalone vertical slice on real X11/Xvfb (5 consecutive runs, 0 V8/libnode)
+        run: |
+          set -euo pipefail
+          xvfb-run -a -s "-screen 0 1024x768x24 -nolisten tcp" \
+            node tests/acceptance/e0_vertical_x11.mjs \
+            --binary /tmp/emoon-heme-standalone/emoon-heme-standalone.exe \
+            --runs 5 \
+            --expect-main-backend heme \
+            --expect-preload-backend heme \
+            --expect-renderer-backend heme \
+            --out _work/e3-standalone/e0-vertical
+
+      - name: Verify E3 standalone bridge isolation on X11/Xvfb
+        run: |
+          set -euo pipefail
+          xvfb-run -a -s "-screen 0 1024x768x24 -nolisten tcp" \
+            node tests/acceptance/e2_heme_bridge_isolation_x11.mjs \
+            --binary /tmp/emoon-heme-standalone/emoon-heme-standalone.exe \
+            --expect-backend heme \
+            --out _work/e3-standalone/e2-isolation
+
+      - name: Verify E3 standalone 2-window concurrent IPC on X11/Xvfb
+        run: |
+          set -euo pipefail
+          xvfb-run -a -s "-screen 0 1024x768x24 -nolisten tcp" \
+            node tests/acceptance/app_dir_ipc.mjs \
+            --binary /tmp/emoon-heme-standalone/emoon-heme-standalone.exe \
+            --out _work/e3-standalone/e2-ipc
+
+      - name: Verify E3 standalone 2-window notifications on X11/Xvfb
+        run: |
+          set -euo pipefail
+          xvfb-run -a -s "-screen 0 1024x768x24 -nolisten tcp" \
+            node tests/acceptance/app_dir_notify.mjs \
+            --binary /tmp/emoon-heme-standalone/emoon-heme-standalone.exe \
+            --out _work/e3-standalone/e2-notify
+
+      - name: Checkout pinned unmodified third-party Electron app (electron/minimal-repro)
+        run: |
+          set -euo pipefail
+          APP_REPO="$(jq -r '.repository' heme_workspace/third_party_app.lock.json)"
+          APP_SHA="$(jq -r '.pinned_commit' heme_workspace/third_party_app.lock.json)"
+          rm -rf /tmp/third-party-minimal-repro
+          git init /tmp/third-party-minimal-repro
+          git -C /tmp/third-party-minimal-repro remote add origin "https://github.com/${APP_REPO}.git"
+          git -C /tmp/third-party-minimal-repro fetch --depth 1 origin "$APP_SHA"
+          git -C /tmp/third-party-minimal-repro checkout --detach FETCH_HEAD
+          test "$(git -C /tmp/third-party-minimal-repro rev-parse HEAD)" = "$APP_SHA"
+
+      - name: Verify pinned unmodified electron/minimal-repro on real X11/Xvfb (5 consecutive runs)
+        run: |
+          set -euo pipefail
+          APP_SHA="$(jq -r '.pinned_commit' heme_workspace/third_party_app.lock.json)"
+          xvfb-run -a -s "-screen 0 1024x768x24 -nolisten tcp" \
+            node tests/acceptance/e3_third_party_quick_start_x11.mjs \
+            --binary /tmp/emoon-heme-standalone/emoon-heme-standalone.exe \
+            --app-dir /tmp/third-party-minimal-repro \
+            --expected-commit "$APP_SHA" \
+            --runs 5 \
+            --out _work/e3-standalone/third-party-minimal-repro
+
+      - name: Upload E3 standalone no-libnode X11 evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e3-heme-standalone-x11-evidence
+          if-no-files-found: warn
+          path: |
+            _work/e3-standalone/audit-standalone.json
+            _work/e3-standalone/e0-vertical/summary.json
+            _work/e3-standalone/e0-vertical/run-*/*.png
+            _work/e3-standalone/e0-vertical/run-*/stdout.log
+            _work/e3-standalone/e0-vertical/run-*/stderr.log
+            _work/e3-standalone/e2-isolation/summary.json
+            _work/e3-standalone/e2-isolation/stdout.log
+            _work/e3-standalone/e2-isolation/stderr.log
+            _work/e3-standalone/e2-ipc/run-1/summary.json
+            _work/e3-standalone/e2-ipc/run-1/stdout.log
+            _work/e3-standalone/e2-ipc/run-1/stderr.log
+            _work/e3-standalone/e2-notify/run-1/summary.json
+            _work/e3-standalone/e2-notify/run-1/stdout.log
+            _work/e3-standalone/e2-notify/run-1/stderr.log
+            _work/e3-standalone/third-party-minimal-repro/summary.json
+            _work/e3-standalone/third-party-minimal-repro/run-*/*.png
+            _work/e3-standalone/third-party-minimal-repro/run-*/stdout.log
+            _work/e3-standalone/third-party-minimal-repro/run-*/stderr.log

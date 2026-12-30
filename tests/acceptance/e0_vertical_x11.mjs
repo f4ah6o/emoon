@@ -23,21 +23,28 @@ const outDir = resolve(opt('--out', join(ROOT, '_work/e0-vertical-verify')))
 const runs = Number(opt('--runs', '5'))
 const expectRendererBackend = opt('--expect-renderer-backend', '')
 const expectPreloadBackend = opt('--expect-preload-backend', '')
+const expectMainBackend = opt('--expect-main-backend', '')
+const isStandaloneHeme = expectMainBackend === 'heme'
 
 assert.ok(Number.isInteger(runs) && runs >= 1, `invalid --runs: ${runs}`)
 assert.ok(existsSync(binary), `emoon binary not found: ${binary}`)
-assert.ok(existsSync(smokeBin), `emoon_node_smoke not found (stub build rejected): ${smokeBin}`)
+if (!isStandaloneHeme) {
+  assert.ok(existsSync(smokeBin), `emoon_node_smoke not found (stub build rejected): ${smokeBin}`)
+}
 assert.ok(existsSync(join(fixture, 'package.json')), `fixture missing: ${fixture}`)
 if (process.platform !== 'linux' || !process.env.DISPLAY) {
   throw Error('requires Linux X11 DISPLAY')
 }
 
-// Pre-flight linked-libnode identity gate (rejects stub builds).
-const smokeOut = spawnSync(smokeBin, [], { encoding: 'utf8' })
-assert.equal(smokeOut.status, 0, `emoon_node_smoke failed: ${smokeOut.stderr}`)
-const smokeText = `${smokeOut.stdout}\n${smokeOut.stderr}`
-assert.match(smokeText, /version=libnode:/, `refusing stub shim: ${smokeText}`)
-assert.doesNotMatch(smokeText, /shim-stub:/, `stub shim detected: ${smokeText}`)
+// Pre-flight linked-libnode identity gate (rejects stub builds; skipped on E3 standalone heme).
+let smokeText = 'none (standalone heme)'
+if (!isStandaloneHeme) {
+  const smokeOut = spawnSync(smokeBin, [], { encoding: 'utf8' })
+  assert.equal(smokeOut.status, 0, `emoon_node_smoke failed: ${smokeOut.stderr}`)
+  smokeText = `${smokeOut.stdout}\n${smokeOut.stderr}`
+  assert.match(smokeText, /version=libnode:/, `refusing stub shim: ${smokeText}`)
+  assert.doesNotMatch(smokeText, /shim-stub:/, `stub shim detected: ${smokeText}`)
+}
 
 const lddOut = spawnSync('ldd', [binary], { encoding: 'utf8' })
 assert.equal(lddOut.status, 0, `ldd failed: ${lddOut.stderr}`)
@@ -210,6 +217,13 @@ for (let i = 1; i <= runs; i++) {
       assert.match(log, re, `run-${i} expected backend=${expectRendererBackend} with v8_renderer_contexts=0:\n${log}`)
     }
 
+    if (expectMainBackend) {
+      const log = `${stdout}\n${stderr}`
+      const escaped = expectMainBackend.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+      const re = new RegExp(`emoon: main_backend backend=${escaped} libnode=false v8_main_contexts=0(?:\\s|$)`)
+      assert.match(log, re, `run-${i} expected main backend=${expectMainBackend} with libnode=false v8_main_contexts=0:\n${log}`)
+    }
+
     if (expectPreloadBackend) {
       const log = `${stdout}\n${stderr}`
       const escaped = expectPreloadBackend.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
@@ -238,7 +252,10 @@ for (let i = 1; i <= runs; i++) {
 }
 
 const summary = {
-  phase: expectPreloadBackend ? 'E2' : expectRendererBackend ? 'E1' : 'E0',
+  phase: expectMainBackend ? 'E3' : expectPreloadBackend ? 'E2' : expectRendererBackend ? 'E1' : 'E0',
+  mainBackend: expectMainBackend || 'libnode',
+  libnode: !isStandaloneHeme,
+  v8MainContexts: expectMainBackend ? 0 : undefined,
   preloadBackend: expectPreloadBackend || 'v8',
   v8PreloadContexts: expectPreloadBackend ? 0 : undefined,
   rendererBackend: expectRendererBackend || 'v8',

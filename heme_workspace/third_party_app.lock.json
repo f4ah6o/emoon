@@ -1,0 +1,6 @@
+{
+  "repository": "electron/minimal-repro",
+  "pinned_commit": "3a4fa9365b6278a7a4165295b1e667ddf479b53a",
+  "license": "CC0-1.0",
+  "note": "Official Electron quick-start / minimal-repro template, executed completely unmodified in E3 standalone heme verification."
+}
