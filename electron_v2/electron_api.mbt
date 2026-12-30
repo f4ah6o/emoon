@@ -558,7 +558,12 @@ fn start_linux_gpui_host(
         }
       Headless =>
         match @headless_egl.Host::start() {
-          Ok(h) => return Ok(Headless(h))
+          Ok(h) => {
+            if linux_fallback_diagnostic(plan, Headless) is Some(msg) {
+              println("emoon: " + msg)
+            }
+            return Ok(Headless(h))
+          }
           Err(_) => last_error = "gpui headless_egl Host::start failed"
         }
     }
