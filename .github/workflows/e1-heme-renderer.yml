@@ -805,23 +805,49 @@ jobs:
           mkdir -p /tmp/fiddle-userdata
           export EMOON_USER_DATA_DIR=/tmp/fiddle-userdata
           export EMOON_RENDERER_DIAGNOSTICS=1
+          export EMOON_STARTUP_PROFILE=1
           export LIBGL_ALWAYS_SOFTWARE=1
           export MESA_GL_VERSION_OVERRIDE=3.3
 
           set +e
           xvfb-run -a -s "-screen 0 1280x800x24" \
-            timeout -s TERM 25s \
-            env PATH=/nonexistent \
-            /tmp/emoon-heme-standalone/emoon-heme-standalone.exe \
-            --app-dir /tmp/fiddle-app \
-            > /tmp/fiddle-heme-emoon.log 2>&1
+            bash -c '
+              env PATH=/nonexistent stdbuf -oL -eL \
+                /tmp/emoon-heme-standalone/emoon-heme-standalone.exe \
+                --app-dir /tmp/fiddle-app \
+                > /tmp/fiddle-heme-emoon.log 2>&1 &
+              APP_PID=$!
+              for t in 1 2 3 4 5 6 7 8 9 10 11 12; do
+                sleep 2
+                if ! kill -0 "$APP_PID" 2>/dev/null; then
+                  break
+                fi
+              done
+              echo "=== xwininfo -root -tree ===" > /tmp/fiddle-xwininfo.log
+              xwininfo -root -tree >> /tmp/fiddle-xwininfo.log 2>&1 || true
+              if kill -0 "$APP_PID" 2>/dev/null; then
+                kill -TERM "$APP_PID" 2>/dev/null || true
+                sleep 1
+                kill -KILL "$APP_PID" 2>/dev/null || true
+                wait "$APP_PID" 2>/dev/null
+                exit 124
+              fi
+              wait "$APP_PID"
+              exit $?
+            '
           RC=$?
           set -e
 
           echo "=== heme-standalone Fiddle exit code: $RC ==="
+          cat /tmp/fiddle-xwininfo.log || true
+          echo "=== fiddle-heme-emoon.log ($(wc -c < /tmp/fiddle-heme-emoon.log) bytes) ==="
           head -n 200 /tmp/fiddle-heme-emoon.log || true
           tail -n 200 /tmp/fiddle-heme-emoon.log || true
 
+          if [ ! -s /tmp/fiddle-heme-emoon.log ]; then
+            echo "ERROR: empty Fiddle log (shallow/unflushed boot not accepted)" >&2
+            exit 1
+          fi
           if [ "$RC" -ne 0 ] && [ "$RC" -ne 124 ] && [ "$RC" -ne 143 ]; then
             echo "ERROR: emoon-heme-standalone crashed with exit code $RC" >&2
             exit 1
