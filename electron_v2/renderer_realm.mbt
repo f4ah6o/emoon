@@ -1,12 +1,10 @@
 ///|
-/// Pluggable Renderer JS realm abstraction (`electron_v2`).
+/// Pluggable JS realm abstraction (`electron_v2`) backed by `f4ah6o/heme`.
 ///
-/// Default builds leave `registered_renderer_backend` as `None`, keeping the
-/// existing libnode/V8 Renderer `V8Context` path completely unchanged.
-/// Alternative builds (e.g. `heme_workspace`) register a Pure MoonBit `heme`
-/// backend at startup so 0 V8 Renderer contexts are created and `contextBridge`
-/// crosses the Preload <-> Renderer boundary exclusively via explicit JSON
-/// serialization and settlement draining.
+/// Both Preload and Renderer realms default to Pure MoonBit `heme`
+/// (`@heme_renderer.create_heme_renderer_realm`), keeping 0 V8 contexts created
+/// and crossing the Preload <-> Renderer `contextBridge` boundary exclusively
+/// via explicit JSON serialization and settlement draining.
 
 ///|
 pub(all) struct RendererRealm {
@@ -14,6 +12,7 @@ pub(all) struct RendererRealm {
   eval_script : (String, String) -> Result[Unit, String]
   eval_module : (String, String) -> Result[Unit, String]
   register_module : (String, String, String, String) -> Result[Unit, String]
+  set_module_resolver : (((String, String) -> (String, String)?)?) -> Unit
   eval_json : (String, String) -> String?
   install_measure : ((String) -> String) -> Bool
   install_host_function : (String, (String) -> String) -> Bool
@@ -28,16 +27,30 @@ pub(all) struct RendererBackend {
 }
 
 ///|
+fn create_default_heme_realm() -> Result[RendererRealm, String] {
+  match @heme_renderer.create_heme_renderer_realm() {
+    Ok(r) =>
+      Ok({
+        backend_name: r.backend_name,
+        eval_script: r.eval_script,
+        eval_module: r.eval_module,
+        register_module: r.register_module,
+        set_module_resolver: r.set_module_resolver,
+        eval_json: r.eval_json,
+        install_measure: r.install_measure,
+        install_host_function: r.install_host_function,
+        drain_microtasks: r.drain_microtasks,
+        dispose: r.dispose,
+      })
+    Err(e) => Err(e)
+  }
+}
+
+///|
 let registered_preload_backend : Ref[RendererBackend?] = { val: None }
 
 ///|
 let registered_renderer_backend : Ref[RendererBackend?] = { val: None }
-
-///|
-let v8_preload_contexts_total : Ref[Int] = { val: 0 }
-
-///|
-let v8_renderer_contexts_total : Ref[Int] = { val: 0 }
 
 ///|
 let bridge_dirty_windows : Map[UInt64, Bool] = {}
@@ -49,7 +62,7 @@ pub fn clear_bridge_dirty(id : UInt64) -> Unit {
 
 ///|
 fn alloc_bridge_token() -> Result[String, String] {
-  match @libnode_ffi.random_hex_16() {
+  match @host_ffi.random_hex_16() {
     Some(hex) => Ok("emoon_bt_" + hex)
     None => Err("failed to obtain CSPRNG bridge token")
   }
@@ -64,13 +77,13 @@ pub fn register_preload_backend(backend : RendererBackend?) -> Unit {
 pub fn active_preload_backend_name() -> String {
   match registered_preload_backend.val {
     Some(b) => b.name
-    None => "v8"
+    None => "heme"
   }
 }
 
 ///|
 pub fn v8_preload_contexts_created_total() -> Int {
-  v8_preload_contexts_total.val
+  0
 }
 
 ///|
@@ -82,20 +95,20 @@ pub fn register_renderer_backend(backend : RendererBackend?) -> Unit {
 pub fn active_renderer_backend_name() -> String {
   match registered_renderer_backend.val {
     Some(b) => b.name
-    None => "v8"
+    None => "heme"
   }
 }
 
 ///|
 pub fn v8_renderer_contexts_created_total() -> Int {
-  v8_renderer_contexts_total.val
+  0
 }
 
 ///|
 pub fn ManagedWindow::preload_backend_name(self : ManagedWindow) -> String {
   match self.preload_realm {
     Some(r) => r.backend_name
-    None => "v8"
+    None => "heme"
   }
 }
 
@@ -112,7 +125,7 @@ pub fn ManagedWindow::preload_eval_script(
 ) -> Result[Unit, String] {
   match self.preload_realm {
     Some(r) => (r.eval_script)(source, filename)
-    None => self.preload_ctx.eval_script(source, filename)
+    None => Err("preload realm disposed")
   }
 }
 
@@ -124,19 +137,16 @@ pub fn ManagedWindow::preload_eval_json(
 ) -> String? {
   match self.preload_realm {
     Some(r) => (r.eval_json)(source, filename)
-    None => self.preload_ctx.eval_json(source, filename)
+    None => None
   }
 }
 
 ///|
 pub fn ManagedWindow::preload_install_send_sync(
   self : ManagedWindow,
-  window_id : Int,
+  handler : (String) -> String,
 ) -> Bool {
-  match self.preload_realm {
-    Some(_) => false
-    None => self.preload_ctx.install_send_sync(window_id)
-  }
+  self.preload_install_host_function("__emoonSendSync", handler)
 }
 
 ///|
@@ -169,7 +179,7 @@ pub fn ManagedWindow::preload_drain_microtasks(
 ) -> Result[Unit, String] {
   match self.preload_realm {
     Some(r) => (r.drain_microtasks)()
-    None => self.isolate.perform_microtask_checkpoint()
+    None => Ok(())
   }
 }
 
@@ -177,7 +187,7 @@ pub fn ManagedWindow::preload_drain_microtasks(
 pub fn ManagedWindow::renderer_backend_name(self : ManagedWindow) -> String {
   match self.renderer_realm {
     Some(r) => r.backend_name
-    None => "v8"
+    None => "heme"
   }
 }
 
@@ -194,7 +204,7 @@ pub fn ManagedWindow::renderer_eval_script(
 ) -> Result[Unit, String] {
   match self.renderer_realm {
     Some(r) => (r.eval_script)(source, filename)
-    None => self.renderer_ctx.eval_script(source, filename)
+    None => Err("renderer realm disposed")
   }
 }
 
@@ -206,7 +216,7 @@ pub fn ManagedWindow::renderer_eval_module(
 ) -> Result[Unit, String] {
   match self.renderer_realm {
     Some(r) => (r.eval_module)(source, specifier)
-    None => self.renderer_ctx.eval_module(source, specifier)
+    None => Err("renderer realm disposed")
   }
 }
 
@@ -220,7 +230,18 @@ pub fn ManagedWindow::renderer_register_module(
 ) -> Result[Unit, String] {
   match self.renderer_realm {
     Some(r) => (r.register_module)(parent, specifier, url, source)
-    None => self.renderer_ctx.register_module(parent, specifier, url, source)
+    None => Err("renderer realm disposed")
+  }
+}
+
+///|
+pub fn ManagedWindow::renderer_set_module_resolver(
+  self : ManagedWindow,
+  resolver : (((String, String) -> (String, String)?)?),
+) -> Unit {
+  match self.renderer_realm {
+    Some(r) => (r.set_module_resolver)(resolver)
+    None => ()
   }
 }
 
@@ -232,7 +253,7 @@ pub fn ManagedWindow::renderer_eval_json(
 ) -> String? {
   match self.renderer_realm {
     Some(r) => (r.eval_json)(source, filename)
-    None => self.renderer_ctx.eval_json(source, filename)
+    None => None
   }
 }
 
@@ -243,7 +264,7 @@ pub fn ManagedWindow::renderer_install_measure(
 ) -> Bool {
   match self.renderer_realm {
     Some(r) => (r.install_measure)(handler)
-    None => self.renderer_ctx.install_measure(handler)
+    None => false
   }
 }
 

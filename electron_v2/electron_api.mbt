@@ -418,8 +418,8 @@ fn clamp_surface_dim(v : Double) -> Int {
 
 ///|
 /// A BrowserWindow managed by ElectronV2Runtime.
-/// Owns a `gpui.mbt` window handle plus a dedicated V8-only Isolate with
-/// separate Preload (sandboxed CJS) and Renderer contexts (NO Node environment).
+/// Owns a `gpui.mbt` window handle plus isolated Preload and Renderer realms
+/// powered by `f4ah6o/heme` (zero V8/libnode dependencies).
 pub struct ManagedWindow {
   id : UInt64
   gpui_window : @platform.WindowId
@@ -428,9 +428,6 @@ pub struct ManagedWindow {
   mut last_capture_w : Int
   mut last_capture_h : Int
   mut last_capture_rgba : FixedArray[Byte]?
-  mut isolate : @libnode_ffi.V8Isolate
-  mut preload_ctx : @libnode_ffi.V8Context
-  mut renderer_ctx : @libnode_ffi.V8Context
   mut preload_realm : RendererRealm?
   mut renderer_realm : RendererRealm?
   mut bridge_installed : Bool
@@ -508,7 +505,7 @@ pub fn ManagedWindow::ipc_pending_count(self : ManagedWindow) -> Int {
 }
 
 ///|
-/// Generic Electron-compatible runtime built on libnode + Crater + gpui.mbt.
+/// Generic Electron-compatible runtime built on heme + Crater + gpui.mbt.
 /// App-agnostic: boots any Electron app from its VFS `package.json` and registers
 /// custom schemes / scoped sessions on demand via standard Electron APIs.
 pub struct ElectronV2Runtime {
@@ -522,26 +519,22 @@ pub struct ElectronV2Runtime {
   mut next_image_id : UInt
   mut shutting_down : Bool
   mut session_auth : ScopedSessionAuth?
-  v8_preload_contexts_base : Int
-  v8_renderer_contexts_base : Int
 }
 
 ///|
-/// Number of V8 Preload contexts created by this runtime instance (0 when a
-/// non-V8 Preload backend such as `heme` is active).
+/// Number of V8 Preload contexts created by this runtime instance (always 0).
 pub fn ElectronV2Runtime::v8_preload_contexts_created(
-  self : ElectronV2Runtime,
+  _self : ElectronV2Runtime,
 ) -> Int {
-  v8_preload_contexts_total.val - self.v8_preload_contexts_base
+  0
 }
 
 ///|
-/// Number of V8 Renderer contexts created by this runtime instance (0 when a
-/// non-V8 RendererRealm backend such as `heme` is active).
+/// Number of V8 Renderer contexts created by this runtime instance (always 0).
 pub fn ElectronV2Runtime::v8_renderer_contexts_created(
-  self : ElectronV2Runtime,
+  _self : ElectronV2Runtime,
 ) -> Int {
-  v8_renderer_contexts_total.val - self.v8_renderer_contexts_base
+  0
 }
 
 ///|
@@ -601,23 +594,17 @@ fn start_gpui_host(native_window : Bool) -> Result[GpuiBackendHost, String] {
 }
 
 ///|
-/// Initialize the shared V8/Node platform and gpui.mbt backend host.
+/// Initialize the gpui.mbt backend host.
 pub fn ElectronV2Runtime::start(
   vfs : @assets.Vfs,
   worker_threads? : Int = 4,
   app_dir? : String? = None,
   native_window? : Bool = false,
 ) -> Result[ElectronV2Runtime, String] {
-  match @libnode_ffi.platform_init(threads=worker_threads) {
-    Ok(_) => ()
-    Err(e) => return Err(e)
-  }
+  ignore(worker_threads)
   let gpui_host = match start_gpui_host(native_window) {
     Ok(h) => h
-    Err(e) => {
-      let _ = @libnode_ffi.platform_shutdown()
-      return Err(e)
-    }
+    Err(e) => return Err(e)
   }
   active_gpui_host.val = Some(gpui_host)
   Ok({
@@ -631,8 +618,6 @@ pub fn ElectronV2Runtime::start(
     next_image_id: 1U,
     shutting_down: false,
     session_auth: None,
-    v8_preload_contexts_base: v8_preload_contexts_total.val,
-    v8_renderer_contexts_base: v8_renderer_contexts_total.val,
   })
 }
 
@@ -687,91 +672,34 @@ pub fn ElectronV2Runtime::has_scheme(
 }
 
 ///|
-fn new_document() -> Result[(@libnode_ffi.V8Isolate, @libnode_ffi.V8Context, @libnode_ffi.V8Context, RendererRealm?, RendererRealm?), String] {
-  match (registered_preload_backend.val, registered_renderer_backend.val) {
-    (Some(preload_backend), Some(renderer_backend)) => {
-      let preload_realm = match (preload_backend.create_realm)() {
+fn new_document() -> Result[(RendererRealm, RendererRealm), String] {
+  let preload_realm = match registered_preload_backend.val {
+    Some(backend) =>
+      match (backend.create_realm)() {
         Ok(r) => r
         Err(e) => return Err(e)
       }
-      match (renderer_backend.create_realm)() {
-        Ok(renderer_realm) =>
-          Ok((
-            @libnode_ffi.V8Isolate::empty(),
-            @libnode_ffi.V8Context::empty(@libnode_ffi.ContextKind::Preload),
-            @libnode_ffi.V8Context::empty(@libnode_ffi.ContextKind::Renderer),
-            Some(preload_realm),
-            Some(renderer_realm),
-          ))
-        Err(e) => {
-          (preload_realm.dispose)()
-          Err(e)
-        }
-      }
-    }
-    (Some(_), None) =>
-      Err("custom preload backend requires a custom renderer backend")
-    (None, Some(renderer_backend)) => {
-      let isolate = match @libnode_ffi.isolate_create() {
-        Ok(i) => i
+    None =>
+      match create_default_heme_realm() {
+        Ok(r) => r
         Err(e) => return Err(e)
       }
-      let preload_ctx = match
-        isolate.create_context(@libnode_ffi.ContextKind::Preload) {
-        Ok(c) => c
-        Err(e) => {
-          let _ = isolate.destroy()
-          return Err(e)
-        }
-      }
-      v8_preload_contexts_total.val = v8_preload_contexts_total.val + 1
-      match (renderer_backend.create_realm)() {
-        Ok(realm) =>
-          Ok((
-            isolate,
-            preload_ctx,
-            @libnode_ffi.V8Context::empty(@libnode_ffi.ContextKind::Renderer),
-            None,
-            Some(realm),
-          ))
-        Err(e) => {
-          let _ = preload_ctx.destroy()
-          let _ = isolate.destroy()
-          Err(e)
-        }
-      }
-    }
-    (None, None) => {
-      let isolate = match @libnode_ffi.isolate_create() {
-        Ok(i) => i
-        Err(e) => return Err(e)
-      }
-      let preload_ctx = match
-        isolate.create_context(@libnode_ffi.ContextKind::Preload) {
-        Ok(c) => c
-        Err(e) => {
-          let _ = isolate.destroy()
-          return Err(e)
-        }
-      }
-      v8_preload_contexts_total.val = v8_preload_contexts_total.val + 1
-      let renderer_ctx = match
-        isolate.create_context(@libnode_ffi.ContextKind::Renderer) {
-        Ok(c) => c
-        Err(e) => {
-          let _ = preload_ctx.destroy()
-          let _ = isolate.destroy()
-          return Err(e)
-        }
-      }
-      v8_renderer_contexts_total.val = v8_renderer_contexts_total.val + 1
-      Ok((isolate, preload_ctx, renderer_ctx, None, None))
+  }
+  let renderer_res = match registered_renderer_backend.val {
+    Some(backend) => (backend.create_realm)()
+    None => create_default_heme_realm()
+  }
+  match renderer_res {
+    Ok(renderer_realm) => Ok((preload_realm, renderer_realm))
+    Err(e) => {
+      (preload_realm.dispose)()
+      Err(e)
     }
   }
 }
 
 ///|
-/// The isolate (or custom realms) owns both realms, including queued microtasks and bridge proxies.
+/// Dispose both Preload and Renderer realms, including queued microtasks and bridge proxies.
 pub fn ManagedWindow::discard_document(self : ManagedWindow) -> Result[Unit, String] {
   self.redraw_pending = false
   self.layout_resync_pending = false
@@ -786,20 +714,16 @@ pub fn ManagedWindow::discard_document(self : ManagedWindow) -> Result[Unit, Str
       (realm.dispose)()
       self.preload_realm = None
     }
-    None => {
-      let _ = self.preload_ctx.destroy()
-    }
+    None => ()
   }
   match self.renderer_realm {
     Some(realm) => {
       (realm.dispose)()
       self.renderer_realm = None
     }
-    None => {
-      let _ = self.renderer_ctx.destroy()
-    }
+    None => ()
   }
-  self.isolate.destroy()
+  Ok(())
 }
 
 ///|
@@ -817,12 +741,9 @@ pub fn ManagedWindow::begin_document(self : ManagedWindow) -> Result[Unit, Strin
   guard self.discard_document() is Ok(_) else { return Err("document teardown failed") }
   match new_document() {
     Err(e) => Err(e)
-    Ok((isolate, preload, renderer, preload_realm, renderer_realm)) => {
-      self.isolate = isolate
-      self.preload_ctx = preload
-      self.renderer_ctx = renderer
-      self.preload_realm = preload_realm
-      self.renderer_realm = renderer_realm
+    Ok((preload_realm, renderer_realm)) => {
+      self.preload_realm = Some(preload_realm)
+      self.renderer_realm = Some(renderer_realm)
       self.bridge_installed = false
       self.bridge_token = ""
       self.flushing_bridge = false
@@ -832,7 +753,7 @@ pub fn ManagedWindow::begin_document(self : ManagedWindow) -> Result[Unit, Strin
 }
 
 ///|
-/// Open a BrowserWindow with an isolated V8 Isolate and separate Preload/Renderer Contexts.
+/// Open a BrowserWindow with isolated Preload and Renderer realms.
 pub fn ElectronV2Runtime::create_window(
   self : ElectronV2Runtime,
   title : String,
@@ -850,7 +771,7 @@ pub fn ElectronV2Runtime::create_window(
     Ok(w) => w
     Err(e) => return Err(e)
   }
-  let (isolate, preload_ctx, renderer_ctx, preload_realm, renderer_realm) = match new_document() {
+  let (preload_realm, renderer_realm) = match new_document() {
     Ok(doc) => doc
     Err(e) => {
       let _ = self.gpui_host.destroy_window(gpui_window)
@@ -868,11 +789,8 @@ pub fn ElectronV2Runtime::create_window(
     last_capture_w: 0,
     last_capture_h: 0,
     last_capture_rgba: None,
-    isolate,
-    preload_ctx,
-    renderer_ctx,
-    preload_realm,
-    renderer_realm,
+    preload_realm: Some(preload_realm),
+    renderer_realm: Some(renderer_realm),
     bridge_installed: false,
     bridge_token: "",
     flushing_bridge: false,
@@ -1441,7 +1359,7 @@ pub fn ElectronV2Runtime::load_url(
 }
 
 ///|
-/// Expose a frozen Preload API object to the window's Renderer Context via contextBridge.
+/// Expose a frozen Preload API object to the window's Renderer Realm via serialized contextBridge.
 pub fn ElectronV2Runtime::expose_in_main_world(
   self : ElectronV2Runtime,
   window_id : UInt64,
@@ -1450,17 +1368,7 @@ pub fn ElectronV2Runtime::expose_in_main_world(
 ) -> Result[Unit, String] {
   match self.windows.get(window_id) {
     None => Err("unknown BrowserWindow id")
-    Some(win) =>
-      if win.renderer_realm is Some(_) {
-        win.expose_serialized_bridge(api_key, descriptor_json)
-      } else {
-        @libnode_ffi.context_bridge_expose(
-          win.preload_ctx,
-          win.renderer_ctx,
-          api_key,
-          descriptor_json,
-        )
-      }
+    Some(win) => win.expose_serialized_bridge(api_key, descriptor_json)
   }
 }
 
@@ -1546,8 +1454,8 @@ pub fn ElectronV2Runtime::register_image(
 /// Ordered teardown:
 /// 1. Reject new requests (`shutting_down = true`)
 /// 2. Invalidate scoped session credentials
-/// 3. Revoke Preload/Renderer handles & destroy window contexts/isolates/GPUI windows
-/// 4. Stop `gpui.mbt` host and shut down shared V8/Node platform
+/// 3. Revoke Preload/Renderer handles & destroy window realms/GPUI windows
+/// 4. Stop `gpui.mbt` host
 pub fn ElectronV2Runtime::shutdown(self : ElectronV2Runtime) -> Result[Unit, String] {
   self.shutting_down = true
   match self.session_auth {
@@ -1566,5 +1474,5 @@ pub fn ElectronV2Runtime::shutdown(self : ElectronV2Runtime) -> Result[Unit, Str
   self.gpui_to_window_id.clear()
   active_gpui_host.val = None
   let _ = self.gpui_host.stop()
-  @libnode_ffi.platform_shutdown()
+  Ok(())
 }
