@@ -1,0 +1,1546 @@
+{
+  "schema": 1,
+  "name": "Fractional signed scroll limits and real input",
+  "windows": {
+    "main": {
+      "size": [
+        660,
+        400
+      ]
+    }
+  },
+  "probes": {
+    "left": {
+      "id": "left"
+    },
+    "bottom": {
+      "id": "bottom"
+    },
+    "row": {
+      "id": "row"
+    },
+    "column": {
+      "id": "column"
+    },
+    "next": {
+      "id": "next"
+    },
+    "status0": {
+      "id": "status",
+      "text": "M0 0 0 200 301 164 287 -100.5 -38.5 H0"
+    },
+    "status1": {
+      "id": "status",
+      "text": "M1 1 1 200 301 164 287 -101.5 -39.5 H0"
+    },
+    "status2": {
+      "id": "status",
+      "text": "M2 -100 -122 200 301 164 287 -0.5 83.5 H0"
+    },
+    "status3": {
+      "id": "status",
+      "text": "M2 -100 -122 200 301 164 287 -0.5 83.5 H1"
+    },
+    "status4": {
+      "id": "status",
+      "text": "M2 -100 -122 200 301 164 287 -0.5 83.5 H2"
+    },
+    "status5": {
+      "id": "status",
+      "text": "M3 0 0 200 301 164 287 -100.5 -38.5 H2"
+    },
+    "status6": {
+      "id": "status",
+      "text": "M4 0 0 200 300 164 286 -100 -38 H2"
+    },
+    "status7": {
+      "id": "status",
+      "text": "M5 -100 -122 200 300 164 286 0 84 H2"
+    },
+    "status8": {
+      "id": "status",
+      "text": "M6 1 1 200 301 164 287 -101.5 -39.5 H2"
+    },
+    "status9": {
+      "id": "status",
+      "text": "M7 0 0 200 300 164 286 -100.25 -38.25 H2"
+    },
+    "status10": {
+      "id": "status",
+      "text": "M8 -100 -122 200 301 164 287 -0.75 83.25 H2"
+    },
+    "status11": {
+      "id": "status",
+      "text": "M9 1 1 200 301 164 287 -101.75 -39.75 H2"
+    }
+  },
+  "steps": [
+    {
+      "id": "open",
+      "window": "main",
+      "observe": [
+        "left",
+        "bottom",
+        "row",
+        "column",
+        "next",
+        "status0"
+      ],
+      "ready": [
+        "status0"
+      ]
+    },
+    {
+      "id": "positive",
+      "window": "main",
+      "observe": [
+        "left",
+        "bottom",
+        "row",
+        "column",
+        "next",
+        "status1"
+      ],
+      "ready": [
+        "status1"
+      ],
+      "action": {
+        "type": "click",
+        "at": [
+          450,
+          54
+        ]
+      },
+      "checks": [
+        {
+          "probe": "left",
+          "axis": "x",
+          "from": "open",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "left",
+          "axis": "y",
+          "from": "open",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "bottom",
+          "axis": "x",
+          "from": "open",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "bottom",
+          "axis": "y",
+          "from": "open",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "row",
+          "axis": "x",
+          "from": "open",
+          "range": [
+            -1.0,
+            -1.0
+          ]
+        },
+        {
+          "probe": "row",
+          "axis": "y",
+          "from": "open",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "column",
+          "axis": "x",
+          "from": "open",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "column",
+          "axis": "y",
+          "from": "open",
+          "range": [
+            -1.0,
+            -1.0
+          ]
+        },
+        {
+          "probe": "next",
+          "axis": "x",
+          "from": "open",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "next",
+          "axis": "y",
+          "from": "open",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "x",
+          "from": "open",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "from": "open",
+          "range": [
+            0,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "id": "negative",
+      "window": "main",
+      "observe": [
+        "left",
+        "bottom",
+        "row",
+        "column",
+        "next",
+        "status2"
+      ],
+      "ready": [
+        "status2"
+      ],
+      "action": {
+        "type": "click",
+        "at": [
+          450,
+          54
+        ]
+      },
+      "checks": [
+        {
+          "probe": "left",
+          "axis": "x",
+          "from": "positive",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "left",
+          "axis": "y",
+          "from": "positive",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "bottom",
+          "axis": "x",
+          "from": "positive",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "bottom",
+          "axis": "y",
+          "from": "positive",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "row",
+          "axis": "x",
+          "from": "positive",
+          "range": [
+            101.0,
+            101.0
+          ]
+        },
+        {
+          "probe": "row",
+          "axis": "y",
+          "from": "positive",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "column",
+          "axis": "x",
+          "from": "positive",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "column",
+          "axis": "y",
+          "from": "positive",
+          "range": [
+            123.0,
+            123.0
+          ]
+        },
+        {
+          "probe": "next",
+          "axis": "x",
+          "from": "positive",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "next",
+          "axis": "y",
+          "from": "positive",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "x",
+          "from": "positive",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "from": "positive",
+          "range": [
+            0,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "id": "hit-row",
+      "window": "main",
+      "observe": [
+        "left",
+        "bottom",
+        "row",
+        "column",
+        "next",
+        "status3"
+      ],
+      "ready": [
+        "status3"
+      ],
+      "action": {
+        "type": "click",
+        "at": [
+          10,
+          20
+        ]
+      },
+      "checks": [
+        {
+          "probe": "left",
+          "axis": "x",
+          "from": "negative",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "left",
+          "axis": "y",
+          "from": "negative",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "bottom",
+          "axis": "x",
+          "from": "negative",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "bottom",
+          "axis": "y",
+          "from": "negative",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "row",
+          "axis": "x",
+          "from": "negative",
+          "range": [
+            0.0,
+            0.0
+          ]
+        },
+        {
+          "probe": "row",
+          "axis": "y",
+          "from": "negative",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "column",
+          "axis": "x",
+          "from": "negative",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "column",
+          "axis": "y",
+          "from": "negative",
+          "range": [
+            0.0,
+            0.0
+          ]
+        },
+        {
+          "probe": "next",
+          "axis": "x",
+          "from": "negative",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "next",
+          "axis": "y",
+          "from": "negative",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "x",
+          "from": "negative",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "from": "negative",
+          "range": [
+            0,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "id": "hit-column",
+      "window": "main",
+      "observe": [
+        "left",
+        "bottom",
+        "row",
+        "column",
+        "next",
+        "status4"
+      ],
+      "ready": [
+        "status4"
+      ],
+      "action": {
+        "type": "click",
+        "at": [
+          10,
+          110
+        ]
+      },
+      "checks": [
+        {
+          "probe": "left",
+          "axis": "x",
+          "from": "hit-row",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "left",
+          "axis": "y",
+          "from": "hit-row",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "bottom",
+          "axis": "x",
+          "from": "hit-row",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "bottom",
+          "axis": "y",
+          "from": "hit-row",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "row",
+          "axis": "x",
+          "from": "hit-row",
+          "range": [
+            0.0,
+            0.0
+          ]
+        },
+        {
+          "probe": "row",
+          "axis": "y",
+          "from": "hit-row",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "column",
+          "axis": "x",
+          "from": "hit-row",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "column",
+          "axis": "y",
+          "from": "hit-row",
+          "range": [
+            0.0,
+            0.0
+          ]
+        },
+        {
+          "probe": "next",
+          "axis": "x",
+          "from": "hit-row",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "next",
+          "axis": "y",
+          "from": "hit-row",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "x",
+          "from": "hit-row",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "from": "hit-row",
+          "range": [
+            0,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "id": "zero",
+      "window": "main",
+      "observe": [
+        "left",
+        "bottom",
+        "row",
+        "column",
+        "next",
+        "status5"
+      ],
+      "ready": [
+        "status5"
+      ],
+      "action": {
+        "type": "click",
+        "at": [
+          450,
+          54
+        ]
+      },
+      "checks": [
+        {
+          "probe": "left",
+          "axis": "x",
+          "from": "hit-column",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "left",
+          "axis": "y",
+          "from": "hit-column",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "bottom",
+          "axis": "x",
+          "from": "hit-column",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "bottom",
+          "axis": "y",
+          "from": "hit-column",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "row",
+          "axis": "x",
+          "from": "hit-column",
+          "range": [
+            -100.0,
+            -100.0
+          ]
+        },
+        {
+          "probe": "row",
+          "axis": "y",
+          "from": "hit-column",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "column",
+          "axis": "x",
+          "from": "hit-column",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "column",
+          "axis": "y",
+          "from": "hit-column",
+          "range": [
+            -122.0,
+            -122.0
+          ]
+        },
+        {
+          "probe": "next",
+          "axis": "x",
+          "from": "hit-column",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "next",
+          "axis": "y",
+          "from": "hit-column",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "x",
+          "from": "hit-column",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "from": "hit-column",
+          "range": [
+            0,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "id": "grow-integer",
+      "window": "main",
+      "observe": [
+        "left",
+        "bottom",
+        "row",
+        "column",
+        "next",
+        "status6"
+      ],
+      "ready": [
+        "status6"
+      ],
+      "action": {
+        "type": "click",
+        "at": [
+          450,
+          54
+        ]
+      },
+      "checks": [
+        {
+          "probe": "left",
+          "axis": "x",
+          "from": "zero",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "left",
+          "axis": "y",
+          "from": "zero",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "bottom",
+          "axis": "x",
+          "from": "zero",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "bottom",
+          "axis": "y",
+          "from": "zero",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "row",
+          "axis": "x",
+          "from": "zero",
+          "range": [
+            0.5,
+            0.5
+          ]
+        },
+        {
+          "probe": "row",
+          "axis": "y",
+          "from": "zero",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "column",
+          "axis": "x",
+          "from": "zero",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "column",
+          "axis": "y",
+          "from": "zero",
+          "range": [
+            0.5,
+            0.5
+          ]
+        },
+        {
+          "probe": "next",
+          "axis": "x",
+          "from": "zero",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "next",
+          "axis": "y",
+          "from": "zero",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "x",
+          "from": "zero",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "from": "zero",
+          "range": [
+            0,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "id": "negative-integer",
+      "window": "main",
+      "observe": [
+        "left",
+        "bottom",
+        "row",
+        "column",
+        "next",
+        "status7"
+      ],
+      "ready": [
+        "status7"
+      ],
+      "action": {
+        "type": "click",
+        "at": [
+          450,
+          54
+        ]
+      },
+      "checks": [
+        {
+          "probe": "left",
+          "axis": "x",
+          "from": "grow-integer",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "left",
+          "axis": "y",
+          "from": "grow-integer",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "bottom",
+          "axis": "x",
+          "from": "grow-integer",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "bottom",
+          "axis": "y",
+          "from": "grow-integer",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "row",
+          "axis": "x",
+          "from": "grow-integer",
+          "range": [
+            100,
+            100
+          ]
+        },
+        {
+          "probe": "row",
+          "axis": "y",
+          "from": "grow-integer",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "column",
+          "axis": "x",
+          "from": "grow-integer",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "column",
+          "axis": "y",
+          "from": "grow-integer",
+          "range": [
+            122,
+            122
+          ]
+        },
+        {
+          "probe": "next",
+          "axis": "x",
+          "from": "grow-integer",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "next",
+          "axis": "y",
+          "from": "grow-integer",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "x",
+          "from": "grow-integer",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "from": "grow-integer",
+          "range": [
+            0,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "id": "grow-half",
+      "window": "main",
+      "observe": [
+        "left",
+        "bottom",
+        "row",
+        "column",
+        "next",
+        "status8"
+      ],
+      "ready": [
+        "status8"
+      ],
+      "action": {
+        "type": "click",
+        "at": [
+          450,
+          54
+        ]
+      },
+      "checks": [
+        {
+          "probe": "left",
+          "axis": "x",
+          "from": "negative-integer",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "left",
+          "axis": "y",
+          "from": "negative-integer",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "bottom",
+          "axis": "x",
+          "from": "negative-integer",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "bottom",
+          "axis": "y",
+          "from": "negative-integer",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "row",
+          "axis": "x",
+          "from": "negative-integer",
+          "range": [
+            -101.5,
+            -101.5
+          ]
+        },
+        {
+          "probe": "row",
+          "axis": "y",
+          "from": "negative-integer",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "column",
+          "axis": "x",
+          "from": "negative-integer",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "column",
+          "axis": "y",
+          "from": "negative-integer",
+          "range": [
+            -123.5,
+            -123.5
+          ]
+        },
+        {
+          "probe": "next",
+          "axis": "x",
+          "from": "negative-integer",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "next",
+          "axis": "y",
+          "from": "negative-integer",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "x",
+          "from": "negative-integer",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "from": "negative-integer",
+          "range": [
+            0,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "id": "shrink-quarter",
+      "window": "main",
+      "observe": [
+        "left",
+        "bottom",
+        "row",
+        "column",
+        "next",
+        "status9"
+      ],
+      "ready": [
+        "status9"
+      ],
+      "action": {
+        "type": "click",
+        "at": [
+          450,
+          54
+        ]
+      },
+      "checks": [
+        {
+          "probe": "left",
+          "axis": "x",
+          "from": "grow-half",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "left",
+          "axis": "y",
+          "from": "grow-half",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "bottom",
+          "axis": "x",
+          "from": "grow-half",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "bottom",
+          "axis": "y",
+          "from": "grow-half",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "row",
+          "axis": "x",
+          "from": "grow-half",
+          "range": [
+            1.25,
+            1.25
+          ]
+        },
+        {
+          "probe": "row",
+          "axis": "y",
+          "from": "grow-half",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "column",
+          "axis": "x",
+          "from": "grow-half",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "column",
+          "axis": "y",
+          "from": "grow-half",
+          "range": [
+            1.25,
+            1.25
+          ]
+        },
+        {
+          "probe": "next",
+          "axis": "x",
+          "from": "grow-half",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "next",
+          "axis": "y",
+          "from": "grow-half",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "x",
+          "from": "grow-half",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "from": "grow-half",
+          "range": [
+            0,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "id": "negative-three-quarter",
+      "window": "main",
+      "observe": [
+        "left",
+        "bottom",
+        "row",
+        "column",
+        "next",
+        "status10"
+      ],
+      "ready": [
+        "status10"
+      ],
+      "action": {
+        "type": "click",
+        "at": [
+          450,
+          54
+        ]
+      },
+      "checks": [
+        {
+          "probe": "left",
+          "axis": "x",
+          "from": "shrink-quarter",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "left",
+          "axis": "y",
+          "from": "shrink-quarter",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "bottom",
+          "axis": "x",
+          "from": "shrink-quarter",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "bottom",
+          "axis": "y",
+          "from": "shrink-quarter",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "row",
+          "axis": "x",
+          "from": "shrink-quarter",
+          "range": [
+            99.5,
+            99.5
+          ]
+        },
+        {
+          "probe": "row",
+          "axis": "y",
+          "from": "shrink-quarter",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "column",
+          "axis": "x",
+          "from": "shrink-quarter",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "column",
+          "axis": "y",
+          "from": "shrink-quarter",
+          "range": [
+            121.5,
+            121.5
+          ]
+        },
+        {
+          "probe": "next",
+          "axis": "x",
+          "from": "shrink-quarter",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "next",
+          "axis": "y",
+          "from": "shrink-quarter",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "x",
+          "from": "shrink-quarter",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "from": "shrink-quarter",
+          "range": [
+            0,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "id": "positive-three-quarter",
+      "window": "main",
+      "observe": [
+        "left",
+        "bottom",
+        "row",
+        "column",
+        "next",
+        "status11"
+      ],
+      "ready": [
+        "status11"
+      ],
+      "action": {
+        "type": "click",
+        "at": [
+          450,
+          54
+        ]
+      },
+      "checks": [
+        {
+          "probe": "left",
+          "axis": "x",
+          "from": "negative-three-quarter",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "left",
+          "axis": "y",
+          "from": "negative-three-quarter",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "bottom",
+          "axis": "x",
+          "from": "negative-three-quarter",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "bottom",
+          "axis": "y",
+          "from": "negative-three-quarter",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "row",
+          "axis": "x",
+          "from": "negative-three-quarter",
+          "range": [
+            -101.0,
+            -101.0
+          ]
+        },
+        {
+          "probe": "row",
+          "axis": "y",
+          "from": "negative-three-quarter",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "column",
+          "axis": "x",
+          "from": "negative-three-quarter",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "column",
+          "axis": "y",
+          "from": "negative-three-quarter",
+          "range": [
+            -123.0,
+            -123.0
+          ]
+        },
+        {
+          "probe": "next",
+          "axis": "x",
+          "from": "negative-three-quarter",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "next",
+          "axis": "y",
+          "from": "negative-three-quarter",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "x",
+          "from": "negative-three-quarter",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "from": "negative-three-quarter",
+          "range": [
+            0,
+            0
+          ]
+        }
+      ]
+    }
+  ]
+}

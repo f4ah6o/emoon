@@ -1,0 +1,2152 @@
+{
+  "schema": 1,
+  "name": "Mask clip paint versus real pointer ownership",
+  "windows": {
+    "main": {
+      "size": [
+        660,
+        400
+      ]
+    }
+  },
+  "probes": {
+    "base": {
+      "id": "base"
+    },
+    "tile": {
+      "id": "tile"
+    },
+    "cover": {
+      "id": "cover"
+    },
+    "next": {
+      "id": "next"
+    },
+    "status0": {
+      "id": "status",
+      "text": "M0 T0 B0 C0"
+    },
+    "status1": {
+      "id": "status",
+      "text": "M0 T1 B0 C0"
+    },
+    "status2": {
+      "id": "status",
+      "text": "M0 T2 B0 C0"
+    },
+    "status3": {
+      "id": "status",
+      "text": "M1 T2 B0 C0"
+    },
+    "status4": {
+      "id": "status",
+      "text": "M1 T3 B0 C0"
+    },
+    "status5": {
+      "id": "status",
+      "text": "M2 T3 B0 C0"
+    },
+    "status6": {
+      "id": "status",
+      "text": "M2 T4 B0 C0"
+    },
+    "status7": {
+      "id": "status",
+      "text": "M3 T4 B0 C0"
+    },
+    "status8": {
+      "id": "status",
+      "text": "M3 T5 B0 C0"
+    },
+    "status9": {
+      "id": "status",
+      "text": "M4 T5 B0 C0"
+    },
+    "status10": {
+      "id": "status",
+      "text": "M4 T5 B0 C0"
+    },
+    "status11": {
+      "id": "status",
+      "text": "M5 T5 B0 C0"
+    },
+    "status12": {
+      "id": "status",
+      "text": "M5 T6 B0 C0"
+    },
+    "status13": {
+      "id": "status",
+      "text": "M6 T6 B0 C0"
+    },
+    "status14": {
+      "id": "status",
+      "text": "M6 T6 B1 C0"
+    },
+    "status15": {
+      "id": "status",
+      "text": "M7 T6 B1 C0"
+    },
+    "status16": {
+      "id": "status",
+      "text": "M8 T6 B1 C0"
+    },
+    "status17": {
+      "id": "status",
+      "text": "M9 T6 B1 C0"
+    },
+    "status18": {
+      "id": "status",
+      "text": "M9 T7 B1 C0"
+    }
+  },
+  "steps": [
+    {
+      "id": "open",
+      "window": "main",
+      "observe": [
+        "base",
+        "tile",
+        "cover",
+        "next",
+        "status0"
+      ],
+      "ready": [
+        "status0"
+      ]
+    },
+    {
+      "id": "masked-left-hit",
+      "window": "main",
+      "observe": [
+        "base",
+        "tile",
+        "cover",
+        "next",
+        "status1"
+      ],
+      "ready": [
+        "status1"
+      ],
+      "action": {
+        "type": "click",
+        "at": [
+          20,
+          25
+        ]
+      },
+      "checks": [
+        {
+          "probe": "base",
+          "axis": "x",
+          "from": "open",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "base",
+          "axis": "y",
+          "from": "open",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "cover",
+          "axis": "x",
+          "from": "open",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "cover",
+          "axis": "y",
+          "from": "open",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "next",
+          "axis": "x",
+          "from": "open",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "next",
+          "axis": "y",
+          "from": "open",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "x",
+          "from": "open",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "from": "open",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "tile",
+          "axis": "x",
+          "from": "open",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "tile",
+          "axis": "y",
+          "from": "open",
+          "range": [
+            0,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "id": "masked-right-hit",
+      "window": "main",
+      "observe": [
+        "base",
+        "tile",
+        "cover",
+        "next",
+        "status2"
+      ],
+      "ready": [
+        "status2"
+      ],
+      "action": {
+        "type": "click",
+        "at": [
+          109,
+          25
+        ]
+      },
+      "checks": [
+        {
+          "probe": "base",
+          "axis": "x",
+          "from": "masked-left-hit",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "base",
+          "axis": "y",
+          "from": "masked-left-hit",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "cover",
+          "axis": "x",
+          "from": "masked-left-hit",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "cover",
+          "axis": "y",
+          "from": "masked-left-hit",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "next",
+          "axis": "x",
+          "from": "masked-left-hit",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "next",
+          "axis": "y",
+          "from": "masked-left-hit",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "x",
+          "from": "masked-left-hit",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "from": "masked-left-hit",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "tile",
+          "axis": "x",
+          "from": "masked-left-hit",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "tile",
+          "axis": "y",
+          "from": "masked-left-hit",
+          "range": [
+            0,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "id": "content",
+      "window": "main",
+      "observe": [
+        "base",
+        "tile",
+        "cover",
+        "next",
+        "status3"
+      ],
+      "ready": [
+        "status3"
+      ],
+      "action": {
+        "type": "click",
+        "at": [
+          450,
+          54
+        ]
+      },
+      "checks": [
+        {
+          "probe": "base",
+          "axis": "x",
+          "from": "masked-right-hit",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "base",
+          "axis": "y",
+          "from": "masked-right-hit",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "cover",
+          "axis": "x",
+          "from": "masked-right-hit",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "cover",
+          "axis": "y",
+          "from": "masked-right-hit",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "next",
+          "axis": "x",
+          "from": "masked-right-hit",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "next",
+          "axis": "y",
+          "from": "masked-right-hit",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "x",
+          "from": "masked-right-hit",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "from": "masked-right-hit",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "tile",
+          "axis": "x",
+          "from": "masked-right-hit",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "tile",
+          "axis": "y",
+          "from": "masked-right-hit",
+          "range": [
+            0,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "id": "content-masked-hit",
+      "window": "main",
+      "observe": [
+        "base",
+        "tile",
+        "cover",
+        "next",
+        "status4"
+      ],
+      "ready": [
+        "status4"
+      ],
+      "action": {
+        "type": "click",
+        "at": [
+          28,
+          25
+        ]
+      },
+      "checks": [
+        {
+          "probe": "base",
+          "axis": "x",
+          "from": "content",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "base",
+          "axis": "y",
+          "from": "content",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "cover",
+          "axis": "x",
+          "from": "content",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "cover",
+          "axis": "y",
+          "from": "content",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "next",
+          "axis": "x",
+          "from": "content",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "next",
+          "axis": "y",
+          "from": "content",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "x",
+          "from": "content",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "from": "content",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "tile",
+          "axis": "x",
+          "from": "content",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "tile",
+          "axis": "y",
+          "from": "content",
+          "range": [
+            0,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "id": "repeat-x",
+      "window": "main",
+      "observe": [
+        "base",
+        "tile",
+        "cover",
+        "next",
+        "status5"
+      ],
+      "ready": [
+        "status5"
+      ],
+      "action": {
+        "type": "click",
+        "at": [
+          450,
+          54
+        ]
+      },
+      "checks": [
+        {
+          "probe": "base",
+          "axis": "x",
+          "from": "content-masked-hit",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "base",
+          "axis": "y",
+          "from": "content-masked-hit",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "cover",
+          "axis": "x",
+          "from": "content-masked-hit",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "cover",
+          "axis": "y",
+          "from": "content-masked-hit",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "next",
+          "axis": "x",
+          "from": "content-masked-hit",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "next",
+          "axis": "y",
+          "from": "content-masked-hit",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "x",
+          "from": "content-masked-hit",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "from": "content-masked-hit",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "tile",
+          "axis": "x",
+          "from": "content-masked-hit",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "tile",
+          "axis": "y",
+          "from": "content-masked-hit",
+          "range": [
+            0,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "id": "repeat-x-hit",
+      "window": "main",
+      "observe": [
+        "base",
+        "tile",
+        "cover",
+        "next",
+        "status6"
+      ],
+      "ready": [
+        "status6"
+      ],
+      "action": {
+        "type": "click",
+        "at": [
+          118,
+          25
+        ]
+      },
+      "checks": [
+        {
+          "probe": "base",
+          "axis": "x",
+          "from": "repeat-x",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "base",
+          "axis": "y",
+          "from": "repeat-x",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "cover",
+          "axis": "x",
+          "from": "repeat-x",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "cover",
+          "axis": "y",
+          "from": "repeat-x",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "next",
+          "axis": "x",
+          "from": "repeat-x",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "next",
+          "axis": "y",
+          "from": "repeat-x",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "x",
+          "from": "repeat-x",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "from": "repeat-x",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "tile",
+          "axis": "x",
+          "from": "repeat-x",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "tile",
+          "axis": "y",
+          "from": "repeat-x",
+          "range": [
+            0,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "id": "repeat-y",
+      "window": "main",
+      "observe": [
+        "base",
+        "tile",
+        "cover",
+        "next",
+        "status7"
+      ],
+      "ready": [
+        "status7"
+      ],
+      "action": {
+        "type": "click",
+        "at": [
+          450,
+          54
+        ]
+      },
+      "checks": [
+        {
+          "probe": "base",
+          "axis": "x",
+          "from": "repeat-x-hit",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "base",
+          "axis": "y",
+          "from": "repeat-x-hit",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "cover",
+          "axis": "x",
+          "from": "repeat-x-hit",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "cover",
+          "axis": "y",
+          "from": "repeat-x-hit",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "next",
+          "axis": "x",
+          "from": "repeat-x-hit",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "next",
+          "axis": "y",
+          "from": "repeat-x-hit",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "x",
+          "from": "repeat-x-hit",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "from": "repeat-x-hit",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "tile",
+          "axis": "x",
+          "from": "repeat-x-hit",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "tile",
+          "axis": "y",
+          "from": "repeat-x-hit",
+          "range": [
+            0,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "id": "repeat-y-hit",
+      "window": "main",
+      "observe": [
+        "base",
+        "tile",
+        "cover",
+        "next",
+        "status8"
+      ],
+      "ready": [
+        "status8"
+      ],
+      "action": {
+        "type": "click",
+        "at": [
+          118,
+          25
+        ]
+      },
+      "checks": [
+        {
+          "probe": "base",
+          "axis": "x",
+          "from": "repeat-y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "base",
+          "axis": "y",
+          "from": "repeat-y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "cover",
+          "axis": "x",
+          "from": "repeat-y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "cover",
+          "axis": "y",
+          "from": "repeat-y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "next",
+          "axis": "x",
+          "from": "repeat-y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "next",
+          "axis": "y",
+          "from": "repeat-y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "x",
+          "from": "repeat-y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "from": "repeat-y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "tile",
+          "axis": "x",
+          "from": "repeat-y",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "tile",
+          "axis": "y",
+          "from": "repeat-y",
+          "range": [
+            0,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "id": "flow",
+      "window": "main",
+      "observe": [
+        "base",
+        "tile",
+        "cover",
+        "next",
+        "status9"
+      ],
+      "ready": [
+        "status9"
+      ],
+      "action": {
+        "type": "click",
+        "at": [
+          450,
+          54
+        ]
+      },
+      "checks": [
+        {
+          "probe": "base",
+          "axis": "x",
+          "from": "repeat-y-hit",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "base",
+          "axis": "y",
+          "from": "repeat-y-hit",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "cover",
+          "axis": "x",
+          "from": "repeat-y-hit",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "cover",
+          "axis": "y",
+          "from": "repeat-y-hit",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "next",
+          "axis": "x",
+          "from": "repeat-y-hit",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "next",
+          "axis": "y",
+          "from": "repeat-y-hit",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "x",
+          "from": "repeat-y-hit",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "from": "repeat-y-hit",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "tile",
+          "axis": "x",
+          "from": "repeat-y-hit",
+          "range": [
+            29,
+            29
+          ]
+        },
+        {
+          "probe": "tile",
+          "axis": "y",
+          "from": "repeat-y-hit",
+          "range": [
+            9,
+            9
+          ]
+        }
+      ]
+    },
+    {
+      "id": "flow-outside",
+      "window": "main",
+      "observe": [
+        "base",
+        "tile",
+        "cover",
+        "next",
+        "status10"
+      ],
+      "ready": [
+        "status10"
+      ],
+      "action": {
+        "type": "click",
+        "at": [
+          110,
+          25
+        ]
+      },
+      "checks": [
+        {
+          "probe": "base",
+          "axis": "x",
+          "from": "flow",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "base",
+          "axis": "y",
+          "from": "flow",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "cover",
+          "axis": "x",
+          "from": "flow",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "cover",
+          "axis": "y",
+          "from": "flow",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "next",
+          "axis": "x",
+          "from": "flow",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "next",
+          "axis": "y",
+          "from": "flow",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "x",
+          "from": "flow",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "from": "flow",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "tile",
+          "axis": "x",
+          "from": "flow",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "tile",
+          "axis": "y",
+          "from": "flow",
+          "range": [
+            0,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "id": "contain-flow",
+      "window": "main",
+      "observe": [
+        "base",
+        "tile",
+        "cover",
+        "next",
+        "status11"
+      ],
+      "ready": [
+        "status11"
+      ],
+      "action": {
+        "type": "click",
+        "at": [
+          450,
+          54
+        ]
+      },
+      "checks": [
+        {
+          "probe": "base",
+          "axis": "x",
+          "from": "flow-outside",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "base",
+          "axis": "y",
+          "from": "flow-outside",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "cover",
+          "axis": "x",
+          "from": "flow-outside",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "cover",
+          "axis": "y",
+          "from": "flow-outside",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "next",
+          "axis": "x",
+          "from": "flow-outside",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "next",
+          "axis": "y",
+          "from": "flow-outside",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "x",
+          "from": "flow-outside",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "from": "flow-outside",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "tile",
+          "axis": "x",
+          "from": "flow-outside",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "tile",
+          "axis": "y",
+          "from": "flow-outside",
+          "range": [
+            0,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "id": "contain-flow-hit",
+      "window": "main",
+      "observe": [
+        "base",
+        "tile",
+        "cover",
+        "next",
+        "status12"
+      ],
+      "ready": [
+        "status12"
+      ],
+      "action": {
+        "type": "click",
+        "at": [
+          107,
+          25
+        ]
+      },
+      "checks": [
+        {
+          "probe": "base",
+          "axis": "x",
+          "from": "contain-flow",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "base",
+          "axis": "y",
+          "from": "contain-flow",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "cover",
+          "axis": "x",
+          "from": "contain-flow",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "cover",
+          "axis": "y",
+          "from": "contain-flow",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "next",
+          "axis": "x",
+          "from": "contain-flow",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "next",
+          "axis": "y",
+          "from": "contain-flow",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "x",
+          "from": "contain-flow",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "from": "contain-flow",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "tile",
+          "axis": "x",
+          "from": "contain-flow",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "tile",
+          "axis": "y",
+          "from": "contain-flow",
+          "range": [
+            0,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "id": "contain-raised",
+      "window": "main",
+      "observe": [
+        "base",
+        "tile",
+        "cover",
+        "next",
+        "status13"
+      ],
+      "ready": [
+        "status13"
+      ],
+      "action": {
+        "type": "click",
+        "at": [
+          450,
+          54
+        ]
+      },
+      "checks": [
+        {
+          "probe": "base",
+          "axis": "x",
+          "from": "contain-flow-hit",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "base",
+          "axis": "y",
+          "from": "contain-flow-hit",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "cover",
+          "axis": "x",
+          "from": "contain-flow-hit",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "cover",
+          "axis": "y",
+          "from": "contain-flow-hit",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "next",
+          "axis": "x",
+          "from": "contain-flow-hit",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "next",
+          "axis": "y",
+          "from": "contain-flow-hit",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "x",
+          "from": "contain-flow-hit",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "from": "contain-flow-hit",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "tile",
+          "axis": "x",
+          "from": "contain-flow-hit",
+          "range": [
+            -6,
+            -6
+          ]
+        },
+        {
+          "probe": "tile",
+          "axis": "y",
+          "from": "contain-flow-hit",
+          "range": [
+            -6,
+            -6
+          ]
+        }
+      ]
+    },
+    {
+      "id": "contain-raised-hit",
+      "window": "main",
+      "observe": [
+        "base",
+        "tile",
+        "cover",
+        "next",
+        "status14"
+      ],
+      "ready": [
+        "status14"
+      ],
+      "action": {
+        "type": "click",
+        "at": [
+          107,
+          25
+        ]
+      },
+      "checks": [
+        {
+          "probe": "base",
+          "axis": "x",
+          "from": "contain-raised",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "base",
+          "axis": "y",
+          "from": "contain-raised",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "cover",
+          "axis": "x",
+          "from": "contain-raised",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "cover",
+          "axis": "y",
+          "from": "contain-raised",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "next",
+          "axis": "x",
+          "from": "contain-raised",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "next",
+          "axis": "y",
+          "from": "contain-raised",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "x",
+          "from": "contain-raised",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "from": "contain-raised",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "tile",
+          "axis": "x",
+          "from": "contain-raised",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "tile",
+          "axis": "y",
+          "from": "contain-raised",
+          "range": [
+            0,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "id": "variable-content",
+      "window": "main",
+      "observe": [
+        "base",
+        "tile",
+        "cover",
+        "next",
+        "status15"
+      ],
+      "ready": [
+        "status15"
+      ],
+      "action": {
+        "type": "click",
+        "at": [
+          450,
+          54
+        ]
+      },
+      "checks": [
+        {
+          "probe": "base",
+          "axis": "x",
+          "from": "contain-raised-hit",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "base",
+          "axis": "y",
+          "from": "contain-raised-hit",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "cover",
+          "axis": "x",
+          "from": "contain-raised-hit",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "cover",
+          "axis": "y",
+          "from": "contain-raised-hit",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "next",
+          "axis": "x",
+          "from": "contain-raised-hit",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "next",
+          "axis": "y",
+          "from": "contain-raised-hit",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "x",
+          "from": "contain-raised-hit",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "from": "contain-raised-hit",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "tile",
+          "axis": "x",
+          "from": "contain-raised-hit",
+          "range": [
+            -23,
+            -23
+          ]
+        },
+        {
+          "probe": "tile",
+          "axis": "y",
+          "from": "contain-raised-hit",
+          "range": [
+            -3,
+            -3
+          ]
+        }
+      ]
+    },
+    {
+      "id": "shorthand-reset",
+      "window": "main",
+      "observe": [
+        "base",
+        "tile",
+        "cover",
+        "next",
+        "status16"
+      ],
+      "ready": [
+        "status16"
+      ],
+      "action": {
+        "type": "click",
+        "at": [
+          450,
+          54
+        ]
+      },
+      "checks": [
+        {
+          "probe": "base",
+          "axis": "x",
+          "from": "variable-content",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "base",
+          "axis": "y",
+          "from": "variable-content",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "cover",
+          "axis": "x",
+          "from": "variable-content",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "cover",
+          "axis": "y",
+          "from": "variable-content",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "next",
+          "axis": "x",
+          "from": "variable-content",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "next",
+          "axis": "y",
+          "from": "variable-content",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "x",
+          "from": "variable-content",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "from": "variable-content",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "tile",
+          "axis": "x",
+          "from": "variable-content",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "tile",
+          "axis": "y",
+          "from": "variable-content",
+          "range": [
+            0,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "id": "none-reset",
+      "window": "main",
+      "observe": [
+        "base",
+        "tile",
+        "cover",
+        "next",
+        "status17"
+      ],
+      "ready": [
+        "status17"
+      ],
+      "action": {
+        "type": "click",
+        "at": [
+          450,
+          54
+        ]
+      },
+      "checks": [
+        {
+          "probe": "base",
+          "axis": "x",
+          "from": "shorthand-reset",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "base",
+          "axis": "y",
+          "from": "shorthand-reset",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "cover",
+          "axis": "x",
+          "from": "shorthand-reset",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "cover",
+          "axis": "y",
+          "from": "shorthand-reset",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "next",
+          "axis": "x",
+          "from": "shorthand-reset",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "next",
+          "axis": "y",
+          "from": "shorthand-reset",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "x",
+          "from": "shorthand-reset",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "from": "shorthand-reset",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "tile",
+          "axis": "x",
+          "from": "shorthand-reset",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "tile",
+          "axis": "y",
+          "from": "shorthand-reset",
+          "range": [
+            0,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "id": "none-hit",
+      "window": "main",
+      "observe": [
+        "base",
+        "tile",
+        "cover",
+        "next",
+        "status18"
+      ],
+      "ready": [
+        "status18"
+      ],
+      "action": {
+        "type": "click",
+        "at": [
+          110,
+          25
+        ]
+      },
+      "checks": [
+        {
+          "probe": "base",
+          "axis": "x",
+          "from": "none-reset",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "base",
+          "axis": "y",
+          "from": "none-reset",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "cover",
+          "axis": "x",
+          "from": "none-reset",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "cover",
+          "axis": "y",
+          "from": "none-reset",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "next",
+          "axis": "x",
+          "from": "none-reset",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "next",
+          "axis": "y",
+          "from": "none-reset",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "x",
+          "from": "none-reset",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "from": "none-reset",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "tile",
+          "axis": "x",
+          "from": "none-reset",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "tile",
+          "axis": "y",
+          "from": "none-reset",
+          "range": [
+            0,
+            0
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -1105,3 +1105,45 @@ test "frame timer cutoff drains dual custom preload and renderer realms once" {
     assert_eq(rt.v8_preload_contexts_created(), 0)
   })
 }
+
+///|
+test "fractional overflow keeps the signed origin across immediate reads and resizes" {
+  if is_stub_shim() { return }
+  let html =
+    #|<!doctype html><html><head><style>html,body{margin:0}main{overflow:hidden;width:200px;height:84px;direction:rtl}main div{width:300.5px;height:68px}section{display:flex;flex-direction:column-reverse;overflow:hidden;width:180px;height:164px}section div{flex:none;width:146px;height:286.5px}</style></head><body><main id="left"><div id="row"></div></main><section id="bottom"><div id="column"></div></section></body></html>
+  let vfs = @assets.Vfs::new().add_utf8("edges.html", html)
+  with_runtime(vfs, rt => {
+    assert_eq(dispatch_window(rt, "[\"create\",\"view\",660,400]"), 1)
+    assert_eq(dispatch_window(rt, "[\"loadFile\",1,\"edges.html\",null]"), 1)
+    guard rt.windows.get(1UL) is Some(win) else { fail("missing window") }
+    assert_true(sync_renderer_dom(rt, 1UL))
+    let script =
+      #|(() => {
+      #|  const [x,y,r,c]=['left','bottom','row','column'].map(key=>document.getElementById(key))
+      #|  const seek=v=>{x.scrollLeft=v;y.scrollTop=v}
+      #|  const resize=f=>{r.style.width=(300+f)+'px';c.style.height=(286+f)+'px'}
+      #|  const rows=[]
+      #|  const record=()=>rows.push([x.scrollLeft, y.scrollTop, x.clientWidth, x.scrollWidth, y.clientHeight, y.scrollHeight, r.getBoundingClientRect().x,c.getBoundingClientRect().y])
+      #|  record();seek(500);record();seek(-500);record();seek(0);record()
+      #|  resize(0);seek(500);record();seek(-500);record();resize(0.5);seek(500);record()
+      #|  resize(0.25);record();resize(0.75);seek(-500);record();seek(500);record()
+      #|  return rows
+      #|})()
+    let layouts = win.layout.layout_pass_count()
+    assert_eq(
+      win.renderer_eval_json(script, "edges"),
+      Some(
+        #|[[0,0,200,301,164,287,-100.5,-38.5],[1,1,200,301,164,287,-101.5,-39.5],[-100,-122,200,301,164,287,-0.5,83.5],[0,0,200,301,164,287,-100.5,-38.5],[0,0,200,300,164,286,-100,-38],[-100,-122,200,300,164,286,0,84],[1,1,200,301,164,287,-101.5,-39.5],[0,0,200,300,164,286,-100.25,-38.25],[-100,-122,200,301,164,287,-0.75,83.25],[1,1,200,301,164,287,-101.75,-39.75]]
+      ),
+    )
+    assert_eq(win.layout.layout_pass_count(), layouts)
+    assert_true(sync_renderer_dom(rt, 1UL))
+    assert_eq(
+      win.renderer_eval_json(
+        "[document.getElementById('left').scrollLeft,document.getElementById('bottom').scrollTop]",
+        "committed",
+      ),
+      Some("[1,1]"),
+    )
+  })
+}

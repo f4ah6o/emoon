@@ -44,7 +44,7 @@ fn reveal_offset(
   size : Double,
   client : Double,
   align : String,
-  reverse? : Bool = false,
+  origin : Double,
 ) -> Double {
   let end = start + size - client
   let distance = match align {
@@ -63,7 +63,7 @@ fn reveal_offset(
       }
     }
   }
-  clamp_scroll_axis((current + distance + 0.5).floor(), limit, reverse)
+  clamp_scroll_axis((current + distance + 0.5).floor(), limit, origin)
 }
 
 ///|
@@ -93,10 +93,10 @@ fn ScrollReveal::place(
     let client = reveal_area(port.rect, hints.scroll_padding.get(port.uid), true)
     let goal = reveal_area(box, margin, false)
     let x = reveal_offset(
-      port.x, port.max_x, goal.x - client.x, goal.width, client.width, align, reverse=port.reverse_x,
+      port.x, port.max_x, goal.x - client.x, goal.width, client.width, align, port.origin_x,
     )
     let y = reveal_offset(
-      port.y, port.max_y, goal.y - client.y, goal.height, client.height, self.block, reverse=port.reverse_y,
+      port.y, port.max_y, goal.y - client.y, goal.height, client.height, self.block, port.origin_y,
     )
     if x != port.x || y != port.y {
       self.offsets.push(Json::array([

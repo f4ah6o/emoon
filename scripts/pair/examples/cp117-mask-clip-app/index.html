@@ -1,0 +1,23 @@
+<!doctype html><html><head><meta charset="utf-8"><style>
+html,*{scrollbar-width:none}body{margin:0;background:#fff;color:#203342;font:14px/20px Arial}header{height:0;width:360px}
+main{margin-left:20px;height:80px;width:90px;box-sizing:border-box;border:3px solid #164737;padding:6px;background:#164737}
+section{position:absolute;left:0;top:0;width:120px;height:64px;background:#422360}
+footer{width:68px;height:80px;background:#854525}
+#next{position:fixed;left:400px;top:36px;width:100px;height:36px}#status{position:fixed;left:20px;top:280px;width:600px;height:30px}
+.m0 main{mask-image:linear-gradient(black,black);mask-clip:padding-box}
+.m1 main{mask:linear-gradient(black,black) content-box}
+.m2 main{mask:linear-gradient(black,black) no-clip repeat-x}
+.m3 main{mask:linear-gradient(black,black) no-clip repeat-y}
+.m4 main{mask:linear-gradient(black,black) no-clip}
+.m4 section,.m5 section{position:static}
+.m5 main,.m6 main{contain:paint}
+.m7 main{--cover:linear-gradient(black,black) border-box content-box;mask:var(--cover)}
+.m8 main{mask-clip:content-box;mask:linear-gradient(black,black)}
+.m9 main{mask:linear-gradient(black,black);mask-image:none}
+.m9 section{position:fixed;z-index:1}
+</style></head><body class="m0"><header><main id="base"><section id="tile"></section></main></header><footer id="cover"></footer><button id="next">Next</button><div id="status">Starting</div><script>
+const g=id=>document.getElementById(id),status=g('status');let mode=0,t=0,b=0,c=0
+const show=()=>status.textContent='M'+mode+' T'+t+' B'+b+' C'+c
+addEventListener('click',e=>{if(e.target.id==='tile')t++;else if(e.target.id==='base')b++;else if(e.target.id==='cover')c++;else return;show()})
+g('next').onclick=()=>{mode++;document.body.className='m'+mode;show()};show()
+</script></body></html>

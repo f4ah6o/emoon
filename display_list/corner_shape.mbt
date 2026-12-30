@@ -45,6 +45,8 @@ priv struct PlacedBox {
   raised : Bool
   // A generated box can hit even when its origin has no author ID.
   pseudo_host : String?
+  // Some CSS effects narrow paint without removing the target.
+  hit_area : LayoutBox?
 }
 
 ///|
@@ -63,7 +65,7 @@ fn TextLayoutHints::placed_corner(
       }
     }
   }
-  { power: 2, layer: false, fixed: false, raised: false, pseudo_host: None }
+  { power: 2, layer: false, fixed: false, raised: false, pseudo_host: None, hit_area: None }
 }
 
 ///|

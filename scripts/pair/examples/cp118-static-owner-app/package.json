@@ -1,0 +1,7 @@
+{
+  "name": "cp118-static-owner",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "main": "main.js"
+}

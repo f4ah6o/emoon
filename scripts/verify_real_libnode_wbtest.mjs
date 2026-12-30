@@ -24,6 +24,7 @@ const DEFAULT_FILTERS = [
   'horizontal RTL requests use signed private geometry and notify only after publication',
   'renderer globals and wheel listener defaults decide whether native scrolling is allowed',
   'a bottom-origin column exposes clamped geometry, reveal and deferred notifications',
+  'fractional overflow keeps the signed origin across immediate reads and resizes',
 ]
 
 function isPlainObject(v) {

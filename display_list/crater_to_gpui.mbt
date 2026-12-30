@@ -133,8 +133,12 @@ pub fn LiveDomLayout::set_scroll(
 ) -> Unit {
   self.scroll.native_page = false
   self.scroll.resize_y = None
-  let rtl = self.source is Some({ viewport: { rtl: true, .. }, .. })
-  self.set_page_position(if rtl { scroll_x.min(0.0) } else { scroll_x.max(0.0) }, scroll_y.max(0.0))
+  let x = match self.source {
+    Some({ viewport: { rtl: true, max_x, origin_x, .. }, .. }) =>
+      scroll_x.min(max_x - origin_x)
+    _ => scroll_x.max(0.0)
+  }
+  self.set_page_position(x, scroll_y.max(0.0))
 }
 
 ///|
@@ -431,11 +435,29 @@ fn expand_flex_contents(
   node : @node.Node,
   hints : TextLayoutHints,
   grids : Array[(@node.Node, @values.Overflow, @values.Overflow, Bool)],
+  wrapping : Array[@node.Node],
+  block_parent? : Bool = true,
   intrinsic_parent? : Bool = false,
   definite_parent_height? : Bool = true,
 ) -> Unit {
   let s = node.style
+  // Paint containment clips descendants to the padding box. Keep
+  // explicit scroll containers and do not create an extra scroller.
+  if s.display != Contents && s.overflow_x is (Visible | Clip) &&
+    s.overflow_y is (Visible | Clip) &&
+    node.dom_id is Some(id) &&
+    hints.layers.get(id) is Some({ paint_clip: true, .. }) {
+    s.overflow_x = Clip
+    s.overflow_y = Clip
+  }
   if reverse_scroll_y(s) { hints.positioned_overflow.bottom_origin = true }
+  // The block pass hands a definite outer size to the wrapping flex
+  // algorithm. Flex and grid parents already size their items directly.
+  if block_parent && s.display is (Flex | InlineFlex) && s.writing_mode == HorizontalTb &&
+    s.flex_wrap is (Wrap | WrapReverse) && !(s.position is (Absolute | Fixed)) &&
+    (s.width is Length(_) || s.height is Length(_)) {
+    wrapping.push(node)
+  }
   if scrolls_left(s) ||
     (s.position == Relative && !(s.inset.left is Auto && s.inset.right is Auto)) {
     hints.needs_inline_alignment = true
@@ -497,6 +519,8 @@ fn expand_flex_contents(
   if node.src is Some(src) && (src.has_prefix("data:image/svg+xml") || is_svg_path(src)) && s.background_color.is_transparent() {
     s.background_color = @values.Color::rgba(0, 0, 0, 0.0001)
   }
+  let block = if s.display == Contents { block_parent }
+    else { s.display is (Block | FlowRoot | InlineBlock) }
   let definite_height = if s.display == Contents {
     definite_parent_height
   } else {
@@ -645,7 +669,8 @@ fn expand_flex_contents(
       }
       // flex-basis does not participate in block formatting contexts.
       expand_flex_contents(
-        child, hints, grids, definite_parent_height=definite_height,
+        child, hints, grids, wrapping,
+        block_parent=block, definite_parent_height=definite_height,
         intrinsic_parent=intrinsic && (s.display == Block || (column && c.flex_basis is Auto)),
       )
     }
@@ -667,6 +692,13 @@ fn expand_flex_contents(
       }
       if s.display is (Grid | InlineGrid | Flex | InlineFlex) {
         strip_container_whitespace(node.children, s.display is (Flex | InlineFlex))
+        // Distributed alignment falls back to flex-start with a single item.
+        // This is the physical end when the main axis runs in reverse.
+        if s.display is (Flex | InlineFlex) && s.justify_content == SpaceBetween &&
+          s.flex_direction is (RowReverse | ColumnReverse) && node.children is [only] &&
+          !(only.style.position is (Absolute | Fixed)) {
+          s.justify_content = FlexStart
+        }
       }
       // The block pass collapses the painted gap but the intrinsic height
       // still counts both positive adjoining margins. Keep the larger one.
@@ -1101,22 +1133,24 @@ fn positioned_with_style(node : @node.Node, style : @style.Style) -> @node.Node 
 // Chromium stores a resolved percentage in 1/64 CSS pixel layout units.
 // Quantize insets and dimensions separately, before subtracting the two
 // from a trailing edge. Rounding the final position would lose that carry.
+fn positioned_unit(d : @values.Dimension, size : Double) -> @values.Dimension {
+  if d is Percent(p) {
+    let n = size * p * 64.0
+    Length((if n < 0 { n.ceil() } else { n.floor() }) / 64.0)
+  } else { d }
+}
+
+///|
 fn positioned_dimensions(node : @node.Node, port : LayoutBox) -> @node.Node {
-  fn unit(d : @values.Dimension, size : Double) -> @values.Dimension {
-    if d is Percent(p) {
-      let n = size * p * 64.0
-      Length((if n < 0 { n.ceil() } else { n.floor() }) / 64.0)
-    } else { d }
-  }
   let s = node.style
   let edges = s.inset
   positioned_with_style(node, {
     ..s,
     inset: {
-      left: unit(edges.left, port.width), right: unit(edges.right, port.width),
-      top: unit(edges.top, port.height), bottom: unit(edges.bottom, port.height),
+      left: positioned_unit(edges.left, port.width), right: positioned_unit(edges.right, port.width),
+      top: positioned_unit(edges.top, port.height), bottom: positioned_unit(edges.bottom, port.height),
     },
-    width: unit(s.width, port.width), height: unit(s.height, port.height),
+    width: positioned_unit(s.width, port.width), height: positioned_unit(s.height, port.height),
   })
 }
 
@@ -1170,6 +1204,7 @@ priv struct PositionedBlock {
   x : Double
   y : Double
   padding_box : LayoutBox
+  rtl : Bool
 }
 
 ///|
@@ -1228,6 +1263,56 @@ fn PositionedOverflow::add_box(
 }
 
 ///|
+// A static position is the margin box where the child would appear in
+// normal flow. This parent can differ from the positioning containing
+// block, which still supplies the percentage basis and explicit insets.
+fn block_position(
+  parent : @style.Style,
+  box : @core_layout.Layout,
+  style : @style.Style,
+  placed : @core_layout.Layout,
+  x : Double,
+  y : Double,
+  owner : PositionedBlock,
+  flow_y : Double?,
+) -> @core_layout.Layout {
+  let edges = style.inset
+  let port = owner.padding_box
+  let fixed = style.position == Fixed
+  fn length(d : @values.Dimension) -> Double {
+    scroll_length(positioned_unit(d, port.width), port.width).unwrap_or(0.0)
+  }
+  let mut px = placed.x
+  let mut py = placed.y
+  if edges.left is Auto && edges.right is Auto {
+    let start = box.border.left + box.padding.left + length(style.margin.left)
+    let end = box.width - box.border.right - box.padding.right -
+      length(style.margin.right) - placed.width
+    let rtl = scrolls_left(parent)
+    let origin = match style.justify_self {
+      Center => (start + end) / 2
+      End => if rtl { start } else { end }
+      _ => if rtl { end } else { start }
+    }
+    px = origin + style.transform.compute_translate_x(placed.width)
+    if fixed { px += x }
+  } else if owner.rtl && !(edges.left is Auto || edges.right is Auto) &&
+    !(style.margin.left is Auto || style.margin.right is Auto) &&
+    style.width is (Auto | Length(_) | Percent(_)) {
+    // With both insets, anchor the used width to inline start. This also
+    // covers a stretched auto width that ends up clamped by min/max.
+    px = port.x + port.width - length(edges.right) - length(style.margin.right) -
+      placed.width + style.transform.compute_translate_x(placed.width)
+    if !fixed { px -= x }
+  }
+  if edges.top is Auto && edges.bottom is Auto && flow_y is Some(top) {
+    py = top + length(style.margin.top) + style.transform.compute_translate_y(placed.height)
+    if fixed { py += y }
+  }
+  if px == placed.x && py == placed.y { placed } else { { ..placed, x: px, y: py } }
+}
+
+///|
 /// Resolve fixed and absolute descendants against their own containing
 /// blocks. Preserve the real parent, static positions on auto axes and
 /// original identities for scroll, geometry queries, hit testing and paint.
@@ -1268,7 +1353,7 @@ fn place_positioned_boxes(
         width.min(g.width)
       } else { 0.0 }
       PositionedBlock::{
-        uid: parent.uid, x, y,
+        uid: parent.uid, x, y, rtl: scrolls_left(s),
         padding_box: {
           id: "", tag: "", x: x + box.border.left + left, y: y + box.border.top,
           width: (box.width - box.border.left - box.border.right - width).max(0.0),
@@ -1281,6 +1366,9 @@ fn place_positioned_boxes(
       s.display is (Grid | InlineGrid)
     let columns = rtl_grid_columns(parent, box)
     let mut auto_item = 0
+    let block = s.display is (Block | FlowRoot) && s.writing_mode == HorizontalTb &&
+      !svg_viewport(parent)
+    let mut flow_y = if block { Some(box.border.top + box.padding.top) } else { None }
     let mut j = 0
     for i, child in box.children {
       j = matching_child(parent, j)
@@ -1296,12 +1384,19 @@ fn place_positioned_boxes(
         box.children[i] = align_horizontal_block(box, node, child, scrolls_left(s))
       }
       let fixed_child = hints.local_fixed.contains(node.uid)
-      let owner = if fixed_child { fixed } else { absolute }
+      let viewport_fixed = node.style.position == Fixed
+      let owner = if fixed_child || viewport_fixed { fixed } else { absolute }
       let indirect = node.style.position == Absolute && owner.uid != parent.uid
       let edges = node.style.inset
       let static_x = edges.left is Auto && edges.right is Auto
       let static_y = edges.top is Auto && edges.bottom is Auto
-      if fixed_child || (node.style.position == Absolute &&
+      // The layout engine models reserved scrollbars as extra padding.
+      // Resolve lengths against the remaining padding box, even for
+      // directly positioned children of a scroller.
+      let reserved = node.style.position == Absolute && !indirect &&
+        (parent.dom_id is Some(id) && gutters.get(id) is Some(g) &&
+          (g.inline_size() > 0 || g.horizontal))
+      if fixed_child || reserved || (node.style.position == Absolute &&
         (indirect || (contains_fixed && !positioned)) && !(static_x && static_y)) {
         let port = owner.padding_box
         let style = @style.Style::default()
@@ -1324,6 +1419,23 @@ fn place_positioned_boxes(
           box.children[i] = placed
         }
       }
+      if block && node.style.position is (Absolute | Fixed) {
+        box.children[i] = block_position(
+          s, box, node.style, box.children[i], x, y, owner, flow_y,
+        )
+      } else if flow_y is Some(_) && !(node.style.position is (Absolute | Fixed)) {
+        let placed = box.children[i]
+        let item = node.style
+        // Ignore visual offsets when finding the end of normal flow.
+        // Mixed inline runs and floats need the engine's own line boxes.
+        flow_y = if item.display is (Block | FlowRoot | Flex | Grid) && item.float == None &&
+          node.id != "#text" {
+          let height = box.height - box.border.top - box.border.bottom -
+            box.padding.top - box.padding.bottom
+          Some(placed.y + placed.height + placed.margin.bottom -
+            relative_block_delta(item, height.max(0)) - item.transform.compute_translate_y(placed.height))
+        } else { None }
+      }
       let actual = box.children[i]
       let ax = x + actual.x
       let ay = y + actual.y
@@ -1335,7 +1447,7 @@ fn place_positioned_boxes(
     }
   }
   let initial : PositionedBlock = {
-    uid: root.uid, x: layout.x, y: layout.y,
+    uid: root.uid, x: layout.x, y: layout.y, rtl: scrolls_left(prepared.doc_root_style),
     padding_box: {
       id: "", tag: "", x: 0, y: 0,
       width: ctx.viewport_width, height: ctx.viewport_height,
@@ -1378,7 +1490,7 @@ fn layout_document(
     positioned_overflow: {
       bypass: Map([]), edges: Map([]), starts: Map([]), bottom_origin: false, translations: Map([]),
     },
-    paint_order: None, stacking_contexts: Map([]), local_fixed: Map([]),
+    paint_order: None, layers: Map([]), local_fixed: Map([]),
     page_anchor: true,
     flow_anchor: true,
     anchor_order: [],
@@ -1413,7 +1525,8 @@ fn layout_document(
   let wrapped = body.uid != node.uid
   if wrapped { identify(node, doc.root) }
   let grids = []
-  expand_flex_contents(node, hints, grids)
+  let wrapping = []
+  expand_flex_contents(node, hints, grids, wrapping)
   prepare_positioned_boxes(node, hints, effects)
   fn compute(root : @node.Node, ctx : @renderer.RenderContext) -> @core_layout.Layout {
     // Crater first aligns the tracks, then applies alignment again to the
@@ -1437,7 +1550,28 @@ fn layout_document(
       doc_style.width = Auto
       doc_style.max_width = Auto
     }
+    // The render tree stores definite outer dimensions. The flex wrap
+    // pass adds padding and borders to length values again. Account for
+    // the current scrollbar reservations on each layout pass.
+    fn inner(d : @values.Dimension, padding_start, padding_end, border_start, border_end) {
+      guard d is Length(px) else { return d }
+      fn fixed(v) { scroll_length(v, 0.0).unwrap_or(0.0) }
+      let padding = fixed(padding_start) + fixed(padding_end)
+      let border = fixed(border_start) + fixed(border_end)
+      Length((px - padding - border).max(0.0))
+    }
+    let outer = wrapping.map(fn(node) {
+      let s = node.style
+      let size = (s.width, s.height)
+      s.width = inner(s.width, s.padding.left, s.padding.right, s.border.left, s.border.right)
+      s.height = inner(s.height, s.padding.top, s.padding.bottom, s.border.top, s.border.bottom)
+      size
+    })
     let box = @renderer.compute_layout_from_render_root(root, prepared, ctx)
+    for i, node in wrapping {
+      node.style.width = outer[i].0
+      node.style.height = outer[i].1
+    }
     if hints.has_fixed || hints.has_absolute || hints.needs_inline_alignment {
       place_positioned_boxes(root, box, prepared, ctx, hints, gutters)
     }
@@ -1846,7 +1980,7 @@ fn collect_node(
   let y = oy + node.y
   let w = node.width
   let h = node.height
-  let { power, layer, fixed, raised, pseudo_host } = source.hints.placed_corner(node)
+  let { power, layer, fixed, raised, pseudo_host, hit_area } = source.hints.placed_corner(node)
   // The layout and diagnostic tree retains these children. Only paint
   // them on their scheduled visit in the enclosing stacking context.
   if raised && level is None { return }
@@ -1918,6 +2052,9 @@ fn collect_node(
           }
         }
       }
+      let visible = if hit_area is Some(a) {
+        { ..a, id: box.id, tag: box.tag }
+      } else { visible }
       // Filter before recording the index. Multiple nodes can share an
       // author ID and a synthetic probe must not intercept an ancestor.
       if can_hit && visible.width > 0 && visible.height > 0 &&

@@ -1,0 +1,11 @@
+<!doctype html><html dir="rtl"><head><meta charset="utf-8"><style>
+html,body{margin:0;background:#fff;color:#203342;font:14px/20px Arial}header{height:20px}
+#next{position:fixed;left:20px;top:200px;width:100px;height:36px;direction:ltr}#status{position:fixed;left:20px;top:280px;width:600px;height:30px;direction:ltr}
+main{position:relative;overflow:scroll;scrollbar-gutter:stable both-edges;box-sizing:border-box;border:3px solid #164737;padding:6px 11px;width:144px;height:40px;background:#d0e6fb}
+#tile{position:absolute;top:6px;width:24px;height:18px;background:#422360}
+.m0 #tile{justify-self:normal}.m1 #tile{justify-self:end}.m2 #tile{justify-self:center}.m3 #tile{width:25%;margin-right:6%}.m4 #tile{right:10px}.m5 #tile{left:17px;right:12px;width:auto}.m6 #tile{left:17px;right:12px}
+</style></head><body class="m0"><header></header><main id="port"><aside id="tile"></aside></main><button id="next">Next</button><div id="status">Starting</div><script>
+const g=id=>document.getElementById(id),tile=g('tile'),status=g('status');let mode=0,hits=0
+const show=()=>{const r=tile.getBoundingClientRect();status.textContent=['M'+mode,'X'+r.x,'Y'+r.y,'W'+r.width,'H'+hits].join(' ')}
+tile.onclick=()=>{hits++;show()};g('next').onclick=()=>{mode++;document.body.className='m'+mode;show()};show()
+</script></body></html>

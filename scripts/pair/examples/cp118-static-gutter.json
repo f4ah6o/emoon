@@ -1,0 +1,1316 @@
+{
+  "schema": 1,
+  "name": "cp118-static-gutter",
+  "windows": {
+    "main": {
+      "size": [
+        660,
+        400
+      ]
+    }
+  },
+  "probes": {
+    "port": {
+      "id": "port"
+    },
+    "tile": {
+      "id": "tile"
+    },
+    "next": {
+      "id": "next"
+    },
+    "status0": {
+      "id": "status",
+      "text": "M0 X607 Y29 W24 H0"
+    },
+    "status1": {
+      "id": "status",
+      "text": "M0 X607 Y29 W24 H1"
+    },
+    "status2": {
+      "id": "status",
+      "text": "M1 X545 Y29 W24 H1"
+    },
+    "status3": {
+      "id": "status",
+      "text": "M1 X545 Y29 W24 H2"
+    },
+    "status4": {
+      "id": "status",
+      "text": "M2 X576 Y29 W24 H2"
+    },
+    "status5": {
+      "id": "status",
+      "text": "M2 X576 Y29 W24 H3"
+    },
+    "status6": {
+      "id": "status",
+      "text": "M3 X597.53125 Y29 W27 H3"
+    },
+    "status7": {
+      "id": "status",
+      "text": "M3 X597.53125 Y29 W27 H4"
+    },
+    "status8": {
+      "id": "status",
+      "text": "M4 X608 Y29 W24 H4"
+    },
+    "status9": {
+      "id": "status",
+      "text": "M4 X608 Y29 W24 H5"
+    },
+    "status10": {
+      "id": "status",
+      "text": "M5 X551 Y29 W79 H5"
+    },
+    "status11": {
+      "id": "status",
+      "text": "M5 X551 Y29 W79 H6"
+    },
+    "status12": {
+      "id": "status",
+      "text": "M6 X606 Y29 W24 H6"
+    },
+    "status13": {
+      "id": "status",
+      "text": "M6 X606 Y29 W24 H7"
+    }
+  },
+  "steps": [
+    {
+      "id": "mode0",
+      "window": "main",
+      "observe": [
+        "port",
+        "tile",
+        "next",
+        "status0"
+      ],
+      "ready": [
+        "status0"
+      ]
+    },
+    {
+      "id": "hit0",
+      "window": "main",
+      "observe": [
+        "port",
+        "tile",
+        "next",
+        "status1"
+      ],
+      "ready": [
+        "status1"
+      ],
+      "action": {
+        "type": "click",
+        "at": [
+          617,
+          35
+        ]
+      },
+      "checks": [
+        {
+          "probe": "tile",
+          "axis": "x",
+          "from": "mode0",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "tile",
+          "axis": "y",
+          "from": "mode0",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "port",
+          "axis": "x",
+          "from": "mode0",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "port",
+          "axis": "y",
+          "from": "mode0",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "next",
+          "axis": "x",
+          "from": "mode0",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "next",
+          "axis": "y",
+          "from": "mode0",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "x",
+          "from": "mode0",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "from": "mode0",
+          "range": [
+            0,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mode1",
+      "window": "main",
+      "observe": [
+        "port",
+        "tile",
+        "next",
+        "status2"
+      ],
+      "ready": [
+        "status2"
+      ],
+      "action": {
+        "type": "click",
+        "at": [
+          70,
+          218
+        ]
+      },
+      "checks": [
+        {
+          "probe": "tile",
+          "axis": "x",
+          "from": "hit0",
+          "range": [
+            -62,
+            -62
+          ]
+        },
+        {
+          "probe": "tile",
+          "axis": "y",
+          "from": "hit0",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "port",
+          "axis": "x",
+          "from": "hit0",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "port",
+          "axis": "y",
+          "from": "hit0",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "next",
+          "axis": "x",
+          "from": "hit0",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "next",
+          "axis": "y",
+          "from": "hit0",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "x",
+          "from": "hit0",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "from": "hit0",
+          "range": [
+            0,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "id": "hit1",
+      "window": "main",
+      "observe": [
+        "port",
+        "tile",
+        "next",
+        "status3"
+      ],
+      "ready": [
+        "status3"
+      ],
+      "action": {
+        "type": "click",
+        "at": [
+          555,
+          35
+        ]
+      },
+      "checks": [
+        {
+          "probe": "tile",
+          "axis": "x",
+          "from": "mode1",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "tile",
+          "axis": "y",
+          "from": "mode1",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "port",
+          "axis": "x",
+          "from": "mode1",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "port",
+          "axis": "y",
+          "from": "mode1",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "next",
+          "axis": "x",
+          "from": "mode1",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "next",
+          "axis": "y",
+          "from": "mode1",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "x",
+          "from": "mode1",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "from": "mode1",
+          "range": [
+            0,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mode2",
+      "window": "main",
+      "observe": [
+        "port",
+        "tile",
+        "next",
+        "status4"
+      ],
+      "ready": [
+        "status4"
+      ],
+      "action": {
+        "type": "click",
+        "at": [
+          70,
+          218
+        ]
+      },
+      "checks": [
+        {
+          "probe": "tile",
+          "axis": "x",
+          "from": "hit1",
+          "range": [
+            31,
+            31
+          ]
+        },
+        {
+          "probe": "tile",
+          "axis": "y",
+          "from": "hit1",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "port",
+          "axis": "x",
+          "from": "hit1",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "port",
+          "axis": "y",
+          "from": "hit1",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "next",
+          "axis": "x",
+          "from": "hit1",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "next",
+          "axis": "y",
+          "from": "hit1",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "x",
+          "from": "hit1",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "from": "hit1",
+          "range": [
+            0,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "id": "hit2",
+      "window": "main",
+      "observe": [
+        "port",
+        "tile",
+        "next",
+        "status5"
+      ],
+      "ready": [
+        "status5"
+      ],
+      "action": {
+        "type": "click",
+        "at": [
+          586,
+          35
+        ]
+      },
+      "checks": [
+        {
+          "probe": "tile",
+          "axis": "x",
+          "from": "mode2",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "tile",
+          "axis": "y",
+          "from": "mode2",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "port",
+          "axis": "x",
+          "from": "mode2",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "port",
+          "axis": "y",
+          "from": "mode2",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "next",
+          "axis": "x",
+          "from": "mode2",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "next",
+          "axis": "y",
+          "from": "mode2",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "x",
+          "from": "mode2",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "from": "mode2",
+          "range": [
+            0,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mode3",
+      "window": "main",
+      "observe": [
+        "port",
+        "tile",
+        "next",
+        "status6"
+      ],
+      "ready": [
+        "status6"
+      ],
+      "action": {
+        "type": "click",
+        "at": [
+          70,
+          218
+        ]
+      },
+      "checks": [
+        {
+          "probe": "tile",
+          "axis": "x",
+          "from": "hit2",
+          "range": [
+            21.53125,
+            21.53125
+          ]
+        },
+        {
+          "probe": "tile",
+          "axis": "y",
+          "from": "hit2",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "port",
+          "axis": "x",
+          "from": "hit2",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "port",
+          "axis": "y",
+          "from": "hit2",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "next",
+          "axis": "x",
+          "from": "hit2",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "next",
+          "axis": "y",
+          "from": "hit2",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "x",
+          "from": "hit2",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "from": "hit2",
+          "range": [
+            0,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "id": "hit3",
+      "window": "main",
+      "observe": [
+        "port",
+        "tile",
+        "next",
+        "status7"
+      ],
+      "ready": [
+        "status7"
+      ],
+      "action": {
+        "type": "click",
+        "at": [
+          607,
+          35
+        ]
+      },
+      "checks": [
+        {
+          "probe": "tile",
+          "axis": "x",
+          "from": "mode3",
+          "range": [
+            0.0,
+            0.0
+          ]
+        },
+        {
+          "probe": "tile",
+          "axis": "y",
+          "from": "mode3",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "port",
+          "axis": "x",
+          "from": "mode3",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "port",
+          "axis": "y",
+          "from": "mode3",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "next",
+          "axis": "x",
+          "from": "mode3",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "next",
+          "axis": "y",
+          "from": "mode3",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "x",
+          "from": "mode3",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "from": "mode3",
+          "range": [
+            0,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mode4",
+      "window": "main",
+      "observe": [
+        "port",
+        "tile",
+        "next",
+        "status8"
+      ],
+      "ready": [
+        "status8"
+      ],
+      "action": {
+        "type": "click",
+        "at": [
+          70,
+          218
+        ]
+      },
+      "checks": [
+        {
+          "probe": "tile",
+          "axis": "x",
+          "from": "hit3",
+          "range": [
+            10.46875,
+            10.46875
+          ]
+        },
+        {
+          "probe": "tile",
+          "axis": "y",
+          "from": "hit3",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "port",
+          "axis": "x",
+          "from": "hit3",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "port",
+          "axis": "y",
+          "from": "hit3",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "next",
+          "axis": "x",
+          "from": "hit3",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "next",
+          "axis": "y",
+          "from": "hit3",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "x",
+          "from": "hit3",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "from": "hit3",
+          "range": [
+            0,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "id": "hit4",
+      "window": "main",
+      "observe": [
+        "port",
+        "tile",
+        "next",
+        "status9"
+      ],
+      "ready": [
+        "status9"
+      ],
+      "action": {
+        "type": "click",
+        "at": [
+          618,
+          35
+        ]
+      },
+      "checks": [
+        {
+          "probe": "tile",
+          "axis": "x",
+          "from": "mode4",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "tile",
+          "axis": "y",
+          "from": "mode4",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "port",
+          "axis": "x",
+          "from": "mode4",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "port",
+          "axis": "y",
+          "from": "mode4",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "next",
+          "axis": "x",
+          "from": "mode4",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "next",
+          "axis": "y",
+          "from": "mode4",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "x",
+          "from": "mode4",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "from": "mode4",
+          "range": [
+            0,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mode5",
+      "window": "main",
+      "observe": [
+        "port",
+        "tile",
+        "next",
+        "status10"
+      ],
+      "ready": [
+        "status10"
+      ],
+      "action": {
+        "type": "click",
+        "at": [
+          70,
+          218
+        ]
+      },
+      "checks": [
+        {
+          "probe": "tile",
+          "axis": "x",
+          "from": "hit4",
+          "range": [
+            -57,
+            -57
+          ]
+        },
+        {
+          "probe": "tile",
+          "axis": "y",
+          "from": "hit4",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "port",
+          "axis": "x",
+          "from": "hit4",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "port",
+          "axis": "y",
+          "from": "hit4",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "next",
+          "axis": "x",
+          "from": "hit4",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "next",
+          "axis": "y",
+          "from": "hit4",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "x",
+          "from": "hit4",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "from": "hit4",
+          "range": [
+            0,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "id": "hit5",
+      "window": "main",
+      "observe": [
+        "port",
+        "tile",
+        "next",
+        "status11"
+      ],
+      "ready": [
+        "status11"
+      ],
+      "action": {
+        "type": "click",
+        "at": [
+          561,
+          35
+        ]
+      },
+      "checks": [
+        {
+          "probe": "tile",
+          "axis": "x",
+          "from": "mode5",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "tile",
+          "axis": "y",
+          "from": "mode5",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "port",
+          "axis": "x",
+          "from": "mode5",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "port",
+          "axis": "y",
+          "from": "mode5",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "next",
+          "axis": "x",
+          "from": "mode5",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "next",
+          "axis": "y",
+          "from": "mode5",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "x",
+          "from": "mode5",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "from": "mode5",
+          "range": [
+            0,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mode6",
+      "window": "main",
+      "observe": [
+        "port",
+        "tile",
+        "next",
+        "status12"
+      ],
+      "ready": [
+        "status12"
+      ],
+      "action": {
+        "type": "click",
+        "at": [
+          70,
+          218
+        ]
+      },
+      "checks": [
+        {
+          "probe": "tile",
+          "axis": "x",
+          "from": "hit5",
+          "range": [
+            55,
+            55
+          ]
+        },
+        {
+          "probe": "tile",
+          "axis": "y",
+          "from": "hit5",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "port",
+          "axis": "x",
+          "from": "hit5",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "port",
+          "axis": "y",
+          "from": "hit5",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "next",
+          "axis": "x",
+          "from": "hit5",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "next",
+          "axis": "y",
+          "from": "hit5",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "x",
+          "from": "hit5",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "from": "hit5",
+          "range": [
+            0,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "id": "hit6",
+      "window": "main",
+      "observe": [
+        "port",
+        "tile",
+        "next",
+        "status13"
+      ],
+      "ready": [
+        "status13"
+      ],
+      "action": {
+        "type": "click",
+        "at": [
+          616,
+          35
+        ]
+      },
+      "checks": [
+        {
+          "probe": "tile",
+          "axis": "x",
+          "from": "mode6",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "tile",
+          "axis": "y",
+          "from": "mode6",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "port",
+          "axis": "x",
+          "from": "mode6",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "port",
+          "axis": "y",
+          "from": "mode6",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "next",
+          "axis": "x",
+          "from": "mode6",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "next",
+          "axis": "y",
+          "from": "mode6",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "x",
+          "from": "mode6",
+          "range": [
+            0,
+            0
+          ]
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "from": "mode6",
+          "range": [
+            0,
+            0
+          ]
+        }
+      ]
+    }
+  ]
+}

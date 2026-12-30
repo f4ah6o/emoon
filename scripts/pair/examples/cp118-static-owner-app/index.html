@@ -1,0 +1,17 @@
+<!doctype html><html dir="rtl"><head><meta charset="utf-8"><style>
+html,body{margin:0;background:#fff;color:#203342;font:14px/20px Arial}header{height:20px}
+#next{position:fixed;left:20px;top:200px;width:100px;height:36px;direction:ltr}#status{position:fixed;left:20px;top:280px;width:600px;height:30px;direction:ltr}
+main{height:86px;overflow:auto;width:200px;background:#d0e6fb}section{position:relative;width:286px;height:40px;background:#b4d8ba}
+#prev{display:none;width:54px;height:14px;margin-bottom:4px;position:relative;top:2px;transform:translateY(3px);background:#854525}
+#tile{position:absolute;direction:ltr;width:24px;height:18px;top:6px;margin:2px 7px 3px 4px;background:#422360}
+.m2 #tile{position:fixed}
+.m3 section,.m4 section,.m5 section,.m6 section,.m7 section,.m8 section{position:static;width:236px}
+.m3 #prev,.m4 #prev,.m5 #prev,.m6 #prev,.m7 #prev,.m8 #prev{display:block}
+.m3 #tile,.m4 #tile,.m5 #tile,.m6 #tile,.m7 #tile,.m8 #tile{position:fixed;direction:inherit;top:auto;margin:0}
+.m5 #tile{left:8px}.m6 #tile{margin:3px 5px;transform:translate(4px,6px)}.m7 section,.m8 section{transform:translate(0,0)}
+</style></head><body class="m0"><header></header><main id="port"><section id="lane"><div id="prev"></div><aside id="tile"></aside></section></main><button id="next">Next</button><div id="status">Starting</div><script>
+const g=id=>document.getElementById(id),port=g('port'),tile=g('tile'),status=g('status');let mode=0,hits=0
+const show=()=>{const r=tile.getBoundingClientRect();status.textContent=['M'+mode,'S'+port.scrollLeft,'X'+r.x,'Y'+r.y,'H'+hits].join(' ')}
+tile.onclick=()=>{hits++;show()};port.addEventListener('scroll',show)
+g('next').onclick=()=>{mode++;document.body.className='m'+mode;port.scrollLeft=(mode===1||mode===4||mode===8)?-37:0;show()};show()
+</script></body></html>
