@@ -804,9 +804,10 @@ jobs:
             cp -a "${ASAR_PATH}.unpacked/." /tmp/fiddle-app/
           fi
 
-      - name: Boot unmodified Electron Fiddle on heme standalone (Xvfb, strict window + log assertions)
+      - name: Boot unmodified Electron Fiddle on heme standalone (5 consecutive runs incl. restarts, Xvfb)
         run: |
           set -euo pipefail
+          rm -rf /tmp/fiddle-userdata _work/m2-fiddle-heme
           mkdir -p /tmp/fiddle-userdata _work/m2-fiddle-heme
           export EMOON_USER_DATA_DIR=/tmp/fiddle-userdata
           export EMOON_STARTUP_PROFILE=1
@@ -814,55 +815,73 @@ jobs:
           export LIBGL_ALWAYS_SOFTWARE=1
           export MESA_GL_VERSION_OVERRIDE=3.3
 
-          xvfb-run -a -s "-screen 0 1280x800x24 -nolisten tcp" bash -c '
-            set +e
-            stdbuf -oL -eL /tmp/emoon-heme-standalone/emoon-heme-standalone.exe \
-              --app-dir /tmp/fiddle-app \
-              > _work/m2-fiddle-heme/fiddle.log 2>&1 &
-            APP_PID=$!
-            XWIN_CHILDREN=0
-            for i in $(seq 1 45); do
-              if ! kill -0 "$APP_PID" 2>/dev/null; then
-                break
+          for run in 1 2 3 4 5; do
+            RUN_DIR="_work/m2-fiddle-heme/run-${run}"
+            mkdir -p "$RUN_DIR"
+            xvfb-run -a -s "-screen 0 1280x800x24 -nolisten tcp" bash -c '
+              set +e
+              RUN_DIR="$1"
+              PATH="/usr/bin:/bin" stdbuf -oL -eL /tmp/emoon-heme-standalone/emoon-heme-standalone.exe \
+                --app-dir /tmp/fiddle-app \
+                > "$RUN_DIR/fiddle.log" 2>&1 &
+              APP_PID=$!
+              XWIN_CHILDREN=0
+              for i in $(seq 1 45); do
+                if ! kill -0 "$APP_PID" 2>/dev/null; then
+                  break
+                fi
+                TREE="$(xwininfo -root -tree 2>/dev/null || true)"
+                if echo "$TREE" | grep -Eq "1 child|[2-9] children|[1-9][0-9]+ children"; then
+                  XWIN_CHILDREN=1
+                  echo "$TREE" > "$RUN_DIR/xwininfo.txt"
+                  break
+                fi
+                sleep 1
+              done
+              if [ "$XWIN_CHILDREN" -eq 1 ]; then
+                for j in $(seq 1 6); do
+                  if ! kill -0 "$APP_PID" 2>/dev/null; then
+                    break
+                  fi
+                  if grep -Fq "emoon: renderer_backend id=1 backend=heme" "$RUN_DIR/fiddle.log" 2>/dev/null; then
+                    break
+                  fi
+                  sleep 1
+                done
+                xwininfo -root -tree > "$RUN_DIR/xwininfo.txt" 2>&1 || true
+              else
+                xwininfo -root -tree > "$RUN_DIR/xwininfo.txt" 2>&1 || true
               fi
-              TREE="$(xwininfo -root -tree 2>/dev/null || true)"
-              if echo "$TREE" | grep -Eq "1 child|[2-9] children|[1-9][0-9]+ children"; then
-                XWIN_CHILDREN=1
-                echo "$TREE" > _work/m2-fiddle-heme/xwininfo.txt
-                break
+              if kill -0 "$APP_PID" 2>/dev/null; then
+                kill -TERM "$APP_PID" 2>/dev/null || true
+                sleep 1
+                kill -KILL "$APP_PID" 2>/dev/null || true
+                RC=143
+              else
+                wait "$APP_PID"
+                RC=$?
               fi
-              sleep 1
-            done
-            if [ "$XWIN_CHILDREN" -eq 0 ]; then
-              xwininfo -root -tree > _work/m2-fiddle-heme/xwininfo.txt 2>&1 || true
-            fi
-            if kill -0 "$APP_PID" 2>/dev/null; then
-              kill -TERM "$APP_PID" 2>/dev/null || true
-              sleep 1
-              kill -KILL "$APP_PID" 2>/dev/null || true
-              RC=143
-            else
-              wait "$APP_PID"
-              RC=$?
-            fi
-            echo "RC=$RC XWIN_CHILDREN=$XWIN_CHILDREN" > _work/m2-fiddle-heme/status.txt
-          '
+              echo "RC=$RC XWIN_CHILDREN=$XWIN_CHILDREN" > "$RUN_DIR/status.txt"
+            ' _ "$RUN_DIR"
 
-          cat _work/m2-fiddle-heme/status.txt
-          echo "=== xwininfo ==="
-          cat _work/m2-fiddle-heme/xwininfo.txt || true
-          echo "=== fiddle.log (first 200 lines) ==="
-          head -n 200 _work/m2-fiddle-heme/fiddle.log || true
-          echo "=== fiddle.log (last 200 lines) ==="
-          tail -n 200 _work/m2-fiddle-heme/fiddle.log || true
+            echo "=== Run ${run}/5 ==="
+            cat "$RUN_DIR/status.txt"
+            cat "$RUN_DIR/xwininfo.txt" || true
+            if [ "$run" -eq 1 ]; then
+              echo "=== run-1 fiddle.log (last 120 lines) ==="
+              tail -n 120 "$RUN_DIR/fiddle.log" || true
+            fi
 
-          grep -Fq "emoon: main_backend backend=heme libnode=false v8_main_contexts=0" _work/m2-fiddle-heme/fiddle.log
-          grep -Fq "emoon: managed window id=1" _work/m2-fiddle-heme/fiddle.log
-          grep -Fq "XWIN_CHILDREN=1" _work/m2-fiddle-heme/status.txt
-          if grep -Eq "heme main entry error|manifest resolve error|failed to launch app entry|startup error" _work/m2-fiddle-heme/fiddle.log; then
-            echo "ERROR: fatal heme startup error detected" >&2
-            exit 1
-          fi
+            grep -Fq "emoon: main_backend backend=heme libnode=false v8_main_contexts=0" "$RUN_DIR/fiddle.log"
+            grep -Fq "emoon: ipcMain.handle registered" "$RUN_DIR/fiddle.log"
+            grep -Fq "Creating main window" "$RUN_DIR/fiddle.log"
+            grep -Fq "XWIN_CHILDREN=1" "$RUN_DIR/status.txt"
+            grep -Fq "gpui.mbt" "$RUN_DIR/xwininfo.txt"
+            if grep -Eq "heme main entry error|manifest resolve error|failed to launch app entry|startup error" "$RUN_DIR/fiddle.log"; then
+              echo "ERROR: fatal heme startup error detected on run ${run}" >&2
+              exit 1
+            fi
+          done
 
       - name: Upload M2 Electron Fiddle heme standalone evidence
         if: always()
@@ -872,9 +891,9 @@ jobs:
           if-no-files-found: warn
           path: |
             _work/m2-fiddle-heme/audit-standalone.json
-            _work/m2-fiddle-heme/status.txt
-            _work/m2-fiddle-heme/xwininfo.txt
-            _work/m2-fiddle-heme/fiddle.log
+            _work/m2-fiddle-heme/run-*/status.txt
+            _work/m2-fiddle-heme/run-*/xwininfo.txt
+            _work/m2-fiddle-heme/run-*/fiddle.log
 
 
 
