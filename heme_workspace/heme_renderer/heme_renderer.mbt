@@ -19,6 +19,24 @@
 let startup_profile_flag : Ref[Bool?] = { val: None }
 
 ///|
+let resource_counters_flag : Ref[Bool?] = { val: None }
+
+///|
+let live_contexts : Ref[Int] = { val: 0 }
+
+///|
+let total_contexts_created : Ref[Int] = { val: 0 }
+
+///|
+let total_contexts_disposed : Ref[Int] = { val: 0 }
+
+///|
+let live_handles : Ref[Int] = { val: 0 }
+
+///|
+let live_host_functions : Ref[Int] = { val: 0 }
+
+///|
 let bootstrap_template_warmed : Ref[Bool] = { val: false }
 
 ///|
@@ -32,6 +50,15 @@ let compiled_script_cache_min_bytes : Int = 1024
 
 ///|
 let compiled_script_cache_max_bytes : Int = 524288
+
+///|
+let eval_json_compiled_cache : Map[String, @engine.CompiledScript] = {}
+
+///|
+let eval_json_cache_max_entries : Int = 32
+
+///|
+let eval_json_cache_max_bytes : Int = 128
 
 ///|
 pub fn startup_profile_enabled() -> Bool {
@@ -54,6 +81,40 @@ pub fn startup_profile_now_ms() -> UInt64 {
 pub fn startup_profile_log(phase : String, detail : String) -> Unit {
   if startup_profile_enabled() {
     println("EMOON_PROFILE " + phase + " " + detail)
+  }
+}
+
+///|
+pub fn resource_counters_enabled() -> Bool {
+  match resource_counters_flag.val {
+    Some(v) => v
+    None => {
+      let enabled = @env.get_env_var("EMOON_RESOURCE_COUNTERS") == Some("1")
+      resource_counters_flag.val = Some(enabled)
+      enabled
+    }
+  }
+}
+
+///|
+fn emit_resource_counters(event : String) -> Unit {
+  if resource_counters_enabled() {
+    println(
+      "EMOON_COUNTERS event=" +
+      event +
+      " live_contexts=" +
+      live_contexts.val.to_string() +
+      " total_created=" +
+      total_contexts_created.val.to_string() +
+      " total_disposed=" +
+      total_contexts_disposed.val.to_string() +
+      " live_handles=" +
+      live_handles.val.to_string() +
+      " live_host_functions=" +
+      live_host_functions.val.to_string() +
+      " compiled_cache_entries=" +
+      (compiled_script_cache.length() + eval_json_compiled_cache.length()).to_string(),
+    )
   }
 }
 
@@ -765,6 +826,9 @@ pub fn create_heme_renderer_realm() -> Result[@electron_v2.RendererRealm, String
   }
   let t_clone0 = if profile { startup_profile_now_ms() } else { 0UL }
   let ctx = @engine.Context::new()
+  live_contexts.val += 1
+  total_contexts_created.val += 1
+  emit_resource_counters("create")
   if profile {
     let clone_ms = startup_profile_now_ms() - t_clone0
     startup_profile_log(
@@ -782,6 +846,7 @@ pub fn create_heme_renderer_realm() -> Result[@electron_v2.RendererRealm, String
         match resolve_json_stringify_handle(ctx) {
           Ok(h) => {
             json_stringify_handle.val = Some(h)
+            live_handles.val += 1
             Some(h)
           }
           Err(_) => None
@@ -791,6 +856,7 @@ pub fn create_heme_renderer_realm() -> Result[@electron_v2.RendererRealm, String
   let measure_installed : Ref[Bool] = { val: false }
   let esm_installed : Ref[Bool] = { val: false }
   let disposed : Ref[Bool] = { val: false }
+  let installed_host_fn_names : Map[String, Bool] = {}
   let mod_sources : Map[String, String] = {}
   let mod_specifiers : Map[String, String] = {}
   let install_host_fn : (String, (String) -> String) -> Bool = fn(name, handler) {
@@ -816,6 +882,10 @@ pub fn create_heme_renderer_realm() -> Result[@electron_v2.RendererRealm, String
         }
         @engine.JsValue::String(handler(arg_str))
       })
+      if !installed_host_fn_names.contains(name) {
+        installed_host_fn_names.set(name, true)
+        live_host_functions.val += 1
+      }
       true
     } catch {
       _ => false
@@ -915,7 +985,21 @@ pub fn create_heme_renderer_realm() -> Result[@electron_v2.RendererRealm, String
         None => return None
       }
       try {
-        let v = ctx.eval(source, filename~)
+        let v = if source.length() <= eval_json_cache_max_bytes {
+          let cache_key = filename + "\u0000" + source
+          match eval_json_compiled_cache.get(cache_key) {
+            Some(compiled) => ctx.eval_compiled(compiled, filename~)
+            None => {
+              let compiled = @engine.compile_script(source, filename~)
+              if eval_json_compiled_cache.length() < eval_json_cache_max_entries {
+                eval_json_compiled_cache.set(cache_key, compiled)
+              }
+              ctx.eval_compiled(compiled, filename~)
+            }
+          }
+        } else {
+          ctx.eval(source, filename~)
+        }
         match v {
           Undefined => None
           _ => {
@@ -970,10 +1054,19 @@ pub fn create_heme_renderer_realm() -> Result[@electron_v2.RendererRealm, String
           Some(h) => {
             ctx.release_handle(h)
             json_stringify_handle.val = None
+            live_handles.val -= 1
           }
           None => ()
         }
+        let host_fn_count = installed_host_fn_names.length()
+        if host_fn_count > 0 {
+          live_host_functions.val -= host_fn_count
+          installed_host_fn_names.clear()
+        }
         ctx.dispose()
+        live_contexts.val -= 1
+        total_contexts_disposed.val += 1
+        emit_resource_counters("dispose")
       }
     },
   })

@@ -1,4 +1,7 @@
 ///|
+let renderer_res_dirty : Map[UInt64, Bool] = {}
+
+///|
 /// Dedicated IPC channel for owner-mediated renderer subresource fetches.
 /// It is intercepted by Main before application ipcMain handlers.
 fn renderer_resource_channel() -> String {
@@ -214,6 +217,12 @@ fn stage_renderer_resource_outbox(
   if document == 0UL {
     return
   }
+  if win.has_custom_renderer_realm() {
+    if renderer_res_dirty.get(id) != Some(true) {
+      return
+    }
+    renderer_res_dirty.set(id, false)
+  }
   match win.renderer_eval_json(
     "__emoonTakeRendererResourceRequests()",
     "<renderer-resource-outbox>",
@@ -325,6 +334,9 @@ fn renderer_resources_js() -> String {
     #|  g.__emoonRendererResourcesInstalled = true;
     #|  const document = g.document;
     #|  const outbox = [];
+    #|  const notifyResOutbox = typeof g.__emoonResOutboxDirty === 'function'
+    #|    ? g.__emoonResOutboxDirty : null;
+    #|  delete g.__emoonResOutboxDirty;
     #|  const pending = new Map();
     #|  const started = new WeakSet();
     #|  const bodyLimit = 16 * 1024;
@@ -345,6 +357,7 @@ fn renderer_resources_js() -> String {
     #|    } else {
     #|      outbox.push([id, kind, String(reference), String(method)]);
     #|    }
+    #|    if (notifyResOutbox) notifyResOutbox('');
     #|    return id;
     #|  }
     #|
@@ -911,5 +924,15 @@ fn renderer_resources_js() -> String {
 /// owner calls this after body initialization and before evaluating the first
 /// document script. Installation is idempotent within that renderer context.
 fn install_renderer_resources(win : @electron_v2.ManagedWindow) -> Unit {
+  if win.has_custom_renderer_realm() {
+    let win_id = win.id
+    if !renderer_res_dirty.contains(win_id) {
+      renderer_res_dirty.set(win_id, false)
+    }
+    ignore(win.renderer_install_host_function("__emoonResOutboxDirty", fn(_unused) {
+      renderer_res_dirty.set(win_id, true)
+      ""
+    }))
+  }
   ignore(win.renderer_eval_script(renderer_resources_js(), "<renderer-resources>"))
 }

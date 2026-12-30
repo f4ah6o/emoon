@@ -20,6 +20,7 @@ const baselineBin = resolve(opt('--baseline-heme-bin', '/tmp/emoon-e5-baseline/e
 const optimizedBin = resolve(opt('--optimized-heme-bin', '/tmp/emoon-e5-optimized/emoon-heme-standalone.exe'))
 const abbaBlocks = Number(opt('--abba-blocks', '10'))
 const profileRuns = Number(opt('--profile-runs', '5'))
+const noopRuns = Number(opt('--noop-runs', '3'))
 const reloadCycles = Number(opt('--reload-cycles', '1000'))
 const maxReloadSlopeKb = Number(opt('--max-reload-slope-kb', '150'))
 const outDir = resolve(opt('--out', join(ROOT, '_work/e5-startup-eval')))
@@ -270,6 +271,20 @@ function parseProfileLog(stdout) {
   return { phases, realms, jsEvals }
 }
 
+function parseCounterLine(line) {
+  if (!line.startsWith('EMOON_COUNTERS ')) return null
+  const kv = {}
+  for (const part of line.trim().split(/\s+/).slice(1)) {
+    const eq = part.indexOf('=')
+    if (eq > 0) {
+      const k = part.slice(0, eq)
+      const v = part.slice(eq + 1)
+      kv[k] = /^-?\d+$/.test(v) ? Number(v) : v
+    }
+  }
+  return kv
+}
+
 async function runReload1000(binary, reloadDir) {
   const home = join(reloadDir, 'home')
   const tmp = join(reloadDir, 'tmp')
@@ -293,6 +308,7 @@ async function runReload1000(binary, reloadDir) {
         DISPLAY: process.env.DISPLAY,
         XAUTHORITY: process.env.XAUTHORITY,
         EMOON_USER_DATA_DIR: userdata,
+        EMOON_RESOURCE_COUNTERS: '1',
         E4_CYCLES: String(reloadCycles),
       },
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -301,10 +317,39 @@ async function runReload1000(binary, reloadDir) {
 
   let stdout = '', stderr = '', stdoutLineBuf = ''
   const rssMilestonesKb = {}
+  const counterMilestones = {}
+  let latestCounters = null
+  let minLiveContexts = Infinity
+  let minLiveHandles = Infinity
+  let minLiveHostFunctions = Infinity
+  let maxLiveContexts = 0
+  let maxLiveHandles = 0
+  let maxLiveHostFunctions = 0
+  let maxCompiledCacheEntries = 0
   let peakHwmKb = 0
   let completedCycles = 0
 
   const processStdoutLine = (line) => {
+    const cnt = parseCounterLine(line)
+    if (cnt) {
+      latestCounters = cnt
+      if (typeof cnt.live_contexts === 'number') {
+        if (cnt.live_contexts < minLiveContexts) minLiveContexts = cnt.live_contexts
+        if (cnt.live_contexts > maxLiveContexts) maxLiveContexts = cnt.live_contexts
+      }
+      if (typeof cnt.live_handles === 'number') {
+        if (cnt.live_handles < minLiveHandles) minLiveHandles = cnt.live_handles
+        if (cnt.live_handles > maxLiveHandles) maxLiveHandles = cnt.live_handles
+      }
+      if (typeof cnt.live_host_functions === 'number') {
+        if (cnt.live_host_functions < minLiveHostFunctions) minLiveHostFunctions = cnt.live_host_functions
+        if (cnt.live_host_functions > maxLiveHostFunctions) maxLiveHostFunctions = cnt.live_host_functions
+      }
+      if (typeof cnt.compiled_cache_entries === 'number' && cnt.compiled_cache_entries > maxCompiledCacheEntries) {
+        maxCompiledCacheEntries = cnt.compiled_cache_entries
+      }
+      return
+    }
     const match = /E4_CYCLE\s+(\d+)\/(\d+)/.exec(line)
     if (!match) return
     const c = Number(match[1])
@@ -313,6 +358,9 @@ async function runReload1000(binary, reloadDir) {
     if (mem && mem.vmRssKb > 0) {
       rssMilestonesKb[`c${c}`] = mem.vmRssKb
       if (mem.vmHwmKb > peakHwmKb) peakHwmKb = mem.vmHwmKb
+    }
+    if (latestCounters) {
+      counterMilestones[`c${c}`] = { ...latestCounters }
     }
   }
 
@@ -365,6 +413,26 @@ async function runReload1000(binary, reloadDir) {
       slopeC10ToEndKb <= maxReloadSlopeKb,
       `1000x reload RSS slope regression: ${slopeC10ToEndKb} kB/cycle > ${maxReloadSlopeKb} kB/cycle`,
     )
+    assert.ok(latestCounters !== null, 'missing EMOON_COUNTERS output during reload convergence check')
+    assert.ok(minLiveContexts >= 0, `live_contexts underflow detected: ${minLiveContexts}`)
+    assert.ok(minLiveHandles >= 0, `live_handles underflow detected: ${minLiveHandles}`)
+    assert.ok(minLiveHostFunctions >= 0, `live_host_functions underflow detected: ${minLiveHostFunctions}`)
+    assert.ok(maxLiveContexts <= 4, `live context leak detected: maxLiveContexts=${maxLiveContexts}`)
+    assert.ok(maxLiveHandles <= 4, `live handle leak detected: maxLiveHandles=${maxLiveHandles}`)
+    assert.ok(maxLiveHostFunctions <= 128, `live host function leak detected: maxLiveHostFunctions=${maxLiveHostFunctions}`)
+    assert.ok(maxCompiledCacheEntries <= 64, `compiled cache exceeded bound: ${maxCompiledCacheEntries}`)
+    assert.equal(latestCounters.live_contexts, 0, `expected 0 live_contexts at exit, got ${latestCounters.live_contexts}`)
+    assert.equal(latestCounters.live_handles, 0, `expected 0 live_handles at exit, got ${latestCounters.live_handles}`)
+    assert.equal(latestCounters.live_host_functions, 0, `expected 0 live_host_functions at exit, got ${latestCounters.live_host_functions}`)
+    assert.equal(
+      latestCounters.total_created,
+      latestCounters.total_disposed,
+      `realm create/dispose mismatch at exit: created=${latestCounters.total_created} disposed=${latestCounters.total_disposed}`,
+    )
+    assert.ok(
+      (latestCounters.total_disposed ?? 0) >= Math.max(0, reloadCycles * 2 - 2),
+      `expected >= ${reloadCycles * 2 - 2} disposed realms, got ${latestCounters.total_disposed}`,
+    )
 
     return {
       passed: true,
@@ -379,6 +447,14 @@ async function runReload1000(binary, reloadDir) {
       slopeC10ToC100Kb,
       slopeC100ToC500Kb,
       slopeC500ToEndKb,
+      resourceCounters: {
+        maxLiveContexts,
+        maxLiveHandles,
+        maxLiveHostFunctions,
+        maxCompiledCacheEntries,
+        finalCounters: latestCounters,
+        milestones: counterMilestones,
+      },
     }
   } catch (err) {
     if (exited === null) {
@@ -460,8 +536,169 @@ for (const m of metrics) {
   abbaStats.deltaPctBvsA[m] = round2(((abbaStats.optimized[m].p50 - abbaStats.baseline[m].p50) / abbaStats.baseline[m].p50) * 100)
 }
 
-// 3. 1,000x reload RSS convergence check on optimized-heme
+// 3. 1,000x reload RSS & live resource convergence check on optimized-heme
 const reload1000 = await runReload1000(optimizedBin, join(outDir, 'reload1000'))
+
+// 4. 3x No-op (idle) control runs on optimized-heme
+async function runNoopControls(binary, noopDir, runs) {
+  const results = []
+  for (let r = 1; r <= runs; r++) {
+    const runDir = join(noopDir, `run-${r}`)
+    const home = join(runDir, 'home')
+    const tmp = join(runDir, 'tmp')
+    const userdata = join(runDir, 'userdata')
+    for (const d of [runDir, home, tmp, userdata]) mkdirSync(d, { recursive: true })
+    const xwdPath = join(runDir, 'frame.xwd')
+    const stdbuf = existsSync('/usr/bin/stdbuf')
+    const child = spawn(
+      stdbuf ? '/usr/bin/stdbuf' : binary,
+      stdbuf ? ['-oL', '-eL', binary, '--app-dir', verticalFixture] : ['--app-dir', verticalFixture],
+      {
+        cwd: home,
+        env: {
+          PATH: '/usr/bin:/bin',
+          HOME: home,
+          TMPDIR: tmp,
+          LANG: 'C.UTF-8',
+          DISPLAY: process.env.DISPLAY,
+          XAUTHORITY: process.env.XAUTHORITY,
+          EMOON_USER_DATA_DIR: userdata,
+          EMOON_RESOURCE_COUNTERS: '1',
+        },
+        stdio: ['ignore', 'pipe', 'pipe'],
+      },
+    )
+    let stdout = '', stderr = ''
+    child.stdout.on('data', (c) => { stdout += c })
+    child.stderr.on('data', (c) => { stderr += c })
+    let exited = null
+    child.once('exit', (code, signal) => { exited = { code, signal } })
+    try {
+      const win = await waitFor(() => {
+        const w = findVisibleWindow(child.pid, 'emoon E0 Vertical')
+        return w && w.width === 420 && w.height === 240 ? w : null
+      }, 30000, 15, `noop-${r} window`)
+      await waitFor(() => {
+        const cap = spawnSync('xwd', ['-silent', '-id', String(win.id), '-out', xwdPath], { encoding: 'utf8' })
+        return cap.status === 0 && parseXwdPixel(xwdPath, 400, 15) === '22,27,34'
+      }, 15000, 20, `noop-${r} initial frame`)
+      const memFirstFrame = readProcMemoryKb(child.pid)
+      assert.ok(memFirstFrame && memFirstFrame.vmRssKb > 0, `noop-${r} initial /proc status missing`)
+      await sleep(500)
+      const memSettle = readProcMemoryKb(child.pid)
+      assert.ok(memSettle && memSettle.vmRssKb > 0, `noop-${r} settle /proc status missing`)
+      await sleep(1000)
+      const memMidIdle = readProcMemoryKb(child.pid)
+      assert.ok(memMidIdle && memMidIdle.vmRssKb > 0, `noop-${r} mid-idle /proc status missing`)
+      await sleep(1000)
+      const memAfterIdle = readProcMemoryKb(child.pid)
+      assert.ok(memAfterIdle && memAfterIdle.vmRssKb > 0, `noop-${r} post-idle /proc status missing`)
+      await clickOnce(win.id, 100, 120)
+      await waitFor(() => exited !== null, 15000, 20, `noop-${r} clean exit`)
+      assert.equal(exited.code, 0, `noop-${r} expected exit 0, got ${JSON.stringify(exited)}\n${stderr}`)
+      const counterLines = stdout.split('\n').filter((l) => l.startsWith('EMOON_COUNTERS '))
+      const lastLine = counterLines[counterLines.length - 1] ?? ''
+      const finalCounters = parseCounterLine(lastLine)
+      assert.ok(finalCounters !== null, `noop-${r} missing EMOON_COUNTERS output`)
+      assert.equal(finalCounters.live_contexts, 0, `noop-${r} expected 0 live_contexts at exit, got ${finalCounters.live_contexts}`)
+      assert.equal(finalCounters.live_handles, 0, `noop-${r} expected 0 live_handles at exit, got ${finalCounters.live_handles}`)
+      assert.equal(finalCounters.live_host_functions, 0, `noop-${r} expected 0 live_host_functions at exit, got ${finalCounters.live_host_functions}`)
+      assert.equal(
+        finalCounters.total_created,
+        finalCounters.total_disposed,
+        `noop-${r} create/dispose mismatch: created=${finalCounters.total_created} disposed=${finalCounters.total_disposed}`,
+      )
+      const deltaFromFirstFrameKb = memAfterIdle.vmRssKb - memFirstFrame.vmRssKb
+      const deltaIdleKb = memAfterIdle.vmRssKb - memSettle.vmRssKb
+      const deltaSecondHalfKb = memAfterIdle.vmRssKb - memMidIdle.vmRssKb
+      console.error(
+        `[noop-${r}] rssKb firstFrame=${memFirstFrame.vmRssKb} settle500ms=${memSettle.vmRssKb} mid1500ms=${memMidIdle.vmRssKb} end2500ms=${memAfterIdle.vmRssKb} deltaIdle2s=${deltaIdleKb} deltaLast1s=${deltaSecondHalfKb}`,
+      )
+      assert.ok(
+        Math.abs(deltaIdleKb) <= 4096,
+        `noop-${r} steady-state 2s idle RSS drift exceeded 4096 kB: deltaIdleKb=${deltaIdleKb} (firstFrame=${memFirstFrame.vmRssKb} settle=${memSettle.vmRssKb} mid=${memMidIdle.vmRssKb} end=${memAfterIdle.vmRssKb})`,
+      )
+      results.push({
+        run: r,
+        settleMs: 500,
+        idleMs: 2000,
+        rssFirstFrameKb: memFirstFrame.vmRssKb,
+        rssSettleKb: memSettle.vmRssKb,
+        rssMidIdleKb: memMidIdle.vmRssKb,
+        rssAfterIdleKb: memAfterIdle.vmRssKb,
+        deltaFromFirstFrameKb,
+        deltaIdleKb,
+        deltaSecondHalfKb,
+        peakHwmKb: memAfterIdle.vmHwmKb,
+        liveContextsAtExit: finalCounters.live_contexts,
+        finalCounters,
+      })
+    } finally {
+      if (exited === null) {
+        try { child.kill('SIGKILL') } catch {}
+      }
+      rmSync(xwdPath, { force: true })
+    }
+  }
+  return {
+    passed: true,
+    runs,
+    deltaIdleKbSummary: summarizeMetric(results.map((r) => r.deltaIdleKb)),
+    peakHwmKbSummary: summarizeMetric(results.map((r) => r.peakHwmKb)),
+    samples: results,
+  }
+}
+
+// 5. Negative controls (legacy libnode / external node launch rejection)
+function runNegativeControls(binary, info) {
+  const prohibitedNeeded = info.neededLibs.filter((lib) => /libnode|libv8|quickjs|libqjs/i.test(lib))
+  assert.equal(prohibitedNeeded.length, 0, `prohibited shared libraries found: ${prohibitedNeeded.join(', ')}`)
+
+  const auditScript = join(ROOT, 'scripts/audit_no_libnode.mjs')
+  const auditRun = spawnSync(process.execPath, [auditScript, '--binary', binary], {
+    encoding: 'utf8',
+    timeout: 30000,
+  })
+  assert.equal(
+    auditRun.status,
+    0,
+    `negative control failed: audit_no_libnode.mjs reported prohibited symbols/deps:\n${auditRun.stdout}\n${auditRun.stderr}`,
+  )
+
+  const extNode = spawnSync('/bin/sh', ['-c', 'node -v'], {
+    env: { PATH: '/nonexistent', LANG: 'C.UTF-8' },
+    encoding: 'utf8',
+    timeout: 5000,
+  })
+  assert.notEqual(extNode.status, 0, 'negative control failed: external node unexpectedly reachable under empty PATH')
+
+  const isolatedRun = spawnSync(binary, ['-e', 'console.log("heme-isolated-ok")'], {
+    env: { PATH: '/nonexistent', ELECTRON_RUN_AS_NODE: '1', LANG: 'C.UTF-8' },
+    encoding: 'utf8',
+    timeout: 10000,
+  })
+  assert.equal(isolatedRun.status, 0, `heme ELECTRON_RUN_AS_NODE failed under empty PATH: ${isolatedRun.stderr}`)
+  assert.equal(isolatedRun.stdout.trim(), 'heme-isolated-ok')
+
+  const missingScript = spawnSync(binary, ['/nonexistent/emoon-missing-script.js'], {
+    env: { PATH: '/nonexistent', ELECTRON_RUN_AS_NODE: '1', LANG: 'C.UTF-8' },
+    encoding: 'utf8',
+    timeout: 10000,
+  })
+  assert.notEqual(missingScript.status, 0, 'negative control failed: missing script unexpectedly exited 0')
+
+  return {
+    passed: true,
+    legacyLibnodeNeededCount: prohibitedNeeded.length,
+    auditNoLibnodeExitCode: auditRun.status,
+    externalNodeEmptyPathExitCode: extNode.status,
+    hemeIsolatedEmptyPathExitCode: isolatedRun.status,
+    missingScriptRejectExitCode: missingScript.status,
+  }
+}
+
+const noopControls = await runNoopControls(optimizedBin, join(outDir, 'noop-controls'), noopRuns)
+const negativeControls = runNegativeControls(optimizedBin, optimizedInfo)
 
 const summary = {
   phase: 'E5-cold-startup-evaluation',
@@ -501,6 +738,8 @@ const summary = {
     targetMet: abbaStats.optimized.launchToFirstFrameMs.p50 < 400,
   },
   reloadConvergence: reload1000,
+  noopControls,
+  negativeControls,
 }
 
 writeFileSync(join(outDir, 'summary.json'), JSON.stringify(summary, null, 2) + '\n')

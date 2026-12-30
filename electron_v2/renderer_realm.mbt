@@ -40,6 +40,14 @@ let v8_preload_contexts_total : Ref[Int] = { val: 0 }
 let v8_renderer_contexts_total : Ref[Int] = { val: 0 }
 
 ///|
+let bridge_dirty_windows : Map[UInt64, Bool] = {}
+
+///|
+pub fn clear_bridge_dirty(id : UInt64) -> Unit {
+  bridge_dirty_windows.remove(id)
+}
+
+///|
 fn alloc_bridge_token() -> Result[String, String] {
   match @libnode_ffi.random_hex_16() {
     Some(hex) => Ok("emoon_bt_" + hex)
@@ -128,6 +136,30 @@ pub fn ManagedWindow::preload_install_send_sync(
   match self.preload_realm {
     Some(_) => false
     None => self.preload_ctx.install_send_sync(window_id)
+  }
+}
+
+///|
+pub fn ManagedWindow::preload_install_host_function(
+  self : ManagedWindow,
+  name : String,
+  handler : (String) -> String,
+) -> Bool {
+  match self.preload_realm {
+    Some(r) => (r.install_host_function)(name, handler)
+    None => false
+  }
+}
+
+///|
+pub fn ManagedWindow::renderer_install_host_function(
+  self : ManagedWindow,
+  name : String,
+  handler : (String) -> String,
+) -> Bool {
+  match self.renderer_realm {
+    Some(r) => (r.install_host_function)(name, handler)
+    None => false
   }
 }
 
@@ -247,6 +279,9 @@ fn preload_serialized_bridge_js() -> String {
   #|  let nextCallId = 1;
   #|  const settlements = [];
   #|  const cbOutbox = [];
+  #|  const notifyDirty = typeof globalThis.__emoonBridgeNotifyDirty === 'function'
+  #|    ? globalThis.__emoonBridgeNotifyDirty : null;
+  #|  delete globalThis.__emoonBridgeNotifyDirty;
   #|  function serializeValue(val, seen, depth) {
   #|    if (val === undefined) return { t: 'undef' };
   #|    if (val === null) return { t: 'null' };
@@ -307,6 +342,7 @@ fn preload_serialized_bridge_js() -> String {
   #|        wrapper = function (...cbArgs) {
   #|          const packed = cbArgs.map(a => serializeValue(a, new Set(), 0));
   #|          cbOutbox.push([cbId, packed]);
+  #|          if (notifyDirty) notifyDirty('');
   #|        };
   #|        cbWrappers.set(cbId, wrapper);
   #|      }
@@ -343,11 +379,15 @@ fn preload_serialized_bridge_js() -> String {
   #|        if (res !== null && (typeof res === 'object' || typeof res === 'function') && typeof res.then === 'function') {
   #|          const callId = nextCallId++;
   #|          res.then(
-  #|            v => { settlements.push([callId, true, serializeValue(v, new Set(), 0)]); },
+  #|            v => {
+  #|              settlements.push([callId, true, serializeValue(v, new Set(), 0)]);
+  #|              if (notifyDirty) notifyDirty('');
+  #|            },
   #|            e => {
   #|              const name = e && typeof e.name === 'string' ? e.name : 'Error';
   #|              const message = e && e.message !== undefined ? String(e.message) : String(e);
   #|              settlements.push([callId, false, { name, message }]);
+  #|              if (notifyDirty) notifyDirty('');
   #|            }
   #|          );
   #|          return { t: 'promise', id: callId };
@@ -538,6 +578,14 @@ fn ManagedWindow::ensure_serialized_bridge(
   if self.bridge_installed {
     return Ok(())
   }
+  if self.preload_realm is Some(_) {
+    let win_id = self.id
+    bridge_dirty_windows.set(win_id, false)
+    ignore(self.preload_install_host_function("__emoonBridgeNotifyDirty", fn(_unused) {
+      bridge_dirty_windows.set(win_id, true)
+      ""
+    }))
+  }
   match self.preload_eval_script(preload_serialized_bridge_js(), "<bridge-preload>") {
     Ok(_) => ()
     Err(e) => return Err("bridge preload install failed: " + e)
@@ -631,6 +679,12 @@ pub fn ManagedWindow::expose_serialized_bridge(
 pub fn ManagedWindow::flush_bridge_settlements(self : ManagedWindow) -> Bool {
   guard self.renderer_realm is Some(realm) && self.bridge_installed && !self.flushing_bridge else {
     return false
+  }
+  if self.preload_realm is Some(_) {
+    if bridge_dirty_windows.get(self.id) != Some(true) {
+      return false
+    }
+    bridge_dirty_windows.set(self.id, false)
   }
   self.flushing_bridge = true
   let tok_lit = Json::string(self.bridge_token).stringify()
