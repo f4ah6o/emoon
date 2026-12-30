@@ -32,16 +32,32 @@ function runCmd(cmd, argv) {
   return { status: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? '' }
 }
 
-const ldd = runCmd('ldd', [binary])
-assert.equal(ldd.status, 0, `ldd failed: ${ldd.stderr}`)
-const lddLines = ldd.stdout.split('\n').map((l) => l.trim()).filter(Boolean)
-
-const readelfDyn = runCmd('readelf', ['-d', binary])
-assert.equal(readelfDyn.status, 0, `readelf -d failed: ${readelfDyn.stderr}`)
+const isDarwin = process.platform === 'darwin'
 const neededLibs = []
-for (const line of readelfDyn.stdout.split('\n')) {
-  const m = /\(NEEDED\).*\[([^\]]+)\]/.exec(line)
-  if (m) neededLibs.push(m[1])
+let lddLines = []
+if (isDarwin) {
+  const otool = runCmd('otool', ['-L', binary])
+  assert.equal(otool.status, 0, `otool -L failed: ${otool.stderr}`)
+  lddLines = otool.stdout
+    .split('\n')
+    .slice(1)
+    .map((l) => l.trim())
+    .filter(Boolean)
+  for (const line of lddLines) {
+    const lib = line.split(/\s+/)[0]
+    if (lib) neededLibs.push(lib)
+  }
+} else {
+  const ldd = runCmd('ldd', [binary])
+  assert.equal(ldd.status, 0, `ldd failed: ${ldd.stderr}`)
+  lddLines = ldd.stdout.split('\n').map((l) => l.trim()).filter(Boolean)
+
+  const readelfDyn = runCmd('readelf', ['-d', binary])
+  assert.equal(readelfDyn.status, 0, `readelf -d failed: ${readelfDyn.stderr}`)
+  for (const line of readelfDyn.stdout.split('\n')) {
+    const m = /\(NEEDED\).*\[([^\]]+)\]/.exec(line)
+    if (m) neededLibs.push(m[1])
+  }
 }
 
 const PROHIBITED_LIB_RE = /libnode|libv8|libquickjs|libjs|libjavascriptcore|electron|chromium|webkit/i
@@ -61,12 +77,20 @@ const PROHIBITED_PATTERNS = [
   { id: 'libnode_version_marker', re: /libnode:\d+\.\d+/ },
 ]
 
-// Inspect ELF symbol table (dynamic + static if unstripped) and strings.
-const nmOut = runCmd('nm', ['-C', binary])
-const nmDynOut = runCmd('nm', ['-D', '-C', binary])
-assert.equal(nmDynOut.status, 0, `nm -D -C failed: ${nmDynOut.stderr}`)
-assert.notEqual(nmOut.status, null, `nm -C failed to execute: ${nmOut.stderr}`)
-const symText = `${nmOut.stdout}\n${nmDynOut.stdout}`
+// Inspect symbol table (dynamic + static if unstripped) and strings.
+let symText = ''
+if (isDarwin) {
+  const nmOut = runCmd('nm', ['-g', binary])
+  const nmUOut = runCmd('nm', ['-u', binary])
+  assert.notEqual(nmUOut.status, null, `nm -u failed to execute: ${nmUOut.stderr}`)
+  symText = `${nmOut.stdout}\n${nmUOut.stdout}`
+} else {
+  const nmOut = runCmd('nm', ['-C', binary])
+  const nmDynOut = runCmd('nm', ['-D', '-C', binary])
+  assert.equal(nmDynOut.status, 0, `nm -D -C failed: ${nmDynOut.stderr}`)
+  assert.notEqual(nmOut.status, null, `nm -C failed to execute: ${nmOut.stderr}`)
+  symText = `${nmOut.stdout}\n${nmDynOut.stdout}`
+}
 const stringsOut = runCmd('strings', ['-n', '6', binary])
 assert.equal(stringsOut.status, 0, `strings failed: ${stringsOut.stderr}`)
 
