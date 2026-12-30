@@ -133,8 +133,12 @@ pub fn LiveDomLayout::set_scroll(
 ) -> Unit {
   self.scroll.native_page = false
   self.scroll.resize_y = None
-  let rtl = self.source is Some({ viewport: { rtl: true, .. }, .. })
-  self.set_page_position(if rtl { scroll_x.min(0.0) } else { scroll_x.max(0.0) }, scroll_y.max(0.0))
+  let x = match self.source {
+    Some({ viewport: { rtl: true, max_x, origin_x, .. }, .. }) =>
+      scroll_x.min(max_x - origin_x)
+    _ => scroll_x.max(0.0)
+  }
+  self.set_page_position(x, scroll_y.max(0.0))
 }
 
 ///|
@@ -431,11 +435,29 @@ fn expand_flex_contents(
   node : @node.Node,
   hints : TextLayoutHints,
   grids : Array[(@node.Node, @values.Overflow, @values.Overflow, Bool)],
+  wrapping : Array[@node.Node],
+  block_parent? : Bool = true,
   intrinsic_parent? : Bool = false,
   definite_parent_height? : Bool = true,
 ) -> Unit {
   let s = node.style
+  // Paint containment clips descendants to the padding box. Keep
+  // explicit scroll containers and do not create an extra scroller.
+  if s.display != Contents && s.overflow_x is (Visible | Clip) &&
+    s.overflow_y is (Visible | Clip) &&
+    node.dom_id is Some(id) &&
+    hints.layers.get(id) is Some({ paint_clip: true, .. }) {
+    s.overflow_x = Clip
+    s.overflow_y = Clip
+  }
   if reverse_scroll_y(s) { hints.positioned_overflow.bottom_origin = true }
+  // The block pass hands a definite outer size to the wrapping flex
+  // algorithm. Flex and grid parents already size their items directly.
+  if block_parent && s.display is (Flex | InlineFlex) && s.writing_mode == HorizontalTb &&
+    s.flex_wrap is (Wrap | WrapReverse) && !(s.position is (Absolute | Fixed)) &&
+    (s.width is Length(_) || s.height is Length(_)) {
+    wrapping.push(node)
+  }
   if scrolls_left(s) ||
     (s.position == Relative && !(s.inset.left is Auto && s.inset.right is Auto)) {
     hints.needs_inline_alignment = true
@@ -497,6 +519,8 @@ fn expand_flex_contents(
   if node.src is Some(src) && (src.has_prefix("data:image/svg+xml") || is_svg_path(src)) && s.background_color.is_transparent() {
     s.background_color = @values.Color::rgba(0, 0, 0, 0.0001)
   }
+  let block = if s.display == Contents { block_parent }
+    else { s.display is (Block | FlowRoot | InlineBlock) }
   let definite_height = if s.display == Contents {
     definite_parent_height
   } else {
@@ -645,7 +669,8 @@ fn expand_flex_contents(
       }
       // flex-basis does not participate in block formatting contexts.
       expand_flex_contents(
-        child, hints, grids, definite_parent_height=definite_height,
+        child, hints, grids, wrapping,
+        block_parent=block, definite_parent_height=definite_height,
         intrinsic_parent=intrinsic && (s.display == Block || (column && c.flex_basis is Auto)),
       )
     }
@@ -667,6 +692,13 @@ fn expand_flex_contents(
       }
       if s.display is (Grid | InlineGrid | Flex | InlineFlex) {
         strip_container_whitespace(node.children, s.display is (Flex | InlineFlex))
+        // Distributed alignment falls back to flex-start with a single item.
+        // This is the physical end when the main axis runs in reverse.
+        if s.display is (Flex | InlineFlex) && s.justify_content == SpaceBetween &&
+          s.flex_direction is (RowReverse | ColumnReverse) && node.children is [only] &&
+          !(only.style.position is (Absolute | Fixed)) {
+          s.justify_content = FlexStart
+        }
       }
       // The block pass collapses the painted gap but the intrinsic height
       // still counts both positive adjoining margins. Keep the larger one.
@@ -1378,7 +1410,7 @@ fn layout_document(
     positioned_overflow: {
       bypass: Map([]), edges: Map([]), starts: Map([]), bottom_origin: false, translations: Map([]),
     },
-    paint_order: None, stacking_contexts: Map([]), local_fixed: Map([]),
+    paint_order: None, layers: Map([]), local_fixed: Map([]),
     page_anchor: true,
     flow_anchor: true,
     anchor_order: [],
@@ -1413,7 +1445,8 @@ fn layout_document(
   let wrapped = body.uid != node.uid
   if wrapped { identify(node, doc.root) }
   let grids = []
-  expand_flex_contents(node, hints, grids)
+  let wrapping = []
+  expand_flex_contents(node, hints, grids, wrapping)
   prepare_positioned_boxes(node, hints, effects)
   fn compute(root : @node.Node, ctx : @renderer.RenderContext) -> @core_layout.Layout {
     // Crater first aligns the tracks, then applies alignment again to the
@@ -1437,7 +1470,28 @@ fn layout_document(
       doc_style.width = Auto
       doc_style.max_width = Auto
     }
+    // The render tree stores definite outer dimensions. The flex wrap
+    // pass adds padding and borders to length values again. Account for
+    // the current scrollbar reservations on each layout pass.
+    fn inner(d : @values.Dimension, padding_start, padding_end, border_start, border_end) {
+      guard d is Length(px) else { return d }
+      fn fixed(v) { scroll_length(v, 0.0).unwrap_or(0.0) }
+      let padding = fixed(padding_start) + fixed(padding_end)
+      let border = fixed(border_start) + fixed(border_end)
+      Length((px - padding - border).max(0.0))
+    }
+    let outer = wrapping.map(fn(node) {
+      let s = node.style
+      let size = (s.width, s.height)
+      s.width = inner(s.width, s.padding.left, s.padding.right, s.border.left, s.border.right)
+      s.height = inner(s.height, s.padding.top, s.padding.bottom, s.border.top, s.border.bottom)
+      size
+    })
     let box = @renderer.compute_layout_from_render_root(root, prepared, ctx)
+    for i, node in wrapping {
+      node.style.width = outer[i].0
+      node.style.height = outer[i].1
+    }
     if hints.has_fixed || hints.has_absolute || hints.needs_inline_alignment {
       place_positioned_boxes(root, box, prepared, ctx, hints, gutters)
     }

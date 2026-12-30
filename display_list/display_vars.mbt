@@ -51,6 +51,16 @@ priv struct TextPaintHint {
 }
 
 ///|
+// Compositing effects are independent of scroll and positioning ancestry.
+priv struct LayerHint {
+  isolated : Bool
+  promoted : Bool
+  z_change : Bool
+  paint_clip : Bool
+  mask_box : Bool
+}
+
+///|
 // Hints lost when Crater resolves CSS to lengths and intrinsic control sizes.
 priv struct TextLayoutHints {
   scroll_margins : Map[Int, @values.Rect[@values.Dimension]]
@@ -65,7 +75,7 @@ priv struct TextLayoutHints {
   sticky_insets : Map[Int, @values.Rect[@values.Dimension]]
   fixed_containers : Map[Int, Bool]
   local_fixed : Map[Int, Bool]
-  stacking_contexts : Map[Int, Bool]
+  layers : Map[Int, LayerHint]
   mut paint_order : PaintLevel?
   mut page_anchor : Bool
   // Root opt-out excludes ordinary flow. A viewport-positioned absolute
@@ -198,10 +208,32 @@ fn resolve_display_vars(
     key is ("scrollbar-gutter" | "scrollbar-width" | "overflow" | "overflow-y" | "overflow-x")
   }
   let mut insets = false
+  fn mask_prop(key : String) -> Bool {
+    key is ("mask" | "-webkit-mask" | "mask-image" | "-webkit-mask-image")
+  }
+  let mut has_masks = false
+  // The mask shorthand resets mask-image. Normalize just the local
+  // hint index, before cascade, so later declarations, specificity and
+  // !important still select the winning image.
+  fn mask_names(decls : Array[@css.Declaration]) -> Unit {
+    if !has_masks { return }
+    for i, d in decls {
+      if d.property is ("mask" | "-webkit-mask" | "-webkit-mask-image") {
+        decls[i] = { ..d, property: "mask-image" }
+      } else if d.property == "-webkit-mask-clip" {
+        decls[i] = { ..d, property: "mask-clip" }
+      }
+    }
+  }
+  fn layer_prop(key : String) -> Bool {
+    key is ("transform" | "rotate" | "scale" | "perspective" | "will-change" |
+      "isolation" | "transform-style" | "backface-visibility" | "mix-blend-mode" |
+      "content-visibility" | "contain" | "mask-clip" | "-webkit-mask-clip")
+  }
   fn effect_prop(key : String) -> Bool {
     (insets && (key.has_prefix("scroll-margin") || key.has_prefix("scroll-padding"))) ||
     key is ("visibility" | "outline" | "outline-style" | "outline-width" | "position" | "translate" | "overflow-anchor" | "overscroll-behavior" | "overscroll-behavior-x" | "overscroll-behavior-y" | "clip-path" | "list-style" | "list-style-type") ||
-    (anchors && key is ("transform" | "rotate" | "scale" | "perspective" | "will-change" | "isolation"))
+    (anchors && layer_prop(key))
   }
   fn collect(value : String) -> Unit {
     let mut start = 0
@@ -237,7 +269,13 @@ fn resolve_display_vars(
           collect(v)
         }
         if gutter_prop(decl.property) { scrollbar = true }
-        if decl.property is ("overflow-anchor" | "position" | "transform" | "translate" | "rotate" | "scale" | "perspective" | "will-change" | "isolation") {
+        if mask_prop(decl.property) {
+          has_masks = true
+          effects_found = true
+          if decl.value is Value(v) { collect(v) }
+        }
+        if decl.property is ("overflow-anchor" | "position" | "translate") ||
+          layer_prop(decl.property) || mask_prop(decl.property) {
           anchors = true
         }
         if decl.property.has_prefix("scroll-margin") || decl.property.has_prefix("scroll-padding") {
@@ -255,10 +293,6 @@ fn resolve_display_vars(
   let mut clamps = prepared.stylesheets.any(fn(sheet) {
     sheet.rules.any(fn(rule) { rule.declarations.any(fn(d) { d.property == "-webkit-line-clamp" }) })
   })
-  fn mask_prop(key : String) -> Bool {
-    key is ("mask" | "-webkit-mask" | "mask-image" | "-webkit-mask-image")
-  }
-  let mut has_masks = false
   // PaintNode retains tag#id only. Reserve existing IDs before temporarily
   // tagging anonymous masks; these keys must not enter the hit-test map.
   // A name can block a whole surface only when it uniquely identifies
@@ -323,7 +357,10 @@ fn resolve_display_vars(
       if style.contains("overflow-anchor") || style.contains("position") ||
         style.contains("transform") || style.contains("translate") ||
         style.contains("rotate") || style.contains("scale") ||
-        style.contains("perspective") || style.contains("will-change") || style.contains("isolation") {
+        style.contains("perspective") || style.contains("will-change") || style.contains("isolation") ||
+        style.contains("content-visibility") || style.contains("contain") ||
+        style.contains("backface-visibility") ||
+        style.contains("mix-blend-mode") || style.contains("mask") {
         anchors = true
         effects_found = true
         collect(style)
@@ -398,6 +435,7 @@ fn resolve_display_vars(
         d.property is ("width" | "box-sizing" | "display" | "font-size" | "-webkit-line-clamp" | "-webkit-box-orient") || names.contains(d.property)
       }) }
       if !decls.is_empty() {
+        mask_names(decls)
         match rule.media_query {
           Some(query) => index.add_rule_with_media(rule.selector_text, rule.selector, decls, query)
           None => index.add_rule(rule.selector_text, rule.selector, decls)
@@ -438,20 +476,17 @@ fn resolve_display_vars(
         (inline_clamp && d.property is ("display" | "-webkit-line-clamp" | "-webkit-box-orient")) ||
         (text_input && d.property is ("box-sizing" | "width")) })
     } else { [] }
+    mask_names(declarations)
     let rules = @css.cascade_element_indexed(sel, sheets, declarations, media)
     let mut element = el
     if (has_masks || inline_mask) && el.children.is_empty() && !(el.tag is ("img" | "svg")) {
-      for key in ["mask", "mask-image", "-webkit-mask", "-webkit-mask-image"] {
-        if rules.get_value(key) is Some(value) {
-          if mask_source(value) is Some(src) {
-            while reserved.contains("__emoon_mask_\{serial}") { serial += 1 }
-            let id = el.id.unwrap_or("__emoon_mask_\{serial}")
-            serial += 1
-            masks[el.tag + "#" + id] = (src, el.id is None)
-            element = { ..el, id: Some(id) }
-          }
-          break
-        }
+      if rules.get_value("mask-image") is Some(value) &&
+        mask_source(value) is Some(src) {
+        while reserved.contains("__emoon_mask_\{serial}") { serial += 1 }
+        let id = el.id.unwrap_or("__emoon_mask_\{serial}")
+        serial += 1
+        masks[el.tag + "#" + id] = (src, el.id is None)
+        element = { ..el, id: Some(id) }
       }
     }
     let mut vars = inherited
@@ -542,25 +577,50 @@ fn resolve_display_vars(
         resolved("translate", "none").to_lower() != "none" ||
         resolved("rotate", "none").to_lower() != "none" ||
         resolved("scale", "none").to_lower() != "none"
-      // A resolved identity transform still creates a containing block.
-      // It cannot be distinguished from "none" in the final numeric matrix.
-      if transformed ||
+      // Keep positioning, promotion and isolation separate. In particular
+      // a hint for mask or opacity must not reparent a fixed child.
+      let mut fixed_box = transformed ||
         resolved("perspective", "none").to_lower() != "none" ||
-        (rules.has("will-change") && resolved("will-change", "").to_lower()
-          .split(",").any(fn(key) {
-            key.trim().to_owned() is ("transform" | "translate" | "rotate" | "scale" |
-              "perspective" | "filter" | "backdrop-filter")
-          })) {
-        hints.fixed_containers[layout_id(el)] = true
+        resolved("transform-style", "flat").to_lower() == "preserve-3d"
+      let auto_paint = resolved("content-visibility", "visible").to_lower() == "auto"
+      let promoted = resolved("backface-visibility", "visible").to_lower() == "hidden"
+      let mut isolated = position == "fixed" ||
+        resolved("isolation", "auto").to_lower() == "isolate" ||
+        resolved("mix-blend-mode", "normal").to_lower() is
+          ("multiply" | "screen" | "overlay" | "darken" | "lighten" | "color-dodge" |
+           "color-burn" | "hard-light" | "soft-light" | "difference" | "exclusion" |
+           "hue" | "saturation" | "color" | "luminosity" | "plus-lighter")
+      let mut z_change = false
+      if rules.has("will-change") {
+        for key in resolved("will-change", "").to_lower().split(",") {
+          match key.trim().to_owned() {
+            "transform" | "translate" | "rotate" | "scale" | "perspective" |
+            "filter" | "backdrop-filter" | "contain" | "transform-style" => fixed_box = true
+            "opacity" | "clip-path" | "isolation" | "mix-blend-mode" |
+            "mask" | "mask-image" | "-webkit-mask" | "-webkit-mask-image" => isolated = true
+            "z-index" => z_change = true
+            _ => ()
+          }
+        }
       }
-      // These create a stacking context without changing the containing
-      // block. A locally fixed element may be laid out as absolute.
-      if position == "fixed" || resolved("isolation", "auto").to_lower() == "isolate" ||
-        (rules.has("will-change") && resolved("will-change", "").to_lower()
-          .split(",").any(fn(key) {
-            key.trim().to_owned() is ("opacity" | "clip-path" | "isolation")
-          })) {
-        hints.stacking_contexts[layout_id(el)] = true
+      let mut mask_box = false
+      if has_masks && rules.has("mask-image") {
+        let image = resolved("mask-image", "").to_lower()
+        if image.contains("url(") || image.contains("gradient(") || image.contains("image-set(") {
+          isolated = true
+          mask_box = resolved("mask-clip", "border-box").to_lower() == "border-box" &&
+            !image.contains("no-clip")
+        }
+      }
+      // Crater also sets contain.paint for filters to establish a
+      // containing block. Only explicit paint containment clips overflow.
+      let paint_clip = auto_paint || (rules.has("contain") &&
+        resolved("contain", "").to_lower().split(" ").any(fn(v) {
+          v.trim().to_owned() is ("paint" | "content" | "strict")
+        }))
+      if fixed_box || paint_clip { hints.fixed_containers[layout_id(el)] = true }
+      if isolated || promoted || z_change || paint_clip {
+        hints.layers[layout_id(el)] = { isolated, promoted, z_change, paint_clip, mask_box }
       }
       if flow || viewport_container {
         let off = resolved("overflow-anchor", "auto").to_lower() == "none"

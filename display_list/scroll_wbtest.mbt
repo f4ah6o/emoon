@@ -3846,3 +3846,240 @@ test "the bottom origin stops at the start of a nested column and chains the nex
   ignore(page.ensure_layout())
   assert_eq(page.committed_scroll(1), Some((265.0,524.0,0.0,0.0)))
 }
+///|
+test "a wrapping flex port reserves the bar inside its declared box on every block pass" {
+  let html =
+    #|<main><div id="box" data-crater-domid="2"><div id="lane" data-crater-domid="3"></div></div></main>
+  let sheet =
+    #|body{margin:0}main{width:480px;height:196px;padding:8px;align-items:start}#box{display:flex;flex-wrap:wrap;padding:4px 13px 8px 7px;border:2px solid red;width:200px;height:86px;overflow:auto}#lane{flex:none;width:300px;height:40px}
+  for display in ["flex", "grid", "flow-root", "block"] {
+    let page = LiveDomLayout::new(660, 400)
+    page.set_document(html, css=[sheet, "main{display:\{display}}"])
+    ignore(page.ensure_layout())
+    let port = scrolled_box(page, "box")
+    assert_eq((port.x, port.y, port.width, port.height), (8.0, 8.0, 224.0, 102.0))
+    guard page.committed_geometry(2) is Some(b) else { fail("missing geometry") }
+    assert_eq((b.client_width, b.client_height), (220.0, 83.0))
+    let before = page.reflow_count()
+    assert_eq(page.wheel(31, 17, 120, 0), Some(2))
+    ignore(page.ensure_layout())
+    assert_eq(page.committed_scroll(2), Some((320.0, 83.0, 100.0, 0.0)))
+    assert_eq(scrolled_box(page, "lane").x, -83.0)
+    assert_eq(page.reflow_count(), before)
+  }
+}
+
+///|
+test "a border-box wrapping column keeps reversed overflow inside both forced bars" {
+  let html =
+    #|<div id="box" data-crater-domid="2"><div id="lane" data-crater-domid="3"></div></div>
+  let css =
+    #|body{margin:0}#box{display:flex;flex-direction:column;flex-wrap:wrap-reverse;box-sizing:border-box;padding:4px 13px 8px 7px;border:2px solid red;width:200px;height:86px;overflow:scroll}#lane{flex:none;width:300px;height:40px}
+  let page = LiveDomLayout::new(660, 400)
+  page.set_document(html, css=[css])
+  ignore(page.ensure_layout())
+  let port = scrolled_box(page, "box")
+  assert_eq((port.width, port.height), (200.0, 86.0))
+  guard page.committed_geometry(2) is Some(b) else { fail("missing geometry") }
+  assert_eq((b.client_left, b.client_width, b.client_height), (2.0, 181.0, 67.0))
+  assert_eq(scrolled_box(page, "lane").x, -130.0)
+  page.request_scroll(2, -500, 0)
+  ignore(page.ensure_layout())
+  assert_eq(page.committed_scroll(2), Some((320.0, 67.0, -139.0, 0.0)))
+  assert_eq(scrolled_box(page, "lane").x, 9.0)
+}
+
+///|
+test "a single space-between item stays at the reversed flex start" {
+  let html =
+    #|<main data-crater-domid="1"><div id="lane" data-crater-domid="2"></div></main>
+  let css =
+    #|body{margin:0}main{display:flex;flex-direction:column-reverse;justify-content:space-between;width:200px;height:164px;overflow:auto}div{flex:none;width:144px;height:80px}
+  let page = LiveDomLayout::new(660, 400)
+  page.set_document(html, css=[css])
+  ignore(page.ensure_layout())
+  assert_eq(scrolled_box(page, "lane").y, 84.0)
+  assert_eq(page.committed_point_targets(10, 120, false), [2])
+  assert_eq(page.committed_point_targets(10, 24, false), [1])
+}
+///|
+test "a reversed flex port keeps both endpoints when centered items start between pixels" {
+  let html =
+    #|<main data-crater-domid="1"><div id="lane" data-crater-domid="2"></div></main>
+  let css =
+    #|body{margin:0}main{display:flex;flex-direction:column-reverse;justify-content:center;width:200px;height:164px;overflow:scroll}div{flex:none;width:144px;height:286px}
+  let page = LiveDomLayout::new(660, 400)
+  page.set_document(html, css=[css])
+  ignore(page.ensure_layout())
+  assert_eq(page.committed_scroll(1), Some((185.0, 218.0, 0.0, 0.0)))
+  assert_eq(scrolled_box(page, "lane").y, -68.5)
+  let before = page.reflow_count()
+  assert_eq(page.wheel(31, 15, 0, 120), Some(1))
+  ignore(page.ensure_layout())
+  assert_eq(page.committed_scroll(1), Some((185.0, 218.0, 0.0, 1.0)))
+  assert_eq(scrolled_box(page, "lane").y, -69.5)
+  assert_eq(page.wheel(31, 15, 0, 1), None)
+  assert_eq(page.wheel(31, 15, 0, -120), Some(1))
+  ignore(page.ensure_layout())
+  assert_eq(page.committed_scroll(1), Some((185.0, 218.0, 0.0, -68.0)))
+  assert_eq(scrolled_box(page, "lane").y, -0.5)
+  assert_eq(page.reflow_count(), before)
+}
+
+///|
+test "a reversed inline origin can leave a one pixel positive range" {
+  let page = LiveDomLayout::new(660, 400)
+  let html =
+    #|<main data-crater-domid="1"><div id="child" data-crater-domid="2"></div></main>
+  let styles =
+    #|body{margin:0}main{width:100px;height:100px;overflow:hidden;direction:rtl}div{width:100.5px;height:24px}
+  page.set_document(html, css=[styles])
+  page.request_scroll(1, 500, 0)
+  ignore(page.ensure_layout())
+  assert_eq(page.committed_scroll(1), Some((101.0, 100.0, 1.0, 0.0)))
+  assert_eq(scrolled_box(page, "child").x, -1.5)
+  page.request_scroll(1, -500, 0)
+  ignore(page.ensure_layout())
+  assert_eq(page.committed_scroll(1), Some((101.0, 100.0, 0.0, 0.0)))
+  assert_eq(scrolled_box(page, "child").x, -0.5)
+}
+
+///|
+test "a fractional viewport origin survives wheel positioning in both directions" {
+  let page = LiveDomLayout::new(660, 400)
+  let html =
+    #|<!doctype html><html><head></head><body><main><div id="child" data-crater-domid="2"></div></main></body></html>
+  let css =
+    #|html,body{margin:0}html{direction:rtl}main{height:80px;width:660px}div{height:20px;width:700.5px}
+  page.set_document(html, css=[css])
+  ignore(page.ensure_layout())
+  assert_eq(scrolled_box(page, "child").x, -40.5)
+  assert_eq(page.wheel(31, 10, 120, 0), Some(-1))
+  ignore(page.ensure_layout())
+  assert_eq(page.scroll_x, 1.0)
+  assert_eq(scrolled_box(page, "child").x, -41.5)
+  assert_eq(page.wheel(31, 10, -120, 0), Some(-1))
+  ignore(page.ensure_layout())
+  assert_eq(page.scroll_x, -40.0)
+  assert_eq(scrolled_box(page, "child").x, -0.5)
+}
+
+///|
+fn layer_sample(parent : String, tile : String) -> LiveDomLayout {
+  let page = LiveDomLayout::new(660, 400)
+  let html =
+    #|<!doctype html><html><head></head><body><header><main id="base" data-crater-domid="1"><section id="tile" data-crater-domid="2"></section></main></header><footer id="cover" data-crater-domid="3"></footer></body></html>
+  let css =
+    #|html,*{scrollbar-width:none}body{margin:0}header{height:0;width:360px}
+    #|main{margin-left:20px;height:80px;width:90px;background:#164737}
+    #|section{left:0;top:0;width:120px;height:64px;background:#422360}
+    #|footer{width:68px;height:80px;background:#854525}
+  page.set_document(html, css=[css + "main{\{parent}}section{\{tile}}"])
+  ignore(page.ensure_layout())
+  page
+}
+
+///|
+// The last opaque fill at y = 25 is a paint check independent of hit order.
+// A transparent body can cover a negative child for input but not paint.
+fn layer_color(page : LiveDomLayout, x : Double) -> UInt {
+  let stack : Array[Bool] = []
+  let mut color = 0xffffffffU
+  for c in page.ensure_layout().cmds {
+    let inside = x >= c.x && x < c.x + c.w && 25.0 >= c.y && 25.0 < c.y + c.h
+    if c.op == 3 { stack.push(inside) }
+    if c.op == 4 { ignore(stack.pop()) }
+    if c.op == 1 && inside && stack.all(p => p) && (c.rgba & 255U) == 255U {
+      color = c.rgba
+    }
+  }
+  color
+}
+
+///|
+test "will-change z-index isolates positioned boxes and leaves normal flow alone" {
+  let tile = "position:absolute;z-index:-1"
+  for (prop, target, id, color) in [
+    ("position:relative;will-change:z-index", "tile", 2, 0x422360ffU),
+    ("position:relative", "base", 1, 0x164737ffU),
+    ("will-change:z-index", "cover", 3, 0x854525ffU),
+    ("backface-visibility:hidden", "base", 1, 0x164737ffU),
+    ("will-change:mix-blend-mode", "tile", 2, 0x422360ffU),
+  ] {
+    let page = layer_sample(prop, tile)
+    assert_eq(page.ensure_layout().hit_test_id(22, 25), Some(target))
+    assert_eq(page.wheel_target(22, 25), id)
+    assert_eq(layer_color(page, 22), color)
+    if id == 1 {
+      assert_eq(layer_color(page, 110), 0x422360ffU)
+      assert_false(page.ensure_layout().hit_test_id(110, 25) == Some("tile"))
+      assert_false(page.wheel_target(110, 25) == 2)
+    }
+  }
+}
+
+///|
+test "paint containment clips a local fixed box while a filter alone does not" {
+  for prop in [
+    "contain:paint", "contain:strict", "contain:content",
+    "filter:blur(0);contain:paint", "content-visibility:auto", "--box:paint;contain:var(--box)",
+  ] {
+    let page = layer_sample(prop, "position:fixed;z-index:1")
+    let list = page.ensure_layout()
+    assert_eq(scrolled_box(page, "tile").x, 20.0)
+    assert_eq(list.hit_test_id(109, 25), Some("tile"))
+    assert_eq(page.wheel_target(109, 25), 2)
+    assert_eq(layer_color(page, 109), 0x422360ffU)
+    assert_false(list.hit_test_id(110, 25) == Some("tile"))
+    assert_false(page.wheel_target(110, 25) == 2)
+    assert_eq(layer_color(page, 110), 0xffffffffU)
+  }
+  for prop in ["contain:layout", "filter:blur(0)", "backdrop-filter:blur(0)"] {
+    let page = layer_sample(prop, "position:fixed;z-index:1")
+    assert_eq(page.ensure_layout().hit_test_id(124, 25), Some("tile"))
+    assert_eq(page.wheel_target(124, 25), 2)
+    assert_eq(layer_color(page, 124), 0x422360ffU)
+  }
+}
+
+///|
+test "transform style and containment hints create a local origin without clipping" {
+  for prop in ["will-change:contain", "will-change:transform-style", "transform-style:preserve-3d"] {
+    let page = layer_sample(prop, "position:fixed;z-index:-1")
+    assert_eq(scrolled_box(page, "tile").x, 20.0)
+    assert_eq(page.ensure_layout().hit_test_id(124, 25), Some("tile"))
+    assert_eq(page.wheel_target(124, 25), 2)
+    assert_eq(layer_color(page, 124), 0x422360ffU)
+  }
+}
+
+///|
+test "a CSS mask bounds viewport-fixed descendants without changing their origin" {
+  for prop in [
+    "mask-image:linear-gradient(black,black)", "mask:linear-gradient(black,black)",
+    "mask-image:linear-gradient(black,black);clip-path:inset(0 -10px)",
+  ] {
+    let page = layer_sample(prop, "position:fixed;z-index:1")
+    assert_eq(scrolled_box(page, "tile").x, 0.0)
+    assert_eq(page.ensure_layout().hit_test_id(3, 25), Some("cover"))
+    assert_eq(page.wheel_target(3, 25), 3)
+    assert_eq(layer_color(page, 3), 0x854525ffU)
+    assert_eq(page.wheel_target(22, 25), 2)
+    assert_false(page.wheel_target(110, 25) == 2)
+    assert_eq(layer_color(page, 110), 0xffffffffU)
+  }
+  for prop in ["will-change:mask", "will-change:mask-image"] {
+    let page = layer_sample(prop, "position:absolute;z-index:-1")
+    assert_eq(page.ensure_layout().hit_test_id(3, 25), Some("tile"))
+    assert_eq(page.wheel_target(3, 25), 2)
+    assert_eq(layer_color(page, 3), 0x422360ffU)
+  }
+}
+
+///|
+test "later mask declarations can remove the image and its default clip" {
+  let page = layer_sample("mask:linear-gradient(black,black);mask-image:none", "position:fixed;z-index:1")
+  assert_eq(page.ensure_layout().hit_test_id(3, 25), Some("tile"))
+  assert_eq(page.wheel_target(110, 25), 2)
+  assert_eq(layer_color(page, 110), 0x422360ffU)
+}

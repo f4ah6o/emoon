@@ -110,14 +110,14 @@ fn apply_auto_gutters(
     if !g.vertical &&
       g.width > 0 &&
       s.overflow_y == Auto &&
-      scroll_limit(node, box, false, vh, box.border.top, positioned) > 0 {
+      scroll_limit(node, box, false, vh, box.border.top, positioned).0 > 0 {
       reserve_scrollbar(node, g, true)
       changed = true
     }
     if !g.horizontal &&
       g.height > 0 &&
       s.overflow_x == Auto &&
-      scroll_limit(node, box, true, vw, left, positioned) > 0 {
+      scroll_limit(node, box, true, vw, left, positioned).0 > 0 {
       reserve_scrollbar(node, g, false)
       changed = true
     }
@@ -180,18 +180,18 @@ fn page_limits(
   rtl : Bool,
   viewport_w : Double,
   viewport_h : Double,
-) -> (Double, Double, Map[Int, Double], Map[Int, Double], Map[Int, Double]) {
+) -> ((Double, Double), Double, Map[Int, Double], Map[Int, Double], Map[Int, Double]) {
   let out_of_flow = hints.positioned_overflow
   let ends_x : Map[Int32, Double] = Map([])
   let ends_y : Map[Int32, Double] = Map([])
   let starts_x : Map[Int32, Double] = Map([])
-  let max_x = if rtl {
+  let extent = if rtl {
     let edge = overflow_end(root, layout, true, out_of_flow, cache=starts_x, reverse=true)
-    scroll_range(viewport_w, viewport_w - layout.x - layout.width + edge.max(layout.width))
+    viewport_w - layout.x - layout.width + edge.max(layout.width)
   } else {
     let end_x = layout.width.max(flow_end(root, layout, true))
       .max(overflow_end(root, layout, true, out_of_flow, cache=ends_x))
-    scroll_range(viewport_w, layout.x + end_x)
+    layout.x + end_x
   }
   // Crater expands a viewport-height body to cover *all* descendants,
   // even the ones in clipped flex panes. Start at the declared minimum
@@ -209,7 +209,7 @@ fn page_limits(
   } else { declared }
   let flow_y = layout.y.max(layout.margin.top) + height + layout.margin.bottom.max(0.0)
   let max_y = scroll_range(viewport_h, flow_y.max(overflow_y))
-  (max_x, max_y, ends_x, ends_y, starts_x)
+  (scroll_axis_limits(viewport_w, extent, rtl), max_y, ends_x, ends_y, starts_x)
 }
 
 ///|
@@ -226,6 +226,7 @@ priv struct PageViewport {
   wheel_y : Bool
   propagate : Bool
   rtl : Bool
+  origin_x : Double
   ends_x : Map[Int, Double]
   ends_y : Map[Int, Double]
   starts_x : Map[Int, Double]
@@ -286,7 +287,7 @@ fn layout_viewport(
       (b.overflow_x != Visible || b.overflow_y != Visible) {
       { ..box, children: [{ ..b, overflow_x: Visible, overflow_y: Visible }] }
     } else { box }
-    let (max_x, max_y, ends_x, ends_y, starts_x) = page_limits(
+    let ((max_x, origin_x), max_y, ends_x, ends_y, starts_x) = page_limits(
       node, layout, hints, html, rtl, viewport_w, viewport_h,
     )
     let mut changed = false
@@ -311,7 +312,7 @@ fn layout_viewport(
     let viewport : PageViewport = {
       rect, client_width, client_height: viewport_h,
       max_x, max_y, wheel_x, wheel_y, propagate: html && from_body,
-      rtl, ends_x, ends_y, starts_x,
+      rtl, origin_x, ends_x, ends_y, starts_x,
     }
     let placed = if left > 0 { { ..layout, x: layout.x + left } } else { layout }
     (node, placed, viewport)

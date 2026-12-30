@@ -19,8 +19,10 @@ priv struct ScrollPort {
   sticky_view : LayoutBox
   max_x : Double
   max_y : Double
-  reverse_x : Bool
-  reverse_y : Bool
+  // Distance from each minimum to CSSOM zero. A reversed scrollport
+  // can have an extra positive pixel after edge rounding.
+  origin_x : Double
+  origin_y : Double
   wheel_x : Bool
   wheel_y : Bool
   stop_x : Bool
@@ -257,8 +259,8 @@ pub fn LiveDomLayout::wheel(
     // a small child at its edge must not shorten the parent's movement.
     let step_x = if discrete { delta_x.max(-p.rect.width).min(p.rect.width) } else { delta_x }
     let step_y = if discrete { delta_y.max(-p.rect.height).min(p.rect.height) } else { delta_y }
-    let sx = if p.wheel_x { clamp_scroll_axis(p.x + step_x, p.max_x, p.reverse_x) } else { p.x }
-    let sy = if p.wheel_y { clamp_scroll_axis(p.y + step_y, p.max_y, p.reverse_y) } else { p.y }
+    let sx = if p.wheel_x { clamp_scroll_axis(p.x + step_x, p.max_x, p.origin_x) } else { p.x }
+    let sy = if p.wheel_y { clamp_scroll_axis(p.y + step_y, p.max_y, p.origin_y) } else { p.y }
     if sx != p.x || sy != p.y {
       p.x = sx
       p.y = sy
@@ -582,6 +584,16 @@ fn scroll_range(client : Double, extent : Double) -> Double {
 }
 
 ///|
+// CSSOM sizes round the two edges independently. The origin of a
+// reversed axis only advances by complete pixels of overflow. For
+// example, 68.5px of overflow in a 149px port gives [-68, 1].
+fn scroll_axis_limits(client : Double, extent : Double, reverse : Bool) -> (Double, Double) {
+  let span = scroll_range(client, extent)
+  let origin = if reverse { (extent - client).floor().max(0.0).min(span) } else { 0.0 }
+  (span, origin)
+}
+
+///|
 /// Padding contributes at the end of in-flow content. Descendant visual
 /// overflow (e.g. a full-bleed positioned child) is already in border-box
 /// coordinates and must not receive a second copy of the padding.
@@ -593,8 +605,8 @@ fn scroll_limit(
   origin : Double,
   positioned : PositionedOverflow,
   cache? : Map[Int32, Double],
-) -> Double {
-  if svg_viewport(src) { return 0.0 }
+) -> (Double, Double) {
+  if svg_viewport(src) { return (0.0, 0.0) }
   let reverse = if horizontal { reverse_scroll_x(src.style) } else { reverse_scroll_y(src.style) }
   let flow = flow_end(src, b, horizontal, reverse~)
   let size = if horizontal { b.width } else { b.height }
@@ -606,7 +618,7 @@ fn scroll_limit(
   let padded = flow + trailing - size
   let start = if reverse { size - origin - client } else { origin }
   let visible = overflow_end(src, b, horizontal, positioned, cache?, reverse~) - start
-  scroll_range(client, (client + padded).max(visible))
+  scroll_axis_limits(client, (client + padded).max(visible), reverse)
 }
 
 ///|
@@ -760,11 +772,12 @@ fn ScrollState::place(
   let ends_y = view.ends_y
   let starts_y : Map[Int, Double] = Map([])
   let max_x = view.max_x
+  let origin_x = view.origin_x
   let max_y = view.max_y
   let (scroll_x, scroll_y) = if self.requested.contains(-1) || self.native_page {
     self.native_page = true
     let (sx, sy) = self.requested.get(-1).unwrap_or((scroll_x, scroll_y))
-    let x = clamp_scroll_axis(sx, max_x, view.rtl)
+    let x = clamp_scroll_axis(sx, max_x, origin_x)
     let mut y = sy.max(0.0).min(max_y)
     if self.resize_y is Some((width, height, previous)) {
       // A synchronous resize listener may publish the clamped scratch
@@ -773,7 +786,7 @@ fn ScrollState::place(
       let restored = previous.min(max_y)
       let same_width = width is None || max_x == 0 || width == Some(viewport_w + max_x)
       if hints.page_anchor && max_y > 0 && viewport_h + max_y == height && same_width &&
-        (!self.requested.contains(-1) || (x == clamp_scroll_axis(scroll_x, max_x, view.rtl) && y == restored)) {
+        (!self.requested.contains(-1) || (x == clamp_scroll_axis(scroll_x, max_x, origin_x) && y == restored)) {
         y = restored
         if y == previous { self.resize_y = None }
       } else {
@@ -791,8 +804,8 @@ fn ScrollState::place(
     sticky_view: viewport,
     max_x,
     max_y,
-    reverse_x: view.rtl,
-    reverse_y: false,
+    origin_x,
+    origin_y: 0.0,
     wheel_x: view.wheel_x,
     wheel_y: view.wheel_y,
     stop_x: false,
@@ -956,10 +969,21 @@ fn ScrollState::place(
         vertical: s.writing_mode != HorizontalTb,
       }
     }
+    let effect = if s.display == Contents { None } else { hints.layers.get(uid) }
     let rect = match info {
       Some(e) => inset_rect(e.clip, n.width, n.height).unwrap_or(n.clip)
       None => n.clip
     }
+    // The default CSS mask area bounds descendants in the local border
+    // box, including those with a more distant containing block.
+    let rect : @values.ClipRect = if effect is Some({ mask_box: true, .. }) {
+      match rect {
+        Auto => Rect(top=0, right=n.width, bottom=n.height, left=0)
+        Rect(top~, right~, bottom~, left~) =>
+          Rect(top=top.max(0), right=right.min(n.width),
+               bottom=bottom.min(n.height), left=left.max(0))
+      }
+    } else { rect }
     let parent_clip = if fixed || absolute { space.clip } else { clip }
     let input_clip = clipped_to(parent_clip, rect, x, y)
     let layer = ancestors is Some({ shaped: true, .. }) &&
@@ -977,9 +1001,10 @@ fn ScrollState::place(
     let contains_fixed = establishes_fixed_box(src, hints)
     let isolated = indexed || fixed || info is Some({ sticky: true, .. }) ||
       rect is Rect(..) || n.paint.opacity < 1 ||
-      contains_fixed || hints.stacking_contexts.contains(uid)
+      contains_fixed || effect is Some({ isolated: true, .. }) ||
+      ((positioned || item) && effect is Some({ z_change: true, .. }))
     let raised = src.uid != root.uid && n.tag != "#text" &&
-      (positioned || isolated)
+      (positioned || isolated || effect is Some({ promoted: true, .. }))
     let group = if raised {
       let level = PaintLevel::new(
         n, ox, oy, parent_clip, if fixed { None } else { ancestors },
@@ -1020,13 +1045,13 @@ fn ScrollState::place(
           s.overflow_x is (Auto | Scroll | Hidden) ||
           s.overflow_y is (Auto | Scroll | Hidden)
         ) {
-        let mx = if s.overflow_x == Clip {
-          0.0
+        let (mx, ox) = if s.overflow_x == Clip {
+          (0.0, 0.0)
         } else {
           scroll_limit(src, b, true, client.width, client.x - x, out_of_flow, cache=horizontal_ends)
         }
-        let my = if s.overflow_y == Clip {
-          0.0
+        let (my, oy) = if s.overflow_y == Clip {
+          (0.0, 0.0)
         } else {
           let vertical_ends = if reverse_y { starts_y } else { ends_y }
           scroll_limit(src, b, false, client.height, client.y - y, out_of_flow, cache=vertical_ends)
@@ -1039,8 +1064,8 @@ fn ScrollState::place(
               None => (0.0, 0.0)
             }
         }
-        dx = clamp_scroll_axis(prev_x, mx, reverse_x)
-        dy = clamp_scroll_axis(prev_y, my, reverse_y)
+        dx = clamp_scroll_axis(prev_x, mx, ox)
+        dy = clamp_scroll_axis(prev_y, my, oy)
         nested = {
           uid,
           parent: Some(nested),
@@ -1048,8 +1073,8 @@ fn ScrollState::place(
           sticky_view: content,
           max_x: mx,
           max_y: my,
-          reverse_x,
-          reverse_y,
+          origin_x: ox,
+          origin_y: oy,
           x: dx,
           y: dy,
           wheel_x: s.overflow_x is (Scroll | Auto | Visible),
@@ -1063,8 +1088,8 @@ fn ScrollState::place(
         }
         child_limits = {
           ..content,
-          x: content.x - dx - (if reverse_x { mx } else { 0.0 }),
-          y: content.y - dy - (if reverse_y { my } else { 0.0 }),
+          x: content.x - dx - ox,
+          y: content.y - dy - oy,
           width: content.width + mx, height: content.height + my,
         }
       }
@@ -1097,10 +1122,10 @@ fn ScrollState::place(
           },
           x: 0,
           y: 0,
-          reverse_x,
-          reverse_y: false,
-          max_x: (w - client_width).max(0.0),
-          max_y: (h - client_height).max(0.0),
+          origin_x: 0.0,
+          origin_y: 0.0,
+          max_x: scroll_range(client_width, w),
+          max_y: scroll_range(client_height, h),
           wheel_x: false,
           wheel_y: false,
           stop_x: false,
@@ -1359,7 +1384,7 @@ fn ScrollState::place(
     initial,
     initial,
     None,
-    { ..viewport, x: viewport.x - scroll_x - (if view.rtl { max_x } else { 0.0 }), y: -scroll_y,
+    { ..viewport, x: viewport.x - scroll_x - origin_x, y: -scroll_y,
       width: viewport_w + max_x, height: viewport_h + max_y },
     false,
     false,
@@ -1404,10 +1429,10 @@ fn scrolls_left(style : @style.Style) -> Bool {
 }
 
 ///|
-// Reserve positive lengths for scrollWidth/scrollHeight. CSSOM offsets
-// are signed, measured from the inline start of a horizontal RTL port.
-fn clamp_scroll_axis(value : Double, span : Double, reverse : Bool) -> Double {
-  if reverse { value.min(0.0).max(-span) } else { value.max(0.0).min(span) }
+// CSSOM offsets are signed. The span exposed by scrollWidth or
+// scrollHeight remains positive on both normal and reversed axes.
+fn clamp_scroll_axis(value : Double, span : Double, origin : Double) -> Double {
+  value.max(-origin).min(span - origin)
 }
 
 ///|

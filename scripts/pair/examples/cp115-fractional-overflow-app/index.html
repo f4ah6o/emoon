@@ -1,0 +1,13 @@
+<!doctype html><html><head><meta charset="utf-8"><style>
+html,body{margin:0;background:#fff;color:#203342;font:14px/20px Arial}
+main{overflow:hidden;width:200px;height:84px;direction:rtl;background:#d0e6fb}main div{width:300.5px;height:68px;background:#422360}
+section{display:flex;flex-direction:column-reverse;overflow:hidden;width:180px;height:164px;background:#b4d8ba}section div{flex:none;width:146px;height:286.5px;background:#164737}
+#next{position:fixed;left:400px;top:36px;width:100px;height:36px}#status{position:fixed;left:20px;top:280px;width:600px;height:30px}
+</style></head><body><main id="left"><div id="row"></div></main><section id="bottom"><div id="column"></div></section><button id="next">Next</button><div id="status">Starting</div><script>
+const g=id=>document.getElementById(id),[x,y,r,c]=['left','bottom','row','column'].map(g),status=g('status');let mode=0,hits=0
+const seek=v=>{x.scrollLeft=v;y.scrollTop=v},resize=f=>{r.style.width=(300+f)+'px';c.style.height=(286+f)+'px'}
+const show=()=>status.textContent=['M'+mode,x.scrollLeft,y.scrollTop,x.clientWidth,x.scrollWidth,y.clientHeight,y.scrollHeight,r.getBoundingClientRect().x,c.getBoundingClientRect().y,'H'+hits].join(' ')
+r.onclick=()=>{hits++;show()};c.onclick=()=>{hits++;show()}
+g('next').onclick=()=>{mode++;if(mode===1)seek(500);if(mode===2)seek(-500);if(mode===3)seek(0);if(mode===4){resize(0);seek(500)}if(mode===5)seek(-500);if(mode===6){resize(.5);seek(500)}if(mode===7)resize(.25);if(mode===8){resize(.75);seek(-500)}if(mode===9)seek(500);show()}
+x.addEventListener('scroll',show);y.addEventListener('scroll',show);show()
+</script></body></html>
