@@ -38,11 +38,8 @@ function makeFixture(parentName = 'ws テスト') {
     'moon.mod': 'name = "f4ah6o/gpui"\n',
     'script/macos_text_prebuild.mbtx': '----\nimport {}\n----\nfn main { println("{}") }\n',
   })
-  const nodecuteSha = initRepo(join(remotes, 'nodecute'), {
-    'moon.mod': 'name = "f4ah6o/nodecute"\n',
-  })
-  const nodeMbtSha = initRepo(join(remotes, 'node.mbt'), {
-    'moon.mod': 'name = "f4ah6o/node"\n',
+  const hemeSha = initRepo(join(remotes, 'heme'), {
+    'moon.mod': 'name = "f4ah6o/heme"\n',
   })
 
   const emoonDir = join(ws, 'emoon')
@@ -52,11 +49,10 @@ function makeFixture(parentName = 'ws テスト') {
   const lock = {
     schemaVersion: 1,
     status: 'candidate',
-    workspaceMembers: ['./emoon', './gpui.mbt', './nodecute', './node.mbt'],
+    workspaceMembers: ['./emoon', './heme', './gpui.mbt'],
     repositories: {
+      heme: { name: 'f4ah6o/heme', module: 'f4ah6o/heme', dir: 'heme', url: join(remotes, 'heme'), sha: hemeSha },
       gpui: { name: 'gpui-mbt/gpui.mbt', module: 'f4ah6o/gpui', dir: 'gpui.mbt', url: join(remotes, 'gpui.mbt'), sha: gpuiSha },
-      nodecute: { name: 'f4ah6o/nodecute', module: 'f4ah6o/nodecute', dir: 'nodecute', url: join(remotes, 'nodecute'), sha: nodecuteSha },
-      nodeMbt: { name: 'f4ah6o/node.mbt', module: 'f4ah6o/node', dir: 'node.mbt', url: join(remotes, 'node.mbt'), sha: nodeMbtSha },
     },
     gpuiPrebuild: {
       source: 'gpui.mbt/script/macos_text_prebuild.mbtx',
@@ -72,7 +68,7 @@ function makeFixture(parentName = 'ws テスト') {
   })
   chmodSync(scriptDest, 0o755)
 
-  return { root, remotes, ws, emoonDir, scriptDest, lockPath, lock, shas: { gpuiSha, nodecuteSha, nodeMbtSha } }
+  return { root, remotes, ws, emoonDir, scriptDest, lockPath, lock, shas: { gpuiSha, hemeSha } }
 }
 
 function runBootstrap(scriptPath, args, cwd = tmpdir()) {
@@ -86,13 +82,12 @@ test('bootstrap_workspace: empty parent (spaces + Japanese path), idempotent 2nd
     assert.equal(res1.status, 0, res1.stderr)
     const out1 = JSON.parse(res1.stdout)
     assert.equal(out1.ok, true)
-    assert.equal(out1.members.length, 4)
+    assert.equal(out1.members.length, 3)
 
     const moonWork = readFileSync(join(fx.ws, 'moon.work'), 'utf8')
     assert.ok(moonWork.includes('"./emoon"'))
+    assert.ok(moonWork.includes('"./heme"'))
     assert.ok(moonWork.includes('"./gpui.mbt"'))
-    assert.ok(moonWork.includes('"./nodecute"'))
-    assert.ok(moonWork.includes('"./node.mbt"'))
 
     const prebuildDest = join(fx.ws, 'script', 'macos_text_prebuild.mbtx')
     const prebuildSrc = join(fx.ws, 'gpui.mbt', 'script', 'macos_text_prebuild.mbtx')
@@ -203,8 +198,7 @@ test('no direct .mooncakes patch_gpui_mbtx.mbtx dependency remains', async () =>
   for (const rel of [
     'README.md',
     '.github/workflows/ci.yml',
-    '.github/workflows/dsh-delivery-verify.yml',
-    '.github/workflows/nodecute-libnode-verify.yml',
+    '.github/workflows/e1-heme-renderer.yml',
     'scripts/run_all_tests.mbtx',
   ]) {
     const content = readFileSync(resolve(rel), 'utf8')

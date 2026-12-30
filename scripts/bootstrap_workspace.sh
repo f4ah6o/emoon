@@ -5,8 +5,8 @@ usage() {
   cat << 'EOF'
 Usage: scripts/bootstrap_workspace.sh --mode <dev|locked> [--lock <integration.lock.json>]
 
-Creates/validates the 4-repo MoonBit workspace in the parent directory of this
-emoon checkout (emoon/, gpui.mbt/, nodecute/, node.mbt/).
+Creates/validates the MoonBit workspace in the parent directory of this
+emoon checkout (emoon/, heme/, gpui.mbt/).
 
   --mode dev     Clone only missing siblings; preserve existing branches and dirty edits.
   --mode locked  Require exact lock URLs, SHAs, and clean trees; fail closed on mismatch.
