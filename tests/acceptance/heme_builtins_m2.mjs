@@ -162,6 +162,12 @@ const path = require('node:path')
   assert.equal(fs.existsSync(tmpMk), true)
   fs.rmSync(tmpMk, { recursive: true, force: true })
 
+  // M2: original-fs / original-fs/promises (Electron @electron/asar real-trace)
+  const origFs = require('original-fs')
+  const origFsp = require('original-fs/promises')
+  assert.equal(origFs, fs)
+  assert.equal(origFsp, fsp)
+
   // M2: CJS bundle containing literal import/export strings must NOT be corrupted by ESM transform,
   // and upward node_modules package.json main resolution must work.
   const appDir = path.join(root, 'cjs-pkg-test')

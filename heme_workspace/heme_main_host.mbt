@@ -1863,6 +1863,7 @@ fn heme_main_bootstrap_js() -> String {
     #|      os: osMod, 'node:os': osMod,
     #|      fs: fsMod, 'node:fs': fsMod,
     #|      'fs/promises': fsPromisesMod, 'node:fs/promises': fsPromisesMod,
+    #|      'original-fs': fsMod, 'original-fs/promises': fsPromisesMod,
     #|      url: urlMod, 'node:url': urlMod,
     #|      querystring: querystringMod, 'node:querystring': querystringMod,
     #|      string_decoder: stringDecoderMod, 'node:string_decoder': stringDecoderMod,
@@ -2051,6 +2052,8 @@ fn heme_main_bootstrap_js() -> String {
     #|
     #|    const builtins = createBaseBuiltins(globalThis.process);
     #|    builtins.electron = electronApi;
+    #|    builtins['electron/main'] = electronApi;
+    #|    builtins['electron/common'] = electronApi;
     #|    const { loadModule } = createModuleLoader(builtins, appRoot);
     #|
     #|    const entryPath = pathMod.resolve(appRoot, cfg.entry);
