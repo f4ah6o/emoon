@@ -1,0 +1,18 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>emoon E4 Leak</title>
+</head>
+<body style="margin:0;padding:16px;background:#161b22;color:#e6edf3;font-family:sans-serif">
+  <div id="status">boot</div>
+  <script>
+    ;(async () => {
+      const res = await window.e4.ping()
+      const el = document.getElementById('status')
+      if (el) el.textContent = 'cycle:' + res.cycle
+      await window.e4.ack(res.cycle)
+    })()
+  </script>
+</body>
+</html>
