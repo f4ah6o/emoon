@@ -20,6 +20,7 @@ const baselineBin = resolve(opt('--baseline-heme-bin', '/tmp/emoon-e5-baseline/e
 const optimizedBin = resolve(opt('--optimized-heme-bin', '/tmp/emoon-e5-optimized/emoon-heme-standalone.exe'))
 const abbaBlocks = Number(opt('--abba-blocks', '10'))
 const profileRuns = Number(opt('--profile-runs', '5'))
+const noopRuns = Number(opt('--noop-runs', '3'))
 const reloadCycles = Number(opt('--reload-cycles', '1000'))
 const maxReloadSlopeKb = Number(opt('--max-reload-slope-kb', '150'))
 const outDir = resolve(opt('--out', join(ROOT, '_work/e5-startup-eval')))
@@ -293,6 +294,7 @@ async function runReload1000(binary, reloadDir) {
         DISPLAY: process.env.DISPLAY,
         XAUTHORITY: process.env.XAUTHORITY,
         EMOON_USER_DATA_DIR: userdata,
+        EMOON_RESOURCE_COUNTERS: '1',
         E4_CYCLES: String(reloadCycles),
       },
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -301,10 +303,47 @@ async function runReload1000(binary, reloadDir) {
 
   let stdout = '', stderr = '', stdoutLineBuf = ''
   const rssMilestonesKb = {}
+  const counterMilestones = {}
+  let latestCounters = null
+  let maxLiveContexts = 0
+  let maxLiveHandles = 0
+  let maxLiveHostFunctions = 0
+  let maxCompiledCacheEntries = 0
   let peakHwmKb = 0
   let completedCycles = 0
 
+  const parseCounterLine = (line) => {
+    if (!line.startsWith('EMOON_COUNTERS ')) return null
+    const kv = {}
+    for (const part of line.trim().split(/\s+/).slice(1)) {
+      const eq = part.indexOf('=')
+      if (eq > 0) {
+        const k = part.slice(0, eq)
+        const v = part.slice(eq + 1)
+        kv[k] = /^-?\d+$/.test(v) ? Number(v) : v
+      }
+    }
+    return kv
+  }
+
   const processStdoutLine = (line) => {
+    const cnt = parseCounterLine(line)
+    if (cnt) {
+      latestCounters = cnt
+      if (typeof cnt.live_contexts === 'number' && cnt.live_contexts > maxLiveContexts) {
+        maxLiveContexts = cnt.live_contexts
+      }
+      if (typeof cnt.live_handles === 'number' && cnt.live_handles > maxLiveHandles) {
+        maxLiveHandles = cnt.live_handles
+      }
+      if (typeof cnt.live_host_functions === 'number' && cnt.live_host_functions > maxLiveHostFunctions) {
+        maxLiveHostFunctions = cnt.live_host_functions
+      }
+      if (typeof cnt.compiled_cache_entries === 'number' && cnt.compiled_cache_entries > maxCompiledCacheEntries) {
+        maxCompiledCacheEntries = cnt.compiled_cache_entries
+      }
+      return
+    }
     const match = /E4_CYCLE\s+(\d+)\/(\d+)/.exec(line)
     if (!match) return
     const c = Number(match[1])
@@ -313,6 +352,9 @@ async function runReload1000(binary, reloadDir) {
     if (mem && mem.vmRssKb > 0) {
       rssMilestonesKb[`c${c}`] = mem.vmRssKb
       if (mem.vmHwmKb > peakHwmKb) peakHwmKb = mem.vmHwmKb
+    }
+    if (latestCounters) {
+      counterMilestones[`c${c}`] = { ...latestCounters }
     }
   }
 
@@ -365,6 +407,14 @@ async function runReload1000(binary, reloadDir) {
       slopeC10ToEndKb <= maxReloadSlopeKb,
       `1000x reload RSS slope regression: ${slopeC10ToEndKb} kB/cycle > ${maxReloadSlopeKb} kB/cycle`,
     )
+    assert.ok(latestCounters !== null, 'missing EMOON_COUNTERS output during reload convergence check')
+    assert.ok(maxLiveContexts <= 4, `live context leak detected: maxLiveContexts=${maxLiveContexts}`)
+    assert.ok(maxLiveHandles <= 4, `live handle leak detected: maxLiveHandles=${maxLiveHandles}`)
+    assert.ok(maxCompiledCacheEntries <= 64, `compiled cache exceeded bound: ${maxCompiledCacheEntries}`)
+    assert.ok(
+      (latestCounters.total_disposed ?? 0) >= Math.max(0, reloadCycles * 2 - 2),
+      `expected >= ${reloadCycles * 2 - 2} disposed realms, got ${latestCounters.total_disposed}`,
+    )
 
     return {
       passed: true,
@@ -379,6 +429,14 @@ async function runReload1000(binary, reloadDir) {
       slopeC10ToC100Kb,
       slopeC100ToC500Kb,
       slopeC500ToEndKb,
+      resourceCounters: {
+        maxLiveContexts,
+        maxLiveHandles,
+        maxLiveHostFunctions,
+        maxCompiledCacheEntries,
+        finalCounters: latestCounters,
+        milestones: counterMilestones,
+      },
     }
   } catch (err) {
     if (exited === null) {
@@ -460,8 +518,128 @@ for (const m of metrics) {
   abbaStats.deltaPctBvsA[m] = round2(((abbaStats.optimized[m].p50 - abbaStats.baseline[m].p50) / abbaStats.baseline[m].p50) * 100)
 }
 
-// 3. 1,000x reload RSS convergence check on optimized-heme
+// 3. 1,000x reload RSS & live resource convergence check on optimized-heme
 const reload1000 = await runReload1000(optimizedBin, join(outDir, 'reload1000'))
+
+// 4. 3x No-op (idle) control runs on optimized-heme
+async function runNoopControls(binary, noopDir, runs) {
+  const results = []
+  for (let r = 1; r <= runs; r++) {
+    const runDir = join(noopDir, `run-${r}`)
+    const home = join(runDir, 'home')
+    const tmp = join(runDir, 'tmp')
+    const userdata = join(runDir, 'userdata')
+    for (const d of [runDir, home, tmp, userdata]) mkdirSync(d, { recursive: true })
+    const xwdPath = join(runDir, 'frame.xwd')
+    const stdbuf = existsSync('/usr/bin/stdbuf')
+    const child = spawn(
+      stdbuf ? '/usr/bin/stdbuf' : binary,
+      stdbuf ? ['-oL', '-eL', binary, '--app-dir', verticalFixture] : ['--app-dir', verticalFixture],
+      {
+        cwd: home,
+        env: {
+          PATH: '/usr/bin:/bin',
+          HOME: home,
+          TMPDIR: tmp,
+          LANG: 'C.UTF-8',
+          DISPLAY: process.env.DISPLAY,
+          XAUTHORITY: process.env.XAUTHORITY,
+          EMOON_USER_DATA_DIR: userdata,
+          EMOON_RESOURCE_COUNTERS: '1',
+        },
+        stdio: ['ignore', 'pipe', 'pipe'],
+      },
+    )
+    let stdout = '', stderr = ''
+    child.stdout.on('data', (c) => { stdout += c })
+    child.stderr.on('data', (c) => { stderr += c })
+    let exited = null
+    child.once('exit', (code, signal) => { exited = { code, signal } })
+    try {
+      const win = await waitFor(() => {
+        const w = findVisibleWindow(child.pid, 'emoon E0 Vertical')
+        return w && w.width === 420 && w.height === 240 ? w : null
+      }, 30000, 15, `noop-${r} window`)
+      await waitFor(() => {
+        const cap = spawnSync('xwd', ['-silent', '-id', String(win.id), '-out', xwdPath], { encoding: 'utf8' })
+        return cap.status === 0 && parseXwdPixel(xwdPath, 400, 15) === '22,27,34'
+      }, 15000, 20, `noop-${r} initial frame`)
+      const memInitial = readProcMemoryKb(child.pid)
+      assert.ok(memInitial && memInitial.vmRssKb > 0, `noop-${r} initial /proc status missing`)
+      await sleep(2000)
+      const memAfterIdle = readProcMemoryKb(child.pid)
+      assert.ok(memAfterIdle && memAfterIdle.vmRssKb > 0, `noop-${r} post-idle /proc status missing`)
+      await clickOnce(win.id, 100, 120)
+      await waitFor(() => exited !== null, 15000, 20, `noop-${r} clean exit`)
+      assert.equal(exited.code, 0, `noop-${r} expected exit 0, got ${JSON.stringify(exited)}\n${stderr}`)
+      const counterLines = stdout.split('\n').filter((l) => l.startsWith('EMOON_COUNTERS '))
+      const lastLine = counterLines[counterLines.length - 1] ?? ''
+      const liveMatch = /live_contexts=(-?\d+)/.exec(lastLine)
+      const liveContextsAtExit = liveMatch ? Number(liveMatch[1]) : null
+      assert.equal(liveContextsAtExit, 0, `noop-${r} expected 0 live_contexts at exit, got ${liveContextsAtExit}`)
+      results.push({
+        run: r,
+        idleMs: 2000,
+        rssInitialKb: memInitial.vmRssKb,
+        rssAfterIdleKb: memAfterIdle.vmRssKb,
+        deltaIdleKb: memAfterIdle.vmRssKb - memInitial.vmRssKb,
+        peakHwmKb: memAfterIdle.vmHwmKb,
+        liveContextsAtExit,
+      })
+    } finally {
+      if (exited === null) {
+        try { child.kill('SIGKILL') } catch {}
+      }
+      rmSync(xwdPath, { force: true })
+    }
+  }
+  return {
+    passed: true,
+    runs,
+    deltaIdleKbSummary: summarizeMetric(results.map((r) => r.deltaIdleKb)),
+    peakHwmKbSummary: summarizeMetric(results.map((r) => r.peakHwmKb)),
+    samples: results,
+  }
+}
+
+// 5. Negative controls (legacy libnode / external node launch rejection)
+function runNegativeControls(binary, info) {
+  const prohibitedNeeded = info.neededLibs.filter((lib) => /libnode|libv8|quickjs|libqjs/i.test(lib))
+  assert.equal(prohibitedNeeded.length, 0, `prohibited shared libraries found: ${prohibitedNeeded.join(', ')}`)
+
+  const extNode = spawnSync('/bin/sh', ['-c', 'node -v'], {
+    env: { PATH: '/nonexistent', LANG: 'C.UTF-8' },
+    encoding: 'utf8',
+    timeout: 5000,
+  })
+  assert.notEqual(extNode.status, 0, 'negative control failed: external node unexpectedly reachable under empty PATH')
+
+  const isolatedRun = spawnSync(binary, ['-e', 'console.log("heme-isolated-ok")'], {
+    env: { PATH: '/nonexistent', ELECTRON_RUN_AS_NODE: '1', LANG: 'C.UTF-8' },
+    encoding: 'utf8',
+    timeout: 10000,
+  })
+  assert.equal(isolatedRun.status, 0, `heme ELECTRON_RUN_AS_NODE failed under empty PATH: ${isolatedRun.stderr}`)
+  assert.equal(isolatedRun.stdout.trim(), 'heme-isolated-ok')
+
+  const missingScript = spawnSync(binary, ['/nonexistent/emoon-missing-script.js'], {
+    env: { PATH: '/nonexistent', ELECTRON_RUN_AS_NODE: '1', LANG: 'C.UTF-8' },
+    encoding: 'utf8',
+    timeout: 10000,
+  })
+  assert.notEqual(missingScript.status, 0, 'negative control failed: missing script unexpectedly exited 0')
+
+  return {
+    passed: true,
+    legacyLibnodeNeededCount: prohibitedNeeded.length,
+    externalNodeEmptyPathExitCode: extNode.status,
+    hemeIsolatedEmptyPathExitCode: isolatedRun.status,
+    missingScriptRejectExitCode: missingScript.status,
+  }
+}
+
+const noopControls = await runNoopControls(optimizedBin, join(outDir, 'noop-controls'), noopRuns)
+const negativeControls = runNegativeControls(optimizedBin, optimizedInfo)
 
 const summary = {
   phase: 'E5-cold-startup-evaluation',
@@ -501,6 +679,8 @@ const summary = {
     targetMet: abbaStats.optimized.launchToFirstFrameMs.p50 < 400,
   },
   reloadConvergence: reload1000,
+  noopControls,
+  negativeControls,
 }
 
 writeFileSync(join(outDir, 'summary.json'), JSON.stringify(summary, null, 2) + '\n')

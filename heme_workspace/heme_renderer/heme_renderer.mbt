@@ -19,6 +19,24 @@
 let startup_profile_flag : Ref[Bool?] = { val: None }
 
 ///|
+let resource_counters_flag : Ref[Bool?] = { val: None }
+
+///|
+let live_contexts : Ref[Int] = { val: 0 }
+
+///|
+let total_contexts_created : Ref[Int] = { val: 0 }
+
+///|
+let total_contexts_disposed : Ref[Int] = { val: 0 }
+
+///|
+let live_handles : Ref[Int] = { val: 0 }
+
+///|
+let live_host_functions : Ref[Int] = { val: 0 }
+
+///|
 let bootstrap_template_warmed : Ref[Bool] = { val: false }
 
 ///|
@@ -54,6 +72,40 @@ pub fn startup_profile_now_ms() -> UInt64 {
 pub fn startup_profile_log(phase : String, detail : String) -> Unit {
   if startup_profile_enabled() {
     println("EMOON_PROFILE " + phase + " " + detail)
+  }
+}
+
+///|
+pub fn resource_counters_enabled() -> Bool {
+  match resource_counters_flag.val {
+    Some(v) => v
+    None => {
+      let enabled = @env.get_env_var("EMOON_RESOURCE_COUNTERS") == Some("1")
+      resource_counters_flag.val = Some(enabled)
+      enabled
+    }
+  }
+}
+
+///|
+fn emit_resource_counters(event : String) -> Unit {
+  if resource_counters_enabled() {
+    println(
+      "EMOON_COUNTERS event=" +
+      event +
+      " live_contexts=" +
+      live_contexts.val.to_string() +
+      " total_created=" +
+      total_contexts_created.val.to_string() +
+      " total_disposed=" +
+      total_contexts_disposed.val.to_string() +
+      " live_handles=" +
+      live_handles.val.to_string() +
+      " live_host_functions=" +
+      live_host_functions.val.to_string() +
+      " compiled_cache_entries=" +
+      compiled_script_cache.length().to_string(),
+    )
   }
 }
 
@@ -765,6 +817,8 @@ pub fn create_heme_renderer_realm() -> Result[@electron_v2.RendererRealm, String
   }
   let t_clone0 = if profile { startup_profile_now_ms() } else { 0UL }
   let ctx = @engine.Context::new()
+  live_contexts.val += 1
+  total_contexts_created.val += 1
   if profile {
     let clone_ms = startup_profile_now_ms() - t_clone0
     startup_profile_log(
@@ -782,6 +836,7 @@ pub fn create_heme_renderer_realm() -> Result[@electron_v2.RendererRealm, String
         match resolve_json_stringify_handle(ctx) {
           Ok(h) => {
             json_stringify_handle.val = Some(h)
+            live_handles.val += 1
             Some(h)
           }
           Err(_) => None
@@ -791,6 +846,7 @@ pub fn create_heme_renderer_realm() -> Result[@electron_v2.RendererRealm, String
   let measure_installed : Ref[Bool] = { val: false }
   let esm_installed : Ref[Bool] = { val: false }
   let disposed : Ref[Bool] = { val: false }
+  let installed_host_fns : Ref[Int] = { val: 0 }
   let mod_sources : Map[String, String] = {}
   let mod_specifiers : Map[String, String] = {}
   let install_host_fn : (String, (String) -> String) -> Bool = fn(name, handler) {
@@ -816,6 +872,8 @@ pub fn create_heme_renderer_realm() -> Result[@electron_v2.RendererRealm, String
         }
         @engine.JsValue::String(handler(arg_str))
       })
+      installed_host_fns.val += 1
+      live_host_functions.val += 1
       true
     } catch {
       _ => false
@@ -970,10 +1028,18 @@ pub fn create_heme_renderer_realm() -> Result[@electron_v2.RendererRealm, String
           Some(h) => {
             ctx.release_handle(h)
             json_stringify_handle.val = None
+            live_handles.val -= 1
           }
           None => ()
         }
+        if installed_host_fns.val > 0 {
+          live_host_functions.val -= installed_host_fns.val
+          installed_host_fns.val = 0
+        }
         ctx.dispose()
+        live_contexts.val -= 1
+        total_contexts_disposed.val += 1
+        emit_resource_counters("dispose")
       }
     },
   })
