@@ -75,6 +75,191 @@ pub fn random_hex_16() -> String? {
 }
 
 ///|
+extern "C" fn c_platform_name() -> Bytes = "emoon_ffi_platform_name"
+
+///|
+extern "C" fn c_arch_name() -> Bytes = "emoon_ffi_arch_name"
+
+///|
+#borrow(data)
+extern "C" fn c_stdout_write(data : Bytes, len : Int) -> Unit = "emoon_ffi_stdout_write"
+
+///|
+#borrow(data)
+extern "C" fn c_stderr_write(data : Bytes, len : Int) -> Unit = "emoon_ffi_stderr_write"
+
+///|
+extern "C" fn c_random_bytes_hex(count : Int) -> Bytes = "emoon_ffi_random_bytes_hex"
+
+///|
+#borrow(data)
+extern "C" fn c_sha256_hex(data : Bytes, len : Int) -> Bytes = "emoon_ffi_sha256_hex"
+
+///|
+#borrow(path)
+extern "C" fn c_mkdir_p(path : Bytes, len : Int) -> Int = "emoon_ffi_mkdir_p"
+
+///|
+#borrow(path)
+extern "C" fn c_unlink_path(path : Bytes, len : Int) -> Int = "emoon_ffi_unlink_path"
+
+///|
+#borrow(old_path, new_path)
+extern "C" fn c_rename_path(
+  old_path : Bytes,
+  old_len : Int,
+  new_path : Bytes,
+  new_len : Int,
+) -> Int = "emoon_ffi_rename_path"
+
+///|
+#borrow(path)
+extern "C" fn c_stat_json(
+  path : Bytes,
+  len : Int,
+  follow_symlinks : Int,
+) -> Bytes = "emoon_ffi_stat_json"
+
+///|
+extern "C" fn c_env_json() -> Bytes = "emoon_ffi_env_json"
+
+///|
+#borrow(exe, packed_argv, cwd, packed_env)
+extern "C" fn c_spawn_sync(
+  exe : Bytes,
+  exe_len : Int,
+  packed_argv : Bytes,
+  argv_len : Int,
+  argc : Int,
+  cwd : Bytes,
+  cwd_len : Int,
+  packed_env : Bytes,
+  env_len : Int,
+  envc : Int,
+  timeout_ms : Int,
+) -> Bytes = "emoon_ffi_spawn_sync"
+
+///|
+pub fn platform_name() -> String {
+  let b = c_platform_name()
+  @utf8.decode_lossy(b[:])
+}
+
+///|
+pub fn arch_name() -> String {
+  let b = c_arch_name()
+  @utf8.decode_lossy(b[:])
+}
+
+///|
+pub fn stdout_write(text : String) -> Unit {
+  let b = @utf8.encode(text)
+  c_stdout_write(b, b.length())
+}
+
+///|
+pub fn stderr_write(text : String) -> Unit {
+  let b = @utf8.encode(text)
+  c_stderr_write(b, b.length())
+}
+
+///|
+pub fn random_bytes_hex(count : Int) -> String? {
+  if count <= 0 {
+    return Some("")
+  }
+  let b = c_random_bytes_hex(count)
+  if b.length() == 0 {
+    None
+  } else {
+    Some(@utf8.decode_lossy(b[:]))
+  }
+}
+
+///|
+pub fn sha256_hex(data : Bytes) -> String {
+  let b = c_sha256_hex(data, data.length())
+  @utf8.decode_lossy(b[:])
+}
+
+///|
+pub fn mkdir_p(path : String) -> Bool {
+  let b = @utf8.encode(path)
+  c_mkdir_p(b, b.length()) == 0
+}
+
+///|
+pub fn unlink_path(path : String) -> Bool {
+  let b = @utf8.encode(path)
+  c_unlink_path(b, b.length()) == 0
+}
+
+///|
+pub fn rename_path(old_path : String, new_path : String) -> Bool {
+  let a = @utf8.encode(old_path)
+  let b = @utf8.encode(new_path)
+  c_rename_path(a, a.length(), b, b.length()) == 0
+}
+
+///|
+pub fn stat_json(path : String, follow_symlinks? : Bool = true) -> String {
+  let b = @utf8.encode(path)
+  let res = c_stat_json(b, b.length(), if follow_symlinks { 1 } else { 0 })
+  @utf8.decode_lossy(res[:])
+}
+
+///|
+pub fn env_json() -> String {
+  let b = c_env_json()
+  if b.length() == 0 {
+    "{}"
+  } else {
+    @utf8.decode_lossy(b[:])
+  }
+}
+
+///|
+fn pack_nul_strings(items : Array[String]) -> Bytes {
+  let out : Array[Byte] = []
+  for item in items {
+    let enc = @utf8.encode(item)
+    for b in enc {
+      out.push(b)
+    }
+    out.push(b'\x00')
+  }
+  Bytes::from_array(out)
+}
+
+///|
+pub fn spawn_sync_json(
+  exe : String,
+  argv : Array[String],
+  cwd : String,
+  env_pairs : Array[String],
+  timeout_ms : Int,
+) -> String {
+  let exe_b = @utf8.encode(exe)
+  let argv_b = pack_nul_strings(argv)
+  let cwd_b = @utf8.encode(cwd)
+  let env_b = pack_nul_strings(env_pairs)
+  let res = c_spawn_sync(
+    exe_b,
+    exe_b.length(),
+    argv_b,
+    argv_b.length(),
+    argv.length(),
+    cwd_b,
+    cwd_b.length(),
+    env_b,
+    env_b.length(),
+    env_pairs.length(),
+    timeout_ms,
+  )
+  @utf8.decode_lossy(res[:])
+}
+
+///|
 extern "C" fn c_should_run_as_node() -> Int = "emoon_ffi_should_run_as_node"
 
 ///|

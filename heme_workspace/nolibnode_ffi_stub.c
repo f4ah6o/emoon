@@ -61,7 +61,10 @@ moonbit_bytes_t emoon_ffi_real_path(moonbit_bytes_t path, int32_t len) {
   return out;
 }
 
-int32_t emoon_ffi_should_run_as_node(void) { return 0; }
+int32_t emoon_ffi_should_run_as_node(void) {
+  const char* v = getenv("ELECTRON_RUN_AS_NODE");
+  return (v != NULL && strcmp(v, "1") == 0) ? 1 : 0;
+}
 
 int32_t emoon_ffi_run_as_node_cli(
     moonbit_bytes_t packed_argv, int32_t packed_len, int32_t argc) {

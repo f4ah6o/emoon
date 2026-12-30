@@ -70,6 +70,11 @@ fn register_build_renderer_backend() -> Unit {
 }
 
 ///|
+fn run_build_node_cli(_args : Array[String]) -> Int? {
+  None
+}
+
+///|
 fn run_build_main_backend(
   _rt : @electron_v2.ElectronV2Runtime,
   _app_dir : String,

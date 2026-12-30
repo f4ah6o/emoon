@@ -18,6 +18,9 @@ on:
       - "tests/acceptance/e0_vertical_x11.mjs"
       - "tests/acceptance/e2_heme_bridge_isolation_x11.mjs"
       - "tests/acceptance/e3_third_party_quick_start_x11.mjs"
+      - "tests/acceptance/heme_run_as_node.mjs"
+      - "tests/acceptance/heme_builtins_m2.mjs"
+      - "tests/acceptance/node_mode_reentry.mjs"
       - "tests/acceptance/app_dir_ipc.mjs"
       - "tests/acceptance/app_dir_notify.mjs"
       - "tests/fixtures/app-dir-e2-isolation/**"
@@ -230,6 +233,13 @@ jobs:
           node scripts/audit_no_libnode.mjs \
             --binary /tmp/emoon-heme-standalone/emoon-heme-standalone.exe \
             --out _work/e3-standalone/audit-standalone.json
+
+      - name: Verify ELECTRON_RUN_AS_NODE=1 reentry & M2 Node builtins on heme standalone (empty PATH)
+        run: |
+          set -euo pipefail
+          node tests/acceptance/node_mode_reentry.mjs /tmp/emoon-heme-standalone/emoon-heme-standalone.exe
+          node tests/acceptance/heme_run_as_node.mjs --binary /tmp/emoon-heme-standalone/emoon-heme-standalone.exe
+          node tests/acceptance/heme_builtins_m2.mjs --binary /tmp/emoon-heme-standalone/emoon-heme-standalone.exe
 
       - name: Verify E3 standalone vertical slice on real X11/Xvfb (5 consecutive runs, 0 V8/libnode)
         run: |
