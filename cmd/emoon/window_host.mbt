@@ -1119,13 +1119,20 @@ fn run_renderer(
     // the body's border bounds or an author-supplied document ID.
     if uid == -1 {
       guard scratch.committed_scroll(uid) is Some((w, h, x, y)) else { return "" }
-      return Json::array([w, h, x, y].map(fn(n) { Json::number(n) })).stringify()
+      let (cw, ch) = scratch.committed_viewport_client()
+      return Json::array([w, h, x, y, cw, ch].map(fn(n) { Json::number(n) })).stringify()
     }
     guard scratch.committed_geometry(uid) is Some(m) else {
       // A hidden clone must never borrow a duplicate author's box or port.
       return "[0,0,0,0,0,0,0,0,0,0,0,0,0,0]"
     }
     geometry(m, scratch.committed_scroll(uid))
+  }
+  fn point_targets(layout : @display_list.LiveDomLayout, request : Json) -> String {
+    guard request is { "hitPoint": [Number(x, ..), Number(y, ..)], .. } else { return "" }
+    let all = request is { "all": True, .. }
+    let targets = layout.committed_point_targets(x, y, all)
+    Json::array(targets.map(uid => Json::number(uid.to_double()))).stringify()
   }
   let mut scratch_revision = -1.0
   guard win.renderer_install_measure(fn(request) {
@@ -1140,6 +1147,13 @@ fn run_renderer(
     if snapshot is { "cachedUid": Number(uid,..), "scratchRevision": Number(epoch,..), .. } {
       guard epoch >= 0.0 && epoch == scratch_revision else { return "" }
       return measured(uid.to_int())
+    }
+    if snapshot is { "hitPoint": Array(_), .. } && !(snapshot is { "html": String(_), .. }) {
+      if snapshot is { "scratchRevision": Number(epoch, ..), .. } {
+        guard epoch >= 0.0 && epoch == scratch_revision else { return "" }
+        return point_targets(scratch, snapshot)
+      }
+      return point_targets(live, snapshot)
     }
     guard snapshot is { "html": String(html), "styles": Array(styles), .. } else { return "" }
     scratch_revision = -1.0
@@ -1163,6 +1177,7 @@ fn run_renderer(
       if snapshot is { "scratchRevision": Number(epoch,..), .. } && epoch >= 0.0 {
         scratch_revision = epoch
       }
+      if snapshot is { "hitPoint": Array(_), .. } { return point_targets(scratch, snapshot) }
       return measured(uid.to_int())
     }
     guard snapshot is { "key": String(key), .. } else { return "" }
@@ -1175,7 +1190,9 @@ fn run_renderer(
     "globalThis.__emoonInputDiagEnabled=false;"
   }
   let diag = @env.get_env_var("EMOON_RENDERER_DIAGNOSTICS") == Some("1")
+  // Advertise the extended page tuple only on a bridge that supplies it.
   let setup = input_diag_flag +
+    "globalThis.__emoonMeasureSnapshot.viewport=true;" +
     renderer_dom_bootstrap() +
     ";" + @electron_v2.web_primitives_js() +
     ";\n" + @electron_v2.svg_parser_js() + ";\n" +
@@ -1324,6 +1341,20 @@ fn resize_row(layout : @display_list.LiveDomLayout, key : Json, uid : Double) ->
 }
 
 ///|
+fn run_frame_timers(
+  win : @electron_v2.ManagedWindow,
+  frame : (Double, Double)?,
+) -> Bool {
+  guard frame is Some((start, last)) else { return false }
+  let timers = "typeof __emoonRunTimers === 'function' && __emoonRunTimers([\{start},\{last}])"
+  guard win.renderer_eval_json(timers, "<frame-timers>") == Some("true") else {
+    return false
+  }
+  ignore(win.perform_microtask_checkpoint())
+  true
+}
+
+///|
 /// Serialize the live renderer DOM and submit it to Crater/GPUI as the new
 /// layout input. Returns true when the update was submitted.
 fn sync_renderer_dom(
@@ -1359,8 +1390,8 @@ fn sync_renderer_dom(
   // Size and scroll callbacks can require several layout passes for one
   // presentation. Keep the original time and last eligible timer together.
   // A deadline crossed on an earlier pass still belongs to this frame;
-  // new timers registered by observers belong to a later turn.
-  let timer_frame = if pass == 0 &&
+  // timers registered by observers or by hover belong to a later turn.
+  let timer_frame = if pass == 0 && pointer_pending && check_timers &&
     snapshot is { "timerFrame": [Number(start,..), Number(last,..)], .. } {
     Some((start, last))
   } else {
@@ -1420,19 +1451,29 @@ fn sync_renderer_dom(
   // Layout can take longer than a pending renderer timeout. After size
   // delivery and pointer transitions, reconcile a newly due batch before
   // presenting a stale frame. Never wait, or let intervals starve paint.
-  if check_timers && !changed && win.document_started &&
-    timer_frame is Some((start, last)) {
-    let timers = "typeof __emoonRunTimers === 'function' && __emoonRunTimers([\{start},\{last}])"
-    if win.renderer_eval_json(timers, "<frame-timers>") == Some("true") {
-      ignore(win.perform_microtask_checkpoint())
-      return sync_renderer_dom(rt, id, check_timers=false)
-    }
+  let eligible = if check_timers && !changed && win.document_started {
+    timer_frame
+  } else {
+    None
+  }
+  if run_frame_timers(win, eligible) {
+    return sync_renderer_dom(rt, id, check_timers=false)
   }
   if moved {
-    return sync_renderer_dom(rt, id, pointer_pending=false, check_timers~)
+    return sync_renderer_dom(
+      rt, id, pointer_pending=false, check_timers~, timer_frame~,
+    )
   }
   match rt.window_render_to_gpui(id) {
-    Ok(_) => true
+    // Scene conversion and submission can also cross a deadline. Queue
+    // the updated layout before a pending expose can redraw the old one.
+    // Both checks use the same cutoff and at most one batch can run.
+    Ok(_) =>
+      if run_frame_timers(win, eligible) {
+        sync_renderer_dom(rt, id, check_timers=false)
+      } else {
+        true
+      }
     Err(e) => {
       println("emoon: sync_renderer_dom id=\{id} failed: render_to_gpui: \{e}")
       false

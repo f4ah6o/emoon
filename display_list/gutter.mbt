@@ -91,6 +91,7 @@ fn apply_auto_gutters(
   box : @core_layout.Layout,
   gutters : Map[Int32, ScrollbarGutter],
   insets : Map[String, Double],
+  positioned : PositionedOverflow,
 ) -> (@node.Node, Bool) {
   let mut changed = false
   let mut result = node
@@ -109,14 +110,14 @@ fn apply_auto_gutters(
     if !g.vertical &&
       g.width > 0 &&
       s.overflow_y == Auto &&
-      scroll_limit(node, box, false, vh, box.border.top) > 0 {
+      scroll_limit(node, box, false, vh, box.border.top, positioned) > 0 {
       reserve_scrollbar(node, g, true)
       changed = true
     }
     if !g.horizontal &&
       g.height > 0 &&
       s.overflow_x == Auto &&
-      scroll_limit(node, box, true, vw, left) > 0 {
+      scroll_limit(node, box, true, vw, left, positioned) > 0 {
       reserve_scrollbar(node, g, false)
       changed = true
     }
@@ -157,6 +158,7 @@ fn apply_auto_gutters(
       child,
       gutters,
       insets,
+      positioned,
     )
     if reflow {
       node.children[j] = updated
@@ -165,4 +167,154 @@ fn apply_auto_gutters(
     j += 1
   }
   (result, changed)
+}
+
+///|
+// Keep the scroll range and overflow caches from the last layout pass.
+// The page gutter decision and subsequent wheel/JS placement must agree.
+fn page_limits(
+  root : @node.Node,
+  layout : @core_layout.Layout,
+  hints : TextLayoutHints,
+  html : Bool,
+  rtl : Bool,
+  viewport_w : Double,
+  viewport_h : Double,
+) -> (Double, Double, Map[Int, Double], Map[Int, Double], Map[Int, Double]) {
+  let out_of_flow = hints.positioned_overflow
+  let ends_x : Map[Int32, Double] = Map([])
+  let ends_y : Map[Int32, Double] = Map([])
+  let starts_x : Map[Int32, Double] = Map([])
+  let max_x = if rtl {
+    let edge = overflow_end(root, layout, true, out_of_flow, cache=starts_x, reverse=true)
+    scroll_range(viewport_w, viewport_w - layout.x - layout.width + edge.max(layout.width))
+  } else {
+    let end_x = layout.width.max(flow_end(root, layout, true))
+      .max(overflow_end(root, layout, true, out_of_flow, cache=ends_x))
+    scroll_range(viewport_w, layout.x + end_x)
+  }
+  // Crater expands a viewport-height body to cover *all* descendants,
+  // even the ones in clipped flex panes. Start at the declared minimum
+  // instead, then add only overflow which reaches the viewport.
+  let body_min = scroll_length(root.style.min_height, viewport_h).unwrap_or(0.0)
+  let declared = scroll_length(root.style.height, viewport_h)
+    .unwrap_or(0.0)
+    .max(body_min)
+  // A descendant that overflows a shorter document contributes its
+  // border edge. Trailing root padding and margin follow normal flow
+  // only, not the furthest overflowing descendant.
+  let overflow_y = layout.y + overflow_end(root, layout, false, out_of_flow, cache=ends_y)
+  let height = if root.style.height is Auto || html {
+    layout.height.max(body_min)
+  } else { declared }
+  let flow_y = layout.y.max(layout.margin.top) + height + layout.margin.bottom.max(0.0)
+  let max_y = scroll_range(viewport_h, flow_y.max(overflow_y))
+  (max_x, max_y, ends_x, ends_y, starts_x)
+}
+
+///|
+// The visible page area can differ from innerWidth/innerHeight and
+// from the root's CSSOM client size. A stable slot takes layout space
+// even if it has no scrollbar. Only a real bar reduces the client size.
+priv struct PageViewport {
+  rect : LayoutBox
+  client_width : Double
+  client_height : Double
+  max_x : Double
+  max_y : Double
+  wheel_x : Bool
+  wheel_y : Bool
+  propagate : Bool
+  rtl : Bool
+  ends_x : Map[Int, Double]
+  ends_y : Map[Int, Double]
+  starts_x : Map[Int, Double]
+}
+
+///|
+fn viewport_scrollbar(doc : @html.Document) -> ScrollbarGutter? {
+  // Live DOM snapshots always declare standards mode. Keep the legacy
+  // fragment renderer's externally supplied viewport dimensions.
+  if doc.quirks_mode || @env.get_env_var("EMOON_HIDE_SCROLLBARS") == Some("1") {
+    return None
+  }
+  Some({
+    width: 15, height: 15, stable: false, custom: false, both: false,
+    vertical: false, horizontal: false,
+  })
+}
+
+///|
+// A document's root scrolls in the viewport, not in an extra padded
+// element. When both root overflow axes are visible the body supplies
+// the overflow policy. Its scrollbar-width and stable slots stay local.
+fn layout_viewport(
+  root : @node.Node,
+  body : @node.Node,
+  doc_style : @style.Style,
+  hints : TextLayoutHints,
+  gutters : Map[Int, ScrollbarGutter],
+  ctx : @renderer.RenderContext,
+  reflow : (@node.Node, @renderer.RenderContext) -> (@node.Node, @core_layout.Layout),
+) -> (@node.Node, @core_layout.Layout, PageViewport) {
+  let html = root.uid != body.uid
+  let rtl = scrolls_left(body.style)
+  let from_body = doc_style.overflow_x == Visible && doc_style.overflow_y == Visible
+  let style = if from_body { body.style } else { doc_style }
+  let wheel_x = style.overflow_x != Hidden && style.overflow_x != Clip
+  let wheel_y = style.overflow_y != Hidden && style.overflow_y != Clip
+  if root.dom_id is Some(id) { gutters.remove(id) }
+  if from_body && body.dom_id is Some(id) { gutters.remove(id) }
+  if !gutters.is_empty() { apply_scrollbar_gutters(root, gutters) }
+  let bar = hints.viewport_bar
+  if bar is Some(g) {
+    g.vertical = g.width > 0 && style.overflow_y == Scroll
+    g.horizontal = g.height > 0 && style.overflow_x == Scroll
+  }
+  // Reserving either bar may expose overflow on the other axis. Only
+  // add missing slots; fit runs at most three layout passes.
+  fn fit(node : @node.Node) -> (@node.Node, @core_layout.Layout, PageViewport) {
+    let right = if bar is Some(g) && (g.vertical || g.stable) { g.width } else { 0.0 }
+    let left = if bar is Some({ both: true, .. }) { right } else { 0.0 }
+    let bottom = if bar is Some({ horizontal: true, height, .. }) { height } else { 0.0 }
+    let viewport_w = (ctx.viewport_width - left - right).max(0.0)
+    let viewport_h = (ctx.viewport_height - bottom).max(0.0)
+    let (node, box) = reflow(node, {
+      ..ctx, viewport_width: viewport_w, viewport_height: viewport_h,
+    })
+    let layout = if html && from_body && box.children is [b] &&
+      (b.overflow_x != Visible || b.overflow_y != Visible) {
+      { ..box, children: [{ ..b, overflow_x: Visible, overflow_y: Visible }] }
+    } else { box }
+    let (max_x, max_y, ends_x, ends_y, starts_x) = page_limits(
+      node, layout, hints, html, rtl, viewport_w, viewport_h,
+    )
+    let mut changed = false
+    if bar is Some(g) {
+      if !g.vertical && g.width > 0 && wheel_y && max_y > 0 {
+        g.vertical = true
+        if !g.stable { changed = true }
+      }
+      if !g.horizontal && g.height > 0 && wheel_x &&
+        max_x > (if g.stable { left + right } else { 0.0 }) {
+        g.horizontal = true
+        changed = true
+      }
+    }
+    if changed { return fit(node) }
+    let client_width = if bar is Some({ vertical: true, .. }) {
+      (ctx.viewport_width - right).max(0.0)
+    } else { ctx.viewport_width }
+    let rect : LayoutBox = {
+      id: "", tag: "", x: left, y: 0, width: viewport_w, height: viewport_h,
+    }
+    let viewport : PageViewport = {
+      rect, client_width, client_height: viewport_h,
+      max_x, max_y, wheel_x, wheel_y, propagate: html && from_body,
+      rtl, ends_x, ends_y, starts_x,
+    }
+    let placed = if left > 0 { { ..layout, x: layout.x + left } } else { layout }
+    (node, placed, viewport)
+  }
+  fit(root)
 }

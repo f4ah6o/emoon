@@ -1,0 +1,826 @@
+{
+  "schema": 1,
+  "name": "Synchronous point queries and viewport bars",
+  "windows": {
+    "main": {
+      "size": [
+        660,
+        400
+      ]
+    }
+  },
+  "probes": {
+    "wrap": {
+      "id": "wrap"
+    },
+    "pin": {
+      "id": "pin"
+    },
+    "next": {
+      "id": "next"
+    },
+    "status0": {
+      "id": "status",
+      "text": "M0 chip chip/long/wrap/base/floor/html 660,400,0,0 T0 L0"
+    },
+    "status1": {
+      "id": "status",
+      "text": "M0 chip chip/long/wrap/base/floor/html 660,400,0,0 T1 L0"
+    },
+    "status2": {
+      "id": "status",
+      "text": "M1 long long/wrap/base/floor/html 660,400,0,0 T1 L0"
+    },
+    "status3": {
+      "id": "status",
+      "text": "M1 long long/wrap/base/floor/html 660,400,0,0 T1 L1"
+    },
+    "status4": {
+      "id": "status",
+      "text": "M2 long long/wrap/base/floor/html 660,400,0,0 T1 L1"
+    },
+    "status5": {
+      "id": "status",
+      "text": "M2 long long/wrap/base/floor/html 660,400,0,0 T1 L2"
+    },
+    "status6": {
+      "id": "status",
+      "text": "M3 chip chip/long/wrap/base/floor/html 645,400,0,0 T1 L2"
+    },
+    "status7": {
+      "id": "status",
+      "text": "M4 long long/wrap/base/floor/html 645,385,5,35 T1 L2"
+    },
+    "status8": {
+      "id": "status",
+      "text": "M5 chip chip/long/wrap/base/floor/html 660,400,0,0 T1 L2"
+    }
+  },
+  "steps": [
+    {
+      "id": "open",
+      "window": "main",
+      "observe": [
+        "wrap",
+        "pin",
+        "next",
+        "status0"
+      ],
+      "ready": [
+        "status0"
+      ]
+    },
+    {
+      "id": "hit",
+      "window": "main",
+      "observe": [
+        "wrap",
+        "pin",
+        "next",
+        "status1"
+      ],
+      "ready": [
+        "status1"
+      ],
+      "action": {
+        "type": "click",
+        "at": [
+          25,
+          25
+        ]
+      },
+      "checks": [
+        {
+          "probe": "wrap",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "open"
+        },
+        {
+          "probe": "wrap",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "open"
+        },
+        {
+          "probe": "pin",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "open"
+        },
+        {
+          "probe": "pin",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "open"
+        },
+        {
+          "probe": "next",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "open"
+        },
+        {
+          "probe": "next",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "open"
+        },
+        {
+          "probe": "$scroll",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "open"
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "open"
+        }
+      ]
+    },
+    {
+      "id": "none",
+      "window": "main",
+      "observe": [
+        "wrap",
+        "pin",
+        "next",
+        "status2"
+      ],
+      "ready": [
+        "status2"
+      ],
+      "action": {
+        "type": "click",
+        "at": [
+          350,
+          30
+        ]
+      },
+      "checks": [
+        {
+          "probe": "wrap",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "hit"
+        },
+        {
+          "probe": "wrap",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "hit"
+        },
+        {
+          "probe": "pin",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "hit"
+        },
+        {
+          "probe": "pin",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "hit"
+        },
+        {
+          "probe": "next",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "hit"
+        },
+        {
+          "probe": "next",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "hit"
+        },
+        {
+          "probe": "$scroll",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "hit"
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "hit"
+        }
+      ]
+    },
+    {
+      "id": "fallthrough",
+      "window": "main",
+      "observe": [
+        "wrap",
+        "pin",
+        "next",
+        "status3"
+      ],
+      "ready": [
+        "status3"
+      ],
+      "action": {
+        "type": "click",
+        "at": [
+          25,
+          25
+        ]
+      },
+      "checks": [
+        {
+          "probe": "wrap",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "none"
+        },
+        {
+          "probe": "wrap",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "none"
+        },
+        {
+          "probe": "pin",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "none"
+        },
+        {
+          "probe": "pin",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "none"
+        },
+        {
+          "probe": "next",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "none"
+        },
+        {
+          "probe": "next",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "none"
+        },
+        {
+          "probe": "$scroll",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "none"
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "none"
+        }
+      ]
+    },
+    {
+      "id": "clamp",
+      "window": "main",
+      "observe": [
+        "wrap",
+        "pin",
+        "next",
+        "status4"
+      ],
+      "ready": [
+        "status4"
+      ],
+      "action": {
+        "type": "click",
+        "at": [
+          350,
+          30
+        ]
+      },
+      "checks": [
+        {
+          "probe": "wrap",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "fallthrough"
+        },
+        {
+          "probe": "wrap",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "fallthrough"
+        },
+        {
+          "probe": "pin",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "fallthrough"
+        },
+        {
+          "probe": "pin",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "fallthrough"
+        },
+        {
+          "probe": "next",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "fallthrough"
+        },
+        {
+          "probe": "next",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "fallthrough"
+        },
+        {
+          "probe": "$scroll",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "fallthrough"
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "fallthrough"
+        }
+      ]
+    },
+    {
+      "id": "scrolledHit",
+      "window": "main",
+      "observe": [
+        "wrap",
+        "pin",
+        "next",
+        "status5"
+      ],
+      "ready": [
+        "status5"
+      ],
+      "action": {
+        "type": "click",
+        "at": [
+          25,
+          25
+        ]
+      },
+      "checks": [
+        {
+          "probe": "wrap",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "clamp"
+        },
+        {
+          "probe": "wrap",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "clamp"
+        },
+        {
+          "probe": "pin",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "clamp"
+        },
+        {
+          "probe": "pin",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "clamp"
+        },
+        {
+          "probe": "next",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "clamp"
+        },
+        {
+          "probe": "next",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "clamp"
+        },
+        {
+          "probe": "$scroll",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "clamp"
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "clamp"
+        }
+      ]
+    },
+    {
+      "id": "oneBar",
+      "window": "main",
+      "observe": [
+        "wrap",
+        "pin",
+        "next",
+        "status6"
+      ],
+      "ready": [
+        "status6"
+      ],
+      "action": {
+        "type": "click",
+        "at": [
+          350,
+          30
+        ]
+      },
+      "checks": [
+        {
+          "probe": "wrap",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "scrolledHit"
+        },
+        {
+          "probe": "wrap",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "scrolledHit"
+        },
+        {
+          "probe": "pin",
+          "axis": "x",
+          "range": [
+            -15,
+            -15
+          ],
+          "from": "scrolledHit"
+        },
+        {
+          "probe": "pin",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "scrolledHit"
+        },
+        {
+          "probe": "next",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "scrolledHit"
+        },
+        {
+          "probe": "next",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "scrolledHit"
+        },
+        {
+          "probe": "$scroll",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "scrolledHit"
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "scrolledHit"
+        }
+      ]
+    },
+    {
+      "id": "twoBars",
+      "window": "main",
+      "observe": [
+        "wrap",
+        "pin",
+        "next",
+        "status7"
+      ],
+      "ready": [
+        "status7"
+      ],
+      "action": {
+        "type": "click",
+        "at": [
+          350,
+          30
+        ]
+      },
+      "checks": [
+        {
+          "probe": "wrap",
+          "axis": "x",
+          "range": [
+            -5,
+            -5
+          ],
+          "from": "oneBar"
+        },
+        {
+          "probe": "wrap",
+          "axis": "y",
+          "range": [
+            -35,
+            -35
+          ],
+          "from": "oneBar"
+        },
+        {
+          "probe": "pin",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "oneBar"
+        },
+        {
+          "probe": "pin",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "oneBar"
+        },
+        {
+          "probe": "next",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "oneBar"
+        },
+        {
+          "probe": "next",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "oneBar"
+        },
+        {
+          "probe": "$scroll",
+          "axis": "x",
+          "range": [
+            5,
+            5
+          ],
+          "from": "oneBar"
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "range": [
+            35,
+            35
+          ],
+          "from": "oneBar"
+        }
+      ]
+    },
+    {
+      "id": "shrink",
+      "window": "main",
+      "observe": [
+        "wrap",
+        "pin",
+        "next",
+        "status8"
+      ],
+      "ready": [
+        "status8"
+      ],
+      "action": {
+        "type": "click",
+        "at": [
+          350,
+          30
+        ]
+      },
+      "checks": [
+        {
+          "probe": "wrap",
+          "axis": "x",
+          "range": [
+            5,
+            5
+          ],
+          "from": "twoBars"
+        },
+        {
+          "probe": "wrap",
+          "axis": "y",
+          "range": [
+            35,
+            35
+          ],
+          "from": "twoBars"
+        },
+        {
+          "probe": "pin",
+          "axis": "x",
+          "range": [
+            15,
+            15
+          ],
+          "from": "twoBars"
+        },
+        {
+          "probe": "pin",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "twoBars"
+        },
+        {
+          "probe": "next",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "twoBars"
+        },
+        {
+          "probe": "next",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "twoBars"
+        },
+        {
+          "probe": "$scroll",
+          "axis": "x",
+          "range": [
+            -5,
+            -5
+          ],
+          "from": "twoBars"
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "range": [
+            -35,
+            -35
+          ],
+          "from": "twoBars"
+        }
+      ]
+    }
+  ]
+}

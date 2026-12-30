@@ -1,0 +1,31 @@
+<!doctype html><html><head><meta charset="utf-8"><style>
+html,*{scrollbar-width:none}body{margin:0;background:white;color:#203342;font:14px/20px Arial}
+button{position:absolute;width:120px;height:42px}
+#native{left:20px;top:20px}#dark{left:160px;top:20px;color-scheme:dark}
+#disabled{left:300px;top:20px}#script{left:440px;top:20px}
+#author{left:20px;top:80px;background:#103355;color:white;border:0;padding:0}
+#outset{left:160px;top:80px;background:transparent}
+#dynamic{left:300px;top:80px}#nested{left:440px;top:80px}
+#child{display:block;width:50px;height:20px;margin:auto;background:#d0e6fb}
+fieldset{border:0;padding:0;margin:0}
+#first{left:20px;top:140px}#regular{left:160px;top:140px}#second{left:300px;top:140px}
+#status{position:absolute;left:12px;top:230px;width:570px;height:52px}
+</style></head><body>
+<button id="native">Native</button><button id="dark">Dark</button><button id="disabled" disabled>Disabled</button><button id="script">Script</button>
+<button id="author">Author</button><button id="outset">Outset</button><button id="dynamic">Dynamic</button><button id="nested" disabled><span id="child">Child</span></button>
+<fieldset disabled><legend><button id="first">First</button></legend><button id="regular">Regular</button><legend><button id="second">Second</button></legend></fieldset>
+<div id="status">Starting</div>
+<script>
+const g=id=>document.getElementById(id),status=g('status')
+let n=0,d='',q='',f=0,r='',s='',nc='',cc='',phase='Ready'
+const show=()=>{status.textContent=phase+' N'+n+' D'+d+' Q'+q+' F'+f+' R'+r+' S'+s+' P'+nc+' C'+cc}
+const watch=(id,fn)=>{for(const [ev,code] of [['pointerdown','p'],['mousedown','m'],['pointerup','u'],['mouseup','v'],['click','c']])g(id).addEventListener(ev,()=>{fn(code);show()})}
+g('native').onclick=()=>{n++;show()}
+watch('disabled',c=>d+=c)
+watch('dynamic',c=>{q+=c;if(c==='p')g('dynamic').disabled=true})
+g('first').onclick=()=>{f++;show()}
+watch('regular',c=>r+=c);watch('second',c=>s+=c)
+watch('nested',c=>nc+=c);watch('child',c=>cc+=c)
+g('script').onclick=()=>{g('disabled').click();g('disabled').dispatchEvent(new MouseEvent('click',{bubbles:true}));phase='Script';show()}
+show()
+</script></body></html>

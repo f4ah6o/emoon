@@ -15,10 +15,15 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|  let hovered = new Set();
     #|  let domRevision = 0;
     #|  let revision = 0, published = -1, scratchRevision = -1;
+    #|  let scratchTargets = null;
+    #|  function discardScratch() {
+    #|    scratchRevision = -1;
+    #|    scratchTargets = null;
+    #|  }
     #|  const markHostDirty = g.__emoonMarkDirty;
     #|  g.__emoonMarkDirty = () => {
     #|    revision++;
-    #|    scratchRevision = -1;
+    #|    discardScratch();
     #|    if (typeof markHostDirty === 'function') markHostDirty();
     #|  };
     #|  g.__emoonNeedsLayout = () => revision !== published || needsInitialSize();
@@ -216,7 +221,10 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|        if (l.capture !== capturePhase || l.removed) continue;
     #|        if (l.once) EventTarget.prototype.removeEventListener.call(node, ev.type, l.fn, { capture: l.capture });
     #|        ev._passive = l.passive;
-    #|        try { l.fn.call(node, ev); } finally { ev._passive = false; }
+    #|        try {
+    #|          if (typeof l.fn === 'function') l.fn.call(node, ev);
+    #|          else l.fn.handleEvent?.(ev);
+    #|        } finally { ev._passive = false; }
     #|        if (ev._stoppedImmediate) return;
     #|      }
     #|    }
@@ -229,32 +237,49 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|      if (typeof handler === 'function' && handler.call(node, ev) === false) ev.preventDefault();
     #|    }
     #|  }
+    #|  // Only native compatibility mouse events have this boundary. Script
+    #|  // dispatch and pointer events use the complete propagation path.
+    #|  const mouseBoundaries = new WeakMap();
     #|  class EventTarget {
     #|    constructor() { this._listeners = new Map(); }
     #|    addEventListener(type, fn, opts) {
-    #|      if (typeof fn !== 'function') return;
+    #|      if (fn == null || (typeof fn !== 'function' && typeof fn !== 'object')) return;
+    #|      // Window exposes the same methods as globals. A detached call uses
+    #|      // Window, while an explicit EventTarget receiver keeps its own list.
+    #|      const target = this ?? g;
     #|      const capture = parseCapture(opts);
     #|      const once = parseOnce(opts);
-    #|      if (!this._listeners.has(type)) this._listeners.set(type, []);
-    #|      const list = this._listeners.get(type);
+    #|      const requested = opts?.passive;
+    #|      // Chromium makes document-level wheel listeners passive by default.
+    #|      // Explicit false, including a capturing listener, allows cancellation.
+    #|      const passive = requested === undefined
+    #|        ? (type === 'wheel' || type === 'mousewheel' || type === 'touchstart' || type === 'touchmove') &&
+    #|          (target === g || target === document || target === document.documentElement || target === document.body)
+    #|        : Boolean(requested);
+    #|      if (!target._listeners.has(type)) target._listeners.set(type, []);
+    #|      const list = target._listeners.get(type);
     #|      if (list.some(l => l.fn === fn && l.capture === capture)) return;
-    #|      list.push({ fn, capture, once, passive: !!opts?.passive });
+    #|      list.push({ fn, capture, once, passive });
     #|    }
     #|    removeEventListener(type, fn, opts) {
-    #|      const list = this._listeners.get(type);
+    #|      const list = (this ?? g)._listeners.get(type);
     #|      if (!list) return;
     #|      const capture = parseCapture(opts);
     #|      const idx = list.findIndex(l => l.fn === fn && l.capture === capture);
     #|      if (idx >= 0) { list[idx].removed = true; list.splice(idx, 1); }
     #|    }
     #|    dispatchEvent(ev) {
+    #|      if (this == null) return EventTarget.prototype.dispatchEvent.call(g, ev);
     #|      if (!ev || !ev.type) return true;
     #|      ev.target = this;
     #|      const path = [];
     #|      let cur = this;
-    #|      while (cur) { path.push(cur); cur = cur.parentNode; }
-    #|      if (path[path.length - 1] !== document && this !== g) path.push(document);
-    #|      if (path[path.length - 1] !== g) path.push(g);
+    #|      const boundary = mouseBoundaries.get(ev);
+    #|      if (boundary) mouseBoundaries.delete(ev);
+    #|      while (cur && cur !== boundary) { path.push(cur); cur = cur.parentNode; }
+    #|      // Only a real document parent connects an event to Window.
+    #|      // Detached subtrees and standalone EventTargets end at their own root.
+    #|      if (!boundary && path[path.length - 1] === document) path.push(g);
     #|      ev._path = path;
     #|      for (let i = path.length - 1; i >= 1; i--) {
     #|        if (ev._stopped) break;
@@ -277,12 +302,12 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|      }
     #|      ev.currentTarget = null;
     #|      ev.eventPhase = 0;
-    #|      if (ev.type === 'click' && !ev.defaultPrevented && this instanceof Element) {
+    #|      if (!boundary && ev.type === 'click' && !ev.defaultPrevented && this instanceof Element) {
     #|        focusFromClick(this);
     #|        if (ev instanceof MouseEvent && ev.button === 0) {
     #|          for (let p = this; p; p = p.parentElement) {
     #|            if (p instanceof HTMLButtonElement || p instanceof HTMLInputElement) {
-    #|              if (p.type === 'submit' && !p.disabled && !p.hasAttribute('disabled'))
+    #|              if (p.type === 'submit' && !elementIsDisabled(p))
     #|                p.form?.requestSubmit(p);
     #|              break;
     #|            }
@@ -575,11 +600,15 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|      const result = syncRect(JSON.stringify({cachedUid:uid, scratchRevision:revision}));
     #|      if (result) return JSON.parse(result);
     #|    }
-    #|    scratchRevision = -1;
-    #|    const request = layoutSnapshot(el, temporary);
+    #|    discardScratch();
+    #|    const targets = new Map();
+    #|    const request = layoutSnapshot(el, temporary, targets);
     #|    if (!temporary && request.queryUid != null) request.scratchRevision = revision;
     #|    const result = syncRect(JSON.stringify(request));
-    #|    if (result && request.scratchRevision != null) scratchRevision = revision;
+    #|    if (result && request.scratchRevision != null) {
+    #|      scratchRevision = revision;
+    #|      scratchTargets = targets;
+    #|    }
     #|    const values = result ? JSON.parse(result) : null;
     #|    // Older hosts return a rectangle or a partial geometry record.
     #|    // Do not retain those answers as complete scroll measurements.
@@ -587,12 +616,53 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|      privateBox = {uid, revision, values};
     #|    return values;
     #|  }
+    #|  // Use the same placed boxes as wheel events. A pending mutation needs a
+    #|  // private snapshot and its own UID map, without publishing a frame or
+    #|  // acknowledging pending scroll requests, measurements or observers.
+    #|  function elementsAt(doc, x, y, all) {
+    #|    x = +x;
+    #|    y = +y;
+    #|    if (!Number.isFinite(x) || !Number.isFinite(y)) throw new TypeError('Expected finite coordinates');
+    #|    if (doc !== document || !doc.documentElement || typeof syncRect !== 'function') return [];
+    #|    if (x <= -0.5 || y <= -0.5 || x >= g.innerWidth - 0.5 || y >= g.innerHeight - 0.5) return [];
+    #|    const point = {hitPoint: [x, y], all};
+    #|    let uids, answer;
+    #|    if (revision === published && !viewportPending && layoutTargets.uids) {
+    #|      uids = layoutTargets.uids;
+    #|      answer = syncRect(JSON.stringify(point));
+    #|    } else if (scratchRevision === revision && scratchTargets) {
+    #|      uids = scratchTargets;
+    #|      answer = syncRect(JSON.stringify({...point, scratchRevision: revision}));
+    #|    }
+    #|    if (!answer) {
+    #|      discardScratch();
+    #|      uids = new Map();
+    #|      const request = layoutSnapshot(doc.documentElement, false, uids);
+    #|      answer = syncRect(JSON.stringify({...request, ...point, scratchRevision: revision}));
+    #|      if (!answer) return [];
+    #|      scratchRevision = revision;
+    #|      scratchTargets = uids;
+    #|    }
+    #|    const result = [];
+    #|    for (const uid of JSON.parse(answer)) {
+    #|      const el = uid === -1 ? doc.documentElement : uid === -2 ? doc.body : uids.get(uid);
+    #|      if (el?.isConnected) result.push(el);
+    #|    }
+    #|    return result;
+    #|  }
     #|  function clientMetric(el, index) {
     #|    if (!el.isConnected) return 0;
     #|    // The root measures the viewport. Its previous scroll port can
     #|    // still carry a valid offset while its dimensions are out of date.
-    #|    if (el === document.documentElement && (!el._port || viewportPending))
-    #|      return Math.round(index === 6 ? g.innerWidth : g.innerHeight);
+    #|    if (el === document.documentElement && index >= 6) {
+    #|      if (syncRect?.viewport && (!el._port || viewportPending || published !== revision)) {
+    #|        const size = scratchBox(el, false, -1)?.[index - 2];
+    #|        if (Number.isFinite(size)) return Math.round(size);
+    #|      }
+    #|      if (!el._port || viewportPending)
+    #|        return Math.round(index === 6 ? g.innerWidth : g.innerHeight);
+    #|      return index === 6 ? el._port.clientWidth : el._port.clientHeight;
+    #|    }
     #|    const temporary = temporaryBox(el);
     #|    const values = nativeBox(el, temporary);
     #|    if (values?.[index] != null) return Math.round(values[index]);
@@ -639,7 +709,7 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|  function scrollSize(el, horizontal) {
     #|    if (!el.isConnected) return 0;
     #|    const page = el === document.documentElement;
-    #|    const fresh = page ? !el._port : temporaryBox(el) || pendingBox(el) ||
+    #|    const fresh = page ? !el._port || viewportPending : temporaryBox(el) || pendingBox(el) ||
     #|      layoutTargets.uids?.get(el._uid) !== el;
     #|    if (fresh || scrollRequests.has(el) || (el._port && published !== revision)) {
     #|      const size = syncScroll(el)?.[horizontal ? 0 : 1];
@@ -659,7 +729,12 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    if (page && viewportPending && (el._scrollLeft || el._scrollTop) && el._scrollRevision !== revision)
     #|      syncScroll(el);
     #|    const priorX = el._scrollLeft, priorY = el._scrollTop;
-    #|    const px = value => Math.max(0, Math.round(Math.fround(value)));
+    #|    // Native layout resolves the origin on both axes, including
+    #|    // inherited direction, reversed flex flow and wrap-reverse.
+    #|    const px = value => {
+    #|      const n = Math.round(Math.fround(value));
+    #|      return syncRect?.viewport ? n : Math.max(0, n);
+    #|    };
     #|    const left = x === undefined ? el._scrollLeft : px(x);
     #|    const top = y === undefined ? el._scrollTop : px(y);
     #|    if (el._scrollLeft === left && el._scrollTop === top) return;
@@ -730,7 +805,7 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    const query = layoutSnapshot(el, false);
     #|    if (query.queryUid == null) return done;
     #|    query.reveal = {block, inline, container};
-    #|    scratchRevision = -1;
+    #|    discardScratch();
     #|    const result = syncRect(JSON.stringify(query));
     #|    if (!result) return done;
     #|    const offsets = JSON.parse(result);
@@ -823,7 +898,7 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|      if (name === 'checked') return el => !!el.checked || !!el.selected;
     #|      if (name === 'enabled' || name === 'disabled') return el =>
     #|        /^(?:button|fieldset|input|option|optgroup|select|textarea)$/.test(el.localName) &&
-    #|        !!(el.disabled || el.hasAttribute('disabled')) === (name === 'disabled');
+    #|        elementIsDisabled(el) === (name === 'disabled');
     #|      if (name === 'nth-child' || name === 'nth-last-child') {
     #|        const m = read(/\(\s*(odd|even|[+-]?\d+|[+-]?\d*n(?:\s*[+-]\s*\d+)?)\s*\)/iy);
     #|        if (!m) invalid();
@@ -955,6 +1030,11 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    }
     #|    get id() { return this.attributes.get('id') || ''; }
     #|    set id(v) { this.setAttribute('id', String(v)); }
+    #|    get dir() {
+    #|      const value = (this.getAttribute('dir') || '').toLowerCase();
+    #|      return /^(ltr|rtl|auto)$/.test(value) ? value : '';
+    #|    }
+    #|    set dir(v) { this.setAttribute('dir', String(v)); }
     #|    get className() { return this.attributes.get('class') || ''; }
     #|    set className(v) { this.setAttribute('class', String(v)); }
     #|    get tabIndex() {
@@ -1141,8 +1221,7 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    get onclick() { return this._onclick; }
     #|    set onclick(fn) { this._onclick = typeof fn === 'function' ? fn : null; }
     #|    click() {
-    #|      if ((this instanceof HTMLButtonElement || this instanceof HTMLInputElement) &&
-    #|          (this.disabled || this.hasAttribute('disabled'))) return;
+    #|      if (disabledMouseControl(this)) return;
     #|      return this.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
     #|    }
     #|    get options() { return this.querySelectorAll('option'); }
@@ -1309,6 +1388,8 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|  class HTMLElement extends Element {}
     #|  class HTMLIFrameElement extends HTMLElement {}
     #|  class HTMLSelectElement extends HTMLElement {}
+    #|  class HTMLFieldSetElement extends HTMLElement {}
+    #|  class HTMLOptGroupElement extends HTMLElement {}
     #|  function formOwner(control) {
     #|    const id = control.getAttribute('form');
     #|    const form = id === null ? control.closest('form') : document.getElementById(id);
@@ -1321,8 +1402,6 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|      return type === 'button' || type === 'reset' ? type : 'submit';
     #|    }
     #|    set type(value) { this.setAttribute('type', value); }
-    #|    get disabled() { return this.hasAttribute('disabled'); }
-    #|    set disabled(value) { this.toggleAttribute('disabled', Boolean(value)); }
     #|  }
     #|  class HTMLAnchorElement extends HTMLElement {}
     #|  class HTMLFormElement extends HTMLElement {
@@ -1479,7 +1558,6 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|      this._value = '';
     #|      this._valueDirty = false;
     #|      this._checked = false;
-    #|      this.disabled = false;
     #|      this.readOnly = false;
     #|      this.selectionStart = 0;
     #|      this.selectionEnd = 0;
@@ -1517,7 +1595,6 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|      super('textarea');
     #|      this._value = '';
     #|      this._valueDirty = false;
-    #|      this.disabled = false;
     #|      this.readOnly = false;
     #|      this.selectionStart = 0;
     #|      this.selectionEnd = 0;
@@ -1530,6 +1607,14 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|      this.selectionDirection = this.selectionStart === this.selectionEnd ? 'none' : 'forward';
     #|    }
     #|    select() { this.setSelectionRange(0, this.value.length); }
+    #|  }
+    #|  for (const ctor of [HTMLButtonElement, HTMLInputElement, HTMLTextAreaElement, HTMLSelectElement,
+    #|      HTMLFieldSetElement, HTMLOptGroupElement, HTMLOptionElement]) {
+    #|    Object.defineProperty(ctor.prototype, 'disabled', {
+    #|      configurable: true, enumerable: true,
+    #|      get() { return this.hasAttribute('disabled'); },
+    #|      set(value) { this.toggleAttribute('disabled', Boolean(value)); }
+    #|    });
     #|  }
     #|  Object.defineProperty(HTMLTextAreaElement.prototype, 'value', {
     #|    configurable: true,
@@ -1607,7 +1692,38 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|  }
     #|  function elementIsDisabled(el) {
     #|    if (!['input', 'textarea', 'select', 'button', 'fieldset', 'optgroup', 'option'].includes(el.localName)) return false;
-    #|    return Boolean(el.disabled) || el.attributes.has('disabled');
+    #|    if (el.hasAttribute('disabled')) return true;
+    #|    if (el.localName === 'option') {
+    #|      const group = el.parentElement;
+    #|      return group?.localName === 'optgroup' && elementIsDisabled(group);
+    #|    }
+    #|    if (el.localName === 'optgroup') return false;
+    #|    // Disabledness is inherited by form controls, but the first legend
+    #|    // of each fieldset is exempt. The reflected property stays local.
+    #|    for (let p = el.parentElement; p; p = p.parentElement) {
+    #|      if (p.localName !== 'fieldset' || !p.hasAttribute('disabled')) continue;
+    #|      const legend = p.children.find(child => child.localName === 'legend');
+    #|      if (!legend?.contains(el)) return true;
+    #|    }
+    #|    return false;
+    #|  }
+    #|  function disabledMouseControl(el) {
+    #|    return /^(?:button|input|select|textarea)$/.test(el.localName) && elementIsDisabled(el);
+    #|  }
+    #|  function dispatchNativeMouse(el, event) {
+    #|    // The pointer handler can toggle disabled or reparent the target.
+    #|    // Recompute the boundary independently for down, up and activation.
+    #|    for (let p = el; p; p = p.parentElement) {
+    #|      if (!disabledMouseControl(p)) continue;
+    #|      if (p === el) {
+    #|        if (event.type === 'mousedown' && document.activeElement !== document.body)
+    #|          document.activeElement?.blur();
+    #|        return;
+    #|      }
+    #|      mouseBoundaries.set(event, p);
+    #|      break;
+    #|    }
+    #|    el.dispatchEvent(event);
     #|  }
     #|  function elementIsReadOnly(el) {
     #|    if (el.localName !== 'input' && el.localName !== 'textarea') return false;
@@ -2451,6 +2567,8 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|      if (t === 'textarea') return new HTMLTextAreaElement();
     #|      if (t === 'iframe') return new HTMLIFrameElement(t);
     #|      if (t === 'select') return new HTMLSelectElement(t);
+    #|      if (t === 'fieldset') return new HTMLFieldSetElement(t);
+    #|      if (t === 'optgroup') return new HTMLOptGroupElement(t);
     #|      if (t === 'button') return new HTMLButtonElement(t);
     #|      if (t === 'a') return new HTMLAnchorElement(t);
     #|      if (t === 'form') return new HTMLFormElement(t);
@@ -2554,8 +2672,8 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    }
     #|    createTreeWalker(root, mask, filter) { return new TreeWalker(root, mask, filter); }
     #|    createNodeIterator(root, mask, filter) { return new NodeIterator(root, mask, filter); }
-    #|    elementFromPoint() { return this.body; }
-    #|    elementsFromPoint() { return this.body ? [this.body] : []; }
+    #|    elementFromPoint(x, y) { return elementsAt(this, x, y, false)[0] ?? null; }
+    #|    elementsFromPoint(x, y) { return elementsAt(this, x, y, true); }
     #|    get styleSheets() { return this.querySelectorAll('style').map(el => el.sheet); }
     #|    queryCommandSupported() { return false; }
     #|    execCommand() { return false; }
@@ -3277,6 +3395,8 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|  g.HTMLElement = HTMLElement;
     #|  g.HTMLIFrameElement = HTMLIFrameElement;
     #|  g.HTMLSelectElement = HTMLSelectElement;
+    #|  g.HTMLFieldSetElement = HTMLFieldSetElement;
+    #|  g.HTMLOptGroupElement = HTMLOptGroupElement;
     #|  g.HTMLButtonElement = HTMLButtonElement;
     #|  g.HTMLAnchorElement = HTMLAnchorElement;
     #|  g.HTMLFormElement = HTMLFormElement;
@@ -3302,6 +3422,7 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|  // platform objects. Reactive libraries use this to preserve identity.
     #|  for (const ctor of [Node, Document, Element, HTMLElement, HTMLIFrameElement, HTMLSelectElement,
     #|      HTMLButtonElement, HTMLAnchorElement, HTMLFormElement, HTMLImageElement, HTMLOptionElement,
+    #|      HTMLFieldSetElement, HTMLOptGroupElement,
     #|      HTMLScriptElement, HTMLStyleElement, HTMLLinkElement, HTMLDivElement, HTMLSpanElement,
     #|      HTMLHeadingElement, HTMLParagraphElement, HTMLCanvasElement, SVGElement, HTMLInputElement,
     #|      HTMLTextAreaElement, Text, Comment, DocumentFragment, Range, StaticRange, Selection]) {
@@ -3412,10 +3533,10 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    if (__timerState.timers.size) snapshot.timerFrame = [started, __timerState.nextId - 1];
     #|    return snapshot;
     #|  };
-    #|  function layoutSnapshot(query, forceVisibility = true) {
+    #|  function layoutSnapshot(query, forceVisibility = true, uids = new Map()) {
     #|    const targets = new Map();
     #|    targets.serial = 0;
-    #|    targets.uids = new Map();
+    #|    targets.uids = uids;
     #|    const styles = targets.styles = [];
     #|    const measures = targets.measures = [];
     #|    const measureUids = targets.measureUids = [];
@@ -3476,7 +3597,7 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    changedRoots = new WeakSet();
     #|    changedPaths = new WeakSet();
     #|    privateBox = null;
-    #|    scratchRevision = -1;
+    #|    discardScratch();
     #|    scrollRequests.clear();
     #|    pendingMove = null;
     #|    const snapshot = {html, ...sheets, measures, measureUids, scrolls, pageMoved, pointer};
@@ -3503,7 +3624,7 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    if (changed) {
     #|      hovered = new Set(next);
     #|      revision++;
-    #|      scratchRevision = -1;
+    #|      discardScratch();
     #|      measured = null;
     #|      // Boundary events bubble only for over/out. A transition between
     #|      // siblings must not send leave or enter to their shared ancestors.
@@ -3546,11 +3667,11 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    if (!el) return false;
     #|    const init = { clientX, clientY, button: 0, buttons: 1, view: g, bubbles: true, cancelable: true, composed: true };
     #|    const mouse = el.dispatchEvent(new PointerEvent('pointerdown', init));
-    #|    if (mouse) el.dispatchEvent(new MouseEvent('mousedown', init));
+    #|    if (mouse) dispatchNativeMouse(el, new MouseEvent('mousedown', init));
     #|    init.buttons = 0;
     #|    el.dispatchEvent(new PointerEvent('pointerup', init));
-    #|    if (mouse) el.dispatchEvent(new MouseEvent('mouseup', init));
-    #|    if (el.isConnected) el.dispatchEvent(new PointerEvent('click', init));
+    #|    if (mouse) dispatchNativeMouse(el, new MouseEvent('mouseup', init));
+    #|    if (el.isConnected) dispatchNativeMouse(el, new PointerEvent('click', init));
     #|    return true;
     #|  };
     #|  g.__emoonWheel = (uid, clientX, clientY, deltaX, deltaY) => {
@@ -3566,7 +3687,7 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|  g.__emoonScrollMetrics = rows => {
     #|    // Wheel input can move a committed port without a DOM mutation.
     #|    privateBox = null;
-    #|    scratchRevision = -1;
+    #|    discardScratch();
     #|    const next = new Set();
     #|    const notify = [];
     #|    for (const [uid, x, y, cw, ch, w, h] of rows) {

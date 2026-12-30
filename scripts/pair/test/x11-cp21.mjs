@@ -9,7 +9,7 @@ import { capture } from '../capture.mjs'
 import { validate } from '../scenario.mjs'
 const bin=resolve(process.env.EMOON_BIN)
 const point=(f,k)=>k==='$scroll'?f.scroll:f.boxes[k]&&[f.boxes[k].x,f.boxes[k].y]
-const names=['grid-labels','page-offsets','resize-scroll','color-wheels','live-size','aligned-items','wrapped-text','ipc-layout','ipc-primary','svg-definitions','font-fallback','list-markers','cp37-edges','cp39-corners','cp40-opacity','round-targets','corner-shapes','cp49-overflow-svg','cp51-class-baseline','cp52-has-cache','cp55-relative-selectors','cp56-fractional-svg','cp58-image-sizing','cp61-svg-viewport','cp65-backdrop-ink','cp66-resize-observer','resize-page','cp94-reveal','cp94-layout','cp97-body-hit']
+const names=['grid-labels','page-offsets','resize-scroll','color-wheels','live-size','aligned-items','wrapped-text','ipc-layout','ipc-primary','svg-definitions','font-fallback','list-markers','cp37-edges','cp39-corners','cp40-opacity','round-targets','corner-shapes','cp49-overflow-svg','cp51-class-baseline','cp52-has-cache','cp55-relative-selectors','cp56-fractional-svg','cp58-image-sizing','cp61-svg-viewport','cp65-backdrop-ink','cp66-resize-observer','resize-page','cp94-reveal','cp94-layout','cp97-body-hit','cp98-positioned-overflow','cp100-button-controls','cp100-generated-targets','cp102-translated-overflow','cp103-visibility','cp108-point-viewport','cp110-rtl-wheel','cp112-reverse-column']
 for(const name of names){
   const root=resolve(import.meta.dirname,'../examples')
   const raw=JSON.parse(readFileSync(join(root,name+'.json'),'utf8'))
@@ -31,7 +31,7 @@ for(const name of names){
     const app=name==='ipc-primary'?resolve(root,'../../../tests/fixtures/app-dir-ipc'):join(root,name==='resize-page'?'page-offsets-app':name+'-app')
     // Only the authored CP52/CP55/CP56 apps need bounded startup diagnostics when
     // they exit before the first native frame; preserve no arbitrary app logs.
-    const onStderr=(name==='cp52-has-cache'||name==='cp55-relative-selectors'||name==='cp56-fractional-svg'||name==='cp58-image-sizing'||name==='cp61-svg-viewport'||name==='cp65-backdrop-ink'||name==='cp66-resize-observer'||name==='cp94-layout'||name==='cp94-reveal'||name==='cp97-body-hit')?chunk=>{
+    const onStderr=(name==='cp52-has-cache'||name==='cp55-relative-selectors'||name==='cp56-fractional-svg'||name==='cp58-image-sizing'||name==='cp61-svg-viewport'||name==='cp65-backdrop-ink'||name==='cp66-resize-observer'||name==='cp94-layout'||name==='cp94-reveal'||name==='cp97-body-hit'||name==='cp98-positioned-overflow'||name==='cp100-button-controls'||name==='cp100-generated-targets'||name==='cp102-translated-overflow'||name==='cp103-visibility'||name==='cp108-point-viewport'||name==='cp110-rtl-wheel'||name==='cp112-reverse-column')?chunk=>{
       startupStderr=(startupStderr+chunk).slice(-8192)
     }:undefined
     trace=await capture({s,app,engine:'emoon',bin,dir,side:'cp21',onStderr})
@@ -50,7 +50,10 @@ for(const name of names){
       }else if(st.action?.type==='wheel'){
         assert.equal(f.wheels,prev.wheels+st.action.ticks)
         assert.deepEqual(f.lastWheel.slice(0,2),f.input.point)
-        assert.equal(Math.sign(f.lastWheel[3]),st.action.direction==='down'?1:-1)
+        if(st.action.direction==='left'||st.action.direction==='right'){
+          assert.equal(Math.sign(f.lastWheel[2]),st.action.direction==='right'?1:-1)
+          assert.equal(f.lastWheel[3],0)
+        }else assert.equal(Math.sign(f.lastWheel[3]),st.action.direction==='down'?1:-1)
       }
       for(const c of st.checks){
         const before=trace.steps[s.steps.findIndex(x=>x.id===c.from)]
@@ -610,6 +613,11 @@ for(const name of names){
         assert.deepEqual(at(345,100),i===3||i===4||i===5?[133,69,37]:[66,35,96],'CP94 stacking and hit order')
         assert.deepEqual(at(400,100),[133,69,37],'CP94 inherited clip exterior')
         assert.deepEqual(at(22,20),i<3||i===6?[35,132,114]:[255,255,255],'CP94 viewport-fixed escape / transformed local fallback')
+        // A transform on the outer wrapper contains the fixed box. Its
+        // intervening static port scrolls independently of the fixed box.
+        assert.deepEqual(f.scrollers.port.offset,[0,i===5?70:0],'CP94 scroll the intervening port')
+        assert.deepEqual([f.boxes.pin.x,f.boxes.pin.y],i<3||i===6?[10,8]:[70,108],'CP94 fixed containing block')
+        if(i>=3&&i<=5) assert.deepEqual(at(120,124),[35,132,114],'CP94 locally fixed paint')
         assert.equal(f.boxes.text.width,i<3||i===6?120:180,'CP94 synchronous sheet width')
         assert.deepEqual([f.boxes.sticky.x,f.boxes.sticky.y],i===5?[333,188]:[362,214])
       }
@@ -633,7 +641,157 @@ for(const name of names){
           assert.deepEqual([...png.data.subarray(j,j+3)],[66,35,96],'CP97 identical negative-layer paint under changed hit routing')
         }
       }
-      const checkpoint=name==='live-size'?'CP24':name==='aligned-items'||name==='wrapped-text'?'CP28b':name==='ipc-layout'||name==='ipc-primary'||name==='svg-definitions'?'CP31':name==='font-fallback'?'CP34':name==='list-markers'?'CP35':name==='cp37-edges'?'CP37':name==='cp39-corners'?'CP39':name==='cp40-opacity'?'CP40':name==='round-targets'?'CP43':name==='corner-shapes'?'CP45':name==='cp49-overflow-svg'?'CP49':name==='cp51-class-baseline'?'CP51':name==='cp52-has-cache'?'CP52':name==='cp55-relative-selectors'?'CP55':name==='cp56-fractional-svg'?'CP56':name==='cp58-image-sizing'?'CP58':name==='cp61-svg-viewport'?'CP61':name==='cp65-backdrop-ink'?'CP65':name==='cp66-resize-observer'?'CP66':name==='resize-page'?'CP75':name==='cp94-layout'||name==='cp94-reveal'?'CP94':name==='cp97-body-hit'?'CP97':'CP21'
+      if(name==='cp98-positioned-overflow'){
+        const inn=i>=4&&i<=7?85:0,out=i===6||i===7?20:0
+        assert.deepEqual(f.scrollers.owner.offset,[0,out])
+        assert.deepEqual(f.scrollers.port.offset,[0,inn])
+        assert.deepEqual([f.boxes.tile.x,f.boxes.tile.y,f.boxes.tile.width,f.boxes.tile.height],[24,18-out,180,46])
+        assert.deepEqual([f.boxes.owner.x,f.boxes.owner.y,f.boxes.owner.width,f.boxes.owner.height],[0,0,155,130])
+        assert.deepEqual([f.boxes.front.x,f.boxes.front.y,f.boxes.front.width,f.boxes.front.height],[0,inn+out===0?0:-inn-out,240,70])
+        const png=PNG.sync.read(readFileSync(join(dir,f.file)))
+        const at=(x,y)=>[...png.data.subarray((y*png.width+x)*4,(y*png.width+x)*4+3)]
+        assert.deepEqual(at(40,35-out),inn===0?[133,69,37]:[66,35,96],'CP98 sibling clip and restoration')
+        assert.deepEqual(at(120,35-out),[66,35,96],'CP98 escaping layer inside owner')
+        assert.deepEqual(at(180,35-out),[255,255,255],'CP98 containing clip exterior')
+      }
+      if(name==='cp100-button-controls'){
+        for(const [id,x,y] of [['native',20,20],['dark',160,20],['disabled',300,20],['script',440,20],['author',20,80],['outset',160,80],['dynamic',300,80],['nested',440,80],['first',20,140],['regular',160,140],['second',300,140]]){
+          const b=f.boxes[id];assert.deepEqual([b.x,b.y,b.width,b.height],[x,y,120,42])
+        }
+        const child=f.boxes.child;assert.deepEqual([child.x,child.y,child.width,child.height],[475,83,50,20])
+        const png=PNG.sync.read(readFileSync(join(dir,f.file)))
+        const at=(x,y)=>[...png.data.subarray((y*png.width+x)*4,(y*png.width+x)*4+3)]
+        const gray=v=>[v,v,v]
+        assert.deepEqual(at(30,35),gray(i===1?229:239),'CP100 native face and actual hover')
+        assert.deepEqual(at(170,35),gray(107),'CP100 dark native face')
+        assert.deepEqual(at(310,35),gray(238),'CP100 disabled face, no hover')
+        assert.deepEqual(at(30,95),[16,51,85],'CP100 authored background')
+        assert.deepEqual(at(170,95),gray(255),'CP100 author-transparent face')
+        assert.deepEqual(at(220,80),gray(168),'CP100 two-pixel authored outset top')
+        assert.deepEqual(at(220,121),gray(84),'CP100 authored outset bottom')
+        assert.deepEqual(at(310,95),gray(i>=3?238:239),'CP100 dynamic disabled face')
+        assert.deepEqual(at(30,155),gray(i===4?229:239),'CP100 first legend remains enabled')
+        assert.deepEqual(at(170,155),gray(238),'CP100 fieldset disabled control')
+        assert.deepEqual(at(310,155),gray(238),'CP100 second legend disabled control')
+      }
+      if(name==='cp100-generated-targets'){
+        const inn=i>=1?100:0,sy=i>=8?32:0
+        assert.deepEqual(f.scrollers.port.offset,[0,inn])
+        assert.deepEqual(f.scrollers.svgPort.offset,[0,sy])
+        const card=f.boxes.card,open=f.boxes.open,rect=f.boxes.rect
+        assert.deepEqual([card.x,card.y,card.width,card.height],[20,160-inn,240,96])
+        assert.deepEqual([open.x,open.y,open.width,open.height],[36,176-inn,64,24])
+        assert.deepEqual([rect.x,rect.y,rect.width,rect.height],[378,40-sy,72,48])
+        const png=PNG.sync.read(readFileSync(join(dir,f.file)))
+        const at=(x,y)=>[...png.data.subarray((y*png.width+x)*4,(y*png.width+x)*4+3)]
+        assert.deepEqual(at(220,80),i===0?[240,245,247]:[208,230,251],'CP100 generated hit overlay does not alter host paint')
+        assert.deepEqual(at(410,sy?35:60),[71,89,128],'CP100 SVG graphic inside viewport')
+        assert.deepEqual(at(410,80),[255,255,255],'CP100 SVG viewport excludes overflowing paint')
+        assert.deepEqual(at(405,185),i===12||i===13?[133,69,37]:[66,35,96],'CP100 generated display contents paint ordering')
+      }
+      if(name==='cp102-translated-overflow'){
+        const offsets=[[0,0,174,128],[84,36,174,128],[84,36,174,128],[70,28,160,120],[0,0,208,154],[118,62,208,154],[70,28,160,120]]
+        const [x,y,w,h]=offsets[Math.min(i,6)]
+        assert.deepEqual(f.scrollers.port.offset,[x,y])
+        assert.deepEqual(f.scrollers.port.extent,[w,h])
+        assert.deepEqual(f.scrollers.port.client,[90,92])
+        const tiles=[[34,28],[-50,-8],[-50,-8],[-64,-16],[68,54],[-50,-8],[-64,-16]]
+        const t=f.boxes.tile
+        assert.deepEqual([t.x,t.y,t.width,t.height],[...tiles[Math.min(i,6)],160,120])
+        const ox=i>=7?123:0,oy=i>=7&&i!==9?95:0,ix=i>=7?70:0,iy=i>=7?28:0
+        assert.deepEqual(f.scrollers.owner.offset,[ox,oy])
+        assert.deepEqual(f.scrollers.owner.extent,[323,255])
+        assert.deepEqual(f.scrollers.inner.offset,[ix,iy])
+        assert.deepEqual(f.scrollers.inner.extent,[160,120])
+        const ot=f.boxes.outerTile
+        assert.deepEqual([ot.x,ot.y,ot.width,ot.height],[443-ox,207-oy,56,40])
+        const png=PNG.sync.read(readFileSync(join(dir,f.file)))
+        const at=(x,y)=>[...png.data.subarray((y*png.width+x)*4,(y*png.width+x)*4+3)]
+        assert.deepEqual(at(115,40),[255,255,255],'CP102 translated tile clipped at port edge')
+        assert.deepEqual(at(105,105),i===3||i>=6?[240,245,247]:[66,35,96],'CP102 positive/negative translated extent paint')
+        assert.deepEqual(at(330,130),i>=7&&i!==9?[133,69,37]:[240,245,247],'CP102 translated absolute child follows actual containing owner')
+        assert.deepEqual(at(410,130),[255,255,255],'CP102 translated absolute child clipped outside owner')
+      }
+      if(name==='cp103-visibility'){
+        for(const [id,x,y,w,h] of [['floor',10,10,220,160],['portFloor',250,10,230,156],['hiddenFloor',10,190,220,120],['next',250,320,90,36]]){
+          const b=f.boxes[id];assert.deepEqual([b.x,b.y,b.width,b.height],[x,y,w,h])
+        }
+        if(i>=2&&i<=5||i>=15){
+          const b=f.boxes.tile;assert.deepEqual([b.x,b.y,b.width,b.height],[34,28,124,44])
+        }
+        if(i>=12&&i<=14){
+          const b=f.boxes.child;assert.deepEqual([b.x,b.y,b.width,b.height],[34,208,120,48])
+        }
+        const png=PNG.sync.read(readFileSync(join(dir,f.file)))
+        const at=(x,y)=>[...png.data.subarray((y*png.width+x)*4,(y*png.width+x)*4+3)]
+        assert.deepEqual(at(54,41),i>=15?[66,35,96]:[180,216,186],'CP103 opacity zero or hidden suppresses ink, not always input')
+        assert.deepEqual(at(300,45),[208,230,251],'CP103 invisible negative layer does not paint')
+        assert.deepEqual(at(350,45),[208,230,251],'CP103 invisible scroller clip exterior')
+        assert.deepEqual(at(54,221),i>=12&&i<=14?[66,35,96]:[180,216,186],'CP103 visible descendant can paint')
+        assert.deepEqual(at(111,221),[180,216,186],'CP103 hidden ancestor clips visible descendant')
+        for(const [x,y] of [[260,200],[300,215],[260,250],[400,270]])assert.deepEqual(at(x,y),[255,255,255],'CP103 invisible control chrome and marker area')
+        assert.deepEqual(f.scroll,[0,0])
+      }
+      if(name==='cp108-point-viewport'){
+        const two=i===7,bars=i===6||two,wrap=f.boxes.wrap,pin=f.boxes.pin
+        assert.deepEqual([wrap.x,wrap.y,wrap.width,wrap.height],[two?-5:0,two?-35:0,90,80])
+        assert.deepEqual([pin.x,pin.y,pin.width,pin.height],[bars?637:652,40,8,20])
+        const png=PNG.sync.read(readFileSync(join(dir,f.file)))
+        const at=(x,y)=>[...png.data.subarray((y*png.width+x)*4,(y*png.width+x)*4+3)]
+        assert.deepEqual(at(500,220),bars?[77,182,169]:[129,53,71],'CP108 canvas propagation and root color')
+        assert.deepEqual(at(150,25),bars?[129,53,71]:[66,35,96],'CP108 negative layer paint ordering')
+        assert.deepEqual(at(25,25),[208,230,251],'CP108 transparent top layer preserves underlying paint')
+        assert.deepEqual(at(bars?640:655,45),[77,182,169],'CP108 fixed pin follows usable viewport')
+      }
+      if(name==='cp110-rtl-wheel'){
+        const page=[0,0,0,0,0,-120,-170,-170,0,0][i]
+        const offset=[0,-120,-120,-120,-210,-210,-210,-90,0,0][i]
+        const lane=[230,350,350,350,440,560,610,490,550,230][i]
+        const shrunk=i===8,p=f.boxes.port,b=f.boxes.lane
+        assert.deepEqual(f.scroll,[page,0],'CP110 signed page scroll')
+        assert.deepEqual(f.scrollers.port,{offset:[offset,0],client:[220,shrunk?90:75],extent:[shrunk?220:430,shrunk?90:75]},'CP110 signed port scroll')
+        assert.deepEqual([p.x,p.y,p.width,p.height],[440-page,0,220,90])
+        assert.deepEqual([b.x,b.y,b.width,b.height],[lane,0,shrunk?110:430,30])
+        const png=PNG.sync.read(readFileSync(join(dir,f.file)))
+        const at=(x,y)=>[...png.data.subarray((y*png.width+x)*4,(y*png.width+x)*4+3)]
+        if(i===0||i===9){
+          assert.deepEqual(at(625,82),[139,139,139],'CP110 RTL thumb starts at right')
+          assert.deepEqual(at(470,82),[252,252,252],'CP110 unoccupied left track')
+        }else if(i===1||i===2||i===3||i===4){
+          assert.deepEqual(at(510,82),[139,139,139],'CP110 signed offset moves thumb left')
+          assert.deepEqual(at(630,82),[252,252,252],'CP110 unoccupied right track')
+        }
+        if(shrunk)assert.deepEqual(at(500,82),[208,230,251],'CP110 shrink removes horizontal bar')
+      }
+      if(name==='cp112-reverse-column'){
+        const outer=[35,35,35,0,0,0,0,0,0,0,0,0][i]
+        const offset=[0,-120,-122,-122,-122,-2,0,-116,0,0,-120,-120][i]
+        const lane=[-157,-37,-35,0,0,-120,-122,-6,94,-122,-2,-2][i]
+        const shrunk=i===8,p=f.boxes.port,b=f.boxes.lane,g=f.boxes.goal
+        assert.deepEqual(f.scroll,[0,0])
+        assert.deepEqual(f.scrollers.outer,{offset:[0,outer],client:[265,190],extent:[265,524]},'CP112 nested chain')
+        assert.deepEqual(f.scrollers.port,{offset:[0,offset],client:[shrunk?200:185,164],extent:[shrunk?200:185,shrunk?164:286]},'CP112 signed port clamp')
+        assert.deepEqual([p.x,p.y,p.width,p.height],[0,outer===0?0:-outer,200,164])
+        assert.deepEqual([b.x,b.y,b.width,b.height],[0,lane,144,shrunk?70:286])
+        assert.deepEqual([g.x,g.y,g.width,g.height],[4,lane+6,50,24])
+        const png=PNG.sync.read(readFileSync(join(dir,f.file)))
+        const at=(x,y)=>[...png.data.subarray((y*png.width+x)*4,(y*png.width+x)*4+3)]
+        if(i===0){
+          assert.deepEqual(at(192,105),[139,139,139],'CP112 bottom-origin thumb at bottom')
+          assert.deepEqual(at(192,10),[252,252,252],'CP112 initial top track')
+        }else if(i===1||i===2){
+          assert.deepEqual(at(192,35),[139,139,139],'CP112 upward wheel moves thumb up')
+          assert.deepEqual(at(192,105),[252,252,252],'CP112 initial bottom track')
+        }else if(i===3||i===4||i===7||i>=10){
+          assert.deepEqual(at(192,30),[139,139,139],'CP112 top-origin clamp thumb')
+          assert.deepEqual(at(192,145),[252,252,252],'CP112 unoccupied lower track')
+        }else if(i===5||i===6||i===9){
+          assert.deepEqual(at(192,120),[139,139,139],'CP112 reverse wheel restores bottom thumb')
+          assert.deepEqual(at(192,30),[252,252,252],'CP112 unoccupied upper track')
+        }else if(shrunk)assert.deepEqual(at(192,100),[208,230,251],'CP112 shrink removes scrollbar')
+        if(i===3||i===4||i>=10)assert.deepEqual(at(22,14),[66,35,96],'CP112 revealed target ink')
+      }
+      const checkpoint=name==='live-size'?'CP24':name==='aligned-items'||name==='wrapped-text'?'CP28b':name==='ipc-layout'||name==='ipc-primary'||name==='svg-definitions'?'CP31':name==='font-fallback'?'CP34':name==='list-markers'?'CP35':name==='cp37-edges'?'CP37':name==='cp39-corners'?'CP39':name==='cp40-opacity'?'CP40':name==='round-targets'?'CP43':name==='corner-shapes'?'CP45':name==='cp49-overflow-svg'?'CP49':name==='cp51-class-baseline'?'CP51':name==='cp52-has-cache'?'CP52':name==='cp55-relative-selectors'?'CP55':name==='cp56-fractional-svg'?'CP56':name==='cp58-image-sizing'?'CP58':name==='cp61-svg-viewport'?'CP61':name==='cp65-backdrop-ink'?'CP65':name==='cp66-resize-observer'?'CP66':name==='resize-page'?'CP75':name==='cp94-layout'||name==='cp94-reveal'?'CP94':name==='cp97-body-hit'?'CP97':name==='cp98-positioned-overflow'?'CP98':name==='cp100-button-controls'||name==='cp100-generated-targets'?'CP100':name==='cp102-translated-overflow'?'CP102':name==='cp103-visibility'?'CP103':name==='cp108-point-viewport'?'CP108':name==='cp110-rtl-wheel'?'CP110':name==='cp112-reverse-column'?'CP112':'CP21'
       console.log('PASS native '+checkpoint+' '+JSON.stringify({name,step:st.id,checks:st.checks.length,scroll:f.scroll,clicks:f.clicks,wheels:f.wheels}))
     }
   }catch(error){
@@ -644,7 +802,7 @@ for(const name of names){
         const out=join(resolve(process.env.EMOON_CP21_FAILURE_DIR),name)
         mkdirSync(out,{recursive:true})
         writeFileSync(join(out,'failure.json'),JSON.stringify({name,message:String(error.message),trace},null,2))
-        if((name==='cp52-has-cache'||name==='cp55-relative-selectors'||name==='cp56-fractional-svg'||name==='cp58-image-sizing'||name==='cp61-svg-viewport'||name==='cp65-backdrop-ink'||name==='cp66-resize-observer'||name==='cp94-layout'||name==='cp94-reveal'||name==='cp97-body-hit')&&startupStderr)
+        if((name==='cp52-has-cache'||name==='cp55-relative-selectors'||name==='cp56-fractional-svg'||name==='cp58-image-sizing'||name==='cp61-svg-viewport'||name==='cp65-backdrop-ink'||name==='cp66-resize-observer'||name==='cp94-layout'||name==='cp94-reveal'||name==='cp97-body-hit'||name==='cp98-positioned-overflow'||name==='cp100-button-controls'||name==='cp100-generated-targets'||name==='cp102-translated-overflow'||name==='cp103-visibility'||name==='cp108-point-viewport'||name==='cp110-rtl-wheel'||name==='cp112-reverse-column')&&startupStderr)
           writeFileSync(join(out,'startup-stderr.txt'),startupStderr.replace(/[^\x09\x0a\x0d\x20-\x7e\u0080-\uffff]/g,''))
         for(const frame of trace?.steps??[]){
           if(!/^cp21-[a-zA-Z0-9_-]+\.png$/.test(frame.file))throw Error('unexpected frame filename')

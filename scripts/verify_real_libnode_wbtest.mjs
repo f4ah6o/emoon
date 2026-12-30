@@ -17,6 +17,13 @@ const DEFAULT_FILTERS = [
   'dispatch returns runtime IDs*',
   'renderer DOM shim supports*',
   'find_node_script_entry*',
+  'a renderer deadline during submission is handled once before the next redraw',
+  'a hover reflow keeps the original timer boundary for the whole frame',
+  'synchronous point queries respect stacking, clipping, mutations and pending scroll',
+  'synchronous page clients include a newly required bar before a frame is published',
+  'horizontal RTL requests use signed private geometry and notify only after publication',
+  'renderer globals and wheel listener defaults decide whether native scrolling is allowed',
+  'a bottom-origin column exposes clamped geometry, reveal and deferred notifications',
 ]
 
 function isPlainObject(v) {

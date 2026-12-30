@@ -56,10 +56,15 @@ priv struct TextLayoutHints {
   scroll_margins : Map[Int, @values.Rect[@values.Dimension]]
   scroll_padding : Map[Int, @values.Rect[@values.Dimension]]
   document_height : Double?
+  mut viewport_bar : ScrollbarGutter?
   mut has_fixed : Bool
+  mut needs_inline_alignment : Bool
+  mut has_absolute : Bool
+  positioned_overflow : PositionedOverflow
   mut has_sticky : Bool
   sticky_insets : Map[Int, @values.Rect[@values.Dimension]]
   fixed_containers : Map[Int, Bool]
+  local_fixed : Map[Int, Bool]
   stacking_contexts : Map[Int, Bool]
   mut paint_order : PaintLevel?
   mut page_anchor : Bool
@@ -74,18 +79,90 @@ priv struct TextLayoutHints {
   normal_lines : Map[Int, (Double, Double)]
   placed_text : Map[String, TextPaintHint]
   auto_inputs : Map[Int, Bool]
+  button_edges : Map[Int, ButtonEdge]
   autospace : Map[Int, Bool]
   clip_svg : Map[Int, Bool]
+  input_styles : Map[Int, BoxInputStyle]
+  pseudo_styles : Map[(Int, String), BoxInputStyle]
   wrapped : Map[Int, WrappedText]
   markers : Map[Int, DecimalMarker]
   corner_shapes : Map[Int, Double]
-  placed_corners : Map[(String, Double, Double), Array[(@model.PaintNode, Double, Bool, Bool, Bool)]]
+  pseudo_hosts : Map[Int, (String, Int)]
+  placed_corners : Map[(String, Double, Double), Array[(@model.PaintNode, PlacedBox)]]
   borders : Map[Int, @values.Rect[@values.Color?]]
 }
 
 ///|
 fn TextLayoutHints::spaces_text(self : TextLayoutHints, uid : Int?) -> Bool {
   uid is Some(id) && self.autospace.contains(id)
+}
+
+///|
+// Resolve inherited input properties on the DOM tree, before anonymous
+// wrappers and display:contents change the parent seen by the painter.
+priv struct BoxInputStyle {
+  disabled : Bool
+  hidden : Bool
+}
+
+///|
+fn box_input_style(
+  rules : @css.CascadedValues,
+  vars : Map[String, String],
+  disabled : Bool,
+  hidden : Bool,
+) -> BoxInputStyle {
+  fn keyword(key : String) -> String {
+    match rules.get(key) {
+      Some({ value: Initial, .. }) => "initial"
+      Some({ value: Value(v), .. }) =>
+        @css_prepare.resolve_css_variables(v, vars).trim().to_owned().to_lower()
+      _ => ""
+    }
+  }
+  let disabled = match keyword("pointer-events") {
+    "none" => true
+    "auto" | "initial" | "all" | "visible" | "visiblepainted" |
+    "visiblefill" | "visiblestroke" | "fill" | "stroke" | "painted" |
+    "bounding-box" => false
+    _ => disabled
+  }
+  let hidden = match keyword("visibility") {
+    "visible" | "initial" => false
+    "hidden" | "collapse" => true
+    _ => hidden
+  }
+  { disabled, hidden }
+}
+
+///|
+// Use the originating selector for generated boxes. Their own declarations
+// can opt back in even when the origin does not accept pointer input.
+fn pseudo_input_sheets(
+  index : @renderer.PseudoRuleIndex,
+  names : Map[String, Bool],
+) -> Array[@css.IndexedStylesheet] {
+  let sheet = @css.Stylesheet::new(Author)
+  let mut found = false
+  for rule in index.rules {
+    if rule.base_selector is Some(selector) {
+      let props = rule.declarations.filter(fn(d) {
+        if d.property is ("pointer-events" | "visibility") {
+          found = true
+          return true
+        }
+        names.contains(d.property)
+      })
+      if !props.is_empty() {
+        match rule.media_query {
+          Some(query) =>
+            sheet.add_rule_with_media(rule.base_selector_text, selector, props, query)
+          None => sheet.add_rule(rule.base_selector_text, selector, props)
+        }
+      }
+    }
+  }
+  if found { [@css.IndexedStylesheet::new(sheet)] } else { [] }
 }
 
 ///|
@@ -111,6 +188,7 @@ fn resolve_display_vars(
   let mut pointer = false
   let mut typography = false
   let mut inputs = false
+  let mut buttons = false
   let mut mixes = false
   let mut border_colors = false
   let mut curves = false
@@ -122,7 +200,7 @@ fn resolve_display_vars(
   let mut insets = false
   fn effect_prop(key : String) -> Bool {
     (insets && (key.has_prefix("scroll-margin") || key.has_prefix("scroll-padding"))) ||
-    key is ("outline" | "outline-style" | "outline-width" | "position" | "translate" | "overflow-anchor" | "overscroll-behavior" | "overscroll-behavior-x" | "overscroll-behavior-y" | "clip-path" | "list-style" | "list-style-type") ||
+    key is ("visibility" | "outline" | "outline-style" | "outline-width" | "position" | "translate" | "overflow-anchor" | "overscroll-behavior" | "overscroll-behavior-x" | "overscroll-behavior-y" | "clip-path" | "list-style" | "list-style-type") ||
     (anchors && key is ("transform" | "rotate" | "scale" | "perspective" | "will-change" | "isolation"))
   }
   fn collect(value : String) -> Unit {
@@ -168,7 +246,7 @@ fn resolve_display_vars(
         if effect_prop(decl.property) { effects_found = true }
         if decl.property == "display" && !bar { display_rules = true }
         if ((bar && decl.property is ("width" | "height")) || gutter_prop(decl.property) || effect_prop(decl.property) ||
-            decl.property is ("display" | "font" | "font-family" | "font-size" | "font-weight" | "line-height" | "text-autospace")) && decl.value is Value(v) {
+            decl.property is ("pointer-events" | "display" | "font" | "font-family" | "font-size" | "font-weight" | "line-height" | "text-autospace")) && decl.value is Value(v) {
           collect(v)
         }
       }
@@ -183,7 +261,12 @@ fn resolve_display_vars(
   let mut has_masks = false
   // PaintNode retains tag#id only. Reserve existing IDs before temporarily
   // tagging anonymous masks; these keys must not enter the hit-test map.
-  let reserved : Map[String,Bool] = Map([])
+  // A name can block a whole surface only when it uniquely identifies
+  // its owner. Repeated author IDs still have distinct layout identities.
+  let reserved : Map[String, Int] = Map([])
+  fn reserve_id(id : String) -> Unit {
+    reserved[id] = reserved.get(id).unwrap_or(0) + 1
+  }
   let synthetic : Map[Int, Bool] = Map([])
   let ordered : Array[@html.Element] = []
   // A local use can precede or follow its template. Reserve every ID as
@@ -200,14 +283,14 @@ fn resolve_display_vars(
     }
     if el.tag == "ol" { ordered.push(el) }
     if el.tag == "input" { inputs = true }
-    if el.tag == "button" { typography = true }
+    if el.tag == "button" { typography = true; buttons = true }
     if el.tag == "svg" { scrollbar = true }
     if el.tag == "use" {
       if el.attributes.get("href") is Some(ref_id) { uses[ref_id] = true }
       if el.attributes.get("xlink:href") is Some(ref_id) { uses[ref_id] = true }
     }
     el.attributes.remove("data-emoon-scrollbar")
-    if el.attributes.get(@renderer.crater_dom_id_attr) is Some(id) { reserved[id] = true }
+    if el.attributes.get(@renderer.crater_dom_id_attr) is Some(id) { reserve_id(id) }
     if el.attributes.contains("data-emoon-focus") { effects_found = true }
     if el.style is Some(style) {
       if style.contains("corner-shape") {
@@ -228,6 +311,10 @@ fn resolve_display_vars(
         collect(style)
       }
       if style.contains("overflow") || style.contains("scrollbar-") { scrollbar = true }
+      if style.contains("visibility") {
+        effects_found = true
+        collect(style)
+      }
       if style.contains("scroll-margin") || style.contains("scroll-padding") {
         insets = true
         effects_found = true
@@ -243,8 +330,11 @@ fn resolve_display_vars(
       }
       if style.contains("position") || style.contains("translate") || style.contains("overscroll") || style.contains("clip-path") || style.contains("list-style") { effects_found = true }
     }
-    if el.id is Some(id) { reserved[id] = true }
-    if el.style is Some(style) && style.contains("pointer-events") { pointer = true }
+    if el.id is Some(id) { reserve_id(id) }
+    if el.style is Some(style) && style.contains("pointer-events") {
+      pointer = true
+      collect(style)
+    }
     if el.style is Some(style) && style.contains("mask") { has_masks = true }
     for child in el.children { if child is Element(e) { reserve(e) } }
   }
@@ -277,14 +367,27 @@ fn resolve_display_vars(
     if names.length() == before { break }
   }
   let index = @css.Stylesheet::new(Author)
+  let controls = @css.Stylesheet::new(Author)
   for sheet in prepared.stylesheets {
     for rule in sheet.rules {
+      // Keep form-control declarations out of the cascade used for every
+      // text run. This second index is queried only for actual buttons.
+      if buttons && !rule.selector_text.contains("[data-emoon-scrollbar]") {
+        let props = rule.declarations.filter(d => button_property(d.property))
+        if !props.is_empty() {
+          match rule.media_query {
+            Some(query) => controls.add_rule_with_media(rule.selector_text, rule.selector, props, query)
+            None => controls.add_rule(rule.selector_text, rule.selector, props)
+          }
+        }
+      }
       let decls = if rule.selector_text.contains("[data-emoon-scrollbar]") {
         rule.declarations.filter(fn(d) { d.property is ("width" | "height" | "display") }).map(fn(d) {
           { ..d, property: match d.property { "width" => "-emoon-scrollbar-size"; "height" => "-emoon-scrollbar-height"; _ => "-emoon-scrollbar-display" } }
         })
       } else { rule.declarations.filter(fn(d) {
         if d.property is ("text-align" | "font-family" | "font-weight" | "line-height" | "font" | "text-autospace") { typography = true; return true }
+        if buttons && d.property == "color-scheme" { return true }
         if d.property == "pointer-events" { pointer = true; return true }
         if d.property == "corner-shape" { return true }
         if shadow_vars && d.property == "box-shadow" { return true }
@@ -304,9 +407,13 @@ fn resolve_display_vars(
   }
   if !inputs && !display_rules && !curves && !border_colors && !typography && !has_masks && names.is_empty() && !clamps && !scrollbar && !effects_found && !pointer { return }
   let sheets = [@css.IndexedStylesheet::new(index)]
+  let button_sheets = if buttons { [@css.IndexedStylesheet::new(controls)] } else { [] }
+  let before = pseudo_input_sheets(prepared.before_index, names)
+  let after = pseudo_input_sheets(prepared.after_index, names)
   narrow_style_candidates(root, sheets, scrollbars=scrollbar)
+  let mut body_can_style_bar = true
   let media = Some(@css.MediaEnvironment::with_color_scheme(ctx.viewport_width, ctx.viewport_height, ctx.color_scheme))
-  fn visit(el : @html.Element, parent : @css.Element?, inherited : Map[String,String], parent_leading : WebLeading?, centered : Bool, weight : String?, blocked : Bool, inherited_spacing : Bool, inherited_family : String?, in_svg : Bool, viewport_container : Bool, flow : Bool) -> @html.Element {
+  fn visit(el : @html.Element, parent : @css.Element?, inherited : Map[String,String], parent_leading : WebLeading?, centered : Bool, weight : String?, blocked : Bool, inherited_spacing : Bool, inherited_family : String?, in_svg : Bool, viewport_container : Bool, flow : Bool, dark_controls : Bool, in_disabled_group : Bool, parent_hidden : Bool) -> @html.Element {
     let mut sel = @css.Element::with_classes(el.tag, el.classes)
     if el.id is Some(id) { sel = sel.set_id(id) }
     if parent is Some(p) { sel = sel.set_parent(p) }
@@ -322,8 +429,8 @@ fn resolve_display_vars(
     let inline_curve = curves && inline.contains("corner-shape")
     let inline_shadow = shadow_vars && inline.contains("box-shadow")
     let inline_clamp = clamps && (inline.contains("display") || inline.contains("-webkit-"))
-    let declarations = if !inline.is_empty() && (inline.contains("pointer-events") || inline_mask || text_input || inline_font || inline_curve || inline_shadow || inline_border || inline_clamp || scrollbar || effects_found) && @css.parse_stylesheet("*{" + inline + "}").rules is [rule] {
-      rule.declarations.filter(fn(d) { mask_prop(d.property) || gutter_prop(d.property) || effect_prop(d.property) || d.property == "pointer-events" ||
+    let declarations = if !inline.is_empty() && (inline.contains("pointer-events") || inline_mask || (buttons && (el.tag == "button" || inline.contains("color-scheme"))) || text_input || inline_font || inline_curve || inline_shadow || inline_border || inline_clamp || scrollbar || effects_found) && @css.parse_stylesheet("*{" + inline + "}").rules is [rule] {
+      rule.declarations.filter(fn(d) { d.property == "color-scheme" || (el.tag == "button" && button_property(d.property)) || mask_prop(d.property) || gutter_prop(d.property) || effect_prop(d.property) || d.property == "pointer-events" ||
         (inline_curve && d.property == "corner-shape") ||
         (inline_shadow && d.property == "box-shadow") ||
         (inline_border && border_color_property(d.property)) ||
@@ -332,12 +439,6 @@ fn resolve_display_vars(
         (text_input && d.property is ("box-sizing" | "width")) })
     } else { [] }
     let rules = @css.cascade_element_indexed(sel, sheets, declarations, media)
-    let disabled = match rules.get_value("pointer-events") {
-      Some("none") => true
-      Some("auto" | "initial" | "all") => false
-      _ => blocked
-    }
-    if disabled && el.id is Some(id) { inert[id] = true }
     let mut element = el
     if (has_masks || inline_mask) && el.children.is_empty() && !(el.tag is ("img" | "svg")) {
       for key in ["mask", "mask-image", "-webkit-mask", "-webkit-mask-image"] {
@@ -378,6 +479,34 @@ fn resolve_display_vars(
         None => fallback
       }
     }
+    let input = box_input_style(rules, vars, blocked, parent_hidden)
+    let { disabled, hidden } = input
+    if disabled && el.id is Some(id) && reserved.get(id) == Some(1) {
+      inert[id] = true
+    }
+    if disabled || hidden || blocked || parent_hidden ||
+      rules.has("pointer-events") || rules.has("visibility") {
+      hints.input_styles[layout_id(el)] = input
+    }
+    fn pseudo(tag : String, list : Array[@css.IndexedStylesheet]) -> Unit {
+      if list.is_empty() { return }
+      let own = @css.cascade_element_indexed(sel, list, [], media)
+      if !own.has("pointer-events") && !own.has("visibility") { return }
+      let mut pseudo_vars = vars
+      if !names.is_empty() {
+        for key in own.properties() {
+          if names.contains(key) && own.get_value(key) is Some(value) {
+            if physical_equal(pseudo_vars, vars) { pseudo_vars = vars.copy() }
+            pseudo_vars[key] = value
+          }
+        }
+      }
+      hints.pseudo_styles[(layout_id(el), tag)] = box_input_style(
+        own, pseudo_vars, disabled, hidden,
+      )
+    }
+    if !before.is_empty() { pseudo("#pseudo::before", before) }
+    if !after.is_empty() { pseudo("#pseudo::after", after) }
     if insets {
       if properties.any(fn(k) { k.has_prefix("scroll-margin") }) {
         let target = match el.tag {
@@ -463,21 +592,35 @@ fn resolve_display_vars(
         resolved("outline","auto") == "auto" && resolved("outline-style","auto") == "auto" &&
         !(resolved("outline-width","") is ("0"|"0px"))
       if position == "fixed" { hints.has_fixed = true }
+      if position == "absolute" { hints.has_absolute = true }
       let sticky = position == "sticky"
       if sticky { hints.has_sticky = true }
-      let translate = resolved("translate","")
+      let translate = resolved("translate", "")
+      if translate != "" && translate != "none" {
+        let parts = margin_components(translate)
+        if parts.length() >= 1 && parts.length() <= 3 {
+          let dx = scroll_dimension(parts[0], ctx)
+          let dy = if parts.length() > 1 {
+            scroll_dimension(parts[1], ctx)
+          } else { Length(0.0) }
+          hints.positioned_overflow.translations[layout_id(el)] = (dx, dy)
+        }
+      }
       let clip = resolved("clip-path","")
       let none = resolved("list-style-type",resolved("list-style","")) == "none"
       let over = resolved("overscroll-behavior","auto")
       let parts = over.split(" ").filter(fn(v) { !v.is_empty() }).to_array()
       let stop_x = resolved("overscroll-behavior-x",if parts.is_empty() { "auto" } else { parts[0].to_owned() }) is ("contain" | "none")
       let stop_y = resolved("overscroll-behavior-y",if parts.is_empty() { "auto" } else { parts[parts.length()-1].to_owned() }) is ("contain" | "none")
-      if focus || sticky || translate != "" || stop_x || stop_y || none || clip.has_prefix("inset(") {
-        effects[layout_id(el)] = { focus, sticky, translate, stop_x, stop_y, no_marker: none, clip }
+      if focus || sticky || stop_x || stop_y || none || clip.has_prefix("inset(") {
+        effects[layout_id(el)] = { focus, sticky, stop_x, stop_y, no_marker: none, clip }
       }
     }
-    if scrollbar && (rules.has("scrollbar-gutter") || rules.has("overflow") || rules.has("overflow-y") || rules.has("overflow-x")) &&
-       rules.get_value("-emoon-scrollbar-display") != Some("none") {
+    let local_bar = rules.has("scrollbar-gutter") || rules.has("overflow") ||
+      rules.has("overflow-y") || rules.has("overflow-x")
+    if scrollbar && (local_bar || el.tag == "html" || el.tag == "body") {
+      let hide = resolved("-emoon-scrollbar-display", "auto") == "none"
+      let custom = rules.has("-emoon-scrollbar-size") || rules.has("-emoon-scrollbar-height")
       let gutter = resolved("scrollbar-gutter","auto")
       let mode = resolved("scrollbar-width","auto")
       // Chromium on Linux uses non-overlay 15px scrollbars at scale 1.
@@ -487,12 +630,35 @@ fn resolve_display_vars(
         if value == "0" { return 0.0 }
         font_px(value,0).unwrap_or(15.0).max(0.0)
       }
-      if (!hide_scrollbars || gutter != "auto") &&
+      // Standard scrollbar properties belong to HTML. The legacy
+      // pseudo may instead style the document through its body.
+      if el.tag == "html" && hints.viewport_bar is Some(_) {
+        body_can_style_bar = !custom && mode == "auto"
+        hints.viewport_bar = if (hide && mode == "auto") || mode == "none" {
+          None
+        } else {
+          Some({
+            width: size("-emoon-scrollbar-size"), height: size("-emoon-scrollbar-height"),
+            stable: gutter.contains("stable"), both: gutter.contains("both-edges"),
+            custom: custom && mode == "auto", vertical: false, horizontal: false,
+          })
+        }
+      } else if el.tag == "body" && body_can_style_bar && hints.viewport_bar is Some(bar) {
+        if hide {
+          hints.viewport_bar = None
+        } else if custom {
+          hints.viewport_bar = Some({
+            ..bar, width: size("-emoon-scrollbar-size"), height: size("-emoon-scrollbar-height"),
+            custom: true,
+          })
+        }
+      }
+      if local_bar && !hide && (!hide_scrollbars || gutter != "auto") &&
          gutter is ("auto" | "stable" | "stable both-edges" | "both-edges stable") &&
          mode is ("auto" | "thin") {
         gutters[layout_id(el)] = { width:size("-emoon-scrollbar-size"), height:size("-emoon-scrollbar-height"),
           stable: gutter != "auto", both: gutter.contains("both-edges"),
-          custom: rules.has("-emoon-scrollbar-size") || rules.has("-emoon-scrollbar-height"),
+          custom,
           vertical:false, horizontal:false }
       }
     }
@@ -501,6 +667,22 @@ fn resolve_display_vars(
       hints.borders[layout_id(el)] = colors
     }
     let mut style = inline
+    let dark_controls = if buttons && rules.has("color-scheme") {
+      let scheme = resolved("color-scheme", "normal").to_lower()
+      if scheme is ("inherit" | "unset") { dark_controls } else {
+        scheme.contains("dark") && (!scheme.contains("light") || ctx.color_scheme is Dark)
+      }
+    } else { dark_controls }
+    let mut reset_button = false
+    if el.tag == "button" {
+      let props = @css.cascade_element_indexed(sel, button_sheets, declarations, media)
+      reset_button = props.get_value("all") is Some("unset")
+      let (defaults, edge) = button_defaults(
+        el, props, rules, dark_controls, in_disabled_group || el.attributes.contains("disabled"),
+      )
+      if edge is Some(b) { hints.button_edges[layout_id(el)] = b }
+      style += defaults
+    }
     // Scoped custom properties can only be expanded after the cascade.
     // The shorthand parser can split a var() fallback into several shadow
     // layers. Expand the winning value first, preserving the scope of its
@@ -539,7 +721,7 @@ fn resolve_display_vars(
     }
     // Chromium centers a button's label by default. An author declaration
     // (including start, inherit or initial) takes precedence over this UA rule.
-    let button_center = el.tag == "button" && !rules.has("text-align") && !inline.contains("text-align")
+    let button_center = el.tag == "button" && !reset_button && !rules.has("text-align") && !inline.contains("text-align")
     let center = !inline.contains("text-align") && (match rules.get_value("text-align") {
       Some("center") => true
       None => button_center || centered
@@ -685,6 +867,10 @@ fn resolve_display_vars(
     if spacing && el.children.any(fn(c) { c is Text(_) }) {
       hints.autospace[layout_id(el)] = true
     }
+    if el.tag == "button" && !rules.has("line-height") &&
+      (!rules.has("font") || (inherit_font && parent_leading is (None | Some(DefaultNormal)))) {
+      leading = Some(FontMetrics)
+    }
     if leading is Some(FontMetrics) && el.children.any(fn(c) { c is Text(_) }) {
       hints.normal_text[layout_id(el)] = true
     }
@@ -714,13 +900,18 @@ fn resolve_display_vars(
     // Keep the markup intact for selector matching and instance expansion.
     let definitions = !in_svg && el.tag == "svg" && only_symbol_definitions(el.children)
     let nested = in_svg || el.tag is ("svg" | "symbol")
+    let disabled_group = buttons && el.tag == "fieldset" && el.attributes.contains("disabled")
+    let mut first_legend = disabled_group
     for i, child in el.children {
       if child is Element(e) {
         if definitions && !(e.id is Some(id) && uses.contains("#" + id)) {
           continue
         }
+        let exempt = first_legend && e.tag == "legend"
+        if exempt { first_legend = false }
         el.children[i] = Element(visit(e, Some(sel), vars, leading, center,
-          inherited_weight, disabled, spacing, family, nested, child_viewport, child_flow))
+          inherited_weight, disabled, spacing, family, nested, child_viewport, child_flow,
+          dark_controls, in_disabled_group || (disabled_group && !exempt), hidden))
       }
     }
     if is_anchor {
@@ -729,7 +920,7 @@ fn resolve_display_vars(
     }
     if style == inline { element } else { { ..element, style: Some(style) } }
   }
-  ignore(visit(root, None, Map([]), Some(DefaultNormal), false, None, false, false, None, false, true, true))
+  ignore(visit(root, None, Map([]), Some(DefaultNormal), false, None, false, false, None, false, true, true, false, false, false))
 }
 
 ///|

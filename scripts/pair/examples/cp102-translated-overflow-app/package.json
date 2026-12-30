@@ -1,0 +1,7 @@
+{
+  "name": "cp102-translated-overflow",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "main": "main.js"
+}

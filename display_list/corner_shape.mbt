@@ -38,22 +38,32 @@ fn effective_corner_power(power : Double, radius : Double) -> Double {
 }
 
 ///|
+priv struct PlacedBox {
+  power : Double
+  layer : Bool
+  fixed : Bool
+  raised : Bool
+  // A generated box can hit even when its origin has no author ID.
+  pseudo_host : String?
+}
+
+///|
 // Crater's paint nodes do not retain a DOM uid. Track only the placed
-// instances with a curve, clip or paint level, even if adjacent nodes share
+// instances with a curve, clip, paint level or originating element. Neighbors can share
 // an id, position, or anonymous tag. Sorting retains the same objects.
 fn TextLayoutHints::placed_corner(
   self : TextLayoutHints,
   n : @model.PaintNode,
-) -> (Double, Bool, Bool, Bool) {
+) -> PlacedBox {
   if !self.placed_corners.is_empty() &&
     self.placed_corners.get((n.id, n.x, n.y)) is Some(items) {
-    for (node, power, layer, fixed, raised) in items {
+    for (node, placement) in items {
       if physical_equal(node, n) {
-        return (power, layer, fixed, raised)
+        return placement
       }
     }
   }
-  (2.0, false, false, false)
+  { power: 2, layer: false, fixed: false, raised: false, pseudo_host: None }
 }
 
 ///|

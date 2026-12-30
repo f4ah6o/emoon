@@ -96,7 +96,9 @@ fn append_bar(
   let width = if horizontal { bar.height } else { bar.width }
   let height = if horizontal { p.rect.width } else { p.rect.height }
   let range = if horizontal { p.max_x } else { p.max_y }
-  let offset = if horizontal { p.x } else { p.y }
+  let reverse = if horizontal { p.reverse_x } else { p.reverse_y }
+  let value = if horizontal { p.x } else { p.y }
+  let offset = if reverse { range + value } else { value }
   if width <= 0 || height <= 0 {
     return
   }

@@ -1,0 +1,30 @@
+<!doctype html><html><head><meta charset="utf-8"><style>
+html,*{scrollbar-width:none}body{margin:0;background:white;color:#203342;font:14px/20px Arial}
+#port{position:absolute;left:20px;top:20px;width:90px;height:92px;overflow:auto;background:#f0f5f7}
+#tile{width:160px;height:120px;background:#422360;translate:14px 8px}
+#owner{position:absolute;left:200px;top:20px;width:200px;height:160px;overflow:auto;background:#f0f5f7}
+#inner{width:90px;height:92px;overflow:auto;background:#d0e6fb}
+#wide{width:160px;height:120px}
+#outerTile{position:absolute;left:257px;top:195px;width:56px;height:40px;translate:-14px -8px;background:#854525}
+#outerTile b{display:block;width:80px;height:68px;background:#854525}
+button{position:fixed;left:440px;width:180px;height:34px;box-sizing:border-box;padding:0;border:0;background:#d0e6fb;color:#203342;font:14px/20px Arial}
+#max{top:10px}#negative{top:50px}#calc{top:90px}#transform{top:130px}#ownerMax{top:170px}
+#status{position:fixed;left:12px;top:235px;width:620px;height:40px}
+</style></head><body>
+<div id="port"><section id="tile"></section></div>
+<article id="owner"><main id="inner"><section id="wide"><aside id="outerTile"><b></b></aside></section></main></article>
+<button id="max">Max</button><button id="negative">Negative</button><button id="calc">Calc</button><button id="transform">Transform</button><button id="ownerMax">Owner max</button><div id="status">Starting</div>
+<script>
+const g=id=>document.getElementById(id),port=g('port'),tile=g('tile'),owner=g('owner'),inner=g('inner'),outer=g('outerTile'),status=g('status')
+let phase='Positive',t=0,o=0,w=0
+const show=()=>{status.textContent=phase+' T'+t+' O'+o+' W'+w}
+tile.onclick=()=>{t++;show()}
+outer.onclick=()=>{o++;show()}
+outer.addEventListener('wheel',()=>{w++;show()})
+g('max').onclick=()=>{port.scrollTo(9999,9999);phase=phase==='Calc'?'Calc max':'Positive max';show()}
+g('negative').onclick=()=>{tile.style.translate='-14px -8px';phase='Negative';show()}
+g('calc').onclick=()=>{tile.style.width='150px';tile.style.height='110px';tile.style.border='5px solid #422360';tile.style.translate='calc(25% + 8px) calc(10px + 20%)';port.scrollTo(0,0);phase='Calc';show()}
+g('transform').onclick=()=>{tile.style.width='160px';tile.style.height='120px';tile.style.border='0';tile.style.translate='none';tile.style.transform='translate(-14px,-8px)';phase='Transform';show()}
+g('ownerMax').onclick=()=>{owner.scrollTo(9999,9999);inner.scrollTo(9999,9999);phase='Owner max';show()}
+show()
+</script></body></html>

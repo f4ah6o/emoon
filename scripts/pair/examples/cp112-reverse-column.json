@@ -1,0 +1,1558 @@
+{
+  "schema": 1,
+  "name": "Bottom-origin vertical wheel, nested chain and reveal",
+  "windows": {
+    "main": {
+      "size": [
+        660,
+        400
+      ]
+    }
+  },
+  "probes": {
+    "outer": {
+      "id": "outer"
+    },
+    "port": {
+      "id": "port"
+    },
+    "lane": {
+      "id": "lane"
+    },
+    "goal": {
+      "id": "goal"
+    },
+    "next": {
+      "id": "next"
+    },
+    "status0": {
+      "id": "status",
+      "text": "M0 O35 P0 S286 L-157 G0"
+    },
+    "status1": {
+      "id": "status",
+      "text": "M0 O35 P-120 S286 L-37 G0"
+    },
+    "status2": {
+      "id": "status",
+      "text": "M0 O35 P-122 S286 L-35 G0"
+    },
+    "status3": {
+      "id": "status",
+      "text": "M0 O0 P-122 S286 L0 G0"
+    },
+    "status4": {
+      "id": "status",
+      "text": "M0 O0 P-122 S286 L0 G1"
+    },
+    "status5": {
+      "id": "status",
+      "text": "M0 O0 P-2 S286 L-120 G1"
+    },
+    "status6": {
+      "id": "status",
+      "text": "M0 O0 P0 S286 L-122 G1"
+    },
+    "status7": {
+      "id": "status",
+      "text": "M1 O0 P-116 S286 L-6 G1"
+    },
+    "status8": {
+      "id": "status",
+      "text": "M2 O0 P0 S164 L94 G1"
+    },
+    "status9": {
+      "id": "status",
+      "text": "M3 O0 P0 S286 L-122 G1"
+    },
+    "status10": {
+      "id": "status",
+      "text": "M3 O0 P-120 S286 L-2 G1"
+    },
+    "status11": {
+      "id": "status",
+      "text": "M3 O0 P-120 S286 L-2 G2"
+    }
+  },
+  "steps": [
+    {
+      "id": "open",
+      "window": "main",
+      "observe": [
+        "outer",
+        "port",
+        "lane",
+        "goal",
+        "next",
+        "status0"
+      ],
+      "ready": [
+        "status0"
+      ]
+    },
+    {
+      "id": "up",
+      "window": "main",
+      "observe": [
+        "outer",
+        "port",
+        "lane",
+        "goal",
+        "next",
+        "status1"
+      ],
+      "ready": [
+        "status1"
+      ],
+      "action": {
+        "type": "wheel",
+        "at": [
+          22,
+          14
+        ],
+        "direction": "up",
+        "ticks": 1
+      },
+      "checks": [
+        {
+          "probe": "outer",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "open"
+        },
+        {
+          "probe": "outer",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "open"
+        },
+        {
+          "probe": "port",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "open"
+        },
+        {
+          "probe": "port",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "open"
+        },
+        {
+          "probe": "lane",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "open"
+        },
+        {
+          "probe": "lane",
+          "axis": "y",
+          "range": [
+            120,
+            120
+          ],
+          "from": "open"
+        },
+        {
+          "probe": "goal",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "open"
+        },
+        {
+          "probe": "goal",
+          "axis": "y",
+          "range": [
+            120,
+            120
+          ],
+          "from": "open"
+        },
+        {
+          "probe": "next",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "open"
+        },
+        {
+          "probe": "next",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "open"
+        },
+        {
+          "probe": "$scroll",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "open"
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "open"
+        }
+      ]
+    },
+    {
+      "id": "clamp",
+      "window": "main",
+      "observe": [
+        "outer",
+        "port",
+        "lane",
+        "goal",
+        "next",
+        "status2"
+      ],
+      "ready": [
+        "status2"
+      ],
+      "action": {
+        "type": "wheel",
+        "at": [
+          22,
+          14
+        ],
+        "direction": "up",
+        "ticks": 1
+      },
+      "checks": [
+        {
+          "probe": "outer",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "up"
+        },
+        {
+          "probe": "outer",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "up"
+        },
+        {
+          "probe": "port",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "up"
+        },
+        {
+          "probe": "port",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "up"
+        },
+        {
+          "probe": "lane",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "up"
+        },
+        {
+          "probe": "lane",
+          "axis": "y",
+          "range": [
+            2,
+            2
+          ],
+          "from": "up"
+        },
+        {
+          "probe": "goal",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "up"
+        },
+        {
+          "probe": "goal",
+          "axis": "y",
+          "range": [
+            2,
+            2
+          ],
+          "from": "up"
+        },
+        {
+          "probe": "next",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "up"
+        },
+        {
+          "probe": "next",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "up"
+        },
+        {
+          "probe": "$scroll",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "up"
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "up"
+        }
+      ]
+    },
+    {
+      "id": "chain",
+      "window": "main",
+      "observe": [
+        "outer",
+        "port",
+        "lane",
+        "goal",
+        "next",
+        "status3"
+      ],
+      "ready": [
+        "status3"
+      ],
+      "action": {
+        "type": "wheel",
+        "at": [
+          22,
+          14
+        ],
+        "direction": "up",
+        "ticks": 1
+      },
+      "checks": [
+        {
+          "probe": "outer",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "clamp"
+        },
+        {
+          "probe": "outer",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "clamp"
+        },
+        {
+          "probe": "port",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "clamp"
+        },
+        {
+          "probe": "port",
+          "axis": "y",
+          "range": [
+            35,
+            35
+          ],
+          "from": "clamp"
+        },
+        {
+          "probe": "lane",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "clamp"
+        },
+        {
+          "probe": "lane",
+          "axis": "y",
+          "range": [
+            35,
+            35
+          ],
+          "from": "clamp"
+        },
+        {
+          "probe": "goal",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "clamp"
+        },
+        {
+          "probe": "goal",
+          "axis": "y",
+          "range": [
+            35,
+            35
+          ],
+          "from": "clamp"
+        },
+        {
+          "probe": "next",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "clamp"
+        },
+        {
+          "probe": "next",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "clamp"
+        },
+        {
+          "probe": "$scroll",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "clamp"
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "clamp"
+        }
+      ]
+    },
+    {
+      "id": "hit",
+      "window": "main",
+      "observe": [
+        "outer",
+        "port",
+        "lane",
+        "goal",
+        "next",
+        "status4"
+      ],
+      "ready": [
+        "status4"
+      ],
+      "action": {
+        "type": "click",
+        "at": [
+          22,
+          14
+        ]
+      },
+      "checks": [
+        {
+          "probe": "outer",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "chain"
+        },
+        {
+          "probe": "outer",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "chain"
+        },
+        {
+          "probe": "port",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "chain"
+        },
+        {
+          "probe": "port",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "chain"
+        },
+        {
+          "probe": "lane",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "chain"
+        },
+        {
+          "probe": "lane",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "chain"
+        },
+        {
+          "probe": "goal",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "chain"
+        },
+        {
+          "probe": "goal",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "chain"
+        },
+        {
+          "probe": "next",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "chain"
+        },
+        {
+          "probe": "next",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "chain"
+        },
+        {
+          "probe": "$scroll",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "chain"
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "chain"
+        }
+      ]
+    },
+    {
+      "id": "down",
+      "window": "main",
+      "observe": [
+        "outer",
+        "port",
+        "lane",
+        "goal",
+        "next",
+        "status5"
+      ],
+      "ready": [
+        "status5"
+      ],
+      "action": {
+        "type": "wheel",
+        "at": [
+          22,
+          14
+        ],
+        "direction": "down",
+        "ticks": 1
+      },
+      "checks": [
+        {
+          "probe": "outer",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "hit"
+        },
+        {
+          "probe": "outer",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "hit"
+        },
+        {
+          "probe": "port",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "hit"
+        },
+        {
+          "probe": "port",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "hit"
+        },
+        {
+          "probe": "lane",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "hit"
+        },
+        {
+          "probe": "lane",
+          "axis": "y",
+          "range": [
+            -120,
+            -120
+          ],
+          "from": "hit"
+        },
+        {
+          "probe": "goal",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "hit"
+        },
+        {
+          "probe": "goal",
+          "axis": "y",
+          "range": [
+            -120,
+            -120
+          ],
+          "from": "hit"
+        },
+        {
+          "probe": "next",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "hit"
+        },
+        {
+          "probe": "next",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "hit"
+        },
+        {
+          "probe": "$scroll",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "hit"
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "hit"
+        }
+      ]
+    },
+    {
+      "id": "bottom",
+      "window": "main",
+      "observe": [
+        "outer",
+        "port",
+        "lane",
+        "goal",
+        "next",
+        "status6"
+      ],
+      "ready": [
+        "status6"
+      ],
+      "action": {
+        "type": "wheel",
+        "at": [
+          22,
+          14
+        ],
+        "direction": "down",
+        "ticks": 1
+      },
+      "checks": [
+        {
+          "probe": "outer",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "down"
+        },
+        {
+          "probe": "outer",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "down"
+        },
+        {
+          "probe": "port",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "down"
+        },
+        {
+          "probe": "port",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "down"
+        },
+        {
+          "probe": "lane",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "down"
+        },
+        {
+          "probe": "lane",
+          "axis": "y",
+          "range": [
+            -2,
+            -2
+          ],
+          "from": "down"
+        },
+        {
+          "probe": "goal",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "down"
+        },
+        {
+          "probe": "goal",
+          "axis": "y",
+          "range": [
+            -2,
+            -2
+          ],
+          "from": "down"
+        },
+        {
+          "probe": "next",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "down"
+        },
+        {
+          "probe": "next",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "down"
+        },
+        {
+          "probe": "$scroll",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "down"
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "down"
+        }
+      ]
+    },
+    {
+      "id": "reveal",
+      "window": "main",
+      "observe": [
+        "outer",
+        "port",
+        "lane",
+        "goal",
+        "next",
+        "status7"
+      ],
+      "ready": [
+        "status7"
+      ],
+      "action": {
+        "type": "click",
+        "at": [
+          450,
+          50
+        ]
+      },
+      "checks": [
+        {
+          "probe": "outer",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "bottom"
+        },
+        {
+          "probe": "outer",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "bottom"
+        },
+        {
+          "probe": "port",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "bottom"
+        },
+        {
+          "probe": "port",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "bottom"
+        },
+        {
+          "probe": "lane",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "bottom"
+        },
+        {
+          "probe": "lane",
+          "axis": "y",
+          "range": [
+            116,
+            116
+          ],
+          "from": "bottom"
+        },
+        {
+          "probe": "goal",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "bottom"
+        },
+        {
+          "probe": "goal",
+          "axis": "y",
+          "range": [
+            116,
+            116
+          ],
+          "from": "bottom"
+        },
+        {
+          "probe": "next",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "bottom"
+        },
+        {
+          "probe": "next",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "bottom"
+        },
+        {
+          "probe": "$scroll",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "bottom"
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "bottom"
+        }
+      ]
+    },
+    {
+      "id": "shrink",
+      "window": "main",
+      "observe": [
+        "outer",
+        "port",
+        "lane",
+        "goal",
+        "next",
+        "status8"
+      ],
+      "ready": [
+        "status8"
+      ],
+      "action": {
+        "type": "click",
+        "at": [
+          450,
+          50
+        ]
+      },
+      "checks": [
+        {
+          "probe": "outer",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "reveal"
+        },
+        {
+          "probe": "outer",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "reveal"
+        },
+        {
+          "probe": "port",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "reveal"
+        },
+        {
+          "probe": "port",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "reveal"
+        },
+        {
+          "probe": "lane",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "reveal"
+        },
+        {
+          "probe": "lane",
+          "axis": "y",
+          "range": [
+            100,
+            100
+          ],
+          "from": "reveal"
+        },
+        {
+          "probe": "goal",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "reveal"
+        },
+        {
+          "probe": "goal",
+          "axis": "y",
+          "range": [
+            100,
+            100
+          ],
+          "from": "reveal"
+        },
+        {
+          "probe": "next",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "reveal"
+        },
+        {
+          "probe": "next",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "reveal"
+        },
+        {
+          "probe": "$scroll",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "reveal"
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "reveal"
+        }
+      ]
+    },
+    {
+      "id": "grow",
+      "window": "main",
+      "observe": [
+        "outer",
+        "port",
+        "lane",
+        "goal",
+        "next",
+        "status9"
+      ],
+      "ready": [
+        "status9"
+      ],
+      "action": {
+        "type": "click",
+        "at": [
+          450,
+          50
+        ]
+      },
+      "checks": [
+        {
+          "probe": "outer",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "shrink"
+        },
+        {
+          "probe": "outer",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "shrink"
+        },
+        {
+          "probe": "port",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "shrink"
+        },
+        {
+          "probe": "port",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "shrink"
+        },
+        {
+          "probe": "lane",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "shrink"
+        },
+        {
+          "probe": "lane",
+          "axis": "y",
+          "range": [
+            -216,
+            -216
+          ],
+          "from": "shrink"
+        },
+        {
+          "probe": "goal",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "shrink"
+        },
+        {
+          "probe": "goal",
+          "axis": "y",
+          "range": [
+            -216,
+            -216
+          ],
+          "from": "shrink"
+        },
+        {
+          "probe": "next",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "shrink"
+        },
+        {
+          "probe": "next",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "shrink"
+        },
+        {
+          "probe": "$scroll",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "shrink"
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "shrink"
+        }
+      ]
+    },
+    {
+      "id": "up-again",
+      "window": "main",
+      "observe": [
+        "outer",
+        "port",
+        "lane",
+        "goal",
+        "next",
+        "status10"
+      ],
+      "ready": [
+        "status10"
+      ],
+      "action": {
+        "type": "wheel",
+        "at": [
+          22,
+          14
+        ],
+        "direction": "up",
+        "ticks": 1
+      },
+      "checks": [
+        {
+          "probe": "outer",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "grow"
+        },
+        {
+          "probe": "outer",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "grow"
+        },
+        {
+          "probe": "port",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "grow"
+        },
+        {
+          "probe": "port",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "grow"
+        },
+        {
+          "probe": "lane",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "grow"
+        },
+        {
+          "probe": "lane",
+          "axis": "y",
+          "range": [
+            120,
+            120
+          ],
+          "from": "grow"
+        },
+        {
+          "probe": "goal",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "grow"
+        },
+        {
+          "probe": "goal",
+          "axis": "y",
+          "range": [
+            120,
+            120
+          ],
+          "from": "grow"
+        },
+        {
+          "probe": "next",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "grow"
+        },
+        {
+          "probe": "next",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "grow"
+        },
+        {
+          "probe": "$scroll",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "grow"
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "grow"
+        }
+      ]
+    },
+    {
+      "id": "hit-again",
+      "window": "main",
+      "observe": [
+        "outer",
+        "port",
+        "lane",
+        "goal",
+        "next",
+        "status11"
+      ],
+      "ready": [
+        "status11"
+      ],
+      "action": {
+        "type": "click",
+        "at": [
+          22,
+          14
+        ]
+      },
+      "checks": [
+        {
+          "probe": "outer",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "up-again"
+        },
+        {
+          "probe": "outer",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "up-again"
+        },
+        {
+          "probe": "port",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "up-again"
+        },
+        {
+          "probe": "port",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "up-again"
+        },
+        {
+          "probe": "lane",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "up-again"
+        },
+        {
+          "probe": "lane",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "up-again"
+        },
+        {
+          "probe": "goal",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "up-again"
+        },
+        {
+          "probe": "goal",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "up-again"
+        },
+        {
+          "probe": "next",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "up-again"
+        },
+        {
+          "probe": "next",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "up-again"
+        },
+        {
+          "probe": "$scroll",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "up-again"
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "up-again"
+        }
+      ]
+    }
+  ]
+}

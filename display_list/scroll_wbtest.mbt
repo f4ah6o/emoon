@@ -2866,3 +2866,983 @@ test "body isolation and pointer policy change hit order without moving a negati
     assert_eq(page.wheel_target(146, 48), 2)
   }
 }
+
+///|
+test "an absolute layer bypasses scrolling and overflow between it and its containing block" {
+  let html =
+    #|<article data-crater-domid="3"><main id="port" data-crater-domid="1"><section><aside id="tile" data-crater-domid="2"></aside></section></main></article>
+  let css =
+    #|html,*{scrollbar-width:none}body{margin:0}article{position:relative;overflow:hidden;width:155px;height:130px}
+    #|main{width:90px;height:105px}section{width:320px;height:190px}
+    #|aside{position:absolute;left:24px;top:18px;width:180px;height:46px;background:#422360}
+  let page = LiveDomLayout::new(340, 240)
+  for overflow in ["hidden", "auto", "clip"] {
+    page.set_document(html, css=[css + "main{overflow:\{overflow}}"])
+    page.request_scroll(1, 36, 10)
+    let dl = page.ensure_layout()
+    let box = scrolled_box(page, "tile")
+    assert_eq((box.x, box.y), (24.0, 18.0))
+    for x in [23.0, 24.0, 89.0, 90.0, 154.0, 155.0] {
+      let inside = x >= 24 && x < 155
+      assert_eq(dl.hit_test_id(x, 35) == Some("tile"), inside)
+      assert_eq(page.wheel_target(x, 35) == 2, inside)
+    }
+    // The oversized layer belongs to article. Only that scrollport
+    // can reveal its leading edge, even with container:nearest.
+    assert_eq(page.committed_scroll(3), Some((204.0, 130.0, 0.0, 0.0)))
+    for nearest in [true, false] {
+      assert_eq(
+        page.scroll_into_view_offsets(2, "nearest", "nearest", nearest).stringify(),
+        "[[3,24,0]]",
+      )
+    }
+  }
+}
+
+///|
+test "a positioned scroller clips absolute children but not children fixed to an outer transform" {
+  let html =
+    #|<article><main id="port" data-crater-domid="1"><section><aside id="tile" data-crater-domid="2"></aside></section></main></article>
+  let css =
+    #|html,*{scrollbar-width:none}body{margin:0}article{transform:translate(0,0);width:240px;height:130px}
+    #|main{position:relative;overflow:auto;width:90px;height:105px}section{width:320px;height:190px}
+    #|aside{left:24px;top:18px;width:180px;height:46px}
+  let page = LiveDomLayout::new(340, 240)
+  for pos in ["fixed", "absolute"] {
+    page.set_document(html, css=[css + "aside{position:\{pos}}"])
+    page.request_scroll(1, 36, 10)
+    let list = page.ensure_layout()
+    let box = scrolled_box(page, "tile")
+    let fixed = pos == "fixed"
+    assert_eq((box.x, box.y), if fixed { (24.0, 18.0) } else { (-12.0, 8.0) })
+    assert_eq(list.hit_test_id(124, 35) == Some("tile"), fixed)
+    assert_eq(page.wheel_target(124, 35) == 2, fixed)
+    assert_eq(list.hit_test_id(5, 35) == Some("tile"), !fixed)
+  }
+}
+
+///|
+test "both inset edges of a nested layer use the containing padding box" {
+  let html =
+    #|<article><main data-crater-domid="2"><section id="inner"><aside id="tile"></aside><div id="end"></div></section></main></article><footer></footer>
+  let css =
+    #|html,*{scrollbar-width:none}body{margin:0}
+    #|article{margin:28px 30px;width:528px;height:306px;border:4px solid #535e89;padding:12px}
+    #|main{overflow:auto;margin:10px 15px;width:180px;height:140px;border:2px solid #bbc1d2;padding:5px}
+    #|section{width:480px;height:460px;margin:10px 6px}
+    #|aside{position:absolute;top:64px;left:200px;width:80px;height:45px}
+    #|div{position:absolute;bottom:12px;right:8px;width:30px;height:25px}
+    #|footer{width:950px;height:780px}
+  let page = LiveDomLayout::new(660, 400)
+  for owner in ["position:relative", "transform:translate(0,0)", "contain:layout"] {
+    page.set_document(html, css=[css + "article{\{owner}}"])
+    page.request_scroll(2, 78, 66)
+    for (x, y) in [(0.0, 0.0), (50.0, 36.0)] {
+      page.request_scroll(-1, x, y)
+      let _ = page.ensure_layout()
+      let inner = scrolled_box(page, "inner")
+      let tile = scrolled_box(page, "tile")
+      let end = scrolled_box(page, "end")
+      assert_eq((inner.x, inner.y), (-4.0 - x, 5.0 - y))
+      assert_eq((tile.x, tile.y), (234.0 - x, 96.0 - y))
+      assert_eq((end.x, end.y), (548.0 - x, 325.0 - y))
+    }
+  }
+}
+
+///|
+test "an escaping descendant contributes its own visible overflow to the right scrollport" {
+  let html =
+    #|<article data-crater-domid="1"><main data-crater-domid="2"><section data-crater-domid="3"><aside id="tile"><b></b></aside></section></main></article>
+  let css =
+    #|html,*{scrollbar-width:none}body{margin:0}
+    #|article{position:relative;overflow:auto;margin:28px 30px;width:220px;height:160px}
+    #|main{margin:11px 8px;width:90px;height:105px;overflow:auto}section{width:120px;height:120px}
+    #|aside{position:absolute;left:280px;top:242px;width:42px;height:40px}b{display:block;width:70px;height:68px}
+  let page = LiveDomLayout::new(660, 400)
+  page.set_document(html, css=[css])
+  page.request_scroll(1, 9999, 9999)
+  page.request_scroll(2, 9999, 9999)
+  let _ = page.ensure_layout()
+  assert_eq(page.committed_scroll(1), Some((350.0, 310.0, 130.0, 150.0)))
+  assert_eq(page.committed_scroll(2), Some((120.0, 120.0, 30.0, 15.0)))
+  assert_eq(page.committed_scroll(3), Some((120.0, 120.0, 0.0, 0.0)))
+  let tile = scrolled_box(page, "tile")
+  assert_eq((tile.x, tile.y), (180.0, 120.0))
+}
+
+///|
+test "leaving a clip to paint a positioned layer does not unclip its sibling" {
+  let html =
+    #|<body id="floor" data-crater-domid="4"><article><main data-crater-domid="1"><section><aside id="tile" data-crater-domid="2"></aside><div id="front" data-crater-domid="3"></div></section></main></article></body>
+  let css =
+    #|html,*{scrollbar-width:none}body{margin:0}article{position:relative;overflow:hidden;width:155px;height:130px}
+    #|main{width:90px;height:105px;overflow:auto}section{width:320px;height:190px}
+    #|aside{position:absolute;left:24px;top:18px;width:180px;height:46px;background:#422360}
+    #|div{position:relative;z-index:1;width:240px;height:70px;background:#854525}
+  let page = LiveDomLayout::new(340, 240)
+  for style in ["isolation:isolate", "opacity:0.7"] {
+    page.set_document(html, css=[css + "main{\{style}}"])
+    let list = page.ensure_layout()
+    for x in [40.0, 120.0, 180.0] {
+      let stack : Array[Bool] = []
+      let mut color = 0U
+      for c in list.cmds {
+        let inside = x >= c.x && x < c.x + c.w && 35.0 >= c.y && 35.0 < c.y + c.h
+        if c.op == 3 {
+          stack.push(inside)
+        } else if c.op == 4 {
+          assert_true(stack.pop() is Some(_))
+        } else if c.op == 1 && inside && stack.all(v => v) {
+          color = c.rgba >> 8
+        }
+      }
+      assert_true(stack.is_empty())
+      assert_eq(color, if x < 90 { 0x854525U } else if x < 155 { 0x422360U } else { 0U })
+      assert_eq(
+        list.hit_test_id(x, 35),
+        if x < 90 { Some("front") } else if x < 155 { Some("tile") } else { Some("floor") },
+      )
+      assert_eq(page.wheel_target(x, 35), if x < 90 { 3 } else if x < 155 { 2 } else { 4 })
+    }
+  }
+}
+
+///|
+test "a generated hit area belongs to its originating control after scrolling" {
+  let html =
+    #|<main data-crater-domid="1"><div></div><article id="card" data-crater-domid="2"><section><button id="open" data-crater-domid="3"></button></section></article></main>
+  let css =
+    #|html,*{scrollbar-width:none}body{margin:0}
+    #|main{width:300px;height:120px;overflow:auto}div{height:140px}
+    #|article{position:relative;width:240px;height:96px}
+    #|section{padding:16px}button{display:block;padding:0;border:none;width:64px;height:24px}
+  for pseudo in ["before", "after"] {
+    let page = LiveDomLayout::new(420, 300)
+    page.set_document(html, css=[css + "button::\{pseudo}{content:'';position:absolute;inset:0}"])
+    page.request_scroll(1, 0, 100)
+    let list = page.ensure_layout()
+    assert_eq(page.committed_scroll(1), Some((300.0, 236.0, 0.0, 100.0)))
+    let open = scrolled_box(page, "open")
+    assert_eq((open.x, open.y, open.width, open.height), (16.0, 56.0, 64.0, 24.0))
+    for x in [32.0, 212.0] {
+      assert_eq(list.hit_test_id(x, 65), Some("open"))
+      assert_eq(page.wheel_target(x, 65), 3)
+    }
+    assert_eq(list.hit_test_id(212, 130), None)
+    assert_false(list.boxes.any(b => b.id == "pseudo::\{pseudo}"))
+  }
+}
+
+///|
+test "pointer transparency on generated boxes is independent of the host" {
+  let html =
+    #|<article><div id="under" data-crater-domid="1"></div><span id="owner" data-crater-domid="2"></span></article>
+  let css =
+    #|body{margin:0}article{position:relative;width:240px;height:140px}
+    #|div{width:240px;height:100px}span{display:block;width:70px;height:20px}
+    #|span:after{content:'';position:absolute;left:30px;top:20px;width:100px;height:50px}
+  let page = LiveDomLayout::new(420, 300)
+  for (extra, enabled) in [
+    ("span:after{pointer-events:none}", false),
+    ("span{pointer-events:none}span:after{pointer-events:auto}", true),
+    ("span{pointer-events:none}", false),
+    ("", true),
+  ] {
+    page.set_document(html, css=[css + extra])
+    let list = page.ensure_layout()
+    assert_eq(list.hit_test_id(72, 35), Some(if enabled { "owner" } else { "under" }))
+    assert_eq(page.wheel_target(72, 35), if enabled { 2 } else { 1 })
+  }
+}
+
+///|
+test "anonymous generated content occludes lower ids and keeps a stable wheel identity" {
+  let html =
+    #|<article><div id="under" data-crater-domid="1"></div><span data-crater-domid="2"></span><aside id="pseudo::before" data-crater-domid="3"></aside></article>
+  let css =
+    #|body{margin:0}article{position:relative;width:240px;height:140px}
+    #|div{width:240px;height:100px}span{display:block;width:70px;height:20px}
+    #|span::before{content:'';position:absolute;left:30px;top:20px;width:100px;height:50px}
+    #|aside{position:absolute;left:140px;top:20px;width:50px;height:50px}
+  let page = LiveDomLayout::new(420, 300)
+  page.set_document(html, css=[css])
+  let list = page.ensure_layout()
+  assert_eq(list.hit_test_id(72, 35), None)
+  assert_eq(page.wheel_target(72, 35), 2)
+  assert_eq(list.hit_test_id(158, 35), Some("pseudo::before"))
+  assert_eq(page.wheel_target(158, 35), 3)
+}
+
+///|
+test "a generated box keeps its origin through display contents and paint reordering" {
+  let html =
+    #|<article><div id="base" data-crater-domid="1"></div><span id="one" data-crater-domid="2"></span><span id="two" data-crater-domid="3"></span></article>
+  let css =
+    #|body{margin:0}article{position:relative;width:240px;height:140px}
+    #|div{width:240px;height:100px}span{display:contents}
+    #|span::before{content:'';position:absolute;left:30px;top:20px;width:100px;height:50px}
+    #|#one::before{z-index:2}
+  let page = LiveDomLayout::new(420, 300)
+  for (extra, first) in [("", true), ("#two::before{z-index:3}", false)] {
+    page.set_document(html, css=[css + extra])
+    let list = page.ensure_layout()
+    assert_eq(list.hit_test_id(72, 35), Some(if first { "one" } else { "two" }))
+    assert_eq(page.wheel_target(72, 35), if first { 2 } else { 3 })
+  }
+}
+
+///|
+test "offset SVG graphics retain the clipping and wheel chain of the SVG viewport" {
+  let html =
+    #|<article><main data-crater-domid="1"><svg id="icon" data-crater-domid="2" width="128" height="88" viewBox="0 0 128 88"><rect x="28" y="20" width="72" height="48" data-crater-domid="3" fill="#475980"></rect></svg></main></article>
+  let css =
+    #|body{margin:0}article{left:20px;top:18px;width:152px}
+    #|main{width:128px;height:56px;overflow:auto;scrollbar-width:none}svg{display:block}
+  let page = LiveDomLayout::new(470, 252)
+  for pos in ["absolute", "relative", "fixed"] {
+    page.set_document(html, css=[css + "article{position:\{pos}}"])
+    page.request_scroll(1, 0, 0)
+    ignore(page.ensure_layout())
+    assert_eq(page.wheel_target(80, 64), 3)
+    assert_true(page.wheel_target(80, 78) != 3)
+    ignore(page.wheel(80, 64, 0, 120, discrete=true))
+    ignore(page.ensure_layout())
+    assert_eq(page.committed_scroll(1), Some((128.0, 88.0, 0.0, 32.0)))
+    assert_eq(page.scroll_y, 0.0)
+    assert_eq(page.wheel_target(80, 45), 3)
+    assert_true(page.wheel_target(80, 64) != 3)
+  }
+}
+
+///|
+test "translated descendants extend a scrollport and clamp after their translation changes" {
+  let html =
+    #|<main data-crater-domid="1"><section id="tile" data-crater-domid="2"></section></main>
+  let css =
+    #|html,*{scrollbar-width:none}body{margin:0}
+    #|main{overflow:auto;width:90px;height:92px}
+    #|section{width:160px;height:120px;background:#422360}
+  let page = LiveDomLayout::new(660, 400)
+  page.set_document(html, css=[css + "section{translate:14px 8px}"])
+  page.request_scroll(1, 9999, 9999)
+  let list = page.ensure_layout()
+  assert_eq(page.committed_scroll(1), Some((174.0, 128.0, 84.0, 36.0)))
+  let tile = scrolled_box(page, "tile")
+  assert_eq((tile.x, tile.y), (-70.0, -28.0))
+  assert_eq(list.hit_test_id(89, 91), Some("tile"))
+  assert_eq(page.wheel_target(89, 91), 2)
+  page.set_document(html, css=[css + "section{translate:-14px -8px}"])
+  ignore(page.ensure_layout())
+  assert_eq(page.committed_scroll(1), Some((160.0, 120.0, 70.0, 28.0)))
+}
+
+///|
+test "percentage translation uses the border box and keeps spaces inside calc" {
+  let html =
+    #|<main data-crater-domid="1"><section id="tile"></section></main>
+  let css =
+    #|html,*{scrollbar-width:none}body{margin:0}main{overflow:auto;width:90px;height:92px}
+    #|section{width:150px;height:110px;border:5px solid;translate:calc(25% + 8px) calc(10px + 20%)}
+  let page = LiveDomLayout::new(660, 400)
+  page.set_document(html, css=[css])
+  ignore(page.ensure_layout())
+  let tile = scrolled_box(page, "tile")
+  assert_eq((tile.x, tile.y), (48.0, 34.0))
+  assert_eq(page.committed_scroll(1), Some((208.0, 154.0, 0.0, 0.0)))
+}
+
+///|
+test "a translated absolute child overflows only its actual containing block" {
+  let html =
+    #|<article data-crater-domid="1"><main data-crater-domid="2"><section><aside id="tile"><b></b></aside></section></main></article>
+  let css =
+    #|html,*{scrollbar-width:none}body{margin:0}
+    #|article{position:relative;overflow:auto;width:200px;height:160px}
+    #|main{overflow:auto;width:90px;height:92px}section{width:160px;height:120px}
+    #|aside{position:absolute;left:257px;top:195px;width:56px;height:40px;translate:-14px -8px}
+    #|b{display:block;width:80px;height:68px}
+  let page = LiveDomLayout::new(660, 400)
+  page.set_document(html, css=[css])
+  for id in [1, 2] { page.request_scroll(id, 9999, 9999) }
+  ignore(page.ensure_layout())
+  assert_eq(page.committed_scroll(1), Some((323.0, 255.0, 123.0, 95.0)))
+  assert_eq(page.committed_scroll(2), Some((160.0, 120.0, 70.0, 28.0)))
+  let tile = scrolled_box(page, "tile")
+  assert_eq((tile.x, tile.y), (120.0, 92.0))
+}
+
+///|
+test "a negative transform does not shorten the original in-flow area" {
+  let html =
+    #|<main data-crater-domid="1"><section id="tile"></section></main>
+  let css =
+    #|html,*{scrollbar-width:none}body{margin:0}main{overflow:auto;width:90px;height:92px}
+    #|section{width:160px;height:120px;transform:translate(-14px,-8px)}
+  let page = LiveDomLayout::new(660, 400)
+  page.set_document(html, css=[css])
+  ignore(page.ensure_layout())
+  assert_eq(page.committed_scroll(1), Some((160.0, 120.0, 0.0, 0.0)))
+  let tile = scrolled_box(page, "tile")
+  assert_eq((tile.x, tile.y), (-14.0, -8.0))
+}
+
+///|
+test "transparent controls take clicks and wheel input without painting their ink" {
+  let page = LiveDomLayout::new(300, 200)
+  let html =
+    #|<main id="floor" data-crater-domid="1"><aside id="tile" data-crater-domid="2"></aside></main>
+  let css =
+    #|body{margin:0}main{position:relative;width:200px;height:120px;background:#b4d8ba}
+    #|aside{position:absolute;left:24px;top:18px;width:120px;height:40px;background:#422360;border:2px solid #224488}
+  for alpha in ["0", "0.0001"] {
+    page.set_document(html, css=[css + "aside{opacity:\{alpha}}"])
+    let dl = page.ensure_layout()
+    assert_eq(dl.hit_test_id(50, 31), Some("tile"))
+    assert_eq(page.wheel_target(50, 31), 2)
+    assert_eq(dl.hit_test_id(12, 31), Some("floor"))
+    assert_true(!dl.cmds.any(fn(c) {
+      c.op == 1 && ((c.rgba >> 8) == 0x422360U || (c.rgba >> 8) == 0x224488U)
+    }))
+  }
+  for rule in ["opacity:0;pointer-events:none", "visibility:hidden"] {
+    page.set_document(html, css=[css + "aside{\{rule}}"])
+    assert_eq(page.ensure_layout().hit_test_id(50, 31), Some("floor"))
+    assert_eq(page.wheel_target(50, 31), 1)
+  }
+}
+
+///|
+test "an invisible scrollport still routes wheel input and clips a negative level" {
+  let page = LiveDomLayout::new(340, 240)
+  let html =
+    #|<article id="base" data-crater-domid="1"><main id="port" data-crater-domid="2"><section data-crater-domid="3"><aside id="tile" data-crater-domid="4"></aside></section></main></article>
+  let css =
+    #|html,*{scrollbar-width:none}body{margin:0}article{width:230px;height:156px}
+    #|main{width:90px;height:105px;overflow:auto;opacity:0}section{position:relative;opacity:1;isolation:isolate;width:320px;height:190px}
+    #|aside{position:absolute;z-index:-1;left:24px;top:18px;width:180px;height:46px;background:#422360}
+  page.set_document(html, css=[css])
+  let dl = page.ensure_layout()
+  assert_eq(dl.hit_test_id(50, 35), Some("tile"))
+  assert_eq(page.wheel_target(50, 35), 4)
+  assert_eq(dl.hit_test_id(90, 35), Some("base"))
+  assert_eq(page.wheel_target(90, 35), 1)
+  assert_true(!dl.cmds.any(fn(c) { c.op == 1 && (c.rgba >> 8) == 0x422360U }))
+  assert_eq(page.wheel(50, 35, 0, 38), Some(2))
+  assert_true(page.ensure_layout().hit_test_id(50, 35) != Some("tile"))
+  assert_eq(page.committed_scroll(2), Some((320.0, 190.0, 0.0, 38.0)))
+}
+
+///|
+test "a visible descendant can opt back in under a visibility-hidden clip" {
+  let page = LiveDomLayout::new(320, 240)
+  let html =
+    #|<article id="base" data-crater-domid="1"><main id="hidden" data-crater-domid="2"><aside id="tile" data-crater-domid="3"></aside></main></article>
+  let css =
+    #|body{margin:0}article{width:220px;height:160px}
+    #|main{position:relative;width:90px;height:80px;overflow:hidden;visibility:hidden;background:#bf2834}
+    #|aside{position:absolute;left:24px;top:18px;width:120px;height:48px;background:#422360}
+  for show in [false, true] {
+    let extra = if show { "aside{visibility:visible}" } else { "" }
+    page.set_document(html, css=[css + extra])
+    let dl = page.ensure_layout()
+    assert_eq(dl.hit_test_id(48, 35), if show { Some("tile") } else { Some("base") })
+    assert_eq(page.wheel_target(48, 35), if show { 3 } else { 1 })
+    assert_eq(dl.hit_test_id(12, 35), Some("base"))
+    assert_eq(dl.hit_test_id(91, 35), Some("base"))
+    assert_true(!dl.cmds.any(fn(c) { c.op == 1 && c.rgba == 0xbf2834ffU }))
+    assert_eq(dl.cmds.any(fn(c) { c.op == 1 && c.rgba == 0x422360ffU }), show)
+  }
+}
+
+///|
+test "visible frame probes and transparent hit targets follow different CSS rules" {
+  let page = LiveDomLayout::new(340, 240)
+  let html =
+    #|<main id="outer"><div id="panel">a<span id="child">b</span></div></main>
+  let css =
+    #|body{margin:0}main{width:260px;height:160px}div{width:160px;height:84px}span{display:block;width:128px;height:40px}
+  let keys = Map([("outer", true), ("panel", false), ("child", false)])
+  for (parent, child, panel_visible, child_visible, hit) in [
+    ("visibility:hidden", "inherit", false, false, false),
+    ("visibility:hidden", "visible", false, true, true),
+    ("visibility:collapse", "initial", false, true, true),
+    ("display:contents;visibility:hidden", "visible", false, true, true),
+    ("display:contents;visibility:hidden", "unset", false, false, false),
+    ("opacity:0", "visible", false, false, true),
+    ("opacity:0.0001", "visible", true, true, true),
+  ] {
+    page.set_document(html, css=[css + "div{\{parent}}span{visibility:\{child}}"])
+    let rows = page.prepare_frame_probes(keys, []).stringify()
+    assert_true(rows.contains("\"text\":\"ab\""))
+    assert_eq(rows.contains("\"id\":\"panel\""), panel_visible)
+    assert_eq(rows.contains("\"id\":\"child\""), child_visible)
+    let dl = page.ensure_layout()
+    assert_eq(dl.hit_test_id(10, 30) == Some("child"), hit)
+  }
+}
+
+///|
+test "hidden control chrome, input runs and ordered markers leave no visible ink" {
+  let page = LiveDomLayout::new(320, 240)
+  let css =
+    #|body{margin:0}main{width:168px;height:90px;overflow:auto}section{height:180px}
+    #|input{display:block;width:130px;height:30px;font:15px/20px sans-serif}
+    #|main::-webkit-scrollbar{width:10px;height:10px}
+  for (html, selector) in [
+    ("<input value='field'>", "input"),
+    ("<main><section></section></main>", "main"),
+    ("<ol><li>item</li></ol>", "ol"),
+    ("<article>plain text<br><div>other</div></article>", "article"),
+  ] {
+    page.set_document(html, css=[css + selector + "{visibility:hidden}"])
+    let dl = page.ensure_layout()
+    assert_true(dl.cmds.all(fn(c) { c.op == 3 || c.op == 4 }))
+    assert_eq(dl.text_pool.length(), 0)
+    assert_true(dl.boxes.all(b => b.tag != "scrollbar"))
+  }
+}
+
+///|
+test "the document canvas stays behind a negative child while a body with its own color covers it" {
+  let page = LiveDomLayout::new(320, 240)
+  let html =
+    #|<!doctype html><html><head></head><body id="base" data-crater-domid="1"><section id="tile" data-crater-domid="2"></section></body></html>
+  let css =
+    #|body{margin:24px 12px;width:120px;height:80px;background:#813547}
+    #|section{position:fixed;left:0;top:0;width:210px;height:160px;z-index:-1;background:#422360}
+  for painted in [false, true] {
+    let root = if painted { "html{background:#4db6a9}" } else { "" }
+    page.set_document(html, css=[css + root])
+    let dl = page.ensure_layout()
+    let fills = dl.cmds.filter(fn(c) { c.op == 1 })
+    assert_eq((fills[0].w, fills[0].h), (320.0, 240.0))
+    assert_eq(fills[0].rgba, if painted { 0x4db6a9ffU } else { 0x813547ffU })
+    assert_eq(fills[1].rgba, 0x422360ffU)
+    if painted {
+      assert_eq(fills.length(), 3)
+      assert_eq(fills[2].rgba, 0x813547ffU)
+      assert_eq((fills[2].x, fills[2].y), (12.0, 24.0))
+      assert_eq((fills[2].w, fills[2].h), (120.0, 80.0))
+    } else {
+      assert_eq(fills.length(), 2)
+    }
+    assert_eq(dl.hit_test_id(18, 31), Some("base"))
+    assert_eq(page.wheel_target(5, 8), 2)
+  }
+}
+
+///|
+test "body background propagates across a transparent html wrapper exactly once" {
+  let page = LiveDomLayout::new(320, 240)
+  let html =
+    #|<!doctype html><html><head></head><body id="card" data-crater-domid="1"></body></html>
+  for skin in ["", "border:3px solid transparent", "width:240px"] {
+    for mode in ["", "opacity:0", "visibility:hidden"] {
+      let css = "html{\{skin}}body{margin:12px;width:120px;height:60px;background:#813547;\{mode}}"
+      page.set_document(html, css=[css])
+      let dl = page.ensure_layout()
+      let fills = dl.cmds.filter(fn(c) { c.op == 1 && c.rgba == 0x813547ffU })
+      assert_eq(fills.length(), 1)
+      assert_eq((fills[0].x, fills[0].y), (0.0, 0.0))
+      assert_eq((fills[0].w, fills[0].h), (320.0, 240.0))
+      assert_eq(dl.hit_test_id(20, 23), if mode == "visibility:hidden" { None } else { Some("card") })
+    }
+  }
+}
+
+///|
+test "root opacity covers the canvas and content together without disabling input" {
+  let page = LiveDomLayout::new(320, 240)
+  let html =
+    #|<!doctype html><html><head></head><body id="base" data-crater-domid="1"><aside id="tile" data-crater-domid="2"></aside></body></html>
+  for bg in ["", "background:#4db6a9"] {
+    page.set_document(html, css=[
+      "html{opacity:0;\{bg}}body{margin:0;background:#813547}aside{width:120px;height:60px;background:#422360}",
+    ])
+    let dl = page.ensure_layout()
+    assert_true(dl.cmds.all(fn(c) { c.op == 3 || c.op == 4 }))
+    assert_eq(dl.hit_test_id(10, 30), Some("tile"))
+    assert_eq(page.wheel_target(10, 30), 2)
+  }
+}
+
+///|
+test "pointer hit and wheel use the same inherited value across display contents" {
+  let page = LiveDomLayout::new(320, 240)
+  let html =
+    #|<article id="base" data-crater-domid="1"><section><aside id="tile" data-crater-domid="2"></aside></section></article>
+  let css =
+    #|body{margin:0}article{--off:none;--on:auto;position:relative;width:210px;height:120px}
+    #|section{display:contents}aside{position:absolute;left:20px;top:10px;width:44px;height:65px}
+    #|aside::after{content:'';position:absolute;left:55px;top:0;width:75px;height:50px}
+  for (rule, box, generated) in [
+    ("section{pointer-events:var(--off)}", false, false),
+    ("section{pointer-events:none}aside{pointer-events:inherit}", false, false),
+    ("section{pointer-events:none}aside{pointer-events:var(--on)}", true, true),
+    ("section{pointer-events:none}aside::after{pointer-events:initial}", false, true),
+    ("aside{pointer-events:NONE}aside::after{pointer-events:unset}", false, false),
+    ("aside::after{pointer-events:var(--missing, none)}", true, false),
+  ] {
+    page.set_document(html, css=[css + rule])
+    let dl = page.ensure_layout()
+    for (x, active) in [(40.0, box), (95.0, generated)] {
+      assert_eq(dl.hit_test_id(x, 35), Some(if active { "tile" } else { "base" }))
+      assert_eq(page.wheel_target(x, 35), if active { 2 } else { 1 })
+    }
+  }
+}
+
+///|
+test "a generated box inherits hidden visibility through its host unless it opts in" {
+  let page = LiveDomLayout::new(320, 240)
+  let html =
+    #|<article id="base" data-crater-domid="1"><section><aside id="tile" data-crater-domid="2"></aside></section></article>
+  let css =
+    #|body{margin:0}article{position:relative;width:210px;height:120px}
+    #|section{visibility:hidden}aside{position:absolute;left:20px;top:10px;width:44px;height:65px}
+    #|aside::before{content:'';position:absolute;left:55px;top:0;width:75px;height:50px;background:#422360}
+  for shown in [false, true] {
+    let rule = if shown { "aside:before{visibility:visible}" } else { "" }
+    page.set_document(html, css=[css + rule])
+    let dl = page.ensure_layout()
+    assert_eq(dl.hit_test_id(95, 35), Some(if shown { "tile" } else { "base" }))
+    assert_eq(page.wheel_target(95, 35), if shown { 2 } else { 1 })
+    assert_eq(dl.cmds.any(fn(c) { c.op == 1 && c.rgba == 0x422360ffU }), shown)
+  }
+}
+
+///|
+test "pointer policy belongs to one layout node even when author ids repeat" {
+  let page = LiveDomLayout::new(320, 240)
+  let html =
+    #|<main id="floor" data-crater-domid="1"><div id="same" data-crater-domid="2" style="pointer-events:none"></div><div id="same" data-crater-domid="3"></div></main>
+  page.set_document(html, css=["body{margin:0}main{width:200px;height:100px}div{height:40px}"])
+  let dl = page.ensure_layout()
+  assert_eq(dl.hit_test_id(35, 20), Some("floor"))
+  assert_eq(page.wheel_target(35, 20), 1)
+  assert_eq(dl.hit_test_id(35, 60), Some("same"))
+  assert_eq(page.wheel_target(35, 60), 3)
+}
+
+///|
+test "point queries return each clipped layer once in front-to-back order" {
+  let page = LiveDomLayout::new(320, 240)
+  let html =
+    #|<!doctype html><html><body><article data-crater-domid="1"></article><main data-crater-domid="2"><section data-crater-domid="3"></section><aside data-crater-domid="4"></aside></main></body></html>
+  page.set_document(html, css=[
+    "body{margin:0;height:200px}article{position:absolute;top:0;left:0;width:260px;height:120px;z-index:-1}",
+    "main{position:relative;overflow:hidden;width:90px;height:80px}section{height:200px}",
+    "aside{position:absolute;left:10px;top:10px;width:190px;height:45px;opacity:0}",
+    "aside::after{content:'';position:absolute;top:0;left:0;width:50px;height:30px}",
+  ])
+  assert_eq(page.committed_point_targets(25, 25, true), [])
+  page.ensure_geometry()
+  let count = page.layout_pass_count()
+  assert_eq(page.committed_point_targets(25, 25, true), [4, 3, 2, -2, 1, -1])
+  assert_eq(page.committed_point_targets(25, 25, false), [4])
+  assert_eq(page.committed_point_targets(150, 25, true), [-2, 1, -1])
+  assert_eq(page.committed_point_targets(90, 25, false), [-2])
+  assert_eq(page.committed_point_targets(9, 25, false), [3])
+  assert_eq(page.committed_point_targets(9.016, 25, false), [4])
+  assert_eq(page.committed_point_targets(319.5, 25, true), [])
+  assert_eq(page.committed_point_targets(319, 220, true), [-1])
+  assert_eq(page.layout_pass_count(), count)
+  page.request_scroll(2, 0, 200)
+  page.ensure_geometry()
+  assert_eq(page.committed_point_targets(25, 25, true), [3, 2, -2, 1, -1])
+}
+
+///|
+test "point queries distinguish hidden document roots and transparent hit surfaces" {
+  let html =
+    #|<!doctype html><html><body><div data-crater-domid="1"></div></body></html>
+  let page = LiveDomLayout::new(320, 240)
+  for (css, first, stack) in [
+    ("html{display:none}", [], [-1]),
+    ("body{display:none}", [-1], [-1]),
+    ("body{pointer-events:none}", [-1], [-1]),
+    ("body{visibility:hidden}div{visibility:visible}", [1], [1, -1]),
+    ("div{opacity:0}", [1], [1, -2, -1]),
+  ] {
+    page.set_document(html, css=["body{margin:0}div{height:50px}", css])
+    page.ensure_geometry()
+    assert_eq(page.committed_point_targets(12, 12, false), first)
+    assert_eq(page.committed_point_targets(12, 12, true), stack)
+  }
+}
+
+///|
+test "document point queries never expose synthetic root or body IDs" {
+  let page = LiveDomLayout::new(320, 240)
+  let html =
+    #|<!doctype html><html><body id="surface"><div data-crater-domid="55"></div></body></html>
+  page.set_document(html, css=[
+    "html{background:white;pointer-events:auto}body{margin:0;height:140px;pointer-events:auto}",
+    "div{height:40px}body::before{content:'';position:absolute;inset:0 auto auto 0;width:40px;height:40px}",
+  ])
+  page.ensure_geometry()
+  assert_eq(page.committed_point_targets(15, 15, false), [-2])
+  assert_eq(page.committed_point_targets(15, 15, true), [-2, 55, -1])
+  assert_eq(page.committed_point_targets(55, 65, true), [-2, -1])
+  assert_eq(page.committed_point_targets(55, 175, true), [-1])
+}
+
+///|
+test "page bars reflow both axes, pin fixed boxes and release a clamped scroll on shrink" {
+  let page = LiveDomLayout::new(660, 400)
+  let html =
+    #|<!doctype html><html><body><main data-crater-domid="1"></main><aside data-crater-domid="2"></aside><div data-crater-domid="3"></div></body></html>
+  let base =
+    #|html,body{margin:0}main{height:20px}aside{position:fixed;right:0;top:40px;width:8px;height:20px}
+  for (css, x, main, pin, metrics) in [
+    ("div{height:381px;width:100px}", 0, 645, 637, "[[-1,0,1,645,400,645,401]]"),
+    ("div{height:400px;width:650px}", 0, 645, 637, "[[-1,5,35,645,385,650,420]]"),
+    ("body{overflow:auto}div{height:400px;width:650px}", 0, 645, 637, "[[-1,5,35,645,385,650,420]]"),
+    ("html{scrollbar-width:thin}div{height:400px;width:650px}", 0, 650, 642, "[[-1,0,20,650,400,650,420]]"),
+    ("html{scrollbar-width:none}div{height:410px;width:670px}", 0, 660, 652, "[[-1,10,30,660,400,670,430]]"),
+    ("html{overflow:scroll}", 0, 645, 637, "[[-1,0,0,645,385,645,385]]"),
+    ("html{scrollbar-gutter:stable both-edges}", 15, 630, 637, "[[-1,0,0,660,400,630,400]]"),
+    ("div{height:80px;width:60px}", 0, 660, 652, "[[-1,0,0,660,400,660,400]]"),
+  ] {
+    page.set_document(html, css=[base, css])
+    page.ensure_geometry()
+    guard page.committed_bounds(1) is Some(a) else { fail("missing header") }
+    assert_eq((a.x + page.scroll_x, a.width), (x.to_double(), main.to_double()))
+    page.request_scroll(-1, 4000, 4000)
+    page.ensure_geometry()
+    guard page.committed_bounds(2) is Some(b) else { fail("missing fixed box") }
+    assert_eq((b.x, b.y), (pin.to_double(), 40.0))
+    assert_eq(page.scroll_metrics().stringify(), metrics)
+  }
+}
+
+///|
+test "point queries exclude page bars on either axis and use the usable width for stable slots" {
+  let page = LiveDomLayout::new(660, 400)
+  let html =
+    #|<!doctype html><html><body><main data-crater-domid="1"></main></body></html>
+  let base = "html,body{margin:0}main{width:670px;height:430px}"
+  page.set_document(html, css=[base])
+  page.ensure_geometry()
+  assert_eq(page.committed_point_targets(644, 384, false), [1])
+  assert_eq(page.committed_point_targets(645, 384, false), [])
+  assert_eq(page.committed_point_targets(644, 385, true), [])
+  page.set_document(html, css=[base, "html{scrollbar-gutter:stable both-edges}"])
+  page.ensure_geometry()
+  assert_eq(page.committed_point_targets(0, 0, false), [-1])
+  assert_eq(page.committed_point_targets(15, 0, false), [1])
+  assert_eq(page.committed_point_targets(629, 0, false), [1])
+  assert_eq(page.committed_point_targets(630, 0, false), [])
+}
+
+///|
+test "static and live scrollbar selectors agree without rewriting CSS strings" {
+  let html =
+    #|<!doctype html><html><head><style>html,body{margin:0}#doc{width:670px;height:420px}html::-webkit-scrollbar{width:6px;height:8px}</style></head><body><main data-crater-domid="1" id="doc"></main></body></html>
+  let page = LiveDomLayout::new(660, 400)
+  page.set_document(html)
+  page.ensure_geometry()
+  assert_eq(page.committed_viewport_client(), (654.0, 392.0))
+  assert_eq(page.committed_point_targets(653, 391, false), [1])
+  assert_eq(page.committed_point_targets(654, 391, false), [])
+  let hidden =
+    #|<!doctype html><html><head><style>html,body{margin:0}main{width:670px;height:420px}body::-webkit-scrollbar{display:none}</style></head><body><main data-crater-domid="1"></main></body></html>
+  page.set_document(hidden)
+  page.ensure_geometry()
+  assert_eq(page.committed_viewport_client(), (660.0, 400.0))
+  assert_eq(page.wheel(45, 42, 0, 120), Some(-1))
+  page.ensure_geometry()
+  assert_eq(page.scroll_y, 20.0)
+  let literal =
+    #|<!doctype html><html><head><style>html,body{margin:0}main{height:420px}/* ::-webkit-scrollbar{display:none} */main{--literal:"html::-webkit-scrollbar"}</style><script>const s='html::-webkit-scrollbar{display:none}'</script></head><body><main></main></body></html>
+  let doc = parse_layout_document(literal)
+  assert_eq(doc.stylesheets, @html.parse_document(literal).stylesheets)
+  page.set_document(literal)
+  page.ensure_geometry()
+  assert_eq(page.committed_viewport_client(), (645.0, 400.0))
+}
+
+///|
+test "a mirrored gutter offsets native input independently of the DOM query width" {
+  let html =
+    #|<!doctype html><html><body><main data-crater-domid="1" id="note"></main><aside id="pin" data-crater-domid="2"></aside></body></html>
+  let page = LiveDomLayout::new(660, 400)
+  page.set_document(html, css=[
+    "html,body{margin:0}html{scrollbar-gutter:stable both-edges}main{height:420px}",
+    "#pin{position:fixed;top:40px;right:0;width:8px;height:20px;background:red}",
+  ])
+  let dl = page.ensure_layout()
+  assert_eq(page.committed_point_targets(642, 44, false), [])
+  assert_eq(dl.hit_test_id(642, 44), Some("pin"))
+  assert_eq(page.wheel_target(642, 44), 2)
+  assert_eq(page.wheel(642, 44, 0, 120), Some(-1))
+  assert_eq(page.ensure_layout().hit_test_id(642, 44), Some("pin"))
+  assert_eq(page.scroll_y, 20.0)
+}
+
+///|
+test "horizontal RTL ports measure positive sizes, hit real children and chain at the left edge" {
+  let html =
+    #|<!doctype html><html dir="RTL"><body><main data-crater-domid="1"><div id="lane" data-crater-domid="2"><aside id="chip" data-crater-domid="3"></aside></div></main><footer></footer></body></html>
+  let css =
+    #|html,body{margin:0}main{overflow:auto;width:220px;height:90px}div{width:430px;height:30px}aside{width:40px;height:24px;background:red}footer{width:830px;height:30px}
+  let page = LiveDomLayout::new(660, 400)
+  page.set_document(html, css=[css])
+  let dl = page.ensure_layout()
+  assert_eq(page.committed_scroll(-1), Some((830.0, 385.0, 0.0, 0.0)))
+  assert_eq(page.committed_scroll(1), Some((430.0, 75.0, 0.0, 0.0)))
+  assert_eq(scrolled_box(page, "lane").x, 230.0)
+  assert_eq(scrolled_box(page, "chip").x, 620.0)
+  assert_eq(dl.hit_test_id(625, 12), Some("chip"))
+  let before = page.reflow_count()
+  assert_eq(page.wheel(625, 12, -37, 0), Some(1))
+  ignore(page.ensure_layout())
+  assert_eq(page.committed_scroll(1), Some((430.0, 75.0, -37.0, 0.0)))
+  assert_eq(page.wheel_target(625, 12), 2)
+  assert_eq(page.wheel_target(659, 12), 3)
+  assert_eq(page.wheel(625, 12, -999, 0), Some(1))
+  ignore(page.ensure_layout())
+  assert_eq(scrolled_box(page, "lane").x, 440.0)
+  assert_eq(page.wheel(625, 12, -45, 0), Some(-1))
+  ignore(page.ensure_layout())
+  assert_eq(page.committed_scroll(-1), Some((830.0, 385.0, -45.0, 0.0)))
+  assert_eq(scrolled_box(page, "lane").x, 485.0)
+  assert_eq(page.reflow_count(), before)
+  page.request_scroll(-1, 1000, 0)
+  page.request_scroll(1, 1000, 0)
+  ignore(page.ensure_layout())
+  assert_eq(scrolled_box(page, "chip").x, 620.0)
+}
+
+///|
+test "RTL aligns to the right padding edge, tracks left overflow and resets on shrink" {
+  let html =
+    #|<main data-crater-domid="5" dir="rtl"><article id="strip" data-crater-domid="6"></article></main>
+  let css =
+    #|body{margin:0}main{border:2px solid red;padding:0 7px 0 13px;overflow:auto;width:220px;height:90px}article{width:430px;height:30px}
+  let page = LiveDomLayout::new(660, 400)
+  page.set_document(html, css=[css])
+  page.request_scroll(5, -999, 0)
+  ignore(page.ensure_layout())
+  assert_eq(page.committed_scroll(5), Some((450.0, 75.0, -210.0, 0.0)))
+  assert_eq(scrolled_box(page, "strip").x, 15.0)
+  page.set_document(html, css=[css, "article{width:110px}"])
+  ignore(page.ensure_layout())
+  assert_eq(page.committed_scroll(5), Some((240.0, 90.0, 0.0, 0.0)))
+  assert_eq(scrolled_box(page, "strip").x, 125.0)
+  page.set_document(html, css=[css, "main{direction:ltr}"])
+  page.request_scroll(5, -500, 0)
+  ignore(page.ensure_layout())
+  assert_eq(page.committed_scroll(5), Some((450.0, 75.0, 0.0, 0.0)))
+  assert_eq(scrolled_box(page, "strip").x, 15.0)
+}
+
+///|
+test "revealing a negative inline edge uses the signed range of its own port" {
+  let html =
+    #|<main data-crater-domid="1"><div><aside data-crater-domid="3"></aside></div></main>
+  let css =
+    #|body{margin:0}main{direction:rtl;overflow:auto;width:220px;height:90px}div{position:relative;width:430px;height:30px}aside{position:absolute;left:2px;width:40px;height:24px}
+  let page = LiveDomLayout::new(660, 400)
+  page.set_document(html, css=[css])
+  let query = page.scroll_into_view_offsets(3, "nearest", "nearest", true)
+  assert_eq(query.stringify(), "[[1,-208,0]]")
+  page.request_scroll(1, -208, 0)
+  assert_eq(page.scroll_into_view_offsets(3, "nearest", "nearest", true).stringify(), "[]")
+  assert_eq(page.scroll_into_view_offsets(3, "nearest", "start", true).stringify(), "[[1,-210,0]]")
+}
+
+///|
+test "direction rules do not disable the physical margin and padding cascade" {
+  let html =
+    #|<main><div id="row"></div><aside id="next"></aside></main><article id="frame"></article>
+  let css =
+    #|body{margin:0;--inset:3px}main{width:280px;display:flex;flex-direction:column}div,aside{height:20px}#row{margin:0 calc(var(--inset) + 1px) 6px}#row{margin-block:0 7px}#row{margin-right:11px}article{width:120px;height:40px;border-inline:2px solid red;padding:1px 12px 3px 2px}article{padding-left:4px}
+  for rtl in [false, true] {
+    let page = LiveDomLayout::new(660, 400)
+    page.set_document(html, css=[css, if rtl { "body{direction:rtl}" } else { "body{direction:ltr}" }])
+    let row = scrolled_box(page, "row")
+    let next = scrolled_box(page, "next")
+    let frame = scrolled_box(page, "frame")
+    assert_eq(row.x, if rtl { 384.0 } else { 4.0 })
+    assert_eq(row.width, 265.0)
+    assert_eq(next.y, 27.0)
+    assert_eq(frame.x, if rtl { 520.0 } else { 0.0 })
+    assert_eq((frame.width, frame.height), (140.0, 44.0))
+  }
+}
+
+///|
+test "reveal aligns to the same physical target edge through opposite-direction ancestors" {
+  let html =
+    #|<main data-crater-domid="1"><div><aside data-crater-domid="3"></aside></div></main><footer></footer>
+  let css =
+    #|body{margin:0}main{direction:rtl;overflow:auto;width:220px;height:90px}div{width:430px;height:30px}aside{width:40px;height:24px}footer{width:830px;height:30px}
+  let page = LiveDomLayout::new(660, 400)
+  page.set_document(html, css=[css])
+  assert_eq(page.scroll_into_view_offsets(3, "nearest", "start", false).stringify(), "[]")
+  assert_eq(page.scroll_into_view_offsets(3, "nearest", "end", false).stringify(), "[[-1,170,0]]")
+  page.set_document(html, css=[css, "html{direction:rtl}main{direction:ltr}"])
+  assert_eq(page.scroll_into_view_offsets(3, "nearest", "start", false).stringify(), "[]")
+  assert_eq(page.scroll_into_view_offsets(3, "nearest", "end", false).stringify(), "[[-1,-170,0]]")
+}
+
+///|
+test "row-reverse flips the range independently of the inherited direction" {
+  let html =
+    #|<main data-crater-domid="1"><div id="lane" data-crater-domid="2"><aside id="mark" data-crater-domid="3"></aside></div></main>
+  let css =
+    #|body{margin:0}main{width:200px;height:86px;overflow:auto;display:flex;flex-direction:row-reverse}div{flex:none;width:300px;height:40px}aside{width:24px;height:18px;background:red}
+  for rtl in [false, true] {
+    let page = LiveDomLayout::new(660, 400)
+    page.set_document(html, css=[css, if rtl { "html{direction:rtl}" } else { "" }])
+    ignore(page.ensure_layout())
+    let x = if rtl { 625.0 } else { 15.0 }
+    let delta = if rtl { 100.0 } else { -100.0 }
+    assert_eq(page.committed_scroll(1), Some((300.0, 71.0, 0.0, 0.0)))
+    assert_eq(scrolled_box(page, "lane").x, if rtl { 460.0 } else { -100.0 })
+    let reflows = page.reflow_count()
+    assert_eq(page.wheel(x, 8, delta * 2, 0), Some(1))
+    let dl = page.ensure_layout()
+    assert_eq(page.committed_scroll(1), Some((300.0, 71.0, delta, 0.0)))
+    assert_eq(scrolled_box(page, "lane").x, if rtl { 360.0 } else { 0.0 })
+    let hit = if rtl { 650.0 } else { 8.0 }
+    assert_eq(dl.hit_test_id(hit, 8), Some("mark"))
+    assert_eq(page.wheel_target(hit, 8), 3)
+    assert_eq(page.reflow_count(), reflows)
+    page.request_scroll(1, -delta, 0)
+    ignore(page.ensure_layout())
+    assert_eq(page.committed_scroll(1), Some((300.0, 71.0, 0.0, 0.0)))
+  }
+}
+
+///|
+test "relative positioning preserves the original flow and the shifted border" {
+  let html =
+    #|<main data-crater-domid="1"><div id="lane" data-crater-domid="2"></div></main>
+  let css =
+    #|body{margin:0}main{width:200px;height:86px;overflow:auto}div{width:300px;height:40px;position:relative}
+  let page = LiveDomLayout::new(660, 400)
+  page.set_document(html, css=[css, "main{border:1px solid red;padding:3px 8px 7px 13px}div{left:-18px}"])
+  ignore(page.ensure_layout())
+  assert_eq(page.committed_scroll(1), Some((321.0, 81.0, 0.0, 0.0)))
+  assert_eq(scrolled_box(page, "lane").x, -4.0)
+  page.set_document(html, css=[css, "div{right:14px;transform:translateX(-32px)}"])
+  ignore(page.ensure_layout())
+  assert_eq(page.committed_scroll(1), Some((300.0, 71.0, 0.0, 0.0)))
+  assert_eq(scrolled_box(page, "lane").x, -46.0)
+  page.set_document(html, css=[css, "html{direction:rtl}div{left:-12px;right:-14px}"])
+  ignore(page.ensure_layout())
+  assert_eq(page.committed_scroll(1), Some((300.0, 71.0, 0.0, 0.0)))
+  assert_eq(scrolled_box(page, "lane").x, 374.0)
+}
+
+///|
+test "RTL explicit grid columns start at the right and keep empty tracks" {
+  let html =
+    #|<main data-crater-domid="1"><div id="item" data-crater-domid="2"></div></main>
+  let css =
+    #|html{direction:rtl}body{margin:0}main{width:200px;height:86px;overflow:auto;display:grid;grid-template-columns:90px 178px;column-gap:8px}div{width:80px;height:40px}
+  for (rule, x) in [("", 580.0), ("div{grid-column:2}", 482.0)] {
+    let page = LiveDomLayout::new(660, 400)
+    page.set_document(html, css=[css, rule])
+    ignore(page.ensure_layout())
+    assert_eq(page.committed_scroll(1), Some((276.0, 71.0, 0.0, 0.0)))
+    assert_eq(scrolled_box(page, "item").x, x)
+    page.request_scroll(1, -900.0, 0)
+    ignore(page.ensure_layout())
+    assert_eq(page.committed_scroll(1), Some((276.0, 71.0, -76.0, 0.0)))
+    assert_eq(scrolled_box(page, "item").x, x + 76)
+  }
+}
+
+///|
+test "overflow before a grid track does not shift its contents or extend the far edge" {
+  let html =
+    #|<main data-crater-domid="1"><div id="item" data-crater-domid="2"></div></main>
+  let css =
+    #|body{margin:0}main{width:720px;height:86px;overflow:auto;display:grid;grid-template-columns:330px}div{width:860px;height:40px}
+  for (rule, x) in [("end", -530.0), ("center", -265.0)] {
+    let page = LiveDomLayout::new(900, 400)
+    page.set_document(html, css=[css, "div{justify-self:" + rule + "}"])
+    ignore(page.ensure_layout())
+    assert_eq(page.committed_scroll(1), Some((720.0, 86.0, 0.0, 0.0)))
+    assert_eq(scrolled_box(page, "item").x, x)
+  }
+}
+
+///|
+test "a column-reverse port scrolls upward and keeps its own wheel and click targets" {
+  let html =
+    #|<main data-crater-domid="1"><div id="lane" data-crater-domid="2"><aside id="mark" data-crater-domid="3"></aside></div></main>
+  let css =
+    #|body{margin:0}main{width:200px;height:164px;overflow:auto;display:flex;flex-direction:column-reverse}div{flex:none;width:144px;height:286px;position:relative}aside{position:absolute;left:4px;top:6px;width:50px;height:24px;background:red}
+  let page = LiveDomLayout::new(660, 400)
+  page.set_document(html, css=[css])
+  ignore(page.ensure_layout())
+  assert_eq(page.committed_scroll(1), Some((185.0, 286.0, 0.0, 0.0)))
+  assert_eq(scrolled_box(page, "lane").y, -122.0)
+  assert_eq(page.scroll_into_view_offsets(3, "nearest", "nearest", true).stringify(), "[[1,0,-116]]")
+  let before = page.reflow_count()
+  assert_eq(page.wheel(22, 14, 0, 120), None)
+  assert_eq(page.wheel(22, 14, 0, -120), Some(1))
+  let dl = page.ensure_layout()
+  assert_eq(scrolled_box(page, "lane").y, -2.0)
+  assert_eq(dl.hit_test_id(22, 14), Some("mark"))
+  assert_eq(page.wheel_target(22, 14), 3)
+  assert_eq(page.wheel(22, 14, 0, -120), Some(1))
+  ignore(page.ensure_layout())
+  assert_eq(page.committed_scroll(1), Some((185.0, 286.0, 0.0, -122.0)))
+  assert_eq(page.wheel(22, 14, 0, -1), None)
+  assert_eq(page.reflow_count(), before)
+  page.set_document(html, css=[css, "div{height:70px}"])
+  ignore(page.ensure_layout())
+  assert_eq(page.committed_scroll(1), Some((200.0, 164.0, 0.0, 0.0)))
+  assert_eq(scrolled_box(page, "lane").y, 94.0)
+}
+
+///|
+test "a reversed flex scroll range preserves the border, relative flow and negative overflow" {
+  let html =
+    #|<main data-crater-domid="1"><div id="lane" data-crater-domid="2"><aside data-crater-domid="3"></aside></div></main>
+  let css =
+    #|body{margin:0}main{display:flex;flex-direction:column-reverse;overflow:auto;width:200px;height:164px}div{position:relative;flex:none;width:144px;height:286px}aside{height:18px}
+  for (rule, w, h, extent) in [
+    ("main{padding:8px 6px 4px 12px;border:2px solid red}",203.0,176.0,298.0),
+    ("div{margin:7px 9px 11px 8px}",185.0,164.0,304.0),
+    ("div{top:-18px}",185.0,164.0,304.0),
+    ("div{bottom:-18px}",185.0,164.0,286.0),
+    ("div{transform:translateY(-22px)}",185.0,164.0,308.0),
+    ("aside{position:absolute;top:-24px}",185.0,164.0,310.0),
+    ("main{flex-direction:row;flex-wrap:wrap-reverse;overflow:hidden}",200.0,164.0,286.0),
+  ] {
+    let page = LiveDomLayout::new(660,400)
+    page.set_document(html, css=[css,rule])
+    page.request_scroll(1,0,-500)
+    ignore(page.ensure_layout())
+    assert_eq(page.committed_scroll(1),Some((w,extent,0.0,h-extent)))
+    page.request_scroll(1,0,500)
+    ignore(page.ensure_layout())
+    assert_eq(page.committed_scroll(1),Some((w,extent,0.0,0.0)))
+  }
+}
+
+///|
+test "the bottom origin stops at the start of a nested column and chains the next wheel" {
+  let html =
+    #|<section data-crater-domid="1"><main data-crater-domid="2"><div data-crater-domid="3"></div></main><footer></footer></section>
+  let css =
+    #|body{margin:0}section{width:280px;height:190px;overflow:auto}main{display:flex;flex-direction:column-reverse;overflow:auto;width:200px;height:164px}div{flex:none;width:144px;height:286px}footer{height:360px}
+  let page = LiveDomLayout::new(660, 400)
+  page.set_document(html, css=[css])
+  page.request_scroll(1,0,35)
+  ignore(page.ensure_layout())
+  assert_eq(page.wheel(12, 18, 0, -200), Some(2))
+  ignore(page.ensure_layout())
+  assert_eq(page.committed_scroll(2), Some((185.0,286.0,0.0,-122.0)))
+  assert_eq(page.committed_scroll(1), Some((265.0,524.0,0.0,35.0)))
+  assert_eq(page.wheel(12, 18, 0, -120), Some(1))
+  ignore(page.ensure_layout())
+  assert_eq(page.committed_scroll(1), Some((265.0,524.0,0.0,0.0)))
+}

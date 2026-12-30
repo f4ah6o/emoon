@@ -309,8 +309,8 @@
           "probe": "pin",
           "axis": "y",
           "range": [
-            -70,
-            -70
+            0,
+            0
           ],
           "from": "cover"
         }
@@ -372,8 +372,8 @@
           "probe": "pin",
           "axis": "y",
           "range": [
-            -30,
-            -30
+            -100,
+            -100
           ],
           "from": "move"
         }

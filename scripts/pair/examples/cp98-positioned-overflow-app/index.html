@@ -1,0 +1,23 @@
+<!doctype html><html><head><meta charset="utf-8"><style>
+html,*{scrollbar-width:none}body{margin:0;background:white;color:#203342;font:14px/20px Arial}
+#owner{position:relative;overflow:auto;width:155px;height:130px}
+#port{width:90px;height:105px;overflow:auto;isolation:isolate}
+#wide{width:320px;height:190px}
+#tile{position:absolute;left:24px;top:18px;width:180px;height:46px;background:#422360}
+#front{position:relative;z-index:1;width:240px;height:70px;background:#854525}
+#tail{position:absolute;left:145px;top:140px;width:1px;height:10px;pointer-events:none}
+#inner{position:fixed;left:230px;top:12px;width:90px;height:36px}
+#reset{position:fixed;left:230px;top:60px;width:90px;height:36px}
+#status{position:fixed;left:8px;top:180px;width:310px;height:36px}
+</style></head><body id="floor"><article id="owner"><main id="port"><section id="wide"><aside id="tile"></aside><div id="front"></div></section></main><div id="tail"></div></article>
+<button id="inner">Inner</button><button id="reset">Reset</button><div id="status">Starting</div>
+<script>
+const g=id=>document.getElementById(id),owner=g('owner'),port=g('port'),tile=g('tile'),front=g('front'),status=g('status')
+let f=0,t=0,b=0,w=0,phase='Ready'
+const show=()=>{status.textContent=phase+' F'+f+' T'+t+' B'+b+' W'+w}
+document.body.addEventListener('click',e=>{if(e.target===front)f++;else if(e.target===tile)t++;else if(e.target===document.body)b++;else return;show()})
+tile.addEventListener('wheel',()=>{w++;show()})
+g('inner').onclick=()=>{port.scrollTo(0,85);phase='Inner '+port.scrollTop;show()}
+g('reset').onclick=()=>{port.scrollTo(0,0);owner.scrollTo(0,0);phase='Reset '+port.scrollTop+','+owner.scrollTop;show()}
+show()
+</script></body></html>
