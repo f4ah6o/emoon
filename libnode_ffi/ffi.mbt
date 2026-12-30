@@ -42,6 +42,24 @@ pub fn V8Context::empty(kind : ContextKind) -> V8Context {
 }
 
 ///|
+extern "C" fn c_sleep_ms(ms : Int) -> Unit = "emoon_ffi_sleep_ms"
+
+///|
+extern "C" fn c_now_ms() -> UInt64 = "emoon_ffi_now_ms"
+
+///|
+/// Sleep the calling thread for `ms` milliseconds (no-op when `ms <= 0`).
+pub fn sleep_ms(ms : Int) -> Unit {
+  c_sleep_ms(ms)
+}
+
+///|
+/// Return a monotonic timestamp in milliseconds.
+pub fn now_ms() -> UInt64 {
+  c_now_ms()
+}
+
+///|
 extern "C" fn c_random_hex_16() -> Bytes = "emoon_ffi_random_hex_16"
 
 ///|
@@ -559,7 +577,7 @@ pub fn NodeEnv::wait_dispatch_pump_replies(
 
 ///|
 /// Owned snapshot of a one-way Main notification delivered to the owner.
-pub struct IpcNotification {
+pub(all) struct IpcNotification {
   window : Int
   document : UInt64
   send_id : UInt64
@@ -732,7 +750,7 @@ pub fn V8Context::eval_json(
 
 ///|
 /// Owned snapshot of a Main result. Success conveys no authority.
-pub struct InvokeReply {
+pub(all) struct InvokeReply {
   window : Int
   document : UInt64
   request : UInt64
