@@ -40,7 +40,7 @@ fn json_u64(value : Double) -> UInt64? {
 /// synchronous load dispatch. A fresh document clears all old pending work.
 fn ipc_begin_load(rt : @electron_v2.ElectronV2Runtime, id : UInt64) -> Unit {
   match rt.windows.get(id) {
-    Some(win) => win.set_ipc_document(@libnode_ffi.current_document())
+    Some(win) => win.set_ipc_document(host_current_document())
     None => ()
   }
 }
@@ -218,7 +218,7 @@ fn ipc_stage_outbox(
 ) -> Unit {
   guard rt.windows.get(id) is Some(win) else { return }
   let current_doc = if during_load {
-    @libnode_ffi.current_document()
+    host_current_document()
   } else {
     win.ipc_document_token()
   }
@@ -239,11 +239,11 @@ fn ipc_stage_outbox(
                       if current_doc == 0UL {
                         0UL
                       } else {
-                        @libnode_ffi.stage_invoke(current_doc, channel, args)
+                        host_stage_invoke(current_doc, channel, args)
                       }
                     } else if current_doc != 0UL &&
                       win.ipc_document_token() == current_doc {
-                      @libnode_ffi.stage_live_invoke(
+                      host_stage_live_invoke(
                         id.to_int(),
                         current_doc,
                         channel,
