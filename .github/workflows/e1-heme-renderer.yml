@@ -897,5 +897,167 @@ jobs:
             _work/m2-fiddle-heme/run-*/xwininfo.txt
             _work/m2-fiddle-heme/run-*/fiddle.log
 
+  m2b-dsh-heme-standalone-x11:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      DSH_REF: "5cbf6b8d614020bb10f4c1343b0f26c61a40767f"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install native X11/graphics & audit dependencies (NO libnode/V8/QuickJS)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential binutils pkg-config \
+            libx11-dev libssl-dev libzstd-dev \
+            libegl1-mesa-dev libgles2-mesa-dev libxkbcommon-dev \
+            libpango1.0-dev libfontconfig1-dev fontconfig \
+            fonts-dejavu-core fonts-noto-cjk fonts-liberation xvfb xauth xdotool x11-apps x11-utils mesa-utils
+
+      - name: Setup Node.js 24 & Corepack (build/test harness only; NOT linked)
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Enable Corepack (pnpm)
+        run: corepack enable
+
+      - name: Install MoonBit CLI
+        run: |
+          curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
+          echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
+
+      - name: Build native packed unpack library & standalone heme emoon (ZERO libnode)
+        run: |
+          set -euo pipefail
+          moon update
+          make -C native/packed
+          HEME_REPO="$(jq -r '.repository' heme_workspace/heme.lock.json)"
+          HEME_SHA="$(jq -r '.pinned_commit' heme_workspace/heme.lock.json)"
+          rm -rf /tmp/heme
+          git init /tmp/heme
+          git -C /tmp/heme remote add origin "https://github.com/${HEME_REPO}.git"
+          git -C /tmp/heme fetch --depth 1 origin "$HEME_SHA"
+          git -C /tmp/heme checkout --detach FETCH_HEAD
+          test "$(git -C /tmp/heme rev-parse HEAD)" = "$HEME_SHA"
+          node scripts/build_emoon_heme.mjs --standalone --heme-dir /tmp/heme --out-dir /tmp/emoon-heme-standalone
+          mkdir -p _work/m2b-dsh-heme
+          node scripts/audit_no_libnode.mjs \
+            --binary /tmp/emoon-heme-standalone/emoon-heme-standalone.exe \
+            --out _work/m2b-dsh-heme/audit-standalone.json
+
+      - name: Checkout, build, and stage unmodified DeepSeek Harness Desktop
+        run: |
+          set -euo pipefail
+          DSH_UPSTREAM_DIR="/tmp/dsh-upstream"
+          DSH_STAGED_RAW_DIR="/tmp/dsh-staged-raw"
+          DSH_STAGED_DIR="/tmp/dsh-staged"
+          rm -rf "$DSH_UPSTREAM_DIR" "$DSH_STAGED_RAW_DIR" "$DSH_STAGED_DIR"
+          mkdir -p "$DSH_UPSTREAM_DIR" "$DSH_STAGED_RAW_DIR/resources/app" "$DSH_STAGED_DIR/resources"
+          git -C "$DSH_UPSTREAM_DIR" init
+          git -C "$DSH_UPSTREAM_DIR" remote add origin https://github.com/deepseek-ai/deepseek-harness.git
+          git -C "$DSH_UPSTREAM_DIR" fetch --depth 1 origin "$DSH_REF"
+          git -C "$DSH_UPSTREAM_DIR" checkout --force FETCH_HEAD
+          test "$(git -C "$DSH_UPSTREAM_DIR" rev-parse HEAD)" = "$DSH_REF"
+          (cd "$DSH_UPSTREAM_DIR" && \
+            pnpm install --frozen-lockfile && \
+            pnpm run build:artifacts && \
+            pnpm --filter ./apps/cli --filter ./apps/desktop-host --filter ./apps/desktop build)
+          test -z "$(git -C "$DSH_UPSTREAM_DIR" status --porcelain --untracked-files=no)"
+          (cd "$DSH_UPSTREAM_DIR" && \
+            pnpm --config.allow-unused-patches=true \
+              --filter @deepseek-ai/dsh-desktop deploy --prod --legacy "$DSH_STAGED_RAW_DIR/resources/app")
+          cp -a "$DSH_UPSTREAM_DIR/apps/desktop/lib" "$DSH_STAGED_RAW_DIR/resources/app/"
+          if [ -d "$DSH_UPSTREAM_DIR/apps/desktop/dist" ]; then
+            cp -a "$DSH_UPSTREAM_DIR/apps/desktop/dist" "$DSH_STAGED_RAW_DIR/resources/app/"
+          fi
+          node targets/deepseek-harness/materialize_staged_app.mjs \
+            --src "$DSH_STAGED_RAW_DIR/resources/app" \
+            --dst "$DSH_STAGED_DIR/resources/app" > _work/m2b-dsh-heme/materialize.json
+          test -f "$DSH_STAGED_DIR/resources/app/lib/main.js"
+
+      - name: Boot unmodified DSH Desktop on heme standalone (5 consecutive runs incl. restarts, Xvfb)
+        run: |
+          set -euo pipefail
+          rm -rf /tmp/dsh-userdata _work/m2b-dsh-heme/run-*
+          mkdir -p /tmp/dsh-userdata _work/m2b-dsh-heme
+          export EMOON_USER_DATA_DIR=/tmp/dsh-userdata
+          export EMOON_STARTUP_PROFILE=1
+          export EMOON_RENDERER_DIAGNOSTICS=1
+          export LIBGL_ALWAYS_SOFTWARE=1
+          export MESA_GL_VERSION_OVERRIDE=3.3
+
+          for run in 1 2 3 4 5; do
+            RUN_DIR="_work/m2b-dsh-heme/run-${run}"
+            mkdir -p "$RUN_DIR"
+            xvfb-run -a -s "-screen 0 1280x800x24 -nolisten tcp" bash -c '
+              set +e
+              RUN_DIR="$1"
+              PATH="/usr/bin:/bin" stdbuf -oL -eL /tmp/emoon-heme-standalone/emoon-heme-standalone.exe \
+                --app-dir /tmp/dsh-staged/resources/app \
+                > "$RUN_DIR/dsh.log" 2>&1 &
+              APP_PID=$!
+              XWIN_CHILDREN=0
+              for i in $(seq 1 30); do
+                if ! kill -0 "$APP_PID" 2>/dev/null; then
+                  break
+                fi
+                TREE="$(xwininfo -root -tree 2>/dev/null || true)"
+                if echo "$TREE" | grep -Eq "1 child|[2-9] children|[1-9][0-9]+ children"; then
+                  XWIN_CHILDREN=1
+                  echo "$TREE" > "$RUN_DIR/xwininfo.txt"
+                  break
+                fi
+                sleep 1
+              done
+              if [ "$XWIN_CHILDREN" -eq 1 ]; then
+                sleep 2
+                xwininfo -root -tree > "$RUN_DIR/xwininfo.txt" 2>&1 || true
+              else
+                xwininfo -root -tree > "$RUN_DIR/xwininfo.txt" 2>&1 || true
+              fi
+              if kill -0 "$APP_PID" 2>/dev/null; then
+                kill -TERM "$APP_PID" 2>/dev/null || true
+                sleep 1
+                kill -KILL "$APP_PID" 2>/dev/null || true
+                RC=143
+              else
+                wait "$APP_PID"
+                RC=$?
+              fi
+              echo "RC=$RC XWIN_CHILDREN=$XWIN_CHILDREN" > "$RUN_DIR/status.txt"
+            ' _ "$RUN_DIR"
+
+            echo "=== DSH Run ${run}/5 ==="
+            cat "$RUN_DIR/status.txt"
+            cat "$RUN_DIR/xwininfo.txt" || true
+            if [ "$run" -eq 1 ]; then
+              echo "=== run-1 dsh.log (last 120 lines) ==="
+              tail -n 120 "$RUN_DIR/dsh.log" || true
+            fi
+
+            grep -Fq "emoon: main_backend backend=heme libnode=false v8_main_contexts=0" "$RUN_DIR/dsh.log"
+            grep -Fq "XWIN_CHILDREN=1" "$RUN_DIR/status.txt"
+            grep -Fq "gpui.mbt" "$RUN_DIR/xwininfo.txt"
+            if grep -Eq "heme main entry error|manifest resolve error|failed to launch app entry|startup error" "$RUN_DIR/dsh.log"; then
+              echo "ERROR: fatal heme startup error detected on DSH run ${run}" >&2
+              exit 1
+            fi
+          done
+
+      - name: Upload M2b DSH heme standalone evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: m2b-dsh-heme-standalone-x11-evidence
+          if-no-files-found: warn
+          path: |
+            _work/m2b-dsh-heme/audit-standalone.json
+            _work/m2b-dsh-heme/materialize.json
+            _work/m2b-dsh-heme/run-*/status.txt
+            _work/m2b-dsh-heme/run-*/xwininfo.txt
+            _work/m2b-dsh-heme/run-*/dsh.log
+
 
 
