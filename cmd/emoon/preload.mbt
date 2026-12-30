@@ -301,22 +301,34 @@ fn run_preload(
     #|  }
     #|  return Object.freeze({require: sandboxRequire, names: () => keys(apis), get: key => apis[key]});
     #|})(__emoonPreloadArgs, __emoonPreloadPlatform, __emoonPreloadLocationJson)
-  let setup = "const __emoonPreloadArgs = " +
+  let profile = @env.get_env_var("EMOON_STARTUP_PROFILE") == Some("1")
+  let preload_vars = "const __emoonPreloadArgs = " +
     args_json +
     ";\nconst __emoonPreloadPlatform = " +
     platform_json +
     ";\nconst __emoonPreloadLocationJson = " +
     preload_location_json +
-    ";\n" +
-    preload_script
+    ";\n"
   // Compile CommonJS separately in the isolated preload document realm.
+  // Share the exact static DOM+WebPrimitives+SVG bootstrap string with Renderer
+  // so CompiledScript AST caching eliminates repeated parsing.
+  let t_dom0 = if profile { @libnode_ffi.now_ms() } else { 0UL }
   guard win.preload_eval_script(
     renderer_dom_bootstrap() + ";" + @electron_v2.web_primitives_js() +
     ";\n" + @electron_v2.svg_parser_js(),
-    "<preload-document>",
+    "<dom-bootstrap>",
   ) is Ok(_) else { return -5 }
+  if profile {
+    println("EMOON_PROFILE preload.dom_bootstrap ms=" + (@libnode_ffi.now_ms() - t_dom0).to_string())
+  }
   ignore(win.preload_install_send_sync(id.to_int()))
-  guard win.preload_eval_script(setup, path) is Ok(_) else { return -5 }
+  let t_setup0 = if profile { @libnode_ffi.now_ms() } else { 0UL }
+  guard win.preload_eval_script(preload_vars, "<preload-vars>") is Ok(_) else { return -5 }
+  guard win.preload_eval_script(preload_script, "<preload-setup>") is Ok(_) else { return -5 }
+  if profile {
+    println("EMOON_PROFILE preload.setup_eval ms=" + (@libnode_ffi.now_ms() - t_setup0).to_string())
+  }
+  let t_user0 = if profile { @libnode_ffi.now_ms() } else { 0UL }
   for source in scripts {
     let run_code = "Function('require', " +
       Json::Json(source).stringify() +
@@ -332,6 +344,10 @@ fn run_preload(
     }
   }
   ignore(win.perform_microtask_checkpoint())
+  if profile {
+    println("EMOON_PROFILE preload.user_eval ms=" + (@libnode_ffi.now_ms() - t_user0).to_string())
+  }
+  let t_bridge0 = if profile { @libnode_ffi.now_ms() } else { 0UL }
   guard win.preload_eval_json("__emoonPreload.names()", path) is Some(json) else { return -5 }
   let keys = @json.parse(json) catch { _ => return -5 }
   guard keys is Array(names) else { return -5 }
@@ -339,6 +355,9 @@ fn run_preload(
     guard name is String(key) else { return -5 }
     let expr = "__emoonPreload.get(" + name.stringify() + ")"
     guard rt.expose_in_main_world(id, key, expr) is Ok(_) else { return -5 }
+  }
+  if profile {
+    println("EMOON_PROFILE preload.bridge_expose ms=" + (@libnode_ffi.now_ms() - t_bridge0).to_string())
   }
   if win.has_custom_preload_realm() ||
     @env.get_env_var("EMOON_RENDERER_DIAGNOSTICS") == Some("1") {

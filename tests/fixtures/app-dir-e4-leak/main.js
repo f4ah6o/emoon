@@ -2,7 +2,7 @@ const { app, BrowserWindow, ipcMain } = require('electron')
 const path = require('node:path')
 
 const TARGET = Number((typeof process !== 'undefined' && process.env && process.env.E4_CYCLES) || '100')
-const MILESTONES = new Set([1, 10, 25, 50, 75, 100])
+const MILESTONES = new Set([1, 10, 25, 50, 75, 100, 250, 500, 750, 1000])
 let win = null
 let cycle = 0
 
