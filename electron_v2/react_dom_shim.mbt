@@ -15,10 +15,15 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|  let hovered = new Set();
     #|  let domRevision = 0;
     #|  let revision = 0, published = -1, scratchRevision = -1;
+    #|  let scratchTargets = null;
+    #|  function discardScratch() {
+    #|    scratchRevision = -1;
+    #|    scratchTargets = null;
+    #|  }
     #|  const markHostDirty = g.__emoonMarkDirty;
     #|  g.__emoonMarkDirty = () => {
     #|    revision++;
-    #|    scratchRevision = -1;
+    #|    discardScratch();
     #|    if (typeof markHostDirty === 'function') markHostDirty();
     #|  };
     #|  g.__emoonNeedsLayout = () => revision !== published || needsInitialSize();
@@ -216,7 +221,10 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|        if (l.capture !== capturePhase || l.removed) continue;
     #|        if (l.once) EventTarget.prototype.removeEventListener.call(node, ev.type, l.fn, { capture: l.capture });
     #|        ev._passive = l.passive;
-    #|        try { l.fn.call(node, ev); } finally { ev._passive = false; }
+    #|        try {
+    #|          if (typeof l.fn === 'function') l.fn.call(node, ev);
+    #|          else l.fn.handleEvent?.(ev);
+    #|        } finally { ev._passive = false; }
     #|        if (ev._stoppedImmediate) return;
     #|      }
     #|    }
@@ -235,22 +243,33 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|  class EventTarget {
     #|    constructor() { this._listeners = new Map(); }
     #|    addEventListener(type, fn, opts) {
-    #|      if (typeof fn !== 'function') return;
+    #|      if (fn == null || (typeof fn !== 'function' && typeof fn !== 'object')) return;
+    #|      // Window exposes the same methods as globals. A detached call uses
+    #|      // Window, while an explicit EventTarget receiver keeps its own list.
+    #|      const target = this ?? g;
     #|      const capture = parseCapture(opts);
     #|      const once = parseOnce(opts);
-    #|      if (!this._listeners.has(type)) this._listeners.set(type, []);
-    #|      const list = this._listeners.get(type);
+    #|      const requested = opts?.passive;
+    #|      // Chromium makes document-level wheel listeners passive by default.
+    #|      // Explicit false, including a capturing listener, allows cancellation.
+    #|      const passive = requested === undefined
+    #|        ? (type === 'wheel' || type === 'mousewheel' || type === 'touchstart' || type === 'touchmove') &&
+    #|          (target === g || target === document || target === document.documentElement || target === document.body)
+    #|        : Boolean(requested);
+    #|      if (!target._listeners.has(type)) target._listeners.set(type, []);
+    #|      const list = target._listeners.get(type);
     #|      if (list.some(l => l.fn === fn && l.capture === capture)) return;
-    #|      list.push({ fn, capture, once, passive: !!opts?.passive });
+    #|      list.push({ fn, capture, once, passive });
     #|    }
     #|    removeEventListener(type, fn, opts) {
-    #|      const list = this._listeners.get(type);
+    #|      const list = (this ?? g)._listeners.get(type);
     #|      if (!list) return;
     #|      const capture = parseCapture(opts);
     #|      const idx = list.findIndex(l => l.fn === fn && l.capture === capture);
     #|      if (idx >= 0) { list[idx].removed = true; list.splice(idx, 1); }
     #|    }
     #|    dispatchEvent(ev) {
+    #|      if (this == null) return EventTarget.prototype.dispatchEvent.call(g, ev);
     #|      if (!ev || !ev.type) return true;
     #|      ev.target = this;
     #|      const path = [];
@@ -258,10 +277,9 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|      const boundary = mouseBoundaries.get(ev);
     #|      if (boundary) mouseBoundaries.delete(ev);
     #|      while (cur && cur !== boundary) { path.push(cur); cur = cur.parentNode; }
-    #|      if (!boundary) {
-    #|        if (path[path.length - 1] !== document && this !== g) path.push(document);
-    #|        if (path[path.length - 1] !== g) path.push(g);
-    #|      }
+    #|      // Only a real document parent connects an event to Window.
+    #|      // Detached subtrees and standalone EventTargets end at their own root.
+    #|      if (!boundary && path[path.length - 1] === document) path.push(g);
     #|      ev._path = path;
     #|      for (let i = path.length - 1; i >= 1; i--) {
     #|        if (ev._stopped) break;
@@ -582,11 +600,15 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|      const result = syncRect(JSON.stringify({cachedUid:uid, scratchRevision:revision}));
     #|      if (result) return JSON.parse(result);
     #|    }
-    #|    scratchRevision = -1;
-    #|    const request = layoutSnapshot(el, temporary);
+    #|    discardScratch();
+    #|    const targets = new Map();
+    #|    const request = layoutSnapshot(el, temporary, targets);
     #|    if (!temporary && request.queryUid != null) request.scratchRevision = revision;
     #|    const result = syncRect(JSON.stringify(request));
-    #|    if (result && request.scratchRevision != null) scratchRevision = revision;
+    #|    if (result && request.scratchRevision != null) {
+    #|      scratchRevision = revision;
+    #|      scratchTargets = targets;
+    #|    }
     #|    const values = result ? JSON.parse(result) : null;
     #|    // Older hosts return a rectangle or a partial geometry record.
     #|    // Do not retain those answers as complete scroll measurements.
@@ -594,12 +616,53 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|      privateBox = {uid, revision, values};
     #|    return values;
     #|  }
+    #|  // Use the same placed boxes as wheel events. A pending mutation needs a
+    #|  // private snapshot and its own UID map, without publishing a frame or
+    #|  // acknowledging pending scroll requests, measurements or observers.
+    #|  function elementsAt(doc, x, y, all) {
+    #|    x = +x;
+    #|    y = +y;
+    #|    if (!Number.isFinite(x) || !Number.isFinite(y)) throw new TypeError('Expected finite coordinates');
+    #|    if (doc !== document || !doc.documentElement || typeof syncRect !== 'function') return [];
+    #|    if (x <= -0.5 || y <= -0.5 || x >= g.innerWidth - 0.5 || y >= g.innerHeight - 0.5) return [];
+    #|    const point = {hitPoint: [x, y], all};
+    #|    let uids, answer;
+    #|    if (revision === published && !viewportPending && layoutTargets.uids) {
+    #|      uids = layoutTargets.uids;
+    #|      answer = syncRect(JSON.stringify(point));
+    #|    } else if (scratchRevision === revision && scratchTargets) {
+    #|      uids = scratchTargets;
+    #|      answer = syncRect(JSON.stringify({...point, scratchRevision: revision}));
+    #|    }
+    #|    if (!answer) {
+    #|      discardScratch();
+    #|      uids = new Map();
+    #|      const request = layoutSnapshot(doc.documentElement, false, uids);
+    #|      answer = syncRect(JSON.stringify({...request, ...point, scratchRevision: revision}));
+    #|      if (!answer) return [];
+    #|      scratchRevision = revision;
+    #|      scratchTargets = uids;
+    #|    }
+    #|    const result = [];
+    #|    for (const uid of JSON.parse(answer)) {
+    #|      const el = uid === -1 ? doc.documentElement : uid === -2 ? doc.body : uids.get(uid);
+    #|      if (el?.isConnected) result.push(el);
+    #|    }
+    #|    return result;
+    #|  }
     #|  function clientMetric(el, index) {
     #|    if (!el.isConnected) return 0;
     #|    // The root measures the viewport. Its previous scroll port can
     #|    // still carry a valid offset while its dimensions are out of date.
-    #|    if (el === document.documentElement && (!el._port || viewportPending))
-    #|      return Math.round(index === 6 ? g.innerWidth : g.innerHeight);
+    #|    if (el === document.documentElement && index >= 6) {
+    #|      if (syncRect?.viewport && (!el._port || viewportPending || published !== revision)) {
+    #|        const size = scratchBox(el, false, -1)?.[index - 2];
+    #|        if (Number.isFinite(size)) return Math.round(size);
+    #|      }
+    #|      if (!el._port || viewportPending)
+    #|        return Math.round(index === 6 ? g.innerWidth : g.innerHeight);
+    #|      return index === 6 ? el._port.clientWidth : el._port.clientHeight;
+    #|    }
     #|    const temporary = temporaryBox(el);
     #|    const values = nativeBox(el, temporary);
     #|    if (values?.[index] != null) return Math.round(values[index]);
@@ -646,7 +709,7 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|  function scrollSize(el, horizontal) {
     #|    if (!el.isConnected) return 0;
     #|    const page = el === document.documentElement;
-    #|    const fresh = page ? !el._port : temporaryBox(el) || pendingBox(el) ||
+    #|    const fresh = page ? !el._port || viewportPending : temporaryBox(el) || pendingBox(el) ||
     #|      layoutTargets.uids?.get(el._uid) !== el;
     #|    if (fresh || scrollRequests.has(el) || (el._port && published !== revision)) {
     #|      const size = syncScroll(el)?.[horizontal ? 0 : 1];
@@ -666,7 +729,12 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    if (page && viewportPending && (el._scrollLeft || el._scrollTop) && el._scrollRevision !== revision)
     #|      syncScroll(el);
     #|    const priorX = el._scrollLeft, priorY = el._scrollTop;
-    #|    const px = value => Math.max(0, Math.round(Math.fround(value)));
+    #|    // Native layout resolves the origin on both axes, including
+    #|    // inherited direction, reversed flex flow and wrap-reverse.
+    #|    const px = value => {
+    #|      const n = Math.round(Math.fround(value));
+    #|      return syncRect?.viewport ? n : Math.max(0, n);
+    #|    };
     #|    const left = x === undefined ? el._scrollLeft : px(x);
     #|    const top = y === undefined ? el._scrollTop : px(y);
     #|    if (el._scrollLeft === left && el._scrollTop === top) return;
@@ -737,7 +805,7 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    const query = layoutSnapshot(el, false);
     #|    if (query.queryUid == null) return done;
     #|    query.reveal = {block, inline, container};
-    #|    scratchRevision = -1;
+    #|    discardScratch();
     #|    const result = syncRect(JSON.stringify(query));
     #|    if (!result) return done;
     #|    const offsets = JSON.parse(result);
@@ -962,6 +1030,11 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    }
     #|    get id() { return this.attributes.get('id') || ''; }
     #|    set id(v) { this.setAttribute('id', String(v)); }
+    #|    get dir() {
+    #|      const value = (this.getAttribute('dir') || '').toLowerCase();
+    #|      return /^(ltr|rtl|auto)$/.test(value) ? value : '';
+    #|    }
+    #|    set dir(v) { this.setAttribute('dir', String(v)); }
     #|    get className() { return this.attributes.get('class') || ''; }
     #|    set className(v) { this.setAttribute('class', String(v)); }
     #|    get tabIndex() {
@@ -2599,8 +2672,8 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    }
     #|    createTreeWalker(root, mask, filter) { return new TreeWalker(root, mask, filter); }
     #|    createNodeIterator(root, mask, filter) { return new NodeIterator(root, mask, filter); }
-    #|    elementFromPoint() { return this.body; }
-    #|    elementsFromPoint() { return this.body ? [this.body] : []; }
+    #|    elementFromPoint(x, y) { return elementsAt(this, x, y, false)[0] ?? null; }
+    #|    elementsFromPoint(x, y) { return elementsAt(this, x, y, true); }
     #|    get styleSheets() { return this.querySelectorAll('style').map(el => el.sheet); }
     #|    queryCommandSupported() { return false; }
     #|    execCommand() { return false; }
@@ -3460,10 +3533,10 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    if (__timerState.timers.size) snapshot.timerFrame = [started, __timerState.nextId - 1];
     #|    return snapshot;
     #|  };
-    #|  function layoutSnapshot(query, forceVisibility = true) {
+    #|  function layoutSnapshot(query, forceVisibility = true, uids = new Map()) {
     #|    const targets = new Map();
     #|    targets.serial = 0;
-    #|    targets.uids = new Map();
+    #|    targets.uids = uids;
     #|    const styles = targets.styles = [];
     #|    const measures = targets.measures = [];
     #|    const measureUids = targets.measureUids = [];
@@ -3524,7 +3597,7 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    changedRoots = new WeakSet();
     #|    changedPaths = new WeakSet();
     #|    privateBox = null;
-    #|    scratchRevision = -1;
+    #|    discardScratch();
     #|    scrollRequests.clear();
     #|    pendingMove = null;
     #|    const snapshot = {html, ...sheets, measures, measureUids, scrolls, pageMoved, pointer};
@@ -3551,7 +3624,7 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    if (changed) {
     #|      hovered = new Set(next);
     #|      revision++;
-    #|      scratchRevision = -1;
+    #|      discardScratch();
     #|      measured = null;
     #|      // Boundary events bubble only for over/out. A transition between
     #|      // siblings must not send leave or enter to their shared ancestors.
@@ -3614,7 +3687,7 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|  g.__emoonScrollMetrics = rows => {
     #|    // Wheel input can move a committed port without a DOM mutation.
     #|    privateBox = null;
-    #|    scratchRevision = -1;
+    #|    discardScratch();
     #|    const next = new Set();
     #|    const notify = [];
     #|    for (const [uid, x, y, cw, ch, w, h] of rows) {

@@ -72,7 +72,10 @@ fn expand_box_rules(
 ) -> Unit {
   for sheet in prepared.stylesheets {
     for rule in sheet.rules {
-      if rule.declarations.any(fn(d) { d.property is ("writing-mode" | "direction") }) { return }
+      // The physical shorthands, both inline borders and the top/bottom
+      // block pair do not depend on which horizontal edge is inline-start.
+      // A direction hint anywhere in a sheet must not disable this cascade.
+      if rule.declarations.any(fn(d) { d.property == "writing-mode" }) { return }
     }
   }
   for sheet in prepared.stylesheets {

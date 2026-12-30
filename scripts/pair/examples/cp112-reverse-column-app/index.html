@@ -1,0 +1,26 @@
+<!doctype html><html><head><meta charset="utf-8"><style>
+html,body{margin:0;color:#203342;font:14px/20px Arial;background:#fff}
+section{width:280px;height:190px;overflow:auto;background:#b4d8ba}
+main{display:flex;flex-direction:column-reverse;overflow:auto;width:200px;height:164px;background:#d0e6fb}
+article{flex:none;width:144px;height:286px;position:relative;background:#d0e6fb}
+aside{position:absolute;left:4px;top:6px;width:50px;height:24px;background:#422360}
+footer{height:360px;background:#b4d8ba}
+#next{position:fixed;left:400px;top:36px;width:100px;height:36px}
+#status{position:fixed;left:20px;top:240px;width:600px;height:30px}
+</style></head><body><section id="outer"><main id="port"><article id="lane"><aside id="goal"></aside></article></main><footer></footer></section><button id="next">Next</button><div id="status">Starting</div>
+<script>
+const g=id=>document.getElementById(id),outer=g('outer'),port=g('port'),lane=g('lane'),goal=g('goal'),status=g('status')
+let mode=0,hits=0
+const show=()=>status.textContent='M'+mode+' O'+outer.scrollTop+' P'+port.scrollTop+' S'+port.scrollHeight+' L'+lane.getBoundingClientRect().y+' G'+hits
+outer.addEventListener('scroll',show);port.addEventListener('scroll',show)
+goal.onclick=()=>{hits++;show()}
+g('next').onclick=()=>{
+ mode++
+ if(mode===1)goal.scrollIntoView({block:'nearest',inline:'nearest'})
+ if(mode===2)lane.style.height='70px'
+ if(mode===3)lane.style.height='286px'
+ show()
+}
+outer.scrollTop=35
+show()
+</script></body></html>

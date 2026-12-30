@@ -133,8 +133,12 @@ pub fn LiveDomLayout::set_scroll(
 ) -> Unit {
   self.scroll.native_page = false
   self.scroll.resize_y = None
-  let sx = if scroll_x < 0.0 { 0.0 } else { scroll_x }
-  let sy = if scroll_y < 0.0 { 0.0 } else { scroll_y }
+  let rtl = self.source is Some({ viewport: { rtl: true, .. }, .. })
+  self.set_page_position(if rtl { scroll_x.min(0.0) } else { scroll_x.max(0.0) }, scroll_y.max(0.0))
+}
+
+///|
+fn LiveDomLayout::set_page_position(self : LiveDomLayout, sx : Double, sy : Double) -> Unit {
   if self.scroll_x != sx || self.scroll_y != sy {
     self.scroll_x = sx
     self.scroll_y = sy
@@ -246,6 +250,7 @@ pub fn render_html_to_display_list_scrolled(
 /// viewport or requested probes invalidate it. Offset changes need a new
 /// display list and hit map but do not require another CSS cascade.
 priv struct LayoutSource {
+  viewport : PageViewport
   root : @node.Node
   icons : IconRasterCache
   ink : InkCache
@@ -361,7 +366,7 @@ fn LiveDomLayout::place_layout(
     }
   }
   let root = self.scroll.place(source.root, source.layout, source.paint,
-    self.viewport_w,self.viewport_h,self.scroll_x,self.scroll_y,source.effects,source.gutters,source.hints,reveal)
+    source.viewport,self.scroll_x,self.scroll_y,source.effects,source.gutters,source.hints,reveal)
   self.sync_page_offset()
   (root,source)
 }
@@ -373,7 +378,7 @@ fn LiveDomLayout::render_layout(
 ) -> (@model.PaintNode,DisplayList,LayoutSource) {
   let (root,source) = self.place_layout(probes)
   let dl = display_list_from_paint(root,self.viewport_w,self.viewport_h,self.scroll_x,
-    self.scroll_y,self.icon_reader,source)
+    self.scroll_y,self.icon_reader,source,self.scroll.ports.get(-1))
   // Keep only the rasters used by the current layout after its first paint.
   source.icons.previous = None
   self.recent_icons = Some(source.icons)
@@ -425,11 +430,16 @@ fn strip_container_whitespace(children : Array[@node.Node], flex : Bool) -> Unit
 fn expand_flex_contents(
   node : @node.Node,
   hints : TextLayoutHints,
-  grids : Array[(@node.Node, @values.Overflow, @values.Overflow)],
+  grids : Array[(@node.Node, @values.Overflow, @values.Overflow, Bool)],
   intrinsic_parent? : Bool = false,
   definite_parent_height? : Bool = true,
 ) -> Unit {
   let s = node.style
+  if reverse_scroll_y(s) { hints.positioned_overflow.bottom_origin = true }
+  if scrolls_left(s) ||
+    (s.position == Relative && !(s.inset.left is Auto && s.inset.right is Auto)) {
+    hints.needs_inline_alignment = true
+  }
   let family = match node.dom_id {
     Some(uid) => hints.families.get(uid)
     None => None
@@ -445,10 +455,20 @@ fn expand_flex_contents(
     }
   }
   if s.display is (Grid | InlineGrid) && s.writing_mode == HorizontalTb &&
-     s.direction == Ltr && (s.justify_content is (Center | End | FlexEnd) ||
-     s.align_content is (Center | End | FlexEnd)) &&
+     s.direction == Ltr &&
      (s.overflow_x is (Auto | Scroll | Hidden) || s.overflow_y is (Auto | Scroll | Hidden)) {
-    grids.push((node, s.overflow_x, s.overflow_y))
+    // A grid item can overflow its own track toward the start even if
+    // the tracks themselves use the default alignment.
+    let inline_shift = s.justify_content is (Center | End | FlexEnd | Right) ||
+      s.justify_items is (Center | End | FlexEnd | Right) ||
+      node.children.any(fn(child) {
+        let item = child.style
+        item.justify_self is (Center | End) ||
+          (item.position == Relative && !(item.inset.left is Auto && item.inset.right is Auto))
+      })
+    if inline_shift || s.align_content is (Center | End | FlexEnd) {
+      grids.push((node, s.overflow_x, s.overflow_y, inline_shift))
+    }
   }
   // A fixed flex container stretched between zero block insets has a
   // definite cross size before alignment, not just at paint time.
@@ -461,9 +481,11 @@ fn expand_flex_contents(
   }
   if (node.id == "textarea" || node.id.has_prefix("textarea#") || node.id.has_prefix("textarea.")) &&
      s.font_family == "serif" { s.font_family = "monospace" }
-  if s.visibility is Visible && node.dom_id is Some(uid) &&
-    hints.hidden_visibility.contains(uid) {
-    s.visibility = Hidden
+  if node.dom_id is Some(uid) && hints.input_styles.get(uid) is Some(input) {
+    s.pointer_events = if input.disabled { None } else { Auto }
+    if !input.hidden { s.visibility = Visible } else if s.visibility is Visible {
+      s.visibility = Hidden
+    }
   }
   if node.dom_id is Some(uid) && hints.clip_svg.contains(uid) {
     s.overflow_x = Hidden
@@ -526,8 +548,23 @@ fn expand_flex_contents(
         // These declarations are absent from the DOM style walk.
         if c.position == Absolute { hints.has_absolute = true }
         if c.position == Fixed { hints.has_fixed = true }
+        if node.dom_id is Some(uid) &&
+          hints.pseudo_styles.get((uid, child.id)) is Some(input) {
+          c.pointer_events = if input.disabled { None } else { Auto }
+          c.visibility = if input.hidden { Hidden } else { Visible }
+        } else {
+          c.pointer_events = s.pointer_events
+          c.visibility = s.visibility
+        }
         if c.pointer_events != None {
-          hints.pseudo_hosts[child.uid] = (extract_dom_id(node.id), node.dom_id.unwrap_or(-1))
+          // Root and body may have synthetic style IDs but never a
+          // renderer UID. A generated box must still retarget to its host.
+          let host = if node.id == "body" || node.id.has_prefix("body#") || node.id.has_prefix("body.") {
+            -2
+          } else if node.id == "html" || node.id.has_prefix("html#") || node.id.has_prefix("html.") {
+            -1
+          } else { node.dom_id.unwrap_or(-1) }
+          hints.pseudo_hosts[child.uid] = (extract_dom_id(node.id), host)
         }
       }
       // Crater retains an image's intrinsic ratio for percentage sizes.
@@ -972,7 +1009,14 @@ fn document_box(
       copy
     }
   } else { body }
-  if has_edges(style.margin) || has_edges(style.padding) || has_edges(style.border) ||
+  // CSS Backgrounds 3: only a transparent document root without an
+  // image can take the body's background. Otherwise the body must paint
+  // as an ordinary box, in front of unscoped negative descendants.
+  let propagate = style.display != None && style.background_color.is_transparent() &&
+    style.background_image is None && bs.display != None &&
+    style.contain == @style.Contain::none() && bs.contain == @style.Contain::none()
+  if !propagate || style.opacity < 1.0 ||
+    has_edges(style.margin) || has_edges(style.padding) || has_edges(style.border) ||
     style.margin.left is Auto || style.margin.right is Auto ||
     style.position == Relative || body.style.position is (Absolute | Fixed) ||
     !body.style.transform.is_none() || !style.transform.is_none() ||
@@ -1032,6 +1076,12 @@ fn document_box(
     box.height = vertical("height", box.height)
     box.min_height = vertical("min-height", box.min_height)
     box.max_height = vertical("max-height", box.max_height)
+    if propagate {
+      // Transfer the color once. The body keeps its input region and
+      // stacking order even though its background now covers the canvas.
+      box.background_color = bs.background_color
+      bs.background_color = @values.Color::transparent()
+    }
     @node.Node::new("html", box, [body])
   } else {
     body
@@ -1129,6 +1179,8 @@ priv struct PositionedBlock {
 priv struct PositionedOverflow {
   bypass : Map[Int, Bool]
   edges : Map[Int, (Double, Double)]
+  starts : Map[Int, (Double, Double)]
+  mut bottom_origin : Bool
   translations : Map[Int, (@values.Dimension, @values.Dimension)]
 }
 
@@ -1165,6 +1217,14 @@ fn PositionedOverflow::add_box(
   } else { box.height }
   let (dx, dy) = self.translation(child, box)
   self.edges[block.uid] = (right.max(x + dx - block.x + w), bottom.max(y + dy - block.y + h))
+  let left = x + dx - block.x - (if box.overflow_x == Visible {
+    (overflow_end(child, box, true, self, reverse=true) - box.width).max(0.0)
+  } else { 0.0 })
+  let top = y + dy - block.y - (if self.bottom_origin && box.overflow_y == Visible {
+    (overflow_end(child, box, false, self, reverse=true) - box.height).max(0.0)
+  } else { 0.0 })
+  let (prev_left, prev_top) = self.starts.get(block.uid).unwrap_or((left, top))
+  self.starts[block.uid] = (prev_left.min(left), prev_top.min(top))
 }
 
 ///|
@@ -1182,6 +1242,7 @@ fn place_positioned_boxes(
   let overflow = hints.positioned_overflow
   overflow.bypass.clear()
   overflow.edges.clear()
+  overflow.starts.clear()
   fn walk(
     parent : @node.Node,
     box : @core_layout.Layout,
@@ -1218,6 +1279,8 @@ fn place_positioned_boxes(
     let fixed = if contains_fixed { absolute } else { fixed }
     let rebase = nested || s.position is (Absolute | Fixed) ||
       s.display is (Grid | InlineGrid)
+    let columns = rtl_grid_columns(parent, box)
+    let mut auto_item = 0
     let mut j = 0
     for i, child in box.children {
       j = matching_child(parent, j)
@@ -1225,6 +1288,13 @@ fn place_positioned_boxes(
       let node = parent.children[j]
       j += 1
       if node.id != child.id || node.style.display == None { continue }
+      if columns is Some(tracks) && !(node.style.position is (Absolute | Fixed)) {
+        box.children[i] = align_rtl_grid_item(s, node.style, child, tracks, auto_item)
+        auto_item += 1
+      } else if s.display is (Block | FlowRoot) && s.writing_mode == HorizontalTb &&
+         (scrolls_left(s) || (node.style.position == Relative && s.overflow_x is (Hidden | Auto | Scroll))) {
+        box.children[i] = align_horizontal_block(box, node, child, scrolls_left(s))
+      }
       let fixed_child = hints.local_fixed.contains(node.uid)
       let owner = if fixed_child { fixed } else { absolute }
       let indirect = node.style.position == Absolute && owner.uid != parent.uid
@@ -1302,9 +1372,12 @@ fn layout_document(
   let hints : TextLayoutHints = {
     scroll_margins: Map([]), scroll_padding: Map([]),
     document_height: scroll_length(prepared.doc_root_style.height, ctx.viewport_height),
-    has_fixed: false, has_sticky: false, has_absolute: false,
+    viewport_bar: viewport_scrollbar(doc),
+    has_fixed: false, has_sticky: false, has_absolute: false, needs_inline_alignment: false,
     sticky_insets: Map([]), fixed_containers: Map([]),
-    positioned_overflow: { bypass: Map([]), edges: Map([]), translations: Map([]) },
+    positioned_overflow: {
+      bypass: Map([]), edges: Map([]), starts: Map([]), bottom_origin: false, translations: Map([]),
+    },
     paint_order: None, stacking_contexts: Map([]), local_fixed: Map([]),
     page_anchor: true,
     flow_anchor: true,
@@ -1312,7 +1385,8 @@ fn layout_document(
     live_anchors: Map([]),
     families: Map([]), normal_text: Map([]), normal_lines: Map([]), placed_text: Map([]),
     auto_inputs: Map([]), button_edges: Map([]),
-    autospace: Map([]), clip_svg: Map([]), hidden_visibility: Map([]),
+    autospace: Map([]), clip_svg: Map([]),
+    input_styles: Map([]), pseudo_styles: Map([]),
     wrapped: Map([]),
     markers: Map([]),
     corner_shapes: Map([]), placed_corners: Map([]), pseudo_hosts: Map([]),
@@ -1338,17 +1412,16 @@ fn layout_document(
   let node = document_box(body, prepared, doc, ctx)
   let wrapped = body.uid != node.uid
   if wrapped { identify(node, doc.root) }
-  if !gutters.is_empty() { apply_scrollbar_gutters(node, gutters) }
   let grids = []
   expand_flex_contents(node, hints, grids)
   prepare_positioned_boxes(node, hints, effects)
-  fn compute(root : @node.Node) -> @core_layout.Layout {
+  fn compute(root : @node.Node, ctx : @renderer.RenderContext) -> @core_layout.Layout {
     // Crater first aligns the tracks, then applies alignment again to the
     // union of the items of a scroll container. Suppress only the second
     // shift. Restore actual scrollability before reserving bars and paint.
-    for (grid, x, y) in grids {
+    for (grid, x, y, inline_shift) in grids {
       let style = grid.style
-      if x is (Auto | Scroll | Hidden) && style.justify_content is (Center | End | FlexEnd) {
+      if x is (Auto | Scroll | Hidden) && inline_shift {
         style.overflow_x = Clip
       }
       if y is (Auto | Scroll | Hidden) && style.align_content is (Center | End | FlexEnd) {
@@ -1365,7 +1438,7 @@ fn layout_document(
       doc_style.max_width = Auto
     }
     let box = @renderer.compute_layout_from_render_root(root, prepared, ctx)
-    if hints.has_fixed || hints.has_absolute {
+    if hints.has_fixed || hints.has_absolute || hints.needs_inline_alignment {
       place_positioned_boxes(root, box, prepared, ctx, hints, gutters)
     }
     if wrapped {
@@ -1409,19 +1482,23 @@ fn layout_document(
         y: box.y + delta(inset.top, inset.bottom, ctx.viewport_height),
       }
     } else { box }
-    for (grid, x, y) in grids {
+    for (grid, x, y, _) in grids {
       grid.style.overflow_x = x
       grid.style.overflow_y = y
     }
     box
   }
-  let first = compute(node)
-  let (node, auto) = apply_auto_gutters(node, first, gutters, insets, hints.positioned_overflow)
-  let (node,layout) = if fix_capped_widths(node, first, hints) || auto {
-    let second = compute(node)
-    let (node,coupled) = apply_auto_gutters(node, second, gutters, insets, hints.positioned_overflow)
-    (node, if coupled { compute(node) } else { second })
-  } else { (node,first) }
+  let (node,layout,viewport) = layout_viewport(
+    node, body, prepared.doc_root_style, hints, gutters, ctx, fn(node, area) {
+      let first = compute(node, area)
+      let (node, auto) = apply_auto_gutters(node, first, gutters, insets, hints.positioned_overflow)
+      if fix_capped_widths(node, first, hints) || auto {
+        let second = compute(node, area)
+        let (node,coupled) = apply_auto_gutters(node, second, gutters, insets, hints.positioned_overflow)
+        (node, if coupled { compute(node, area) } else { second })
+      } else { (node,first) }
+    },
+  )
   fn refine(n : @node.Node, box : @core_layout.Layout, item : Bool) -> Unit {
     if n.children.length() != box.children.length() { return }
     shape_single_inline(n, box, item, hints)
@@ -1434,7 +1511,7 @@ fn layout_document(
   for i = restore.length() - 1; i >= 0; i = i - 1 {
     restore[i]()
   }
-  { root:node,layout,paint:@paint_render.from_node_and_layout(node,layout),
+  { root:node,layout,viewport,paint:@paint_render.from_node_and_layout(node,layout),
     effects,hints,gutters,masks,insets,inert,probes,ids,prefix,
     icons:IconRasterCache::new(), ink:InkCache::new() }
 }
@@ -1448,17 +1525,19 @@ fn display_list_from_paint(
   scroll_y : Double,
   icon_reader : (String) -> String?,
   source : LayoutSource,
+  page : ScrollPort?,
 ) -> DisplayList {
   let cmds : Array[DrawCmd] = []
   let boxes : Array[LayoutBox] = []
   let text_bytes : Array[Byte] = []
-  // Push viewport clip rect so scrolled content clips cleanly to viewport bounds
+  // Clip scrolling content independently of the scrollbars.
+  let viewport = source.viewport.rect
   cmds.push({
     op: 3, // EMOON_DRAW_PUSH_CLIP
-    x: 0.0,
-    y: 0.0,
-    w: viewport_width,
-    h: viewport_height,
+    x: viewport.x,
+    y: viewport.y,
+    w: viewport.width,
+    h: viewport.height,
     rgba: 0U,
     radius: 0.0,
     border_width: 0.0,
@@ -1470,7 +1549,7 @@ fn display_list_from_paint(
   let hit_boxes = []
   let hit_corners = Map([])
   let text_spacing = Map([])
-  let viewport : LayoutBox = { id: "", tag: "", x: 0, y: 0, width: viewport_width, height: viewport_height }
+  let window : LayoutBox = { id: "", tag: "", x: 0, y: 0, width: viewport_width, height: viewport_height }
   let cache : Map[String, String] = Map([])
   fn local_icon(src : String) -> String {
     if cache.get(src) is Some(hit) { return hit }
@@ -1482,13 +1561,17 @@ fn display_list_from_paint(
     cache[src] = data
     data
   }
-  // A background on the document's root covers the canvas even when
-  // the content is smaller than the viewport. Paint translucent colors once.
-  let root = if root.tag is ("body" | "html") && !root.paint.background_color.is_transparent() &&
-                root.paint.should_render() && root.paint.opacity > 0.001 {
-    let fill = clip_cmd(viewport,1)
-    cmds.push({ ..fill, rgba:pack_rgba_with_opacity(root.paint.background_color,root.paint.opacity) })
-    { ..root, paint:{ ..root.paint,background_color:@values.Color::transparent() } }
+  // The canvas is independent of body visibility and opacity. Only an
+  // actual HTML root can apply its opacity to the whole document.
+  let root = if root.tag is ("body" | "html") &&
+    !root.paint.background_color.is_transparent() {
+    let alpha = if root.tag == "html" { root.paint.opacity } else { 1.0 }
+    if alpha > 0.001 {
+      let fill = clip_cmd(viewport, 1)
+      let rgba = pack_rgba_with_opacity(root.paint.background_color, alpha)
+      cmds.push({ ..fill, rgba })
+    }
+    { ..root, paint: { ..root.paint, background_color: @values.Color::transparent() } }
   } else { root }
   collect_node(root, -scroll_x, -scroll_y, 1.0, cmds, boxes, text_bytes, hit_boxes, hit_corners, None, None, viewport, viewport, [], local_icon, source, text_spacing, { runs: Map([]) }, source.hints.paint_order)
   cmds.push({
@@ -1505,6 +1588,18 @@ fn display_list_from_paint(
     font_size: 0.0,
     image_id: 0U,
   })
+  if page is Some(port) && source.hints.viewport_bar is Some(bar) &&
+    (bar.vertical || bar.horizontal) {
+    let parts = []
+    if bar.vertical { append_bar(parts, port, bar, 0, 0, false, false) }
+    if bar.horizontal { append_bar(parts, port, bar, 0, 0, false, true) }
+    for part in parts {
+      collect_node(
+        part, 0, 0, 1.0, cmds, boxes, text_bytes, hit_boxes, hit_corners,
+        None, None, window, window, [], local_icon, source, text_spacing, { runs: Map([]) }, None,
+      )
+    }
+  }
   { cmds, boxes, hit_boxes, hit_corners, client_insets:source.insets, text_spacing, text_pool: Bytes::from_array(text_bytes) }
 }
 
@@ -1805,8 +1900,11 @@ fn collect_node(
     // Keep diagnostics and the host rectangle unchanged. Only the
     // input region extends into the generated box, respecting its clip.
     let input_id = pseudo_host.unwrap_or(box.id)
-    let can_hit = visible_box && (pseudo_host is Some(_) ||
-      ((box.id != "" || body_surface) && !source.inert.contains(box.id)))
+    // The wheel map uses the same per-node policy. An author id can be
+    // repeated, or belong to a disabled host with an enabled pseudo box.
+    let can_hit = visible_box && node.paint.pointer_events != None &&
+      (pseudo_host is Some(_) ||
+        ((box.id != "" || body_surface) && !source.inert.contains(box.id)))
     if clips || can_hit {
       let visible = intersect_clip(box, clip)
       if clips {

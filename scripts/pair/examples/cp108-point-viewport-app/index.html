@@ -1,0 +1,32 @@
+<!doctype html><html><head><meta charset="utf-8"><style>
+html,body{margin:0}body{height:200px;color:#203342;font:14px/20px Arial;background:#813547}
+#wrap{position:relative;overflow:hidden;width:90px;height:80px}
+#floor{position:fixed;left:0;top:0;width:260px;height:120px;z-index:-1;background:#422360}
+#long{height:200px;background:#d0e6fb}
+#chip{position:absolute;left:10px;top:10px;width:190px;height:45px;opacity:0;background:#bf2834}
+#doc{position:absolute;left:0;top:0;width:60px;height:80px;pointer-events:none;z-index:-2}
+#pin{position:fixed;right:0;top:40px;width:8px;height:20px;background:#4db6a9}
+#next{position:fixed;left:300px;top:12px;width:100px;height:36px}
+#status{position:fixed;left:12px;top:260px;width:600px;height:60px}
+</style></head><body id="base"><div id="floor"></div><div id="wrap"><div id="long"></div><div id="chip"></div></div><div id="doc"></div><aside id="pin"></aside><button id="next">Next</button><div id="status">Starting</div>
+<script>
+const g=id=>document.getElementById(id),wrap=g('wrap'),chip=g('chip'),doc=g('doc'),status=g('status')
+const label=n=>n&&(n.id||n.localName)
+let mode=0,ct=0,cl=0
+const point=()=>label(document.elementFromPoint(25,25))||'none'
+const stack=()=>document.elementsFromPoint(25,25).map(label).join('/')
+const client=()=>[document.documentElement.clientWidth,document.documentElement.clientHeight,window.scrollX,window.scrollY].join(',')
+const show=()=>status.textContent='M'+mode+' '+point()+' '+stack()+' '+client()+' T'+ct+' L'+cl
+chip.onclick=()=>{ct++;show()}
+g('long').onclick=()=>{cl++;show()}
+g('next').onclick=()=>{
+ mode++
+ if(mode===1)chip.style.pointerEvents='none'
+ if(mode===2){chip.style.pointerEvents='auto';wrap.scrollTop=900}
+ if(mode===3){wrap.scrollTop=0;document.documentElement.style.background='#4db6a9';doc.style.height='401px'}
+ if(mode===4){doc.style.width='650px';doc.style.height='420px';window.scrollTo(1000,1000)}
+ if(mode===5){doc.style.width='60px';doc.style.height='80px';document.documentElement.style.background='transparent'}
+ show()
+}
+show()
+</script></body></html>

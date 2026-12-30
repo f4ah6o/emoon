@@ -44,6 +44,7 @@ fn reveal_offset(
   size : Double,
   client : Double,
   align : String,
+  reverse? : Bool = false,
 ) -> Double {
   let end = start + size - client
   let distance = match align {
@@ -62,18 +63,27 @@ fn reveal_offset(
       }
     }
   }
-  (current + distance + 0.5).floor().max(0.0).min(limit)
+  clamp_scroll_axis((current + distance + 0.5).floor(), limit, reverse)
 }
 
 ///|
 fn ScrollReveal::place(
   self : ScrollReveal,
   target : LayoutBox,
+  target_rtl : Bool,
   ancestor : ScrollPort,
   in_fixed : Bool,
   hints : TextLayoutHints,
 ) -> Unit {
   let margin = hints.scroll_margins.get(self.uid)
+  // Inline start/end follow the target's own writing direction, even
+  // as the revealed rectangle crosses ancestors of another direction.
+  // The sign of each scroll range belongs to that ancestor instead.
+  let align = match (target_rtl, self.inline_align) {
+    (true, "start") => "end"
+    (true, "end") => "start"
+    _ => self.inline_align
+  }
   let mut box = target
   let mut next = Some(ancestor)
   while next is Some(port) {
@@ -83,10 +93,10 @@ fn ScrollReveal::place(
     let client = reveal_area(port.rect, hints.scroll_padding.get(port.uid), true)
     let goal = reveal_area(box, margin, false)
     let x = reveal_offset(
-      port.x, port.max_x, goal.x - client.x, goal.width, client.width, self.inline_align,
+      port.x, port.max_x, goal.x - client.x, goal.width, client.width, align, reverse=port.reverse_x,
     )
     let y = reveal_offset(
-      port.y, port.max_y, goal.y - client.y, goal.height, client.height, self.block,
+      port.y, port.max_y, goal.y - client.y, goal.height, client.height, self.block, reverse=port.reverse_y,
     )
     if x != port.x || y != port.y {
       self.offsets.push(Json::array([

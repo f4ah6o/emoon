@@ -56,7 +56,9 @@ priv struct TextLayoutHints {
   scroll_margins : Map[Int, @values.Rect[@values.Dimension]]
   scroll_padding : Map[Int, @values.Rect[@values.Dimension]]
   document_height : Double?
+  mut viewport_bar : ScrollbarGutter?
   mut has_fixed : Bool
+  mut needs_inline_alignment : Bool
   mut has_absolute : Bool
   positioned_overflow : PositionedOverflow
   mut has_sticky : Bool
@@ -80,7 +82,8 @@ priv struct TextLayoutHints {
   button_edges : Map[Int, ButtonEdge]
   autospace : Map[Int, Bool]
   clip_svg : Map[Int, Bool]
-  hidden_visibility : Map[Int, Bool]
+  input_styles : Map[Int, BoxInputStyle]
+  pseudo_styles : Map[(Int, String), BoxInputStyle]
   wrapped : Map[Int, WrappedText]
   markers : Map[Int, DecimalMarker]
   corner_shapes : Map[Int, Double]
@@ -92,6 +95,74 @@ priv struct TextLayoutHints {
 ///|
 fn TextLayoutHints::spaces_text(self : TextLayoutHints, uid : Int?) -> Bool {
   uid is Some(id) && self.autospace.contains(id)
+}
+
+///|
+// Resolve inherited input properties on the DOM tree, before anonymous
+// wrappers and display:contents change the parent seen by the painter.
+priv struct BoxInputStyle {
+  disabled : Bool
+  hidden : Bool
+}
+
+///|
+fn box_input_style(
+  rules : @css.CascadedValues,
+  vars : Map[String, String],
+  disabled : Bool,
+  hidden : Bool,
+) -> BoxInputStyle {
+  fn keyword(key : String) -> String {
+    match rules.get(key) {
+      Some({ value: Initial, .. }) => "initial"
+      Some({ value: Value(v), .. }) =>
+        @css_prepare.resolve_css_variables(v, vars).trim().to_owned().to_lower()
+      _ => ""
+    }
+  }
+  let disabled = match keyword("pointer-events") {
+    "none" => true
+    "auto" | "initial" | "all" | "visible" | "visiblepainted" |
+    "visiblefill" | "visiblestroke" | "fill" | "stroke" | "painted" |
+    "bounding-box" => false
+    _ => disabled
+  }
+  let hidden = match keyword("visibility") {
+    "visible" | "initial" => false
+    "hidden" | "collapse" => true
+    _ => hidden
+  }
+  { disabled, hidden }
+}
+
+///|
+// Use the originating selector for generated boxes. Their own declarations
+// can opt back in even when the origin does not accept pointer input.
+fn pseudo_input_sheets(
+  index : @renderer.PseudoRuleIndex,
+  names : Map[String, Bool],
+) -> Array[@css.IndexedStylesheet] {
+  let sheet = @css.Stylesheet::new(Author)
+  let mut found = false
+  for rule in index.rules {
+    if rule.base_selector is Some(selector) {
+      let props = rule.declarations.filter(fn(d) {
+        if d.property is ("pointer-events" | "visibility") {
+          found = true
+          return true
+        }
+        names.contains(d.property)
+      })
+      if !props.is_empty() {
+        match rule.media_query {
+          Some(query) =>
+            sheet.add_rule_with_media(rule.base_selector_text, selector, props, query)
+          None => sheet.add_rule(rule.base_selector_text, selector, props)
+        }
+      }
+    }
+  }
+  if found { [@css.IndexedStylesheet::new(sheet)] } else { [] }
 }
 
 ///|
@@ -175,7 +246,7 @@ fn resolve_display_vars(
         if effect_prop(decl.property) { effects_found = true }
         if decl.property == "display" && !bar { display_rules = true }
         if ((bar && decl.property is ("width" | "height")) || gutter_prop(decl.property) || effect_prop(decl.property) ||
-            decl.property is ("display" | "font" | "font-family" | "font-size" | "font-weight" | "line-height" | "text-autospace")) && decl.value is Value(v) {
+            decl.property is ("pointer-events" | "display" | "font" | "font-family" | "font-size" | "font-weight" | "line-height" | "text-autospace")) && decl.value is Value(v) {
           collect(v)
         }
       }
@@ -190,7 +261,12 @@ fn resolve_display_vars(
   let mut has_masks = false
   // PaintNode retains tag#id only. Reserve existing IDs before temporarily
   // tagging anonymous masks; these keys must not enter the hit-test map.
-  let reserved : Map[String,Bool] = Map([])
+  // A name can block a whole surface only when it uniquely identifies
+  // its owner. Repeated author IDs still have distinct layout identities.
+  let reserved : Map[String, Int] = Map([])
+  fn reserve_id(id : String) -> Unit {
+    reserved[id] = reserved.get(id).unwrap_or(0) + 1
+  }
   let synthetic : Map[Int, Bool] = Map([])
   let ordered : Array[@html.Element] = []
   // A local use can precede or follow its template. Reserve every ID as
@@ -214,7 +290,7 @@ fn resolve_display_vars(
       if el.attributes.get("xlink:href") is Some(ref_id) { uses[ref_id] = true }
     }
     el.attributes.remove("data-emoon-scrollbar")
-    if el.attributes.get(@renderer.crater_dom_id_attr) is Some(id) { reserved[id] = true }
+    if el.attributes.get(@renderer.crater_dom_id_attr) is Some(id) { reserve_id(id) }
     if el.attributes.contains("data-emoon-focus") { effects_found = true }
     if el.style is Some(style) {
       if style.contains("corner-shape") {
@@ -254,8 +330,11 @@ fn resolve_display_vars(
       }
       if style.contains("position") || style.contains("translate") || style.contains("overscroll") || style.contains("clip-path") || style.contains("list-style") { effects_found = true }
     }
-    if el.id is Some(id) { reserved[id] = true }
-    if el.style is Some(style) && style.contains("pointer-events") { pointer = true }
+    if el.id is Some(id) { reserve_id(id) }
+    if el.style is Some(style) && style.contains("pointer-events") {
+      pointer = true
+      collect(style)
+    }
     if el.style is Some(style) && style.contains("mask") { has_masks = true }
     for child in el.children { if child is Element(e) { reserve(e) } }
   }
@@ -329,7 +408,10 @@ fn resolve_display_vars(
   if !inputs && !display_rules && !curves && !border_colors && !typography && !has_masks && names.is_empty() && !clamps && !scrollbar && !effects_found && !pointer { return }
   let sheets = [@css.IndexedStylesheet::new(index)]
   let button_sheets = if buttons { [@css.IndexedStylesheet::new(controls)] } else { [] }
+  let before = pseudo_input_sheets(prepared.before_index, names)
+  let after = pseudo_input_sheets(prepared.after_index, names)
   narrow_style_candidates(root, sheets, scrollbars=scrollbar)
+  let mut body_can_style_bar = true
   let media = Some(@css.MediaEnvironment::with_color_scheme(ctx.viewport_width, ctx.viewport_height, ctx.color_scheme))
   fn visit(el : @html.Element, parent : @css.Element?, inherited : Map[String,String], parent_leading : WebLeading?, centered : Bool, weight : String?, blocked : Bool, inherited_spacing : Bool, inherited_family : String?, in_svg : Bool, viewport_container : Bool, flow : Bool, dark_controls : Bool, in_disabled_group : Bool, parent_hidden : Bool) -> @html.Element {
     let mut sel = @css.Element::with_classes(el.tag, el.classes)
@@ -357,12 +439,6 @@ fn resolve_display_vars(
         (text_input && d.property is ("box-sizing" | "width")) })
     } else { [] }
     let rules = @css.cascade_element_indexed(sel, sheets, declarations, media)
-    let disabled = match rules.get_value("pointer-events") {
-      Some("none") => true
-      Some("auto" | "initial" | "all") => false
-      _ => blocked
-    }
-    if disabled && el.id is Some(id) { inert[id] = true }
     let mut element = el
     if (has_masks || inline_mask) && el.children.is_empty() && !(el.tag is ("img" | "svg")) {
       for key in ["mask", "mask-image", "-webkit-mask", "-webkit-mask-image"] {
@@ -403,20 +479,34 @@ fn resolve_display_vars(
         None => fallback
       }
     }
-    // A hidden box still participates in layout. Inherit visibility
-    // through the DOM before display:contents flattens its children.
-    let hidden = if !rules.has("visibility") {
-      parent_hidden
-    } else if rules.get("visibility") is Some({ value: Initial, .. }) {
-      false
-    } else {
-      match resolved("visibility", "").to_lower() {
-        "visible" | "initial" => false
-        "hidden" | "collapse" => true
-        _ => parent_hidden
-      }
+    let input = box_input_style(rules, vars, blocked, parent_hidden)
+    let { disabled, hidden } = input
+    if disabled && el.id is Some(id) && reserved.get(id) == Some(1) {
+      inert[id] = true
     }
-    if hidden { hints.hidden_visibility[layout_id(el)] = true }
+    if disabled || hidden || blocked || parent_hidden ||
+      rules.has("pointer-events") || rules.has("visibility") {
+      hints.input_styles[layout_id(el)] = input
+    }
+    fn pseudo(tag : String, list : Array[@css.IndexedStylesheet]) -> Unit {
+      if list.is_empty() { return }
+      let own = @css.cascade_element_indexed(sel, list, [], media)
+      if !own.has("pointer-events") && !own.has("visibility") { return }
+      let mut pseudo_vars = vars
+      if !names.is_empty() {
+        for key in own.properties() {
+          if names.contains(key) && own.get_value(key) is Some(value) {
+            if physical_equal(pseudo_vars, vars) { pseudo_vars = vars.copy() }
+            pseudo_vars[key] = value
+          }
+        }
+      }
+      hints.pseudo_styles[(layout_id(el), tag)] = box_input_style(
+        own, pseudo_vars, disabled, hidden,
+      )
+    }
+    if !before.is_empty() { pseudo("#pseudo::before", before) }
+    if !after.is_empty() { pseudo("#pseudo::after", after) }
     if insets {
       if properties.any(fn(k) { k.has_prefix("scroll-margin") }) {
         let target = match el.tag {
@@ -526,8 +616,11 @@ fn resolve_display_vars(
         effects[layout_id(el)] = { focus, sticky, stop_x, stop_y, no_marker: none, clip }
       }
     }
-    if scrollbar && (rules.has("scrollbar-gutter") || rules.has("overflow") || rules.has("overflow-y") || rules.has("overflow-x")) &&
-       rules.get_value("-emoon-scrollbar-display") != Some("none") {
+    let local_bar = rules.has("scrollbar-gutter") || rules.has("overflow") ||
+      rules.has("overflow-y") || rules.has("overflow-x")
+    if scrollbar && (local_bar || el.tag == "html" || el.tag == "body") {
+      let hide = resolved("-emoon-scrollbar-display", "auto") == "none"
+      let custom = rules.has("-emoon-scrollbar-size") || rules.has("-emoon-scrollbar-height")
       let gutter = resolved("scrollbar-gutter","auto")
       let mode = resolved("scrollbar-width","auto")
       // Chromium on Linux uses non-overlay 15px scrollbars at scale 1.
@@ -537,12 +630,35 @@ fn resolve_display_vars(
         if value == "0" { return 0.0 }
         font_px(value,0).unwrap_or(15.0).max(0.0)
       }
-      if (!hide_scrollbars || gutter != "auto") &&
+      // Standard scrollbar properties belong to HTML. The legacy
+      // pseudo may instead style the document through its body.
+      if el.tag == "html" && hints.viewport_bar is Some(_) {
+        body_can_style_bar = !custom && mode == "auto"
+        hints.viewport_bar = if (hide && mode == "auto") || mode == "none" {
+          None
+        } else {
+          Some({
+            width: size("-emoon-scrollbar-size"), height: size("-emoon-scrollbar-height"),
+            stable: gutter.contains("stable"), both: gutter.contains("both-edges"),
+            custom: custom && mode == "auto", vertical: false, horizontal: false,
+          })
+        }
+      } else if el.tag == "body" && body_can_style_bar && hints.viewport_bar is Some(bar) {
+        if hide {
+          hints.viewport_bar = None
+        } else if custom {
+          hints.viewport_bar = Some({
+            ..bar, width: size("-emoon-scrollbar-size"), height: size("-emoon-scrollbar-height"),
+            custom: true,
+          })
+        }
+      }
+      if local_bar && !hide && (!hide_scrollbars || gutter != "auto") &&
          gutter is ("auto" | "stable" | "stable both-edges" | "both-edges stable") &&
          mode is ("auto" | "thin") {
         gutters[layout_id(el)] = { width:size("-emoon-scrollbar-size"), height:size("-emoon-scrollbar-height"),
           stable: gutter != "auto", both: gutter.contains("both-edges"),
-          custom: rules.has("-emoon-scrollbar-size") || rules.has("-emoon-scrollbar-height"),
+          custom,
           vertical:false, horizontal:false }
       }
     }

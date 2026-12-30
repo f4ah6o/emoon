@@ -514,6 +514,25 @@ fn main {
     let _ = rt.shutdown()
     c_exit(1)
   }
+  if run_build_main_backend(
+      rt,
+      app_dir,
+      app_manifest,
+      user_data_dir,
+      exec_path,
+      packaged,
+      app_args,
+      test_driver,
+    ) is Some(heme_status) {
+    let shutdown = rt.shutdown()
+    if heme_status != 0 || shutdown is Err(_) {
+      println("emoon: app execution or teardown failed")
+      c_exit(1)
+    }
+    println("emoon: app '" + app_manifest.name + "' exited cleanly")
+    return
+  }
+
   let bootstrap = if app_dir != "" {
     main_bootstrap_dir(
       app_dir,

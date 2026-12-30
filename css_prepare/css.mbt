@@ -978,6 +978,14 @@ fn desktop_pointer_media(query : String) -> String? {
 }
 
 ///|
+/// Use the same selector parser for CSS extracted from a style element
+/// and CSS submitted as a separate live sheet. The HTML parser keeps
+/// author text for scripts and the DOM separate from these style inputs.
+pub fn prepare_embedded_selectors(css : String) -> String {
+  if css.contains("::-webkit-scrollbar") { normalize_selectors(css, true) } else { css }
+}
+
+///|
 fn normalize_selectors(css : String, scoped : Bool, has_list? : ((String) -> String?)? = None) -> String {
   let lower_css = if scoped { css.to_lower() } else { css }
   if has_list is None && !css.contains(":empty") && !css.contains(":where(:scope,*)") &&
@@ -1283,6 +1291,8 @@ pub fn prepare_external_css(
   }
   finalize_css_variables(vars)
   let out : Array[String] = [
+    // Direction hints have zero specificity and precede all author rules.
+    ":where([dir=rtl i]){direction:rtl}:where([dir=ltr i]){direction:ltr}" +
     "a { color: inherit; text-decoration: none; } img { background-color: transparent; } progress { display: inline-block; width: 200px; height: 6px; background-color: rgba(255,255,255,0.28); border-radius: 3px; }",
   ]
   for sheet in active_sheets {

@@ -2399,31 +2399,6 @@ test('CP97 authored body hit fixture keeps exact event target counters across id
   }
 })
 
-test('CP98 authored positioned overflow fixture reports actual owner and inner scroll separately', () => {
-  const win=renderer(),doc=win.document
-  const html=readFileSync(new URL('../pair/examples/cp98-positioned-overflow-app/index.html',import.meta.url),'utf8')
-  const css=[...html.matchAll(/<style[^>]*>([\s\S]*?)<\/style>/g)].map(x=>x[1])
-  win.__emoonSetBodyHtml(html,css.map((_,i)=>['style',i]))
-  runInNewContext(/<script>([\s\S]*?)<\/script>/.exec(html)[1],win)
-  const scenario=JSON.parse(readFileSync(new URL('../pair/examples/cp98-positioned-overflow.json',import.meta.url),'utf8'))
-  const owner=doc.getElementById('owner'),port=doc.getElementById('port'),tile=doc.getElementById('tile')
-  const routed=['','front','tile','floor','inner','tile','','tile','reset','front']
-  const metrics=(inn,out)=>win.__emoonScrollMetrics([[owner._uid,0,out,155,130,204,150],[port._uid,0,inn,90,105,320,190]])
-  metrics(0,0)
-  for(const [i,step] of scenario.steps.entries()){
-    if(step.action){
-      const [x,y]=step.action.at
-      if(step.action.type==='wheel'){win.__emoonWheel(tile._uid,x,y,0,120);metrics(85,20)}
-      else assert.equal(win.__emoonPointerClick(routed[i],x,y,-1),true)
-    }
-    assert.equal(doc.getElementById('status').textContent,scenario.probes[step.ready[0]].text)
-    assert.equal(port.scrollTop,i>=4&&i<=7?85:0)
-    assert.equal(owner.scrollTop,i===6||i===7?20:0)
-    const snapshot=win.__emoonLayoutSnapshot(340,240)
-    assert.match(snapshot.html,/<aside[^>]*id="tile"/)
-  }
-})
-
 test('disabled controls keep pointer events and suppress native mouse activation', () => {
   const win = renderer(), doc = win.document
   for (const tag of ['button', 'input', 'textarea', 'select']) {
@@ -2541,6 +2516,303 @@ test('disabled is reflected by form controls and stays distinct from group disab
   assert.equal(option.matches(':disabled'), true)
   group.disabled = false
   assert.equal(option.matches(':enabled'), true)
+})
+
+test('point queries keep pending targets separate from the displayed frame', () => {
+  const requests = []
+  let upper, lower
+  const win = renderer({innerWidth:320, innerHeight:240, __emoonMeasureSnapshot(input) {
+    const q = JSON.parse(input)
+    requests.push(q)
+    const ids = [q.scratchRevision == null ? lower._uid : upper._uid, -2, -1]
+    return JSON.stringify(q.all ? ids : ids.slice(0, 1))
+  }})
+  const doc = win.document
+  lower = doc.createElement('div')
+  lower.id = 'same'
+  doc.body.append(lower)
+  win.__emoonLayoutSnapshot(320,240)
+  assert.equal(doc.elementFromPoint(10,20), lower)
+  assert.deepEqual(requests[0], {hitPoint:[10,20], all:false})
+  upper = lower.cloneNode(true)
+  upper.setAttribute('data-crater-domid', String(lower._uid))
+  doc.body.append(upper)
+  assert.equal(doc.elementFromPoint('10',20), upper)
+  assert.deepEqual(Array.from(doc.elementsFromPoint(10,20)), [upper,doc.body,doc.documentElement])
+  assert.equal(requests[1].queryUid, -1)
+  assert.equal(requests[1].html.split('data-crater-domid="' + lower._uid + '"').length, 2)
+  assert.ok(requests[1].html.includes('data-crater-domid="' + upper._uid + '"'))
+  assert.deepEqual(requests[2], {hitPoint:[10,20], all:true, scratchRevision:requests[1].scratchRevision})
+  assert.ok(win.__emoonNeedsLayout())
+  assert.equal(win.__emoonMeasureSnapshot, undefined)
+  upper.remove()
+  assert.equal(doc.elementFromPoint(10,20), null)
+  assert.ok(requests[3].html)
+  assert.notEqual(requests[1].scratchRevision, requests[3].scratchRevision)
+  win.__emoonLayoutSnapshot(320,240)
+  assert.equal(doc.elementFromPoint(10,20), lower)
+  assert.deepEqual(requests[4], requests[0])
+})
+
+test('point queries validate coordinates and the rounded viewport without measuring outside', () => {
+  let calls = 0
+  const win = renderer({innerWidth:320, innerHeight:240, __emoonMeasureSnapshot() {
+    calls++
+    return '[-1]'
+  }})
+  const doc = win.document
+  for (const f of ['elementFromPoint','elementsFromPoint']) {
+    assert.equal(doc[f].length, 2)
+    for (const args of [[],[5],[5,NaN],[Infinity,5],[5,undefined],[1n,2]])
+      assert.throws(() => doc[f](...args), {name:'TypeError'})
+  }
+  for (const [x,y] of [[-0.5,10],[0,-1],[319.5,10],[10,239.5],[320,240],[0,3.5e38]]) {
+    assert.equal(doc.elementFromPoint(x,y), null)
+    assert.equal(doc.elementsFromPoint(x,y).length, 0)
+  }
+  assert.equal(calls, 0)
+  assert.equal(doc.elementFromPoint(-0.499,null), doc.documentElement)
+  assert.deepEqual(Array.from(doc.elementsFromPoint(319.49,239.49)), [doc.documentElement])
+  assert.equal(calls, 2)
+})
+
+test('point reads reuse a pending scroll measurement without acknowledging the request', () => {
+  const calls = []
+  let tile
+  const win = renderer({__emoonMeasureSnapshot(value) {
+    const q = JSON.parse(value)
+    calls.push(q)
+    return q.hitPoint ? JSON.stringify([tile._uid]) : '[0,0,90,80,0,0,90,80,90,80,90,200,0,120]'
+  }})
+  const doc = win.document
+  const port = doc.createElement('div')
+  tile = doc.createElement('div')
+  port.append(tile)
+  doc.body.append(port)
+  win.__emoonLayoutSnapshot(320,240)
+  port.scrollTop = 900
+  assert.equal(port.scrollTop, 120)
+  assert.equal(doc.elementFromPoint(15,20), tile)
+  assert.equal(calls.length, 2)
+  assert.deepEqual(calls[1], {hitPoint:[15,20], all:false, scratchRevision:calls[0].scratchRevision})
+  const snapshot = win.__emoonLayoutSnapshot(320,240)
+  assert.deepEqual(Array.from(snapshot.scrolls, row => Array.from(row)), [[port._uid,0,120]])
+  win.__emoonScrollMetrics([[port._uid,0,120,90,80,90,200]])
+  assert.equal(doc.elementFromPoint(15,20), tile)
+  assert.deepEqual(calls[2], {hitPoint:[15,20], all:false})
+})
+
+test('page client reads share a private viewport with scroll reads during mutations and resize', () => {
+  const requests = []
+  let answer = [730,570,0,0,645,385]
+  const measure = Object.assign(input => {
+    const q = JSON.parse(input)
+    requests.push(q)
+    assert.equal(q.queryUid ?? q.cachedUid, -1)
+    return JSON.stringify(answer)
+  }, {viewport:true})
+  const win = renderer({innerWidth:660,innerHeight:400,__emoonMeasureSnapshot:measure})
+  const doc = win.document, root = doc.scrollingElement
+  const read = () => [root.clientWidth,root.clientHeight,root.scrollWidth,root.scrollHeight]
+  doc.body.append(doc.createElement('main'))
+  assert.deepEqual(read(), [645,385,730,570])
+  assert.equal(requests.filter(q => q.html).length, 1)
+  win.__emoonLayoutSnapshot(660,400)
+  win.__emoonScrollMetrics([[-1,0,0,645,385,730,570]])
+  requests.length = 0
+  assert.deepEqual(read(), [645,385,730,570])
+  assert.equal(requests.length, 0)
+  answer = [660,400,0,0,660,400]
+  doc.body.className = 'short'
+  assert.deepEqual(read(), [660,400,660,400])
+  assert.equal(requests.filter(q => q.html).length, 1)
+  const clients = []
+  win.addEventListener('resize', () => clients.push(read()))
+  answer = [505,570,0,0,505,340]
+  win.__emoonLayoutSnapshot(520,340)
+  assert.deepEqual(clients, [[505,340,505,570]])
+  assert.deepEqual(read(), [505,340,505,570])
+  assert.equal(win.__emoonMeasureSnapshot, undefined)
+})
+
+test('dir reflects valid keywords while preserving authored casing for layout', () => {
+  const win = renderer(), doc = win.document, p = doc.createElement('main')
+  assert.equal(p.dir, '')
+  for (const [attr, expected] of [['RTL','rtl'],['ltr','ltr'],['aUtO','auto'],[' rtl ',''],['other','']]) {
+    p.dir = attr
+    assert.equal(p.dir, expected)
+    assert.equal(p.getAttribute('dir'), attr)
+    assert.equal(p.cloneNode().dir, expected)
+  }
+  p.dir = 'RTL'
+  doc.body.append(p)
+  assert.match(win.__emoonLayoutSnapshot().html, /<main [^>]*dir="RTL"/)
+})
+
+test('the viewport bridge resolves signed offsets before events and keeps clones distinct', () => {
+  const calls = [], events = []
+  const measure = Object.assign(input => {
+    const q = JSON.parse(input)
+    const uid = q.queryUid
+    const x = q.scrolls.find(r => r[0] === uid)[1]
+    calls.push([uid,x])
+    const clamped = Math.max(uid === -1 ? -170 : -210,Math.min(0,x))
+    return JSON.stringify(uid === -1 ? [830,385,clamped,0,660,385]
+      : [0,0,220,90,0,0,220,75,220,90,430,75,clamped,0])
+  }, {viewport:true})
+  const win = renderer({innerWidth:660,innerHeight:400,__emoonMeasureSnapshot:measure})
+  const doc = win.document, port = doc.createElement('main')
+  doc.documentElement.dir = 'rtl'
+  const copy = port.cloneNode()
+  doc.body.append(port, copy)
+  win.__emoonLayoutSnapshot(660,400)
+  const rows = (a,b) => [[-1,a,0,660,385,830,385],[copy._uid,b,0,220,75,430,75]]
+  win.__emoonScrollMetrics(rows(0,0))
+  copy.addEventListener('scroll', () => events.push(copy.scrollLeft))
+  win.addEventListener('scroll', () => events.push(win.scrollX))
+  copy.scrollLeft = -500
+  assert.equal(copy.scrollLeft, -210)
+  assert.equal(port.scrollLeft, 0)
+  win.scrollTo(-800,0)
+  assert.equal(win.pageXOffset, -170)
+  assert.deepEqual(calls, [[copy._uid,-500],[-1,-800]])
+  assert.deepEqual(events, [])
+  const frame = win.__emoonLayoutSnapshot()
+  assert.deepEqual(Array.from(frame.scrolls,a => [...a]), [[copy._uid,-210,0],[-1,-170,0]])
+  assert.equal(win.__emoonScrollMetrics(rows(-170,-210)), true)
+  assert.equal(win.__emoonScrollMetrics(rows(-170,-210)), false)
+  assert.deepEqual(events.sort((a,b) => a-b), [-210,-170])
+})
+
+test('wheel listeners on document-level targets default to passive and honor explicit options', () => {
+  const win = renderer(), doc = win.document, pane = doc.createElement('main')
+  doc.body.append(pane)
+  win.__emoonLayoutSnapshot(400,300)
+  const wheel = () => win.__emoonWheel(pane._uid, 7, 8, -120, 0)
+  // The vm context wrapper and its actual Window have distinct identities.
+  for (const el of [win.window,doc,doc.documentElement,doc.body,pane]) {
+    for (const options of [undefined,true,{capture:true},{passive:true},{passive:false}]) {
+      let calls = 0
+      function cancel(e) { ++calls; e.preventDefault() }
+      el.addEventListener('wheel', cancel, options)
+      assert.equal(wheel(), options?.passive ?? el !== pane)
+      el.removeEventListener('wheel', cancel, options)
+      assert.equal(wheel(), true)
+      assert.equal(calls, 1)
+    }
+  }
+})
+
+test('handleEvent is looked up on delivery and once is removed before nested wheel dispatch', () => {
+  const win = renderer(), el = win.document.createElement('div'), calls = []
+  win.document.body.append(el)
+  const wheel = () => el.dispatchEvent(new win.WheelEvent('wheel', {bubbles:true, cancelable:true}))
+  const listener = {handleEvent() { assert.fail('stale method') }}
+  el.addEventListener('wheel', listener, {once:true})
+  listener.handleEvent = function(e) {
+    calls.push([this === listener,e.currentTarget === el,e.target === el])
+    assert.equal(wheel(), true)
+    e.preventDefault()
+  }
+  assert.equal(wheel(), false)
+  assert.equal(wheel(), true)
+  assert.deepEqual(calls, [[true,true,true]])
+})
+
+test('global scroll methods default to Window and keep an explicit receiver', () => {
+  const win = renderer()
+  const actual = runInNewContext(`(() => {
+    const port = document.createElement('main'), calls = []
+    function observe(e) { calls.push([this === window, e.target === this, e.eventPhase]) }
+    addEventListener('scroll', observe)
+    dispatchEvent(new Event('scroll'))
+    removeEventListener('scroll', observe)
+    dispatchEvent(new Event('scroll'))
+    const {addEventListener:listen, removeEventListener:off, dispatchEvent:send} = window
+    for (const target of [null,port]) {
+      listen.call(target,'scroll',observe)
+      send.call(target,new Event('scroll'))
+      off.call(target,'scroll',observe)
+      send.call(target,new Event('scroll'))
+    }
+    return JSON.stringify(calls)
+  })()`, win)
+  assert.deepEqual(JSON.parse(actual), [[true,true,2],[true,true,2],[false,true,2]])
+})
+
+test('a detached wheel target retains local propagation without reaching the document', () => {
+  const win = renderer(), doc = win.document
+  const panel = doc.createElement('div'), child = doc.createElement('i'), calls = []
+  doc.body.append(panel)
+  panel.append(child)
+  const nodes = [child,panel,doc.body,doc.documentElement,doc,win]
+  nodes.forEach((node,i) => node.addEventListener('wheel', () => calls.push(i)))
+  const wheel = () => child.dispatchEvent(new win.WheelEvent('wheel',{bubbles:true}))
+  wheel()
+  panel.remove()
+  wheel()
+  assert.deepEqual(calls,[0,1,2,3,4,5,0,1])
+})
+
+test('vertical offsets from a bottom origin stay signed until native layout clamps them', () => {
+  const measurements = [], events = []
+  let height = 286
+  const measure = Object.assign(data => {
+    const {queryUid, scrolls} = JSON.parse(data)
+    const [,x,y] = scrolls.find(row => row[0] === queryUid) ?? [queryUid,0,0]
+    measurements.push([x,y])
+    const top = Math.max(164 - height, Math.min(0,y))
+    return JSON.stringify([0,0,200,164,0,0,185,164,200,164,185,height,0,top])
+  }, {viewport:true})
+  const win = renderer({__emoonMeasureSnapshot:measure})
+  const doc = win.document, p = doc.createElement('main')
+  doc.body.append(p)
+  win.__emoonLayoutSnapshot(660,400)
+  const rows = y => [[p._uid,0,y,185,164,185,height]]
+  win.__emoonScrollMetrics(rows(0))
+  p.addEventListener('scroll', () => events.push(p.scrollTop))
+  p.scrollTop = -1.5
+  assert.equal(p.scrollTop, -1)
+  p.scrollBy({top:-500})
+  assert.equal(p.scrollTop, -122)
+  assert.deepEqual(measurements, [[0,-1],[0,-501]])
+  assert.deepEqual(events, [])
+  const frame = win.__emoonLayoutSnapshot()
+  assert.deepEqual(Array.from(frame.scrolls, row => [...row]), [[p._uid,0,-122]])
+  assert.equal(win.__emoonScrollMetrics(rows(-122)), true)
+  assert.equal(win.__emoonScrollMetrics(rows(-122)), false)
+  assert.deepEqual(events, [-122])
+  height = 164
+  p.style.height = '164px'
+  assert.equal(p.scrollTop, 0)
+  height = 286
+  p.style.height = '286px'
+  assert.equal(p.scrollTop, 0)
+})
+
+test('CP98 authored positioned overflow fixture reports actual owner and inner scroll separately', () => {
+  const win=renderer(),doc=win.document
+  const html=readFileSync(new URL('../pair/examples/cp98-positioned-overflow-app/index.html',import.meta.url),'utf8')
+  const css=[...html.matchAll(/<style[^>]*>([\s\S]*?)<\/style>/g)].map(x=>x[1])
+  win.__emoonSetBodyHtml(html,css.map((_,i)=>['style',i]))
+  runInNewContext(/<script>([\s\S]*?)<\/script>/.exec(html)[1],win)
+  const scenario=JSON.parse(readFileSync(new URL('../pair/examples/cp98-positioned-overflow.json',import.meta.url),'utf8'))
+  const owner=doc.getElementById('owner'),port=doc.getElementById('port'),tile=doc.getElementById('tile')
+  const routed=['','front','tile','floor','inner','tile','','tile','reset','front']
+  const metrics=(inn,out)=>win.__emoonScrollMetrics([[owner._uid,0,out,155,130,204,150],[port._uid,0,inn,90,105,320,190]])
+  metrics(0,0)
+  for(const [i,step] of scenario.steps.entries()){
+    if(step.action){
+      const [x,y]=step.action.at
+      if(step.action.type==='wheel'){win.__emoonWheel(tile._uid,x,y,0,120);metrics(85,20)}
+      else assert.equal(win.__emoonPointerClick(routed[i],x,y,-1),true)
+    }
+    assert.equal(doc.getElementById('status').textContent,scenario.probes[step.ready[0]].text)
+    assert.equal(port.scrollTop,i>=4&&i<=7?85:0)
+    assert.equal(owner.scrollTop,i===6||i===7?20:0)
+    const snapshot=win.__emoonLayoutSnapshot(340,240)
+    assert.match(snapshot.html,/<aside[^>]*id="tile"/)
+  }
 })
 
 test('CP100 actual button fixture preserves disabled native and script event paths', () => {

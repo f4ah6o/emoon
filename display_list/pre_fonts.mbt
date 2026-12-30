@@ -4,6 +4,9 @@
 // Static HTML keeps the HTML parser's normal implied end tags.
 fn parse_layout_document(source : String) -> @html.Document {
   let doc = parse_preformatted_document(source)
+  for i, sheet in doc.stylesheets {
+    doc.stylesheets[i] = @css_prepare.prepare_embedded_selectors(sheet)
+  }
   if !source.contains("<emoon-p ") { return doc }
   fn restore(parent : @html.Element) -> Unit {
     for i, child in parent.children {

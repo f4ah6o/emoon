@@ -700,16 +700,16 @@ test "a renderer deadline during submission is handled once before the next redr
       #|  setTimeout(() => clock.calls.push('next'), 0);
       #|}, 20);
       #|const cancelled = setTimeout(() => clock.calls.push('cancelled'), 25);
-    assert_true(win.renderer_ctx.eval_script(script, "clock") is Ok(_))
+    assert_true(win.renderer_eval_script(script, "clock") is Ok(_))
     assert_true(sync_renderer_dom(rt, 1UL))
     assert_eq(
-      win.renderer_ctx.eval_json("clock.calls", "frame"),
+      win.renderer_eval_json("clock.calls", "frame"),
       Some("[\"tick\",\"due\"]"),
     )
     guard win.layout.get_bounding_client_rect("panel") is Some(box) else { fail("panel") }
     assert_eq(box.width, 76.0)
     assert_eq(
-      win.renderer_ctx.eval_json("clearInterval(pulse);__emoonRunTimers();clock.calls", "next"),
+      win.renderer_eval_json("clearInterval(pulse);__emoonRunTimers();clock.calls", "next"),
       Some("[\"tick\",\"due\",\"next\"]"),
     )
   })
@@ -740,17 +740,247 @@ test "a hover reflow keeps the original timer boundary for the whole frame" {
       #|});
       #|__emoonPointerAt(null, 12, 12, false);
       #|setTimeout(() => clock.calls.push('due'), 15);
-    assert_true(win.renderer_ctx.eval_script(script, "clock") is Ok(_))
+    assert_true(win.renderer_eval_script(script, "clock") is Ok(_))
     assert_true(sync_renderer_dom(rt, 1UL))
     assert_eq(
-      win.renderer_ctx.eval_json("clock.calls", "frame"),
+      win.renderer_eval_json("clock.calls", "frame"),
       Some("[\"enter\",\"due\"]"),
     )
     guard win.layout.get_bounding_client_rect("panel") is Some(box) else { fail("panel") }
     assert_eq(box.width, 56.0)
     assert_eq(
-      win.renderer_ctx.eval_json("__emoonRunTimers();clock.calls", "next"),
+      win.renderer_eval_json("__emoonRunTimers();clock.calls", "next"),
       Some("[\"enter\",\"due\",\"new\"]"),
+    )
+  })
+}
+
+///|
+test "synchronous point queries respect stacking, clipping, mutations and pending scroll" {
+  if is_stub_shim() { return }
+  let html =
+    #|<!doctype html><html><head><style>html,body{margin:0}body{height:200px}#wrap{position:relative;overflow:hidden;width:90px;height:80px}#floor{position:absolute;left:0;top:0;width:260px;height:120px;z-index:-1}#long{height:200px}#chip{position:absolute;left:10px;top:10px;width:190px;height:45px;opacity:0}</style></head><body><div id="floor"></div><div id="wrap"><div id="long"></div><div id="chip"></div></div></body></html>
+  let vfs = @assets.Vfs::new().add_utf8("points.html", html)
+  with_runtime(vfs, rt => {
+    assert_eq(dispatch_window(rt, "[\"create\",\"view\",320,240]"), 1)
+    assert_eq(dispatch_window(rt, "[\"loadFile\",1,\"points.html\",null]"), 1)
+    guard rt.windows.get(1UL) is Some(win) else { fail("missing window") }
+    assert_true(sync_renderer_dom(rt, 1UL))
+    let script =
+      #|(()=> {
+      #|  const wrap = document.querySelector('#wrap');
+      #|  const top = document.querySelector('#chip');
+      #|  const label = n => n && (n.id || n.localName);
+      #|  const first = () => label(document.elementFromPoint(25,25));
+      #|  const stack = () => document.elementsFromPoint(25,25).map(label).join(' ');
+      #|  const result = [first(), stack(), label(document.elementFromPoint(150,25))];
+      #|  top.style.pointerEvents = 'none';
+      #|  result.push(first(), stack());
+      #|  top.style.pointerEvents = 'auto';
+      #|  const copy = top.cloneNode(true);
+      #|  copy.setAttribute('data-crater-domid', String(top._uid || 2));
+      #|  wrap.appendChild(copy);
+      #|  result.push(document.elementFromPoint(25,25) === copy);
+      #|  copy.remove();
+      #|  wrap.scrollTop = 900;
+      #|  result.push(first(), stack(), wrap.scrollTop);
+      #|  wrap.scrollTop = 0;
+      #|  result.push(first(), stack());
+      #|  return result;
+      #|})()
+    // The duplicate must not alias the committed target, and scratch
+    // reads must not move the displayed scroll port or consume layout.
+    let layouts = win.layout.layout_pass_count()
+    let expected =
+      #|["chip","chip long wrap body floor html","body","long","long wrap body floor html",true,"long","long wrap body floor html",120,"chip","chip long wrap body floor html"]
+    assert_eq(
+      win.renderer_eval_json(script, "points"),
+      Some(expected),
+    )
+    assert_eq(win.layout.layout_pass_count(), layouts)
+    assert_true(sync_renderer_dom(rt, 1UL))
+    assert_eq(win.renderer_eval_json("document.elementFromPoint(25,25).id", "live"), Some("\"chip\""))
+  })
+}
+
+///|
+test "synchronous page clients include a newly required bar before a frame is published" {
+  if is_stub_shim() { return }
+  let html =
+    #|<!doctype html><html><head><style>html,body{margin:0}#doc{width:60px;height:80px}#pin{position:fixed;right:0;top:40px;width:8px;height:20px}</style></head><body><div id="doc"></div><aside id="pin"></aside></body></html>
+  let vfs = @assets.Vfs::new().add_utf8("client.html", html)
+  with_runtime(vfs, rt => {
+    assert_eq(dispatch_window(rt, "[\"create\",\"view\",660,400]"), 1)
+    assert_eq(dispatch_window(rt, "[\"loadFile\",1,\"client.html\",null]"), 1)
+    guard rt.windows.get(1UL) is Some(win) else { fail("missing window") }
+    assert_true(sync_renderer_dom(rt, 1UL))
+    let script =
+      #|(() => {
+      #|  const e = document.documentElement, d = document.querySelector('#doc');
+      #|  const read = () => [e.clientWidth,e.clientHeight,e.scrollWidth,e.scrollHeight,window.scrollX,window.scrollY];
+      #|  const samples = [read()];
+      #|  window.moved = 0;
+      #|  window.addEventListener('scroll', () => window.moved++);
+      #|  d.style.height = '401px';
+      #|  samples.push(read());
+      #|  d.style.width = '650px';
+      #|  d.style.height = '420px';
+      #|  window.scrollTo(1000,1000);
+      #|  samples.push(read(),document.elementFromPoint(640,45)?.id);
+      #|  d.style.height = '80px';
+      #|  samples.push(read(),window.moved);
+      #|  return samples;
+      #|})()
+    let layouts = win.layout.layout_pass_count()
+    let expected =
+      #|[[660,400,660,400,0,0],[645,400,645,401,0,0],[645,385,650,420,5,35],"pin",[660,400,660,400,0,0],0]
+    assert_eq(
+      win.renderer_eval_json(script, "clients"),
+      Some(expected),
+    )
+    assert_eq(win.layout.layout_pass_count(), layouts)
+    assert_true(sync_renderer_dom(rt, 1UL))
+    assert_eq(
+      win.renderer_eval_json("[document.scrollingElement.clientWidth,window.scrollY,window.moved]", "frame"),
+      Some("[660,0,0]"),
+    )
+  })
+}
+
+///|
+test "horizontal RTL requests use signed private geometry and notify only after publication" {
+  if is_stub_shim() { return }
+  let html =
+    #|<!doctype html><html><head><style>html,body{margin:0}main{width:220px;height:90px;overflow:auto}div{width:430px;height:30px}footer{width:830px;height:30px}</style></head><body><main id="port"><div id="lane"></div></main><footer></footer></body></html>
+  let vfs = @assets.Vfs::new().add_utf8("inline.html", html)
+  with_runtime(vfs, rt => {
+    assert_eq(dispatch_window(rt, "[\"create\",\"view\",660,400]"), 1)
+    assert_eq(dispatch_window(rt, "[\"loadFile\",1,\"inline.html\",null]"), 1)
+    guard rt.windows.get(1UL) is Some(win) else { fail("missing window") }
+    assert_true(sync_renderer_dom(rt, 1UL))
+    let script =
+      #|(() => {
+      #|  const e = document.documentElement, p = document.querySelector('#port');
+      #|  const lane = document.querySelector('#lane'), wide = document.querySelector('footer');
+      #|  const read = () => [window.scrollX,p.scrollLeft,p.scrollWidth,lane.getBoundingClientRect().x];
+      #|  window.calls = [0,0];
+      #|  window.addEventListener('scroll', () => window.calls[0]++);
+      #|  p.addEventListener('scroll', () => window.calls[1]++);
+      #|  e.dir = 'RTL';
+      #|  p.scrollLeft = -50;
+      #|  window.scrollTo(-70,0);
+      #|  const samples = [read()];
+      #|  p.scrollBy({left:-900});
+      #|  window.scrollBy({left:-900});
+      #|  samples.push(read());
+      #|  lane.style.width = '110px';
+      #|  wide.style.width = '380px';
+      #|  samples.push(read());
+      #|  lane.style.width = '430px';
+      #|  wide.style.width = '830px';
+      #|  samples.push(read());
+      #|  p.style.direction = 'ltr';
+      #|  p.scrollLeft = -80;
+      #|  samples.push(read());
+      #|  p.scrollLeft = 36;
+      #|  window.scrollTo(-45,0);
+      #|  samples.push(read(),window.calls);
+      #|  return samples;
+      #|})()
+    let layouts = win.layout.layout_pass_count()
+    let expected =
+      #|[[-70,-50,430,350],[-170,-210,430,610],[0,0,220,550],[0,0,430,230],[0,0,430,440],[-45,36,430,449],[0,0]]
+    assert_eq(
+      win.renderer_eval_json(script, "signed"),
+      Some(expected),
+    )
+    assert_eq(win.layout.layout_pass_count(), layouts)
+    assert_true(sync_renderer_dom(rt, 1UL))
+    assert_eq(
+      win.renderer_eval_json("[window.scrollX,document.querySelector('#port').scrollLeft,window.calls]", "published"),
+      Some("[-45,36,[1,1]]"),
+    )
+  })
+}
+
+///|
+test "renderer globals and wheel listener defaults decide whether native scrolling is allowed" {
+  if is_stub_shim() { return }
+  let html = "<!doctype html><html><body><main><div></div></main></body></html>"
+  let vfs = @assets.Vfs::new().add_utf8("events.html", html)
+  with_runtime(vfs, rt => {
+    assert_eq(dispatch_window(rt, "[\"create\",\"view\",400,300]"), 1)
+    assert_eq(dispatch_window(rt, "[\"loadFile\",1,\"events.html\",null]"), 1)
+    guard rt.windows.get(1UL) is Some(win) else { fail("missing window") }
+    assert_true(sync_renderer_dom(rt, 1UL))
+    let script =
+      #|(() => {
+      #|  const pane = document.querySelector('main'), field = pane.firstChild, calls = [];
+      #|  const wheel = () => field.dispatchEvent(new WheelEvent('wheel',{bubbles:true,cancelable:true}));
+      #|  function observe(e) { e.preventDefault(); calls.push([this === window,e.defaultPrevented]); }
+      #|  const active = {handleEvent(e) { e.preventDefault(); calls.push([this === active,e.defaultPrevented]); }};
+      #|  addEventListener('wheel',observe);
+      #|  const allowed = [wheel()];
+      #|  removeEventListener('wheel',observe);
+      #|  document.addEventListener('wheel',active,{passive:false,once:true});
+      #|  allowed.push(wheel(),wheel());
+      #|  document.body.addEventListener('wheel',active);
+      #|  allowed.push(wheel());
+      #|  pane.remove();
+      #|  allowed.push(wheel());
+      #|  return [allowed,calls];
+      #|})()
+    assert_eq(
+      win.renderer_eval_json(script, "delegated"),
+      Some("[[true,false,true,true,true],[[true,false],[true,true],[true,false]]]"),
+    )
+  })
+}
+
+///|
+test "a bottom-origin column exposes clamped geometry, reveal and deferred notifications" {
+  if is_stub_shim() { return }
+  let html =
+    #|<!doctype html><html><head><style>html,body{margin:0}main{display:flex;flex-direction:column-reverse;overflow:auto;width:200px;height:164px}article{flex:none;width:144px;height:286px;position:relative}aside{position:absolute;left:4px;top:6px;width:50px;height:24px}</style></head><body><main id="port"><article id="lane"><aside id="goal"></aside></article></main></body></html>
+  let vfs = @assets.Vfs::new().add_utf8("bottom.html", html)
+  with_runtime(vfs, rt => {
+    assert_eq(dispatch_window(rt, "[\"create\",\"view\",660,400]"), 1)
+    assert_eq(dispatch_window(rt, "[\"loadFile\",1,\"bottom.html\",null]"), 1)
+    guard rt.windows.get(1UL) is Some(win) else { fail("missing window") }
+    assert_true(sync_renderer_dom(rt, 1UL))
+    let script =
+      #|(() => {
+      #|  const [p,l,g]=['port','lane','goal'].map(n=>document.getElementById(n));
+      #|  const read=()=>[p.scrollLeft,p.scrollTop,p.clientWidth,p.clientHeight,p.scrollWidth,p.scrollHeight,
+      #|    l.getBoundingClientRect().x,l.getBoundingClientRect().y,g.getBoundingClientRect().x,g.getBoundingClientRect().y];
+      #|  window.calls = []
+      #|  p.addEventListener('scroll',()=>window.calls.push(p.scrollTop))
+      #|  p.scrollTop=-40
+      #|  const a=[read()]
+      #|  p.scrollBy({top:-500})
+      #|  a.push(read())
+      #|  l.style.height='70px'
+      #|  a.push(read())
+      #|  l.style.height='286px'
+      #|  a.push(read())
+      #|  p.scrollTo({top:30})
+      #|  a.push(read())
+      #|  g.scrollIntoView({block:'nearest',inline:'nearest'})
+      #|  a.push(read(),[...window.calls])
+      #|  return a
+      #|})()
+    let layouts = win.layout.layout_pass_count()
+    assert_eq(
+      win.renderer_eval_json(script, "reverse"),
+      Some(
+        #|[[0,-40,185,164,185,286,0,-82,4,-76],[0,-122,185,164,185,286,0,0,4,6],[0,0,200,164,200,164,0,94,4,100],[0,0,185,164,185,286,0,-122,4,-116],[0,0,185,164,185,286,0,-122,4,-116],[0,-116,185,164,185,286,0,-6,4,0],[]]
+      ),
+    )
+    assert_eq(win.layout.layout_pass_count(), layouts)
+    assert_true(sync_renderer_dom(rt, 1UL))
+    assert_eq(
+      win.renderer_eval_json("[document.getElementById('port').scrollTop,window.calls]", "published"),
+      Some("[-116,[-116]]"),
     )
   })
 }

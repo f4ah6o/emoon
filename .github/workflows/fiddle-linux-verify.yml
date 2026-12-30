@@ -114,8 +114,13 @@ jobs:
               --filter 'a deadline crossed in layout updates the submitted frame once without starving paint' \
               --filter 'a deadline crossed before resize delivery is not lost on the next layout pass' \
               --filter 'follow-up IPC on alternating windows cannot starve input and timers' \
+              --filter 'synchronous point queries respect stacking, clipping, mutations and pending scroll' \
+              --filter 'synchronous page clients include a newly required bar before a frame is published' \
+              --filter 'horizontal RTL requests use signed private geometry and notify only after publication' \
+              --filter 'renderer globals and wheel listener defaults decide whether native scrolling is allowed' \
+              --filter 'a bottom-origin column exposes clamped geometry, reveal and deferred notifications' \
               --report-out _work/cp102-timers/summary.json
-          jq -e '.ok and (.libnodeVersion | startswith("libnode:")) and (.results | length == 5 and all(.ok and .total == 1 and .passed == 1 and .failed == 0))' _work/cp102-timers/summary.json
+          jq -e '.ok and (.libnodeVersion | startswith("libnode:")) and (.results | length == 10 and all(.ok and .total == 1 and .passed == 1 and .failed == 0))' _work/cp102-timers/summary.json
 
       - name: Upload CP102 real linked renderer timer evidence
         if: always()
@@ -204,6 +209,9 @@ jobs:
             _work/cp21-fixture-failure/cp100-generated-targets/startup-stderr.txt
             _work/cp21-fixture-failure/cp102-translated-overflow/startup-stderr.txt
             _work/cp21-fixture-failure/cp103-visibility/startup-stderr.txt
+            _work/cp21-fixture-failure/cp108-point-viewport/startup-stderr.txt
+            _work/cp21-fixture-failure/cp110-rtl-wheel/startup-stderr.txt
+            _work/cp21-fixture-failure/cp112-reverse-column/startup-stderr.txt
 
       - name: Verify E0 real linked X11/Xvfb vertical slice (5 consecutive runs)
         run: |

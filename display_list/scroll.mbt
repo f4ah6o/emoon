@@ -19,6 +19,8 @@ priv struct ScrollPort {
   sticky_view : LayoutBox
   max_x : Double
   max_y : Double
+  reverse_x : Bool
+  reverse_y : Bool
   wheel_x : Bool
   wheel_y : Bool
   stop_x : Bool
@@ -110,6 +112,52 @@ fn ScrollState::hit(
 }
 
 ///|
+/// Read the already placed tree in front-to-back order. The renderer
+/// assigns positive identities to ordinary elements. Reserve -2 for
+/// body and -1 for the document element, which have no serialized UID.
+pub fn LiveDomLayout::committed_point_targets(
+  self : LiveDomLayout,
+  x : Double,
+  y : Double,
+  all : Bool,
+) -> Array[Int32] {
+  let result = []
+  guard x > -0.5 && y > -0.5 &&
+    x < self.viewport_w - 0.5 && y < self.viewport_h - 0.5 else { return result }
+  guard self.source is Some(source) else { return result }
+  let viewport = source.viewport.rect
+  // Blink bounds the query by the usable layout width, even when a
+  // matching gutter shifts the document origin away from the left edge.
+  if x >= viewport.width - 0.5 || y >= viewport.height - 0.5 { return result }
+  if source.paint.tag == "html" && source.root.style.display == None {
+    return if all { [-1] } else { [] }
+  }
+  // Blink checks the rounded viewport position, then intersects a CSS
+  // pixel at the subpixel query location with the clipped border boxes.
+  let left = (x * 64).floor() / 64
+  let top = (y * 64).floor() / 64
+  let hits = self.scroll.hits
+  for i = hits.length() - 1; i >= 0; i = i - 1 {
+    let (b, uid, _, corners) = hits[i]
+    if left + 1 <= b.x || top + 1 <= b.y ||
+      left >= b.x + b.width || top >= b.y + b.height ||
+      !inside_corners(corners, left.max(b.x), top.max(b.y)) {
+      continue
+    }
+    // A generated box targets its origin. Do not expose the layout's
+    // anonymous nodes or repeat an element already hit through a pseudo.
+    if b.tag == "html" { continue }
+    let id = if b.tag == "body" { -2 } else if uid == -2 || uid >= 0 {
+      uid
+    } else { continue }
+    if !all { return [id] }
+    if !result.contains(id) { result.push(id) }
+  }
+  result.push(-1)
+  result
+}
+
+///|
 /// Viewport border box for a live element, without the clip applied to
 /// pointer targets. Reading the last placed tree must not run layout from
 /// inside a renderer callback.
@@ -150,7 +198,9 @@ pub fn LiveDomLayout::copy_scroll_from(
   live : LiveDomLayout,
 ) -> Unit {
   if self.scroll.resize_y != live.scroll.resize_y { self.dirty = true }
-  self.set_scroll(live.scroll_x, live.scroll_y)
+  // The scratch tree can still have the old direction. Preserve the
+  // live signed coordinates until the new document clamps them.
+  self.set_page_position(live.scroll_x, live.scroll_y)
   self.scroll.resize_y = live.scroll.resize_y
   // Each placement replaces this map. A private layout may read the
   // last frame but must not publish a style change to the live page.
@@ -207,8 +257,8 @@ pub fn LiveDomLayout::wheel(
     // a small child at its edge must not shorten the parent's movement.
     let step_x = if discrete { delta_x.max(-p.rect.width).min(p.rect.width) } else { delta_x }
     let step_y = if discrete { delta_y.max(-p.rect.height).min(p.rect.height) } else { delta_y }
-    let sx = if p.wheel_x { (p.x + step_x).max(0.0).min(p.max_x) } else { p.x }
-    let sy = if p.wheel_y { (p.y + step_y).max(0.0).min(p.max_y) } else { p.y }
+    let sx = if p.wheel_x { clamp_scroll_axis(p.x + step_x, p.max_x, p.reverse_x) } else { p.x }
+    let sy = if p.wheel_y { clamp_scroll_axis(p.y + step_y, p.max_y, p.reverse_y) } else { p.y }
     if sx != p.x || sy != p.y {
       p.x = sx
       p.y = sy
@@ -254,20 +304,38 @@ pub fn LiveDomLayout::reset_scroll(self : LiveDomLayout) -> Unit {
 }
 
 ///|
+/// The page's client excludes visible bars. Reserved empty gutters
+/// affect the layout width but not the root clientWidth.
+pub fn LiveDomLayout::committed_viewport_client(
+  self : LiveDomLayout,
+) -> (Double, Double) {
+  if self.source is Some(source) {
+    (source.viewport.client_width, source.viewport.client_height)
+  } else {
+    (self.viewport_w, self.viewport_h)
+  }
+}
+
+///|
 /// Numeric tuples for the renderer. A negative id denotes the viewport.
 /// Include hidden ports for JS scrolling and passive overflow for CSSOM
 /// measurements. No element names or text cross the boundary.
 pub fn LiveDomLayout::scroll_metrics(self : LiveDomLayout) -> Json {
   let rows = []
   self.scroll.ports.each(fn(_, p) {
+    let (cw, ch) = if p.uid == -1 {
+      self.committed_viewport_client()
+    } else {
+      (p.rect.width, p.rect.height)
+    }
     rows.push(
       Json::array(
         [
           p.uid.to_double(),
           p.x,
           p.y,
-          p.rect.width,
-          p.rect.height,
+          cw,
+          ch,
           p.rect.width + p.max_x,
           p.rect.height + p.max_y,
         ].map(fn(n) { Json::number(n) }),
@@ -331,6 +399,7 @@ fn overflow_end(
   x_axis : Bool,
   positioned : PositionedOverflow,
   cache? : Map[Int32, Double],
+  reverse? : Bool = false,
 ) -> Double {
   if svg_viewport(node) { return 0.0 }
   // Ancestors and descendants can both ask for their scroll dimensions.
@@ -338,9 +407,18 @@ fn overflow_end(
   if cache is Some(values) && values.get(node.uid) is Some(value) {
     return value
   }
-  let mut end = match positioned.edges.get(node.uid) {
-    Some((right, bottom)) => if x_axis { right } else { bottom }
-    None => 0.0
+  // Measure all descendants from the same physical side, including
+  // embedded boxes whose own inline direction differs from this port.
+  let mut end = if reverse {
+    match positioned.starts.get(node.uid) {
+      Some((left, top)) => if x_axis { b.width - left } else { b.height - top }
+      None => 0.0
+    }
+  } else {
+    match positioned.edges.get(node.uid) {
+      Some((right, bottom)) => if x_axis { right } else { bottom }
+      None => 0.0
+    }
   }
   let mut j = 0
   for child in b.children {
@@ -354,19 +432,23 @@ fn overflow_end(
       continue
     }
     let (dx, dy) = positioned.translation(src, child)
-    let a = if x_axis { child.x + dx } else { child.y + dy }
+    let a = if x_axis {
+      if reverse { b.width - child.x - dx - child.width } else { child.x + dx }
+    } else {
+      if reverse { b.height - child.y - dy - child.height } else { child.y + dy }
+    }
     // Visible overflow propagates border edges. Margins participate only
     // in the containing flow, never in a passive element's own extent.
     end = end.max(a + (if x_axis { child.width } else { child.height }))
     // The line box (including the font descent) may overflow a fixed-height
     // parent even when the only image fits. Ordinary trailing block margins
     // still do not extend passive scroll bounds.
-    if !x_axis && single_image_line(node, src) {
+    if !x_axis && !reverse && single_image_line(node, src) {
       end = end.max(a + child.height + child.margin.bottom)
     }
     if (if x_axis { child.overflow_x } else { child.overflow_y }) == Visible &&
       !child.children.is_empty() {
-      end = end.max(a + overflow_end(src, child, x_axis, positioned, cache?))
+      end = end.max(a + overflow_end(src, child, x_axis, positioned, cache?, reverse~))
     }
   }
   if cache is Some(values) {
@@ -385,11 +467,10 @@ fn grid_flow_end(
   horizontal : Bool,
 ) -> Double? {
   let s = src.style
-  guard s.display is (Grid | InlineGrid) && s.writing_mode == HorizontalTb &&
-    s.direction == Ltr else { return None }
+  guard s.display is (Grid | InlineGrid) && s.writing_mode == HorizontalTb else { return None }
   let tracks = if horizontal { s.grid_template_columns } else { s.grid_template_rows }
   let align = if horizontal { s.justify_content } else { s.align_content }
-  guard !tracks.is_empty() && align is (Start | FlexStart | Stretch | Left | Center | End | FlexEnd) else {
+  guard !tracks.is_empty() && align is (Start | FlexStart | Stretch | Left | Right | Center | End | FlexEnd) else {
     return None
   }
   let gap = if horizontal { s.column_gap } else { s.row_gap }
@@ -427,15 +508,19 @@ fn grid_flow_end(
       return None
     }
   }
-  let start = if horizontal { b.border.left + b.padding.left } else { b.border.top + b.padding.top }
+  let reversed = horizontal && scrolls_left(s)
+  let start = if reversed { b.border.right + b.padding.right }
+    else if horizontal { b.border.left + b.padding.left } else { b.border.top + b.padding.top }
   let available = if horizontal {
-    b.width - start - b.border.right - b.padding.right
+    b.width - b.border.left - b.padding.left - b.border.right - b.padding.right
   } else {
     b.height - start - b.border.bottom - b.padding.bottom
   }
   let offset = match align {
     Center => (available - size) / 2.0
     End | FlexEnd => available - size
+    Left if reversed => available - size
+    Right if horizontal && !reversed => available - size
     _ => 0.0
   }
   Some(start + offset + size)
@@ -446,6 +531,7 @@ fn flow_end(
   src : @node.Node,
   b : @core_layout.Layout,
   horizontal : Bool,
+  reverse? : Bool = false,
 ) -> Double {
   if grid_flow_end(src, b, horizontal) is Some(edge) {
     return edge
@@ -464,15 +550,23 @@ fn flow_end(
     // coordinates. An in-flow box still occupies its pre-transform area
     // when it moves toward the start of the scrollport.
     let delta = if idx < src.children.length() {
-      let transform = src.children[idx].style.transform
-      if horizontal { transform.compute_translate_x(child.width) } else {
-        transform.compute_translate_y(child.height)
+      let style = src.children[idx].style
+      let transform = style.transform
+      if horizontal {
+        let width = (b.width - b.border.left - b.border.right - b.padding.left - b.padding.right).max(0.0)
+        transform.compute_translate_x(child.width) +
+          relative_inline_delta(style, width, scrolls_left(src.style))
+      } else {
+        let height = (b.height - b.border.top - b.border.bottom - b.padding.top - b.padding.bottom).max(0.0)
+        transform.compute_translate_y(child.height) + relative_block_delta(style, height)
       }
     } else { 0.0 }
     let edge = if horizontal {
-      child.x - delta + child.width + child.margin.right
+      if reverse { b.width - child.x + delta + child.margin.left }
+      else { child.x - delta + child.width + child.margin.right }
     } else {
-      child.y - delta + child.height + child.margin.bottom
+      if reverse { b.height - child.y + delta + child.margin.top }
+      else { child.y - delta + child.height + child.margin.bottom }
     }
     flow = flow.max(edge)
   }
@@ -501,13 +595,17 @@ fn scroll_limit(
   cache? : Map[Int32, Double],
 ) -> Double {
   if svg_viewport(src) { return 0.0 }
-  let flow = flow_end(src, b, horizontal)
-  let padded = if horizontal {
-    flow + b.padding.right + b.border.right - b.width
+  let reverse = if horizontal { reverse_scroll_x(src.style) } else { reverse_scroll_y(src.style) }
+  let flow = flow_end(src, b, horizontal, reverse~)
+  let size = if horizontal { b.width } else { b.height }
+  let trailing = if horizontal {
+    if reverse { b.padding.left + b.border.left } else { b.padding.right + b.border.right }
   } else {
-    flow + b.padding.bottom + b.border.bottom - b.height
+    if reverse { b.padding.top + b.border.top } else { b.padding.bottom + b.border.bottom }
   }
-  let visible = overflow_end(src, b, horizontal, positioned, cache?) - origin
+  let padded = flow + trailing - size
+  let start = if reverse { size - origin - client } else { origin }
+  let visible = overflow_end(src, b, horizontal, positioned, cache?, reverse~) - start
   scroll_range(client, (client + padded).max(visible))
 }
 
@@ -635,8 +733,7 @@ fn ScrollState::place(
   root : @node.Node,
   layout : @core_layout.Layout,
   paint : @model.PaintNode,
-  viewport_w : Double,
-  viewport_h : Double,
+  view : PageViewport,
   scroll_x : Double,
   scroll_y : Double,
   effects : Map[Int32, ScrollStyle],
@@ -653,61 +750,21 @@ fn ScrollState::place(
   self.by_id.clear()
   self.hits.clear()
   self.bounds.clear()
-  let viewport : LayoutBox = {
-    id: "",
-    tag: "",
-    x: 0,
-    y: 0,
-    width: viewport_w,
-    height: viewport_h,
-  }
-  let mut root_x = root.style.overflow_x
-  let mut root_y = root.style.overflow_y
-  // If both axes of html are visible, body overflow applies to the
-  // viewport. Clipping the body again hides its overflowing descendants
-  // and incorrectly shortens the document's scroll range.
-  let body_overflow = paint.tag == "html" && root_x == Visible && root_y == Visible
-  if body_overflow {
-    for child in root.children {
-      if child.id == "body" ||
-        child.id.has_prefix("body.") ||
-        child.id.has_prefix("body#") {
-        root_x = child.style.overflow_x
-        root_y = child.style.overflow_y
-      }
-    }
-  }
-  let layout = if body_overflow && layout.children is [b] &&
-    paint.children is [child] && child.tag == "body" &&
-    (b.overflow_x != Visible || b.overflow_y != Visible) {
-    { ..layout, children: [{ ..b, overflow_x: Visible, overflow_y: Visible }] }
-  } else { layout }
+  let viewport = view.rect
+  let viewport_w = viewport.width
+  let viewport_h = viewport.height
+  let body_overflow = view.propagate
   let out_of_flow = hints.positioned_overflow
-  let ends_x : Map[Int32, Double] = Map([])
-  let ends_y : Map[Int32, Double] = Map([])
-  let end_x = layout.width.max(flow_end(root, layout, true))
-    .max(overflow_end(root, layout, true, out_of_flow, cache=ends_x))
-  let max_x = scroll_range(viewport_w, layout.x + end_x)
-  // Crater expands a viewport-height body to cover *all* descendants,
-  // even the ones in clipped flex panes. Start at the declared minimum
-  // instead, then add only overflow which reaches the viewport.
-  let body_min = scroll_length(root.style.min_height, viewport_h).unwrap_or(0.0)
-  let declared = scroll_length(root.style.height, viewport_h)
-    .unwrap_or(0.0)
-    .max(body_min)
-  // A descendant that overflows a shorter document contributes its
-  // border edge. Trailing root padding and margin follow normal flow
-  // only, not the furthest overflowing descendant.
-  let overflow_y = layout.y + overflow_end(root, layout, false, out_of_flow, cache=ends_y)
-  let height = if root.style.height is Auto || paint.tag == "html" {
-    layout.height.max(body_min)
-  } else { declared }
-  let flow_y = layout.y.max(layout.margin.top) + height + layout.margin.bottom.max(0.0)
-  let max_y = scroll_range(viewport_h, flow_y.max(overflow_y))
+  let ends_x = view.ends_x
+  let starts_x = view.starts_x
+  let ends_y = view.ends_y
+  let starts_y : Map[Int, Double] = Map([])
+  let max_x = view.max_x
+  let max_y = view.max_y
   let (scroll_x, scroll_y) = if self.requested.contains(-1) || self.native_page {
     self.native_page = true
     let (sx, sy) = self.requested.get(-1).unwrap_or((scroll_x, scroll_y))
-    let x = sx.max(0.0).min(max_x)
+    let x = clamp_scroll_axis(sx, max_x, view.rtl)
     let mut y = sy.max(0.0).min(max_y)
     if self.resize_y is Some((width, height, previous)) {
       // A synchronous resize listener may publish the clamped scratch
@@ -716,7 +773,7 @@ fn ScrollState::place(
       let restored = previous.min(max_y)
       let same_width = width is None || max_x == 0 || width == Some(viewport_w + max_x)
       if hints.page_anchor && max_y > 0 && viewport_h + max_y == height && same_width &&
-        (!self.requested.contains(-1) || (x == scroll_x.min(max_x) && y == restored)) {
+        (!self.requested.contains(-1) || (x == clamp_scroll_axis(scroll_x, max_x, view.rtl) && y == restored)) {
         y = restored
         if y == previous { self.resize_y = None }
       } else {
@@ -734,8 +791,10 @@ fn ScrollState::place(
     sticky_view: viewport,
     max_x,
     max_y,
-    wheel_x: root_x != Hidden && root_x != Clip,
-    wheel_y: root_y != Hidden && root_y != Clip,
+    reverse_x: view.rtl,
+    reverse_y: false,
+    wheel_x: view.wheel_x,
+    wheel_y: view.wheel_y,
     stop_x: false,
     stop_y: false,
     x: scroll_x,
@@ -754,7 +813,7 @@ fn ScrollState::place(
         layout.y + layout.height + layout.margin.bottom,
       ),
     }
-    query.place(document, page, false, hints)
+    query.place(document, scrolls_left(root.style), page, false, hints)
   }
   let mut serial = -2
   let base = PaintLevel::new(paint, -scroll_x, -scroll_y, viewport, None, None, 0, 0, false)
@@ -818,8 +877,10 @@ fn ScrollState::place(
     let mut x = ox + n.x - delta_x
     let mut y = oy + n.y - delta_y
     if fixed {
-      x = n.x
-      y = n.y
+      // Fixed boxes use the viewport origin, including a mirrored stable
+      // scrollbar slot, and ignore the document's scroll displacement.
+      x = viewport.x + n.x
+      y = viewport.y + n.y
     } else if absolute {
       x += space.dx
       y += space.dy
@@ -861,13 +922,16 @@ fn ScrollState::place(
     }
     if reveal is Some(query) && query.targets(uid, n.tag) && n.tag != "#text" &&
       !fixed && !(s.display is (None | Contents)) {
-      query.place(outer, port, in_fixed, hints)
+      query.place(outer, scrolls_left(s), port, in_fixed, hints)
     }
     let bar = gutters.get(uid)
     let gutter = if bar is Some(g) && g.vertical { g.width } else { 0.0 }
     let lower = if bar is Some(g) && g.horizontal { g.height } else { 0.0 }
     let both = bar is Some({ both: true, .. })
     let left_gutter = if both || s.direction == Rtl { gutter } else { 0.0 }
+    let reverse_x = reverse_scroll_x(s)
+    let reverse_y = reverse_scroll_y(s)
+    let horizontal_ends = if reverse_x { starts_x } else { ends_x }
     // A rotated rectangle can swap the painted dimensions. Its local
     // viewport, scroll extent and observed sizes still use the layout axes.
     let inner_w = b.width - b.border.left - b.border.right
@@ -959,12 +1023,13 @@ fn ScrollState::place(
         let mx = if s.overflow_x == Clip {
           0.0
         } else {
-          scroll_limit(src, b, true, client.width, client.x - x, out_of_flow, cache=ends_x)
+          scroll_limit(src, b, true, client.width, client.x - x, out_of_flow, cache=horizontal_ends)
         }
         let my = if s.overflow_y == Clip {
           0.0
         } else {
-          scroll_limit(src, b, false, client.height, client.y - y, out_of_flow, cache=ends_y)
+          let vertical_ends = if reverse_y { starts_y } else { ends_y }
+          scroll_limit(src, b, false, client.height, client.y - y, out_of_flow, cache=vertical_ends)
         }
         let (prev_x, prev_y) = match self.requested.get(uid) {
           Some(req) => req
@@ -974,8 +1039,8 @@ fn ScrollState::place(
               None => (0.0, 0.0)
             }
         }
-        dx = prev_x.max(0.0).min(mx)
-        dy = prev_y.max(0.0).min(my)
+        dx = clamp_scroll_axis(prev_x, mx, reverse_x)
+        dy = clamp_scroll_axis(prev_y, my, reverse_y)
         nested = {
           uid,
           parent: Some(nested),
@@ -983,6 +1048,8 @@ fn ScrollState::place(
           sticky_view: content,
           max_x: mx,
           max_y: my,
+          reverse_x,
+          reverse_y,
           x: dx,
           y: dy,
           wheel_x: s.overflow_x is (Scroll | Auto | Visible),
@@ -996,7 +1063,8 @@ fn ScrollState::place(
         }
         child_limits = {
           ..content,
-          x: content.x - dx, y: content.y - dy,
+          x: content.x - dx - (if reverse_x { mx } else { 0.0 }),
+          y: content.y - dy - (if reverse_y { my } else { 0.0 }),
           width: content.width + mx, height: content.height + my,
         }
       }
@@ -1011,7 +1079,8 @@ fn ScrollState::place(
     if n.tag != "html" && n.tag != "body" && n.tag != "#text" &&
       s.overflow_x is (Visible | Clip) && s.overflow_y is (Visible | Clip) &&
       !inline_lines && !b.children.is_empty() {
-      let w = overflow_end(src, b, true, out_of_flow, cache=ends_x) - b.border.left
+      let w = overflow_end(src, b, true, out_of_flow, cache=horizontal_ends, reverse=reverse_x) -
+        (if reverse_x { b.border.right } else { b.border.left })
       let h = overflow_end(src, b, false, out_of_flow, cache=ends_y) - b.border.top
       if (w + 0.5).floor() > (client_width + 0.5).floor() ||
         (h + 0.5).floor() > (client_height + 0.5).floor() {
@@ -1028,6 +1097,8 @@ fn ScrollState::place(
           },
           x: 0,
           y: 0,
+          reverse_x,
+          reverse_y: false,
           max_x: (w - client_width).max(0.0),
           max_y: (h - client_height).max(0.0),
           wheel_x: false,
@@ -1288,7 +1359,7 @@ fn ScrollState::place(
     initial,
     initial,
     None,
-    { ..viewport, x: -scroll_x, y: -scroll_y,
+    { ..viewport, x: viewport.x - scroll_x - (if view.rtl { max_x } else { 0.0 }), y: -scroll_y,
       width: viewport_w + max_x, height: viewport_h + max_y },
     false,
     false,
@@ -1325,4 +1396,143 @@ fn ScrollState::place(
   if !self.can_anchor { self.resize_y = None }
   self.requested.clear()
   result
+}
+
+///|
+fn scrolls_left(style : @style.Style) -> Bool {
+  style.writing_mode == HorizontalTb && style.direction == Rtl
+}
+
+///|
+// Reserve positive lengths for scrollWidth/scrollHeight. CSSOM offsets
+// are signed, measured from the inline start of a horizontal RTL port.
+fn clamp_scroll_axis(value : Double, span : Double, reverse : Bool) -> Double {
+  if reverse { value.min(0.0).max(-span) } else { value.max(0.0).min(span) }
+}
+
+///|
+// A reversed main axis moves the flex origin to the opposite edge.
+// wrap-reverse does the same for the cross axis. These origins only
+// affect actual scrollers, not the overflow exposed by passive boxes.
+fn reverse_scroll_x(s : @style.Style) -> Bool {
+  let flipped = s.writing_mode == HorizontalTb && s.display is (Flex | InlineFlex) &&
+    s.overflow_x is (Hidden | Auto | Scroll) &&
+    (s.flex_direction == RowReverse ||
+      (s.flex_direction is (Column | ColumnReverse) && s.flex_wrap == WrapReverse))
+  scrolls_left(s) != flipped
+}
+
+///|
+fn reverse_scroll_y(s : @style.Style) -> Bool {
+  s.writing_mode == HorizontalTb && s.display is (Flex | InlineFlex) &&
+  s.overflow_y is (Hidden | Auto | Scroll) &&
+  (s.flex_direction == ColumnReverse ||
+    (s.flex_direction is (Row | RowReverse) && s.flex_wrap == WrapReverse))
+}
+
+///|
+fn relative_block_delta(s : @style.Style, height : Double) -> Double {
+  if s.position != Relative { return 0.0 }
+  scroll_length(s.inset.top, height).unwrap_or(-scroll_length(s.inset.bottom, height).unwrap_or(0.0))
+}
+
+///|
+fn relative_inline_delta(s : @style.Style, width : Double, rtl : Bool) -> Double {
+  if s.position != Relative { return 0.0 }
+  let left = scroll_length(s.inset.left, width)
+  let right = scroll_length(s.inset.right, width)
+  if rtl && right is Some(px) { -px } else { left.unwrap_or(-right.unwrap_or(0.0)) }
+}
+
+///|
+// In normal horizontal block flow the inline end absorbs an
+// over-constrained margin. Restore the inline start after Crater's
+// scrollable-overflow alignment, including negative relative offsets.
+fn align_horizontal_block(
+  parent : @core_layout.Layout,
+  child : @node.Node,
+  box : @core_layout.Layout,
+  rtl : Bool,
+) -> @core_layout.Layout {
+  let s = child.style
+  guard s.position is (Static | Relative) &&
+    s.display is (Block | Flex | Grid | FlowRoot) && s.float == None &&
+    s.writing_mode == HorizontalTb else { return box }
+  let left = parent.border.left + parent.padding.left
+  let right = parent.width - parent.border.right - parent.padding.right
+  let width = (right - left).max(0.0)
+  if (s.margin.left is Auto || s.margin.right is Auto) &&
+     box.width + box.margin.left + box.margin.right <= width {
+    return box
+  }
+  let relative = relative_inline_delta(s, width, rtl)
+  if !rtl && relative >= 0 { return box }
+  let start = if rtl { right - box.margin.right - box.width } else { left + box.margin.left }
+  let x = start + relative + s.transform.compute_translate_x(box.width)
+  if x == box.x { box } else { { ..box, x, } }
+}
+
+///|
+// Fixed RTL tracks are numbered from the right. Compute their physical
+// left edges from the same track extent used for overflow. Leave intrinsic
+// tracks, mixed placement and spans to the original grid layout.
+fn rtl_grid_columns(
+  src : @node.Node,
+  box : @core_layout.Layout,
+) -> Array[(Double, Double)]? {
+  let s = src.style
+  guard scrolls_left(s) && s.display is (Grid | InlineGrid) &&
+    grid_flow_end(src, box, true) is Some(end) &&
+    !src.children.any(fn(n) { n.style.order != 0 }) else { return None }
+  let columns = s.grid_template_columns
+  let gap = scroll_length(s.column_gap, 0.0).unwrap_or(0.0)
+  let mut left = box.width - end
+  let result = Array::make(columns.length(), (0.0, 0.0))
+  for i in 0..<columns.length() {
+    guard columns[columns.length()-1-i] is Length(size) else { return None }
+    result[columns.length()-1-i] = (left, size)
+    left = left + size + gap
+  }
+  Some(result)
+}
+
+///|
+fn align_rtl_grid_item(
+  parent : @style.Style,
+  s : @style.Style,
+  box : @core_layout.Layout,
+  columns : Array[(Double, Double)],
+  index : Int,
+) -> @core_layout.Layout {
+  guard s.position is (Static | Relative) && s.writing_mode == HorizontalTb else { return box }
+  let column = match s.grid_column.start {
+    Line(i) => i - 1
+    Auto if parent.grid_auto_flow is (Row | RowDense) => index % columns.length()
+    Auto => index / parent.grid_template_rows.length().max(1)
+    _ => return box
+  }
+  guard columns.get(column) is Some((left, width)) else { return box }
+  let ml = scroll_length(s.margin.left, width).unwrap_or(0.0)
+  let mr = scroll_length(s.margin.right, width).unwrap_or(0.0)
+  let room = width - box.width - ml - mr
+  let align = match s.justify_self {
+    Start | Stretch => @values.Alignment::Start
+    Center => Center
+    End => End
+    Auto => parent.justify_items
+    _ => return box
+  }
+  let offset = if s.margin.left is Auto || s.margin.right is Auto {
+    if room < 0 || !(s.margin.right is Auto) { room }
+    else if s.margin.left is Auto { room / 2 } else { 0.0 }
+  } else {
+    match align {
+      End | FlexEnd | Left => 0.0
+      Center => room / 2
+      _ => room
+    }
+  }
+  let x = left + ml + offset + relative_inline_delta(s, width, true) +
+    s.transform.compute_translate_x(box.width)
+  if x == box.x { box } else { { ..box, x, } }
 }
