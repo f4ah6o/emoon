@@ -52,6 +52,15 @@ let compiled_script_cache_min_bytes : Int = 1024
 let compiled_script_cache_max_bytes : Int = 524288
 
 ///|
+let eval_json_compiled_cache : Map[String, @engine.CompiledScript] = {}
+
+///|
+let eval_json_cache_max_entries : Int = 32
+
+///|
+let eval_json_cache_max_bytes : Int = 128
+
+///|
 pub fn startup_profile_enabled() -> Bool {
   match startup_profile_flag.val {
     Some(v) => v
@@ -976,7 +985,20 @@ pub fn create_heme_renderer_realm() -> Result[@electron_v2.RendererRealm, String
         None => return None
       }
       try {
-        let v = ctx.eval(source, filename~)
+        let v = if source.length() <= eval_json_cache_max_bytes {
+          match eval_json_compiled_cache.get(source) {
+            Some(compiled) => ctx.eval_compiled(compiled, filename~)
+            None => {
+              let compiled = @engine.compile_script(source, filename~)
+              if eval_json_compiled_cache.length() < eval_json_cache_max_entries {
+                eval_json_compiled_cache.set(source, compiled)
+              }
+              ctx.eval_compiled(compiled, filename~)
+            }
+          }
+        } else {
+          ctx.eval(source, filename~)
+        }
         match v {
           Undefined => None
           _ => {

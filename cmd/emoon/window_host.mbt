@@ -1,4 +1,103 @@
 ///|
+let renderer_timers_active : Map[UInt64, Bool] = {}
+
+///|
+fn renderer_timer_wake_hook_js() -> String {
+  let s =
+    #|(() => {
+    #|  const wake = globalThis.__emoonRendererTimerWake;
+    #|  delete globalThis.__emoonRendererTimerWake;
+    #|  if (typeof wake !== 'function') return true;
+    #|  const origST = globalThis.setTimeout;
+    #|  const origCT = globalThis.clearTimeout;
+    #|  const origSI = globalThis.setInterval;
+    #|  const origCI = globalThis.clearInterval;
+    #|  const origRAF = globalThis.requestAnimationFrame;
+    #|  const origCAF = globalThis.cancelAnimationFrame;
+    #|  const activeIds = new Set();
+    #|  let stickyActive = false;
+    #|  let reported = false;
+    #|  function sync() {
+    #|    const need = stickyActive || activeIds.size > 0;
+    #|    if (need !== reported) {
+    #|      reported = need;
+    #|      wake(need ? '1' : '0');
+    #|    }
+    #|  }
+    #|  if (typeof origST === 'function') {
+    #|    globalThis.setTimeout = function(fn, delay, ...args) {
+    #|      if (typeof fn !== 'function') {
+    #|        stickyActive = true;
+    #|        sync();
+    #|        return origST.call(this, fn, delay, ...args);
+    #|      }
+    #|      let id = 0;
+    #|      const wrapped = function(...cbArgs) {
+    #|        activeIds.delete(id);
+    #|        try { return fn.apply(this, cbArgs); }
+    #|        finally { sync(); }
+    #|      };
+    #|      id = origST.call(this, wrapped, delay, ...args);
+    #|      if (id !== undefined && id !== null) activeIds.add(id);
+    #|      sync();
+    #|      return id;
+    #|    };
+    #|  }
+    #|  if (typeof origCT === 'function') {
+    #|    globalThis.clearTimeout = function(id) {
+    #|      activeIds.delete(id);
+    #|      sync();
+    #|      return origCT.call(this, id);
+    #|    };
+    #|  }
+    #|  if (typeof origSI === 'function') {
+    #|    globalThis.setInterval = function(fn, delay, ...args) {
+    #|      const id = origSI.call(this, fn, delay, ...args);
+    #|      if (id !== undefined && id !== null) activeIds.add(id);
+    #|      else stickyActive = true;
+    #|      sync();
+    #|      return id;
+    #|    };
+    #|  }
+    #|  if (typeof origCI === 'function') {
+    #|    globalThis.clearInterval = function(id) {
+    #|      activeIds.delete(id);
+    #|      sync();
+    #|      return origCI.call(this, id);
+    #|    };
+    #|  }
+    #|  if (typeof origRAF === 'function') {
+    #|    globalThis.requestAnimationFrame = function(fn) {
+    #|      if (typeof fn !== 'function') {
+    #|        stickyActive = true;
+    #|        sync();
+    #|        return origRAF.call(this, fn);
+    #|      }
+    #|      let id = 0;
+    #|      const wrapped = function(ts) {
+    #|        activeIds.delete(id);
+    #|        try { return fn.call(this, ts); }
+    #|        finally { sync(); }
+    #|      };
+    #|      id = origRAF.call(this, wrapped);
+    #|      if (id !== undefined && id !== null) activeIds.add(id);
+    #|      sync();
+    #|      return id;
+    #|    };
+    #|  }
+    #|  if (typeof origCAF === 'function') {
+    #|    globalThis.cancelAnimationFrame = function(id) {
+    #|      activeIds.delete(id);
+    #|      sync();
+    #|      return origCAF.call(this, id);
+    #|    };
+    #|  }
+    #|  return true;
+    #|})()
+  s
+}
+
+///|
 extern "C" fn x11_window_action(id : Int, lift : Int) -> Int = "emoon_x11_window_action"
 
 ///|
@@ -73,6 +172,9 @@ fn dispatch_window(rt : @electron_v2.ElectronV2Runtime, request : String, testin
           let before = ipc_pending_count(rt, id)
           match rt.destroy_window(id) {
             Ok(_) => {
+              renderer_timers_active.remove(id)
+              preload_ipc_dirty.remove(id)
+              renderer_res_dirty.remove(id)
               let windows = rt.window_count()
               println(
                 "emoon: destroyed window id=\{id} windows=\{windows}",
@@ -1241,6 +1343,14 @@ fn run_renderer(
       return -7
     }
   }
+  if win.has_custom_renderer_realm() {
+    renderer_timers_active.set(id, false)
+    ignore(win.renderer_install_host_function("__emoonRendererTimerWake", fn(flag) {
+      renderer_timers_active.set(id, flag == "1")
+      ""
+    }))
+    ignore(win.renderer_eval_script(renderer_timer_wake_hook_js(), "<renderer-timer-wake>"))
+  }
   if profile {
     println("EMOON_PROFILE renderer.dom_bootstrap ms=" + (@libnode_ffi.now_ms() - t_rdom0).to_string())
   }
@@ -1601,8 +1711,13 @@ fn pump_renderer_timers(rt : @electron_v2.ElectronV2Runtime) -> Unit {
       Some(win) =>
         if win.document_started {
           let bridge_changed = win.flush_bridge_settlements()
-          let probe = "typeof __emoonRunTimers === 'function' && __emoonRunTimers()"
-          let timer_changed = win.renderer_eval_json(probe, "<timers>") == Some("true")
+          let timer_changed = if !win.has_custom_renderer_realm() ||
+            renderer_timers_active.get(id) == Some(true) {
+            let probe = "typeof __emoonRunTimers === 'function' && __emoonRunTimers()"
+            win.renderer_eval_json(probe, "<timers>") == Some("true")
+          } else {
+            false
+          }
           let layout_pending = win.take_layout_resync()
           if bridge_changed || timer_changed || layout_pending {
             // V8 kAuto microtask policy drains the entire microtask queue recursively in one checkpoint.

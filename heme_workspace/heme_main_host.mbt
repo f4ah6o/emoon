@@ -60,6 +60,9 @@ fn heme_main_bootstrap_js() -> String {
     #|  const rawNowMs = globalThis.__emoonMainNowMs;
     #|  const rawLog = globalThis.__emoonMainLog;
     #|  const rawExit = globalThis.__emoonMainExit;
+    #|  const rawPushReply = globalThis.__emoonMainPushReply;
+    #|  const rawPushNotify = globalThis.__emoonMainPushNotify;
+    #|  const rawTimerWake = globalThis.__emoonMainTimerWake;
     #|  delete globalThis.__emoonMainWindowCall;
     #|  delete globalThis.__emoonMainFsRead;
     #|  delete globalThis.__emoonMainFsExists;
@@ -83,6 +86,9 @@ fn heme_main_bootstrap_js() -> String {
     #|  delete globalThis.__emoonMainNowMs;
     #|  delete globalThis.__emoonMainLog;
     #|  delete globalThis.__emoonMainExit;
+    #|  delete globalThis.__emoonMainPushReply;
+    #|  delete globalThis.__emoonMainPushNotify;
+    #|  delete globalThis.__emoonMainTimerWake;
     #|
     #|  const hostPlatform = (typeof rawPlatform === 'function' && rawPlatform('')) || 'linux';
     #|  const hostArch = (typeof rawArch === 'function' && rawArch('')) || 'x64';
@@ -114,13 +120,25 @@ fn heme_main_bootstrap_js() -> String {
     #|  const immediates = [];
     #|  const cancelledImmediates = new Set();
     #|  let nextImmediateId = 1;
+    #|  function syncTimerWake() {
+    #|    if (typeof rawTimerWake !== 'function') return;
+    #|    if (immediates.length > 0) {
+    #|      rawTimerWake('0');
+    #|      return;
+    #|    }
+    #|    let minDue = Infinity;
+    #|    for (const entry of timers.values()) {
+    #|      if (entry.due < minDue) minDue = entry.due;
+    #|    }
+    #|    rawTimerWake(minDue === Infinity ? '' : String(Math.floor(minDue)));
+    #|  }
     #|  function makeTimerHandle(id, entry) {
     #|    return {
     #|      _id: id,
     #|      ref() { entry.keepAlive = true; return this; },
     #|      unref() { entry.keepAlive = false; return this; },
     #|      hasRef() { return Boolean(entry.keepAlive); },
-    #|      refresh() { entry.due = nowMs() + entry.delay; return this; },
+    #|      refresh() { entry.due = nowMs() + entry.delay; syncTimerWake(); return this; },
     #|      [Symbol.toPrimitive]() { return id; },
     #|    };
     #|  }
@@ -132,23 +150,26 @@ fn heme_main_bootstrap_js() -> String {
     #|    const ms = Math.max(0, Number(delay) || 0);
     #|    const entry = { fn, args, delay: ms, due: nowMs() + ms, interval: 0, keepAlive: ms < 2147483000 };
     #|    timers.set(id, entry);
+    #|    syncTimerWake();
     #|    return makeTimerHandle(id, entry);
     #|  };
-    #|  globalThis.clearTimeout = (id) => { timers.delete(timerIdOf(id)); };
+    #|  globalThis.clearTimeout = (id) => { timers.delete(timerIdOf(id)); syncTimerWake(); };
     #|  globalThis.setInterval = (fn, delay = 0, ...args) => {
     #|    const id = nextTimerId++;
     #|    const ms = Math.max(1, Number(delay) || 1);
     #|    const entry = { fn, args, delay: ms, due: nowMs() + ms, interval: ms, keepAlive: ms < 2147483000 };
     #|    timers.set(id, entry);
+    #|    syncTimerWake();
     #|    return makeTimerHandle(id, entry);
     #|  };
-    #|  globalThis.clearInterval = (id) => { timers.delete(timerIdOf(id)); };
+    #|  globalThis.clearInterval = (id) => { timers.delete(timerIdOf(id)); syncTimerWake(); };
     #|  globalThis.setImmediate = (fn, ...args) => {
     #|    const id = nextImmediateId++;
     #|    immediates.push({ id, fn, args });
+    #|    syncTimerWake();
     #|    return { _id: id, ref() { return this; }, unref() { return this; }, hasRef() { return true; }, [Symbol.toPrimitive]() { return id; } };
     #|  };
-    #|  globalThis.clearImmediate = (id) => { cancelledImmediates.add(timerIdOf(id)); };
+    #|  globalThis.clearImmediate = (id) => { cancelledImmediates.add(timerIdOf(id)); syncTimerWake(); };
     #|  if (typeof globalThis.queueMicrotask !== 'function') {
     #|    globalThis.queueMicrotask = (fn) => { Promise.resolve().then(fn); };
     #|  }
@@ -178,6 +199,7 @@ fn heme_main_bootstrap_js() -> String {
     #|      ran = true;
     #|      try { entry.fn(...entry.args); } catch (e) { console.error(e); }
     #|    }
+    #|    syncTimerWake();
     #|    return ran;
     #|  };
     #|
@@ -1802,26 +1824,30 @@ fn heme_main_bootstrap_js() -> String {
     #|  const replyOutbox = [];
     #|  const notifyOutbox = [];
     #|
+    #|  function pushReply(entry) {
+    #|    if (typeof rawPushReply === 'function') rawPushReply(JSON.stringify(entry));
+    #|    else replyOutbox.push(entry);
+    #|  }
     #|  globalThis.__emoonMainDeliverInvoke = (winId, docStr, reqIdStr, channel, argsJson) => {
     #|    const key = `${winId}:${docStr}`;
     #|    const enqueue = activeDocs.get(key);
     #|    if (typeof enqueue !== 'function') {
-    #|      replyOutbox.push([winId, docStr, reqIdStr, false, '']);
+    #|      pushReply([winId, docStr, reqIdStr, false, '']);
     #|      return false;
     #|    }
     #|    let p;
     #|    try {
     #|      p = enqueue(channel, argsJson, BigInt(docStr), BigInt(reqIdStr));
     #|    } catch {
-    #|      replyOutbox.push([winId, docStr, reqIdStr, false, '']);
+    #|      pushReply([winId, docStr, reqIdStr, false, '']);
     #|      return false;
     #|    }
     #|    Promise.resolve(p).then(
     #|      (replyJson) => {
-    #|        replyOutbox.push([winId, docStr, reqIdStr, true, String(replyJson)]);
+    #|        pushReply([winId, docStr, reqIdStr, true, String(replyJson)]);
     #|      },
     #|      () => {
-    #|        replyOutbox.push([winId, docStr, reqIdStr, false, '']);
+    #|        pushReply([winId, docStr, reqIdStr, false, '']);
     #|      },
     #|    );
     #|    return true;
@@ -2213,7 +2239,9 @@ fn heme_main_bootstrap_js() -> String {
     #|      onIpcSend(windowId, channel, argsJson, sendId) {
     #|        const docStr = latestDocByWindow.get(windowId);
     #|        if (!docStr) return false;
-    #|        notifyOutbox.push([windowId, docStr, sendId, channel, argsJson]);
+    #|        const entry = [windowId, docStr, sendId, channel, argsJson];
+    #|        if (typeof rawPushNotify === 'function') rawPushNotify(JSON.stringify(entry));
+    #|        else notifyOutbox.push(entry);
     #|        return true;
     #|      },
     #|      onFileRevoked(id, enqueue) {
@@ -2571,8 +2599,17 @@ fn run_heme_node_cli(args : Array[String]) -> Int? {
   defer (cli_realm.dispose)()
 
   let exit_code : Ref[Int?] = { val: None }
+  let cli_next_timer_due : Ref[UInt64?] = { val: None }
   ignore((cli_realm.install_host_function)("__emoonMainWindowCall", fn(_req) {
     "{\"rc\":-1,\"doc\":\"0\"}"
+  }))
+  ignore((cli_realm.install_host_function)("__emoonMainTimerWake", fn(due_str) {
+    if due_str == "" {
+      cli_next_timer_due.val = None
+    } else {
+      cli_next_timer_due.val = Some(parse_u64_decimal(due_str))
+    }
+    ""
   }))
   install_heme_os_host_functions(cli_realm, exit_code, true)
 
@@ -2623,16 +2660,30 @@ fn run_heme_node_cli(args : Array[String]) -> Int? {
   ignore((cli_realm.drain_microtasks)())
 
   while exit_code.val is None {
-    let ran = (cli_realm.eval_json)("__emoonMainRunTimers()", "<cli-timers>") == Some("true")
-    if ran {
-      ignore((cli_realm.drain_microtasks)())
+    let mut ran = false
+    let timer_due = match cli_next_timer_due.val {
+      Some(due) => due == 0UL || @libnode_ffi.now_ms() >= due
+      None => false
+    }
+    if timer_due {
+      ran = (cli_realm.eval_json)("__emoonMainRunTimers()", "<cli-timers>") == Some("true")
+      if ran {
+        ignore((cli_realm.drain_microtasks)())
+      }
     }
     if exit_code.val is Some(_) {
       break
     }
-    let has_work = (cli_realm.eval_json)("__emoonMainHasWork()", "<cli-has-work>")
-    if has_work != Some("true") {
-      break
+    if cli_next_timer_due.val is None {
+      let has_work = (cli_realm.eval_json)("__emoonMainHasWork()", "<cli-has-work>")
+      if has_work != Some("true") {
+        break
+      }
+    } else if !ran {
+      let has_work = (cli_realm.eval_json)("__emoonMainHasWork()", "<cli-has-work>")
+      if has_work != Some("true") {
+        break
+      }
     }
     if !ran {
       @libnode_ffi.sleep_ms(4)
@@ -2685,6 +2736,9 @@ fn run_heme_main_backend(
   let current_load_window : Ref[Int] = { val: 0 }
   let next_req_id : Ref[UInt64] = { val: 1UL }
   let pending_invokes : Array[(Int, UInt64, UInt64, String, String)] = []
+  let pending_replies : Array[String] = []
+  let pending_notifications : Array[String] = []
+  let main_next_timer_due : Ref[UInt64?] = { val: None }
   let pending_closes : Array[UInt64] = []
   let pending_menu_quits : Array[UInt64] = []
   let exit_code : Ref[Int?] = { val: None }
@@ -2768,6 +2822,22 @@ fn run_heme_main_backend(
   }))
 
   install_heme_os_host_functions(main_realm, exit_code, false)
+  ignore((main_realm.install_host_function)("__emoonMainPushReply", fn(entry_json) {
+    pending_replies.push(entry_json)
+    ""
+  }))
+  ignore((main_realm.install_host_function)("__emoonMainPushNotify", fn(entry_json) {
+    pending_notifications.push(entry_json)
+    ""
+  }))
+  ignore((main_realm.install_host_function)("__emoonMainTimerWake", fn(due_str) {
+    if due_str == "" {
+      main_next_timer_due.val = None
+    } else {
+      main_next_timer_due.val = Some(parse_u64_decimal(due_str))
+    }
+    ""
+  }))
   if profile {
     let dt = @heme_renderer.startup_profile_now_ms() - t_host0
     @heme_renderer.startup_profile_log("main.host_register", "ms=" + dt.to_string())
@@ -2834,7 +2904,12 @@ fn run_heme_main_backend(
   while exit_code.val is None {
     let mut did_work = false
 
-    if (main_realm.eval_json)("__emoonMainRunTimers()", "<main-timers>") == Some("true") {
+    let main_timer_due = match main_next_timer_due.val {
+      Some(due) => due == 0UL || @libnode_ffi.now_ms() >= due
+      None => false
+    }
+    if main_timer_due &&
+      (main_realm.eval_json)("__emoonMainRunTimers()", "<main-timers>") == Some("true") {
       did_work = true
       ignore((main_realm.drain_microtasks)())
     }
@@ -2882,62 +2957,52 @@ fn run_heme_main_backend(
       ignore((main_realm.drain_microtasks)())
     }
 
-    match (main_realm.eval_json)("__emoonMainTakeReplies()", "<main-take-replies>") {
-      Some(json) if json != "[]" =>
-        match (try { @json.parse(json) } catch { _ => Json::null() }) {
-          Array(items) if !items.is_empty() => {
-            did_work = true
-            for item in items {
-              match item {
-                Array([Number(win_n, ..), String(doc_s), String(req_s), ok_j, String(payload)]) => {
-                  let win_i = win_n.to_int()
-                  let doc_u = parse_u64_decimal(doc_s)
-                  let req_u = parse_u64_decimal(req_s)
-                  let success = ok_j is True
-                  let reply : @libnode_ffi.InvokeReply = {
-                    window: win_i,
-                    document: doc_u,
-                    request: req_u,
-                    success,
-                    bytes: @utf8.encode(payload),
-                  }
-                  layouts.deliver(win_i, doc_u, fn() { ipc_handle_reply(rt, reply) })
-                }
-                _ => ()
-              }
+    if !pending_replies.is_empty() {
+      did_work = true
+      let replies_batch = pending_replies.copy()
+      pending_replies.clear()
+      for raw_item in replies_batch {
+        match (try { @json.parse(raw_item) } catch { _ => Json::null() }) {
+          Array([Number(win_n, ..), String(doc_s), String(req_s), ok_j, String(payload)]) => {
+            let win_i = win_n.to_int()
+            let doc_u = parse_u64_decimal(doc_s)
+            let req_u = parse_u64_decimal(req_s)
+            let success = ok_j is True
+            let reply : @libnode_ffi.InvokeReply = {
+              window: win_i,
+              document: doc_u,
+              request: req_u,
+              success,
+              bytes: @utf8.encode(payload),
             }
+            layouts.deliver(win_i, doc_u, fn() { ipc_handle_reply(rt, reply) })
           }
           _ => ()
         }
-      _ => ()
+      }
     }
 
-    match (main_realm.eval_json)("__emoonMainTakeNotifications()", "<main-take-notify>") {
-      Some(json) if json != "[]" =>
-        match (try { @json.parse(json) } catch { _ => Json::null() }) {
-          Array(items) if !items.is_empty() => {
-            did_work = true
-            for item in items {
-              match item {
-                Array([Number(win_n, ..), String(doc_s), Number(send_n, ..), String(channel), String(args)]) => {
-                  let win_i = win_n.to_int()
-                  let doc_u = parse_u64_decimal(doc_s)
-                  let notif : @libnode_ffi.IpcNotification = {
-                    window: win_i,
-                    document: doc_u,
-                    send_id: send_n.to_int().to_uint64(),
-                    channel,
-                    args,
-                  }
-                  layouts.deliver(win_i, doc_u, fn() { ipc_handle_notification(rt, notif) })
-                }
-                _ => ()
-              }
+    if !pending_notifications.is_empty() {
+      did_work = true
+      let notify_batch = pending_notifications.copy()
+      pending_notifications.clear()
+      for raw_item in notify_batch {
+        match (try { @json.parse(raw_item) } catch { _ => Json::null() }) {
+          Array([Number(win_n, ..), String(doc_s), Number(send_n, ..), String(channel), String(args)]) => {
+            let win_i = win_n.to_int()
+            let doc_u = parse_u64_decimal(doc_s)
+            let notif : @libnode_ffi.IpcNotification = {
+              window: win_i,
+              document: doc_u,
+              send_id: send_n.to_int().to_uint64(),
+              channel,
+              args,
             }
+            layouts.deliver(win_i, doc_u, fn() { ipc_handle_notification(rt, notif) })
           }
           _ => ()
         }
-      _ => ()
+      }
     }
 
     layouts.pump()
@@ -2945,12 +3010,35 @@ fn run_heme_main_backend(
     if exit_code.val is Some(_) {
       break
     }
-    let has_work = (main_realm.eval_json)("__emoonMainHasWork()", "<main-has-work>")
-    if rt.window_count() == 0 && pending_invokes.is_empty() && has_work != Some("true") {
-      break
+    if rt.window_count() == 0 &&
+      pending_invokes.is_empty() &&
+      pending_replies.is_empty() &&
+      pending_notifications.is_empty() {
+      let has_work = (main_realm.eval_json)("__emoonMainHasWork()", "<main-has-work>")
+      if has_work != Some("true") {
+        break
+      }
     }
-    if !did_work {
-      @libnode_ffi.sleep_ms(4)
+    if !did_work &&
+      pending_invokes.is_empty() &&
+      pending_replies.is_empty() &&
+      pending_notifications.is_empty() {
+      let sleep_dur = match main_next_timer_due.val {
+        Some(due) => {
+          let now = @libnode_ffi.now_ms()
+          if due <= now {
+            0
+          } else if due - now < 16UL {
+            (due - now).to_int()
+          } else {
+            16
+          }
+        }
+        None => 16
+      }
+      if sleep_dur > 0 {
+        @libnode_ffi.sleep_ms(sleep_dur)
+      }
     }
   }
 

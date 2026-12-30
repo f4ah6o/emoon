@@ -1,4 +1,7 @@
 ///|
+let preload_ipc_dirty : Map[UInt64, Bool] = {}
+
+///|
 fn default_preload_location_json() -> String {
   Json::object(
     Map([
@@ -194,6 +197,9 @@ fn run_preload(
     #|  }
     #|  const ipcOutbox = [];
     #|  const ipcOutcomes = [];
+    #|  const notifyIpcOutbox = typeof globalThis.__emoonIpcOutboxDirty === 'function'
+    #|    ? globalThis.__emoonIpcOutboxDirty : null;
+    #|  delete globalThis.__emoonIpcOutboxDirty;
     #|  globalThis.__emoonTakeIpcOutbox = () => {
     #|    if (ipcOutbox.length === 0) return '[]';
     #|    const json = JSON.stringify(ipcOutbox);
@@ -237,6 +243,7 @@ fn run_preload(
     #|      });
     #|      pendingInvokes.set(id, entry);
     #|      ipcOutbox.push([id, channel, argsJson]);
+    #|      if (notifyIpcOutbox) notifyIpcOutbox('');
     #|      promise.then(
     #|        value => {
     #|          ipcOutcomes.push([id, entry.channel, true, value === null ? 'null' : typeof value]);
@@ -263,6 +270,7 @@ fn run_preload(
     #|        throw TypeError('Invalid IPC arguments');
     #|      const id = nextInvokeId++;
     #|      ipcOutbox.push([id, RENDERER_SEND_CHANNEL, argsJson]);
+    #|      if (notifyIpcOutbox) notifyIpcOutbox('');
     #|    },
     #|    sendSync(channel, ...args) {
     #|      if (!isPublicIpcChannel(channel)) throw Error('IPC denied');
@@ -322,6 +330,11 @@ fn run_preload(
     println("EMOON_PROFILE preload.dom_bootstrap ms=" + (@libnode_ffi.now_ms() - t_dom0).to_string())
   }
   ignore(win.preload_install_send_sync(id.to_int()))
+  preload_ipc_dirty.set(id, false)
+  ignore(win.preload_install_host_function("__emoonIpcOutboxDirty", fn(_unused) {
+    preload_ipc_dirty.set(id, true)
+    ""
+  }))
   let t_setup0 = if profile { @libnode_ffi.now_ms() } else { 0UL }
   guard win.preload_eval_script(preload_vars, "<preload-vars>") is Ok(_) else { return -5 }
   guard win.preload_eval_script(setup, path) is Ok(_) else { return -5 }
