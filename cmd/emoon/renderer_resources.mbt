@@ -95,7 +95,7 @@ fn renderer_resource_transport_valid(
 ///|
 fn renderer_resource_checkpoint(win : @electron_v2.ManagedWindow) -> Unit {
   // V8 kAuto microtask policy drains the entire microtask queue recursively in one checkpoint.
-  ignore(win.isolate.perform_microtask_checkpoint())
+  ignore(win.perform_microtask_checkpoint())
 }
 
 ///|
@@ -106,7 +106,7 @@ fn renderer_resource_reject(
   let code = "__emoonSettleRendererResource(" +
     resource_id.to_string() +
     ", false, \"\")"
-  ignore(win.renderer_ctx.eval_script(code, "<renderer-resource-reject>"))
+  ignore(win.renderer_eval_script(code, "<renderer-resource-reject>"))
   renderer_resource_checkpoint(win)
 }
 
@@ -214,7 +214,7 @@ fn stage_renderer_resource_outbox(
   if document == 0UL {
     return
   }
-  match win.renderer_ctx.eval_json(
+  match win.renderer_eval_json(
     "__emoonTakeRendererResourceRequests()",
     "<renderer-resource-outbox>",
   ) {
@@ -309,7 +309,7 @@ fn renderer_resource_settle(
     ", " +
     Json::string(payload).stringify() +
     ")"
-  ignore(win.renderer_ctx.eval_script(code, "<renderer-resource-settle>"))
+  ignore(win.renderer_eval_script(code, "<renderer-resource-settle>"))
   // The IPC owner publishes after consecutive settlements for this document.
   renderer_resource_checkpoint(win)
 }
@@ -911,5 +911,5 @@ fn renderer_resources_js() -> String {
 /// owner calls this after body initialization and before evaluating the first
 /// document script. Installation is idempotent within that renderer context.
 fn install_renderer_resources(win : @electron_v2.ManagedWindow) -> Unit {
-  ignore(win.renderer_ctx.eval_script(renderer_resources_js(), "<renderer-resources>"))
+  ignore(win.renderer_eval_script(renderer_resources_js(), "<renderer-resources>"))
 }

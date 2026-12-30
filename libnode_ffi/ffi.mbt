@@ -30,6 +30,12 @@ pub struct V8Context {
 }
 
 ///|
+/// Construct a zero-handle placeholder V8Context for non-V8 renderer backends.
+pub fn V8Context::empty(kind : ContextKind) -> V8Context {
+  { raw: 0UL, kind }
+}
+
+///|
 extern "C" fn c_should_run_as_node() -> Int = "emoon_ffi_should_run_as_node"
 
 ///|

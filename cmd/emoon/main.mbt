@@ -312,6 +312,7 @@ fn main {
   let native_window = !self_test &&
     dump_rgba_path == "" &&
     @env.get_env_var("EMOON_DISABLE_WINDOW_HOST") != Some("1")
+  register_build_renderer_backend()
   perf_trace("main.runtime.start", "native_window=" + native_window.to_string())
   let rt = match
     @electron_v2.ElectronV2Runtime::start(
