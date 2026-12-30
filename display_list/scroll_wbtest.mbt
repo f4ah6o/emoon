@@ -2733,7 +2733,8 @@ test "a negative descendant stacks below ordinary flow until a parent isolates i
     let scoped = style != "position:relative"
     assert_eq(dl.hit_test_id(16, 25), Some(if scoped { "child" } else { "parent" }))
     assert_eq(page.wheel_target(16, 25), if scoped { 2 } else { 1 })
-    assert_eq(dl.hit_test_id(94, 25), Some("child"))
+    // The transparent body still covers an unscoped negative child outside main.
+    assert_eq(dl.hit_test_id(94, 25), if scoped { Some("child") } else { None })
   }
 }
 
@@ -2826,5 +2827,42 @@ test "trailing sticky constraints respect the leading edge of the containing blo
     page.request_scroll(1, x, y)
     let b = scrolled_box(page, "pin")
     assert_eq((b.x, b.y), (left, top))
+  }
+}
+
+///|
+test "a transparent body remains an input target in front of a negative layer" {
+  let page = LiveDomLayout::new(320, 240)
+  let css =
+    #|body{margin:24px 12px;width:120px;height:80px}section{position:fixed;left:0;top:0;width:210px;height:160px;z-index:-1;background:#422360}
+  for named in [true, false] {
+    let attr = if named { "id=\"base\"" } else { "" }
+    let html = "<!doctype html><html><head></head><body data-crater-domid=\"1\" \{attr}><section id=\"tile\" data-crater-domid=\"2\"></section></body></html>"
+    page.set_document(html, css=[css])
+    let dl = page.ensure_layout()
+    assert_eq(dl.hit_test_id(18, 31), if named { Some("base") } else { None })
+    assert_eq(page.wheel_target(18, 31), 1)
+    assert_eq(dl.hit_test_id(5, 8), Some("tile"))
+    assert_eq(page.wheel_target(5, 8), 2)
+    assert_eq(dl.hit_test_id(90, 104), Some("tile"))
+    assert_true(dl.cmds.any(fn(c) { c.op == 1 && c.rgba == 0x422360ffU }))
+  }
+}
+
+///|
+test "body isolation and pointer policy change hit order without moving a negative layer" {
+  let page = LiveDomLayout::new(320, 240)
+  let html =
+    #|<!doctype html><html><head></head><body id="base" data-crater-domid="1"><section id="tile" data-crater-domid="2"></section></body></html>
+  let css =
+    #|body{position:relative;margin:24px 12px;width:120px;height:80px}section{position:fixed;left:0;top:0;width:210px;height:160px;z-index:-1;pointer-events:auto}
+  for style in ["z-index:0", "isolation:isolate", "pointer-events:none", "z-index:auto"] {
+    page.set_document(html, css=[css + "body{\{style}}"])
+    let dl = page.ensure_layout()
+    let front = style != "z-index:auto"
+    assert_eq(dl.hit_test_id(18, 31), Some(if front { "tile" } else { "base" }))
+    assert_eq(page.wheel_target(18, 31), if front { 2 } else { 1 })
+    assert_eq(dl.hit_test_id(146, 48), Some("tile"))
+    assert_eq(page.wheel_target(146, 48), 2)
   }
 }

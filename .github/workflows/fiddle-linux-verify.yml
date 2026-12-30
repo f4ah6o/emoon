@@ -173,6 +173,7 @@ jobs:
             _work/cp21-fixture-failure/cp66-resize-observer/startup-stderr.txt
             _work/cp21-fixture-failure/cp94-layout/startup-stderr.txt
             _work/cp21-fixture-failure/cp94-reveal/startup-stderr.txt
+            _work/cp21-fixture-failure/cp97-body-hit/startup-stderr.txt
 
       - name: Verify real linked IPC invoke and notification lifecycle
         run: |

@@ -538,6 +538,7 @@ priv struct PaintLevel {
   levels : Array[PaintLevel]
   mut next : Int
   mut first : Bool
+  mut body_in_flow : Bool
   hits : Array[(LayoutBox, Int32, ScrollPort, CornerClip?)]
 }
 
@@ -554,7 +555,7 @@ fn PaintLevel::new(
   focus : Bool,
 ) -> PaintLevel {
   { node, ox, oy, clip, corners, paint_corners, z, order, focus,
-    levels: [], next: 0, first: false, hits: [] }
+    levels: [], next: 0, first: false, body_in_flow: false, hits: [] }
 }
 
 ///|
@@ -1009,7 +1010,13 @@ fn ScrollState::place(
       s.pointer_events != None &&
       visible.width > 0 &&
       visible.height > 0 {
-      if raised || src.uid == root.uid { group.first = true }
+      // The paint tree can start at BODY without an HTML node. Keep
+      // the ordinary body's input surface above negative levels, even
+      // when its background was propagated to the document canvas.
+      if n.tag == "body" && !isolated { base.body_in_flow = true }
+      if raised || (src.uid == root.uid && !base.body_in_flow) {
+        group.first = true
+      }
       group.hits.push((visible, uid, nested, rounded_clip(inherited, outer, n.paint, power)))
     }
     let child_corners = if n.clips_content() && !n.children.is_empty() {
