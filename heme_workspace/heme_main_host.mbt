@@ -360,6 +360,59 @@ fn heme_main_bootstrap_js() -> String {
     #|      }
     #|    };
     #|  }
+    #|  if (typeof globalThis.AbortSignal !== 'function') {
+    #|    class AbortSignalImpl {
+    #|      constructor() {
+    #|        this.aborted = false;
+    #|        this.reason = undefined;
+    #|        this.onabort = null;
+    #|        this._listeners = [];
+    #|      }
+    #|      addEventListener(type, fn, opts) {
+    #|        if (type !== 'abort' || typeof fn !== 'function') return;
+    #|        const once = Boolean(opts && typeof opts === 'object' && opts.once);
+    #|        this._listeners.push({ fn, once });
+    #|      }
+    #|      removeEventListener(type, fn) {
+    #|        if (type !== 'abort') return;
+    #|        this._listeners = this._listeners.filter((l) => l.fn !== fn);
+    #|      }
+    #|      throwIfAborted() {
+    #|        if (this.aborted) throw this.reason;
+    #|      }
+    #|      _abort(reason) {
+    #|        if (this.aborted) return;
+    #|        this.aborted = true;
+    #|        const err = reason !== undefined ? reason : Object.assign(new Error('This operation was aborted'), { name: 'AbortError' });
+    #|        this.reason = err;
+    #|        const ev = { type: 'abort', target: this };
+    #|        if (typeof this.onabort === 'function') this.onabort(ev);
+    #|        const list = this._listeners.splice(0, this._listeners.length);
+    #|        for (const item of list) {
+    #|          if (!item.once) this._listeners.push(item);
+    #|          item.fn(ev);
+    #|        }
+    #|      }
+    #|      static abort(reason) {
+    #|        const s = new AbortSignalImpl();
+    #|        s._abort(reason);
+    #|        return s;
+    #|      }
+    #|      static timeout(ms) {
+    #|        const s = new AbortSignalImpl();
+    #|        const t = setTimeout(() => s._abort(Object.assign(new Error('The operation timed out'), { name: 'TimeoutError' })), Math.max(0, Number(ms) || 0));
+    #|        if (t && typeof t.unref === 'function') t.unref();
+    #|        return s;
+    #|      }
+    #|    }
+    #|    globalThis.AbortSignal = AbortSignalImpl;
+    #|  }
+    #|  if (typeof globalThis.AbortController !== 'function') {
+    #|    globalThis.AbortController = class AbortController {
+    #|      constructor() { this.signal = new globalThis.AbortSignal(); }
+    #|      abort(reason) { this.signal._abort(reason); }
+    #|    };
+    #|  }
     #|
     #|  const querystringMod = {
     #|    escape: (s) => encodeURIComponent(String(s == null ? '' : s)),

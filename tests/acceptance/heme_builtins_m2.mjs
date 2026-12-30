@@ -252,6 +252,21 @@ const path = require('node:path')
   closeStream.destroy()
   assert.equal(finishedOnClose, true)
 
+  // M2: AbortController / AbortSignal (Electron ClientRequest real-trace)
+  const ac = new AbortController()
+  assert.equal(ac.signal.aborted, false)
+  let abortEventCount = 0
+  ac.signal.addEventListener('abort', () => { abortEventCount++ })
+  ac.abort(new Error('cancelled'))
+  ac.abort(new Error('second-ignored'))
+  assert.equal(ac.signal.aborted, true)
+  assert.equal(abortEventCount, 1)
+  assert.equal(ac.signal.reason.message, 'cancelled')
+  assert.throws(() => ac.signal.throwIfAborted())
+  const preAborted = AbortSignal.abort('already')
+  assert.equal(preAborted.aborted, true)
+  assert.equal(preAborted.reason, 'already')
+
   process.stdout.write(JSON.stringify({ ok: true, platform: os.platform(), arch: os.arch() }) + '\\n')
 })().catch((e) => {
   process.stderr.write(String(e && e.stack ? e.stack : e) + '\\n')

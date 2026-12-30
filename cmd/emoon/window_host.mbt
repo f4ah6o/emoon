@@ -1268,6 +1268,11 @@ fn run_renderer(
   if profile {
     println("EMOON_PROFILE renderer.dom_init ms=" + (@libnode_ffi.now_ms() - t_rinit0).to_string())
   }
+  if win.has_custom_renderer_realm() || diag {
+    println(
+      "emoon: renderer_backend id=\{id} backend=\{win.renderer_backend_name()} v8_renderer_contexts=\{rt.v8_renderer_contexts_created()}",
+    )
+  }
   let t_rscripts0 = if profile { @libnode_ffi.now_ms() } else { 0UL }
   let mut renderer_log_path = page
   let mut found_renderer_path = false
@@ -1349,11 +1354,6 @@ fn run_renderer(
   guard sync_renderer_dom(rt, id) else { return -3 }
   if profile {
     println("EMOON_PROFILE renderer.first_frame_sync ms=" + (@libnode_ffi.now_ms() - t_sync0).to_string())
-  }
-  if win.has_custom_renderer_realm() || diag {
-    println(
-      "emoon: renderer_backend id=\{id} backend=\{win.renderer_backend_name()} v8_renderer_contexts=\{rt.v8_renderer_contexts_created()}",
-    )
   }
   println("emoon: executed renderer id=\{id} path=\{renderer_log_path}")
   0
