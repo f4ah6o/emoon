@@ -11,6 +11,7 @@ on:
       - "scripts/build_emoon_heme.mjs"
       - "scripts/audit_no_libnode.mjs"
       - "scripts/e4_abba_eval.mjs"
+      - "scripts/e45_single_binary_eval.mjs"
       - "scripts/e5_startup_eval.mjs"
       - "docs/heme-standalone-evaluation.md"
       - "docs/heme-e5-startup-optimization.md"
@@ -543,4 +544,106 @@ jobs:
             _work/e5-startup-eval/profile/run-1/stderr.log
             _work/e5-startup-eval/reload1000/stdout.log
             _work/e5-startup-eval/reload1000/stderr.log
+
+  e45-heme-single-binary-x11:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install native X11/graphics & audit dependencies (NO libnode/V8/QuickJS)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential binutils pkg-config \
+            libx11-dev libssl-dev libzstd-dev \
+            libegl1-mesa-dev libgles2-mesa-dev libxkbcommon-dev \
+            libpango1.0-dev libfontconfig1-dev fontconfig \
+            fonts-dejavu-core fonts-noto-cjk fonts-liberation xvfb xauth xdotool x11-apps x11-utils mesa-utils
+
+      - name: Setup Node.js 24 (test runner only; NOT linked or in app PATH)
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Install MoonBit CLI
+        run: |
+          curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
+          echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
+
+      - name: Build native packed packer & unpack library (ZERO libnode)
+        run: |
+          set -euo pipefail
+          moon update
+          make -C native/packed
+
+      - name: Checkout pinned f4ah6o/heme & unmodified electron/minimal-repro
+        run: |
+          set -euo pipefail
+          HEME_REPO="$(jq -r '.repository' heme_workspace/heme.lock.json)"
+          HEME_SHA="$(jq -r '.pinned_commit' heme_workspace/heme.lock.json)"
+          rm -rf /tmp/heme
+          git init /tmp/heme
+          git -C /tmp/heme remote add origin "https://github.com/${HEME_REPO}.git"
+          git -C /tmp/heme fetch --depth 1 origin "$HEME_SHA"
+          git -C /tmp/heme checkout --detach FETCH_HEAD
+          test "$(git -C /tmp/heme rev-parse HEAD)" = "$HEME_SHA"
+
+          APP_REPO="$(jq -r '.repository' heme_workspace/third_party_app.lock.json)"
+          APP_SHA="$(jq -r '.pinned_commit' heme_workspace/third_party_app.lock.json)"
+          rm -rf /tmp/third-party-minimal-repro
+          git init /tmp/third-party-minimal-repro
+          git -C /tmp/third-party-minimal-repro remote add origin "https://github.com/${APP_REPO}.git"
+          git -C /tmp/third-party-minimal-repro fetch --depth 1 origin "$APP_SHA"
+          git -C /tmp/third-party-minimal-repro checkout --detach FETCH_HEAD
+          test "$(git -C /tmp/third-party-minimal-repro rev-parse HEAD)" = "$APP_SHA"
+
+      - name: Build standalone heme runtime & pack minimal IPC vertical app single binary
+        run: |
+          set -euo pipefail
+          rm -rf /tmp/e45-vertical-src /tmp/emoon-e45-standalone
+          cp -a tests/fixtures/app-dir-e0-vertical /tmp/e45-vertical-src
+          node scripts/build_emoon_heme.mjs \
+            --standalone \
+            --heme-dir /tmp/heme \
+            --out-dir /tmp/emoon-e45-standalone \
+            --pack-app /tmp/e45-vertical-src \
+            --pack-out /tmp/emoon-e45-standalone/e0-vertical-single
+          rm -rf /tmp/e45-vertical-src
+          test ! -e /tmp/e45-vertical-src
+          ls -lhL /tmp/emoon-e45-standalone/emoon-heme-standalone.exe /tmp/emoon-e45-standalone/e0-vertical-single
+
+      - name: Verify Phase E4.5 isolated single-binary execution, audits, and negative controls (X11/Xvfb)
+        run: |
+          set -euo pipefail
+          APP_SHA="$(jq -r '.pinned_commit' heme_workspace/third_party_app.lock.json)"
+          xvfb-run -a -s "-screen 0 1024x768x24 -nolisten tcp" \
+            node scripts/e45_single_binary_eval.mjs \
+            --runtime /tmp/emoon-e45-standalone/emoon-heme-standalone.exe \
+            --vertical-packed /tmp/emoon-e45-standalone/e0-vertical-single \
+            --packer native/packed/build/emoon-pack \
+            --third-party-dir /tmp/third-party-minimal-repro \
+            --expected-third-party-commit "$APP_SHA" \
+            --delete-third-party-dir \
+            --runs 5 \
+            --out _work/e45-single-binary
+
+      - name: Upload Phase E4.5 single-binary X11 evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e45-heme-single-binary-x11-evidence
+          if-no-files-found: warn
+          path: |
+            _work/e45-single-binary/summary.json
+            _work/e45-single-binary/audit-runtime.json
+            _work/e45-single-binary/audit-vertical-single.json
+            _work/e45-single-binary/audit-third-party-single.json
+            _work/e45-single-binary/vertical/cold-1/*.png
+            _work/e45-single-binary/vertical/cold-1/stdout.log
+            _work/e45-single-binary/vertical/cold-1/stderr.log
+            _work/e45-single-binary/third-party/cold-1/*.png
+            _work/e45-single-binary/third-party/cold-1/stdout.log
+            _work/e45-single-binary/third-party/cold-1/stderr.log
+            _work/e45-single-binary/negative-controls/*/output.log
 
