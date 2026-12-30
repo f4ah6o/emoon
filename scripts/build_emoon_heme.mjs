@@ -44,7 +44,7 @@ if (!skipShaCheck) {
 rmSync(outDir, { recursive: true, force: true })
 mkdirSync(outDir, { recursive: true })
 
-const SKIP = new Set(['.git', '_build', '_work', 'node_modules'])
+const SKIP = new Set(['.git', '_build', '_work', 'node_modules', 'heme_workspace'])
 for (const entry of readdirSync(ROOT)) {
   if (SKIP.has(entry)) continue
   const src = join(ROOT, entry)
@@ -70,6 +70,11 @@ for (const entry of readdirSync(ROOT)) {
 
 // Stage heme_renderer package inside the isolated emoon module.
 cpSync(join(ROOT, 'heme_workspace', 'heme_renderer'), join(outDir, 'heme_renderer'), { recursive: true })
+const pkgIn = join(outDir, 'heme_renderer', 'moon.pkg.in')
+if (existsSync(pkgIn)) {
+  writeFileSync(join(outDir, 'heme_renderer', 'moon.pkg'), readFileSync(pkgIn, 'utf8'))
+  rmSync(pkgIn)
+}
 
 // Wire local workspace dependency on pinned f4ah6o/heme.
 writeFileSync(
@@ -97,8 +102,15 @@ writeFileSync(
   `///|\nfn register_build_renderer_backend() -> Unit {\n  @heme_renderer.register_heme_renderer_backend()\n}\n`,
 )
 
+const ccWrapDir = join(outDir, 'native', 'libnode_shim', 'build', 'cc-wrap')
+const buildEnv = { ...process.env }
+if (existsSync(join(ccWrapDir, 'cc'))) {
+  buildEnv.EMOON_REAL_CC = execFileSync('sh', ['-c', 'command -v cc'], { encoding: 'utf8' }).trim()
+  buildEnv.PATH = `${ccWrapDir}:${buildEnv.PATH ?? ''}`
+}
+
 const run = (cmd, argv) =>
-  execFileSync(cmd, argv, { cwd: outDir, stdio: 'inherit', env: process.env })
+  execFileSync(cmd, argv, { cwd: outDir, stdio: 'inherit', env: buildEnv })
 
 run('moon', ['test', '--target', 'native', '-p', 'f4ah6o/emoon/heme_renderer'])
 run('moon', ['build', '--target', 'native', '--release', 'cmd/emoon'])
