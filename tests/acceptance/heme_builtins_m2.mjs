@@ -54,11 +54,80 @@ const path = require('node:path')
   const st = await fsp.stat(f1)
   assert.equal(st.isFile(), true)
   assert.equal(st.size, 12)
+  fs.accessSync(f1, fs.constants.F_OK)
   await fsp.rename(f1, f2)
   assert.equal(fs.existsSync(f1), false)
   assert.equal(await fsp.readFile(f2, 'utf8'), 'line1\\nline2\\n')
   await fsp.rm(path.join(root, 'a'), { recursive: true, force: true })
   assert.equal(fs.existsSync(path.join(root, 'a')), false)
+
+  // M2: global === globalThis, process EventEmitter, hrtime, timer.unref()
+  assert.equal(global, globalThis)
+  let evCount = 0
+  process.on('emoon-test-ev', (v) => { evCount += v })
+  process.emit('emoon-test-ev', 3)
+  assert.equal(evCount, 3)
+  assert.equal(typeof process.hrtime.bigint(), 'bigint')
+  const tUnref = setTimeout(() => {}, 60000)
+  tUnref.unref()
+  assert.equal(tUnref.hasRef(), false)
+
+  // M2: url.parse/format/resolve, querystring, string_decoder, stream, path.parse/format, util, net.isIP
+  const url = require('node:url')
+  const parsed = url.parse('https://example.com:8080/a/b?x=1&y=two#top', true)
+  assert.equal(parsed.protocol, 'https:')
+  assert.equal(parsed.hostname, 'example.com')
+  assert.equal(parsed.port, '8080')
+  assert.equal(parsed.pathname, '/a/b')
+  assert.equal(parsed.query.x, '1')
+  assert.equal(parsed.query.y, 'two')
+  assert.equal(url.resolve('https://example.com/a/b', '../c'), 'https://example.com/c')
+
+  const qs = require('node:querystring')
+  assert.equal(qs.stringify({ a: '1', b: 'two' }), 'a=1&b=two')
+  assert.equal(qs.parse('a=1&b=two').b, 'two')
+
+  const { StringDecoder } = require('node:string_decoder')
+  assert.equal(new StringDecoder('utf8').write(Buffer.from('ok')), 'ok')
+
+  const { PassThrough } = require('node:stream')
+  const pt = new PassThrough()
+  const chunks = []
+  pt.on('data', (c) => chunks.push(String(c)))
+  pt.write('abc')
+  pt.end()
+  assert.equal(chunks.join(''), 'abc')
+
+  const pInfo = path.parse('/tmp/demo/file.txt')
+  assert.equal(pInfo.dir, '/tmp/demo')
+  assert.equal(pInfo.name, 'file')
+  assert.equal(pInfo.ext, '.txt')
+  assert.equal(path.format(pInfo), '/tmp/demo/file.txt')
+
+  const util = require('node:util')
+  function Base() {}
+  Base.prototype.ping = () => 'pong'
+  function Sub() {}
+  util.inherits(Sub, Base)
+  assert.equal(new Sub().ping(), 'pong')
+
+  const net = require('node:net')
+  assert.equal(net.isIP('127.0.0.1'), 4)
+  assert.equal(net.isIP('::1'), 6)
+  assert.equal(net.isIP('not-an-ip'), 0)
+
+  // M2: CJS bundle containing literal import/export strings must NOT be corrupted by ESM transform,
+  // and upward node_modules package.json main resolution must work.
+  const appDir = path.join(root, 'cjs-pkg-test')
+  const pkgLib = path.join(appDir, 'node_modules', 'demo-pkg', 'lib')
+  await fsp.mkdir(pkgLib, { recursive: true })
+  await fsp.writeFile(path.join(appDir, 'package.json'), JSON.stringify({ name: 'cjs-app' }))
+  await fsp.writeFile(path.join(appDir, 'node_modules', 'demo-pkg', 'package.json'), JSON.stringify({ name: 'demo-pkg', main: 'lib/entry.js' }))
+  await fsp.writeFile(path.join(pkgLib, 'entry.js'), 'module.exports = { answer: 42 };\\n')
+  await fsp.writeFile(path.join(appDir, 'index.js'), 'const dp = require("demo-pkg");\\nconst tmpl = `line1\\nimport foo from "nonexistent"\\nexport default 1`;\\nmodule.exports = { answer: dp.answer, hasImport: tmpl.includes("import foo") };\\n')
+  const loaded = require(path.join(appDir, 'index.js'))
+  assert.equal(loaded.answer, 42)
+  assert.equal(loaded.hasImport, true)
 
   process.stdout.write(JSON.stringify({ ok: true, platform: os.platform(), arch: os.arch() }) + '\\n')
 })().catch((e) => {
