@@ -1268,7 +1268,7 @@ fn run_renderer(
     #|window.dispatchEvent(new Event('load'));
   for task in [interactive, complete] {
     if has_preload {
-      guard win.preload_ctx.eval_script(task, page) is Ok(_) else { return -5 }
+      guard win.preload_eval_script(task, page) is Ok(_) else { return -5 }
     }
     match win.renderer_eval_script(task, page) {
       Ok(_) => ()

@@ -9,6 +9,12 @@ on:
       - "heme_workspace/**"
       - "scripts/build_emoon_heme.mjs"
       - "tests/acceptance/e0_vertical_x11.mjs"
+      - "tests/acceptance/e2_heme_bridge_isolation_x11.mjs"
+      - "tests/acceptance/app_dir_ipc.mjs"
+      - "tests/acceptance/app_dir_notify.mjs"
+      - "tests/fixtures/app-dir-e2-isolation/**"
+      - "tests/fixtures/app-dir-ipc/**"
+      - "tests/fixtures/app-dir-notify/**"
       - ".github/workflows/e1-heme-renderer.yml"
   workflow_dispatch:
 
@@ -93,7 +99,7 @@ jobs:
           node scripts/build_emoon_heme.mjs --heme-dir /tmp/heme --out-dir /tmp/emoon-heme-build
           ls -lhL /tmp/emoon-heme-build/emoon-heme.exe
 
-      - name: Verify E1 heme Renderer on real X11/Xvfb (5 consecutive runs + v8_renderer_contexts=0)
+      - name: Verify E2 heme Preload+Renderer on real X11/Xvfb (5 consecutive runs + 0 V8 window contexts)
         run: |
           set -euo pipefail
           xvfb-run -a -s "-screen 0 1024x768x24 -nolisten tcp" \
@@ -101,9 +107,35 @@ jobs:
             --binary /tmp/emoon-heme-build/emoon-heme.exe \
             --runs 5 \
             --expect-renderer-backend heme \
+            --expect-preload-backend heme \
             --out _work/e1-heme-renderer-verify
 
-      - name: Upload E1 heme Renderer X11 evidence
+      - name: Verify E2 explicit-only contextBridge negative control & send/on/removeListener on X11/Xvfb
+        run: |
+          set -euo pipefail
+          xvfb-run -a -s "-screen 0 1024x768x24 -nolisten tcp" \
+            node tests/acceptance/e2_heme_bridge_isolation_x11.mjs \
+            --binary /tmp/emoon-heme-build/emoon-heme.exe \
+            --expect-backend heme \
+            --out _work/e2-isolation-verify
+
+      - name: Verify E2 2-window concurrent/out-of-order/reject/reload/destroy IPC on heme (X11/Xvfb)
+        run: |
+          set -euo pipefail
+          xvfb-run -a -s "-screen 0 1024x768x24 -nolisten tcp" \
+            node tests/acceptance/app_dir_ipc.mjs \
+            --binary /tmp/emoon-heme-build/emoon-heme.exe \
+            --out _work/e2-ipc-verify
+
+      - name: Verify E2 2-window notifications (on/once/off/removeListener/destroy/reload) on heme (X11/Xvfb)
+        run: |
+          set -euo pipefail
+          xvfb-run -a -s "-screen 0 1024x768x24 -nolisten tcp" \
+            node tests/acceptance/app_dir_notify.mjs \
+            --binary /tmp/emoon-heme-build/emoon-heme.exe \
+            --out _work/e2-notify-verify
+
+      - name: Upload E1/E2 heme Preload+Renderer X11 evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
@@ -114,3 +146,12 @@ jobs:
             _work/e1-heme-renderer-verify/run-*/*.png
             _work/e1-heme-renderer-verify/run-*/stdout.log
             _work/e1-heme-renderer-verify/run-*/stderr.log
+            _work/e2-isolation-verify/summary.json
+            _work/e2-isolation-verify/stdout.log
+            _work/e2-isolation-verify/stderr.log
+            _work/e2-ipc-verify/run-1/summary.json
+            _work/e2-ipc-verify/run-1/stdout.log
+            _work/e2-ipc-verify/run-1/stderr.log
+            _work/e2-notify-verify/run-1/summary.json
+            _work/e2-notify-verify/run-1/stdout.log
+            _work/e2-notify-verify/run-1/stderr.log

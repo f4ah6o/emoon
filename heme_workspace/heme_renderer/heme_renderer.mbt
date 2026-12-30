@@ -165,3 +165,12 @@ pub fn heme_renderer_backend() -> @electron_v2.RendererBackend {
 pub fn register_heme_renderer_backend() -> Unit {
   @electron_v2.register_renderer_backend(Some(heme_renderer_backend()))
 }
+
+///|
+/// Register Pure MoonBit `f4ah6o/heme` for BOTH Preload and Renderer realms
+/// (separate `@engine.Context` instances per document, 0 V8 window contexts).
+pub fn register_heme_window_backends() -> Unit {
+  let backend = heme_renderer_backend()
+  @electron_v2.register_preload_backend(Some(backend))
+  @electron_v2.register_renderer_backend(Some(backend))
+}
