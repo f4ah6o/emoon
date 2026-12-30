@@ -11,7 +11,9 @@ on:
       - "script/x11_pointer_leave.h"
       - "scripts/link_with_libnode.mbtx"
       - "scripts/pair/**"
+      - "tests/acceptance/e0_vertical_x11.mjs"
       - "tests/acceptance/net_stream.mjs"
+      - "tests/fixtures/app-dir-e0-vertical/**"
       - "tests/fixtures/app-dir-net-stream/**"
       - "tests/fixtures/app-dir-pointer-leave/**"
       - "tests/fixtures/x11-pointer-leave/**"
@@ -174,6 +176,25 @@ jobs:
             _work/cp21-fixture-failure/cp94-layout/startup-stderr.txt
             _work/cp21-fixture-failure/cp94-reveal/startup-stderr.txt
             _work/cp21-fixture-failure/cp97-body-hit/startup-stderr.txt
+
+      - name: Verify E0 real linked X11/Xvfb vertical slice (5 consecutive runs)
+        run: |
+          set -euo pipefail
+          BIN="$PWD/_build/native/release/build/cmd/emoon/emoon.exe"
+          xvfb-run -a -s "-screen 0 1024x768x24 -nolisten tcp" \
+            node tests/acceptance/e0_vertical_x11.mjs --binary "$BIN" --runs 5
+
+      - name: Upload E0 vertical slice evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e0-vertical-x11-evidence
+          if-no-files-found: warn
+          path: |
+            _work/e0-vertical-verify/summary.json
+            _work/e0-vertical-verify/run-*/*.png
+            _work/e0-vertical-verify/run-*/stdout.log
+            _work/e0-vertical-verify/run-*/stderr.log
 
       - name: Verify real linked IPC invoke and notification lifecycle
         run: |
