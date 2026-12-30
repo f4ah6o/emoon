@@ -194,6 +194,303 @@ fn eval_with_compiled_cache(
 }
 
 ///|
+fn esm_runner_bootstrap_js() -> String {
+  let s =
+    #|(() => {
+    #|  if (globalThis.__emoonEsmRun) return true;
+    #|  const rawResolve = globalThis.__emoonEsmResolve;
+    #|  delete globalThis.__emoonEsmResolve;
+    #|  if (typeof rawResolve !== 'function') throw Error('Missing __emoonEsmResolve host hook');
+    #|  const modCache = Object.create(null);
+    #|  function skipString(src, i) {
+    #|    const q = src[i++];
+    #|    while (i < src.length) {
+    #|      const c = src[i++];
+    #|      if (c === '\\') { i++; continue; }
+    #|      if (c === q) return i;
+    #|    }
+    #|    return i;
+    #|  }
+    #|  function skipTemplate(src, i) {
+    #|    i++; // `
+    #|    while (i < src.length) {
+    #|      const c = src[i++];
+    #|      if (c === '\\') { i++; continue; }
+    #|      if (c === '`') return i;
+    #|      if (c === '$' && src[i] === '{') {
+    #|        i++;
+    #|        let depth = 1;
+    #|        while (i < src.length && depth > 0) {
+    #|          const ch = src[i];
+    #|          if (ch === '\'' || ch === '"') { i = skipString(src, i); continue; }
+    #|          if (ch === '`') { i = skipTemplate(src, i); continue; }
+    #|          if (ch === '/' && src[i + 1] === '/') { while (i < src.length && src[i] !== '\n') i++; continue; }
+    #|          if (ch === '/' && src[i + 1] === '*') { i += 2; while (i < src.length && !(src[i] === '*' && src[i + 1] === '/')) i++; i += 2; continue; }
+    #|          if (ch === '{') depth++;
+    #|          else if (ch === '}') depth--;
+    #|          i++;
+    #|        }
+    #|      }
+    #|    }
+    #|    return i;
+    #|  }
+    #|  function isIdentChar(ch) {
+    #|    if (!ch) return false;
+    #|    const c = ch.charCodeAt(0);
+    #|    return (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95 || c === 36;
+    #|  }
+    #|  function transformEsm(source, modUrl) {
+    #|    let out = '';
+    #|    let i = 0;
+    #|    const n = source.length;
+    #|    let tmpId = 0;
+    #|    const deferredExports = [];
+    #|    const urlLit = JSON.stringify(String(modUrl || ''));
+    #|    function skipWs(pos) {
+    #|      while (pos < n) {
+    #|        const c = source[pos];
+    #|        if (c === ' ' || c === '\t' || c === '\r' || c === '\n') { pos++; continue; }
+    #|        if (c === '/' && source[pos + 1] === '/') { pos += 2; while (pos < n && source[pos] !== '\n') pos++; continue; }
+    #|        if (c === '/' && source[pos + 1] === '*') { pos += 2; while (pos < n && !(source[pos] === '*' && source[pos + 1] === '/')) pos++; pos += 2; continue; }
+    #|        break;
+    #|      }
+    #|      return pos;
+    #|    }
+    #|    function parseSpecList(inner) {
+    #|      const items = [];
+    #|      for (const raw of inner.split(',')) {
+    #|        const part = raw.trim();
+    #|        if (!part) continue;
+    #|        const m = /^([A-Za-z_$][\w$]*)\s+as\s+([A-Za-z_$][\w$]*)$/.exec(part);
+    #|        if (m) items.push([m[1], m[2]]);
+    #|        else items.push([part, part]);
+    #|      }
+    #|      return items;
+    #|    }
+    #|    while (i < n) {
+    #|      const ch = source[i];
+    #|      if (ch === '\'' || ch === '"') {
+    #|        const end = skipString(source, i);
+    #|        out += source.slice(i, end);
+    #|        i = end;
+    #|        continue;
+    #|      }
+    #|      if (ch === '`') {
+    #|        const end = skipTemplate(source, i);
+    #|        out += source.slice(i, end);
+    #|        i = end;
+    #|        continue;
+    #|      }
+    #|      if (ch === '/' && source[i + 1] === '/') {
+    #|        let end = i + 2;
+    #|        while (end < n && source[end] !== '\n') end++;
+    #|        out += source.slice(i, end);
+    #|        i = end;
+    #|        continue;
+    #|      }
+    #|      if (ch === '/' && source[i + 1] === '*') {
+    #|        let end = i + 2;
+    #|        while (end < n && !(source[end] === '*' && source[end + 1] === '/')) end++;
+    #|        end = Math.min(n, end + 2);
+    #|        out += source.slice(i, end);
+    #|        i = end;
+    #|        continue;
+    #|      }
+    #|      const prev = i > 0 ? source[i - 1] : '';
+    #|      if (!isIdentChar(prev) && prev !== '.') {
+    #|        if (source.startsWith('import', i) && !isIdentChar(source[i + 6])) {
+    #|          let p = skipWs(i + 6);
+    #|          if (source[p] === '.' && source.startsWith('meta', p + 1) && !isIdentChar(source[p + 5])) {
+    #|            out += '({url:' + urlLit + '})';
+    #|            i = p + 5;
+    #|            continue;
+    #|          }
+    #|          if (source[p] === '(') {
+    #|            out += '__emoonDynImport(' + urlLit + ',';
+    #|            i = p + 1;
+    #|            continue;
+    #|          }
+    #|          if (source[p] === '\'' || source[p] === '"') {
+    #|            const endStr = skipString(source, p);
+    #|            const spec = source.slice(p, endStr);
+    #|            out += '__emoonImport(' + urlLit + ',' + spec + ')';
+    #|            i = endStr;
+    #|            continue;
+    #|          }
+    #|          // import <clause> from <spec>
+    #|          let scan = p;
+    #|          let braceDepth = 0;
+    #|          let fromIdx = -1;
+    #|          while (scan < n) {
+    #|            const sc = source[scan];
+    #|            if (sc === '{') braceDepth++;
+    #|            else if (sc === '}') braceDepth--;
+    #|            else if (braceDepth === 0 && source.startsWith('from', scan) && !isIdentChar(source[scan - 1]) && !isIdentChar(source[scan + 4])) {
+    #|              fromIdx = scan;
+    #|              break;
+    #|            } else if (sc === ';' || sc === '\n' && braceDepth === 0 && scan > p + 256) {
+    #|              break;
+    #|            }
+    #|            scan++;
+    #|          }
+    #|          if (fromIdx >= 0) {
+    #|            const clause = source.slice(p, fromIdx).trim();
+    #|            const spStart = skipWs(fromIdx + 4);
+    #|            if (source[spStart] === '\'' || source[spStart] === '"') {
+    #|              const spEnd = skipString(source, spStart);
+    #|              const spec = source.slice(spStart, spEnd);
+    #|              const mvar = '__emoonMod' + (tmpId++);
+    #|              let repl = 'const ' + mvar + '=__emoonImport(' + urlLit + ',' + spec + ');';
+    #|              let rest = clause;
+    #|              if (rest.startsWith('*')) {
+    #|                const m = /^\*\s*as\s+([A-Za-z_$][\w$]*)$/.exec(rest);
+    #|                if (m) repl += 'const ' + m[1] + '=' + mvar + ';';
+    #|              } else if (rest.startsWith('{')) {
+    #|                const inner = rest.slice(1, rest.lastIndexOf('}'));
+    #|                for (const [orig, local] of parseSpecList(inner)) {
+    #|                  repl += 'const ' + local + '=' + mvar + '[' + JSON.stringify(orig) + '];';
+    #|                }
+    #|              } else {
+    #|                const comma = rest.indexOf(',');
+    #|                if (comma < 0) {
+    #|                  repl += 'const ' + rest.trim() + '=' + mvar + '.default;';
+    #|                } else {
+    #|                  const defName = rest.slice(0, comma).trim();
+    #|                  repl += 'const ' + defName + '=' + mvar + '.default;';
+    #|                  const tail = rest.slice(comma + 1).trim();
+    #|                  if (tail.startsWith('*')) {
+    #|                    const m = /^\*\s*as\s+([A-Za-z_$][\w$]*)$/.exec(tail);
+    #|                    if (m) repl += 'const ' + m[1] + '=' + mvar + ';';
+    #|                  } else if (tail.startsWith('{')) {
+    #|                    const inner = tail.slice(1, tail.lastIndexOf('}'));
+    #|                    for (const [orig, local] of parseSpecList(inner)) {
+    #|                      repl += 'const ' + local + '=' + mvar + '[' + JSON.stringify(orig) + '];';
+    #|                    }
+    #|                  }
+    #|                }
+    #|              }
+    #|              out += repl;
+    #|              i = spEnd;
+    #|              continue;
+    #|            }
+    #|          }
+    #|        } else if (source.startsWith('export', i) && !isIdentChar(source[i + 6])) {
+    #|          let p = skipWs(i + 6);
+    #|          if (source.startsWith('default', p) && !isIdentChar(source[p + 7])) {
+    #|            const afterDef = skipWs(p + 7);
+    #|            const fnM = /^(async\s+function|function|class)\s+([A-Za-z_$][\w$]*)/.exec(source.slice(afterDef));
+    #|            if (fnM) {
+    #|              deferredExports.push('__exports.default=' + fnM[2] + ';');
+    #|              i = afterDef;
+    #|              continue;
+    #|            }
+    #|            out += '__exports.default=';
+    #|            i = afterDef;
+    #|            continue;
+    #|          }
+    #|          if (source[p] === '*') {
+    #|            const restSlice = source.slice(p);
+    #|            const asM = /^\*\s*as\s+([A-Za-z_$][\w$]*)\s+from\s*(['"])/.exec(restSlice);
+    #|            if (asM) {
+    #|              const qPos = p + asM[0].length - 1;
+    #|              const qEnd = skipString(source, qPos);
+    #|              const spec = source.slice(qPos, qEnd);
+    #|              out += '__exports[' + JSON.stringify(asM[1]) + ']=__emoonImport(' + urlLit + ',' + spec + ')';
+    #|              i = qEnd;
+    #|              continue;
+    #|            }
+    #|            const starM = /^\*\s*from\s*(['"])/.exec(restSlice);
+    #|            if (starM) {
+    #|              const qPos = p + starM[0].length - 1;
+    #|              const qEnd = skipString(source, qPos);
+    #|              const spec = source.slice(qPos, qEnd);
+    #|              const mvar = '__emoonRe' + (tmpId++);
+    #|              out += 'const ' + mvar + '=__emoonImport(' + urlLit + ',' + spec + ');for(const __k of Object.keys(' + mvar + ')){if(__k!=="default")__exports[__k]=' + mvar + '[__k];}';
+    #|              i = qEnd;
+    #|              continue;
+    #|            }
+    #|          }
+    #|          if (source[p] === '{') {
+    #|            const closeIdx = source.indexOf('}', p + 1);
+    #|            if (closeIdx >= 0) {
+    #|              const inner = source.slice(p + 1, closeIdx);
+    #|              const afterClose = skipWs(closeIdx + 1);
+    #|              if (source.startsWith('from', afterClose) && !isIdentChar(source[afterClose + 4])) {
+    #|                const qPos = skipWs(afterClose + 4);
+    #|                if (source[qPos] === '\'' || source[qPos] === '"') {
+    #|                  const qEnd = skipString(source, qPos);
+    #|                  const spec = source.slice(qPos, qEnd);
+    #|                  const mvar = '__emoonRe' + (tmpId++);
+    #|                  let repl = 'const ' + mvar + '=__emoonImport(' + urlLit + ',' + spec + ');';
+    #|                  for (const [orig, expName] of parseSpecList(inner)) {
+    #|                    repl += '__exports[' + JSON.stringify(expName) + ']=' + mvar + '[' + JSON.stringify(orig) + '];';
+    #|                  }
+    #|                  out += repl;
+    #|                  i = qEnd;
+    #|                  continue;
+    #|                }
+    #|              } else {
+    #|                let repl = '';
+    #|                for (const [local, expName] of parseSpecList(inner)) {
+    #|                  repl += '__exports[' + JSON.stringify(expName) + ']=' + local + ';';
+    #|                }
+    #|                out += repl;
+    #|                i = closeIdx + 1;
+    #|                continue;
+    #|              }
+    #|            }
+    #|          }
+    #|          const declM = /^(async\s+function|function|class|const|let|var)\s+([A-Za-z_$][\w$]*)/.exec(source.slice(p));
+    #|          if (declM) {
+    #|            deferredExports.push('__exports[' + JSON.stringify(declM[2]) + ']=' + declM[2] + ';');
+    #|            i = p;
+    #|            continue;
+    #|          }
+    #|        }
+    #|      }
+    #|      out += ch;
+    #|      i++;
+    #|    }
+    #|    if (deferredExports.length > 0) {
+    #|      out += '\n;' + deferredExports.join('\n');
+    #|    }
+    #|    return out;
+    #|  }
+    #|  function runModule(url, source) {
+    #|    const key = String(url || '<module>');
+    #|    if (Object.prototype.hasOwnProperty.call(modCache, key)) {
+    #|      return modCache[key];
+    #|    }
+    #|    const exportsObj = Object.create(null);
+    #|    modCache[key] = exportsObj;
+    #|    const body = transformEsm(String(source || ''), key);
+    #|    const fn = new Function('__exports', '__emoonImport', '__emoonDynImport', body);
+    #|    fn(exportsObj, importSync, importAsync);
+    #|    return exportsObj;
+    #|  }
+    #|  function importSync(parentUrl, specifier) {
+    #|    const resText = rawResolve(JSON.stringify([String(parentUrl || ''), String(specifier || '')]));
+    #|    const info = JSON.parse(String(resText || '{}'));
+    #|    if (!info || !info.ok) {
+    #|      throw new Error('Cannot resolve ES module ' + JSON.stringify(specifier) + ' from ' + JSON.stringify(parentUrl));
+    #|    }
+    #|    return runModule(info.url, info.source);
+    #|  }
+    #|  function importAsync(parentUrl, specifier) {
+    #|    return Promise.resolve().then(() => importSync(parentUrl, specifier));
+    #|  }
+    #|  Object.defineProperty(globalThis, '__emoonEsmRun', {
+    #|    value: runModule,
+    #|    writable: false,
+    #|    enumerable: false,
+    #|    configurable: false,
+    #|  });
+    #|  return true;
+    #|})()
+  s
+}
+
+///|
 pub fn create_heme_renderer_realm() -> Result[@electron_v2.RendererRealm, String] {
   let profile = startup_profile_enabled()
   let mut warm_ms = 0UL
@@ -232,7 +529,10 @@ pub fn create_heme_renderer_realm() -> Result[@electron_v2.RendererRealm, String
     }
   }
   let measure_installed : Ref[Bool] = { val: false }
+  let esm_installed : Ref[Bool] = { val: false }
   let disposed : Ref[Bool] = { val: false }
+  let mod_sources : Map[String, String] = {}
+  let mod_specifiers : Map[String, String] = {}
   let install_host_fn : (String, (String) -> String) -> Bool = fn(name, handler) {
     if disposed.val || ctx.is_disposed() {
       return false
@@ -261,6 +561,59 @@ pub fn create_heme_renderer_realm() -> Result[@electron_v2.RendererRealm, String
       _ => false
     }
   }
+  let ensure_esm_runner : () -> Result[Unit, String] = fn() {
+    if esm_installed.val {
+      return Ok(())
+    }
+    let ok = install_host_fn("__emoonEsmResolve", fn(req_json) {
+      let parsed = try {
+        @json.parse(req_json)
+      } catch {
+        _ => return "{\"ok\":false}"
+      }
+      match parsed {
+        Array([String(parent), String(spec)]) => {
+          let resolved_url = match mod_specifiers.get(parent + "\u0000" + spec) {
+            Some(u) => Some(u)
+            None =>
+              match mod_specifiers.get(spec) {
+                Some(u) => Some(u)
+                None =>
+                  if mod_sources.contains(spec) {
+                    Some(spec)
+                  } else {
+                    None
+                  }
+              }
+          }
+          match resolved_url {
+            Some(u) =>
+              match mod_sources.get(u) {
+                Some(src) =>
+                  "{\"ok\":true,\"url\":" +
+                  Json::string(u).stringify() +
+                  ",\"source\":" +
+                  Json::string(src).stringify() +
+                  "}"
+                None => "{\"ok\":false}"
+              }
+            None => "{\"ok\":false}"
+          }
+        }
+        _ => "{\"ok\":false}"
+      }
+    })
+    if !ok {
+      return Err("heme: failed to install __emoonEsmResolve host hook")
+    }
+    match eval_with_compiled_cache(ctx, esm_runner_bootstrap_js(), "<heme-esm-runner>") {
+      Ok(_) => {
+        esm_installed.val = true
+        Ok(())
+      }
+      Err(e) => Err("heme: ESM runner bootstrap failed: " + e)
+    }
+  }
   Ok({
     backend_name: "heme",
     eval_script: fn(source, filename) {
@@ -269,10 +622,28 @@ pub fn create_heme_renderer_realm() -> Result[@electron_v2.RendererRealm, String
       }
       eval_with_compiled_cache(ctx, source, filename)
     },
-    eval_module: fn(_source, specifier) {
-      Err("heme: ES modules not yet supported in E1 renderer (" + specifier + ")")
+    eval_module: fn(source, specifier) {
+      if disposed.val || ctx.is_disposed() {
+        return Err("heme: renderer context disposed")
+      }
+      match ensure_esm_runner() {
+        Ok(_) => ()
+        Err(e) => return Err(e)
+      }
+      mod_sources.set(specifier, source)
+      let invoke = "__emoonEsmRun(" +
+        Json::string(specifier).stringify() +
+        "," +
+        Json::string(source).stringify() +
+        ");"
+      eval_with_compiled_cache(ctx, invoke, specifier)
     },
-    register_module: fn(_parent, _specifier, _url, _source) {
+    register_module: fn(parent, specifier, url, source) {
+      mod_sources.set(url, source)
+      mod_specifiers.set(parent + "\u0000" + specifier, url)
+      if !mod_specifiers.contains(specifier) {
+        mod_specifiers.set(specifier, url)
+      }
       Ok(())
     },
     eval_json: fn(source, filename) {
