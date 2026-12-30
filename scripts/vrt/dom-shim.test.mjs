@@ -2374,3 +2374,27 @@ test('a cancelled deadline cannot drain unrelated resize work before paint', () 
   assert.equal(win.__emoonRunTimers(timerFrame), false)
   assert.equal(win.__emoonRunTimers(), true)
 })
+
+test('CP97 authored body hit fixture keeps exact event target counters across identity and isolation changes', () => {
+  const win=renderer(),doc=win.document
+  const html=readFileSync(new URL('../pair/examples/cp97-body-hit-app/index.html',import.meta.url),'utf8')
+  const css=[...html.matchAll(/<style[^>]*>([\s\S]*?)<\/style>/g)].map(x=>x[1])
+  win.__emoonSetBodyHtml(html,css.map((_,i)=>['style',i]))
+  runInNewContext(/<script>([\s\S]*?)<\/script>/.exec(html)[1],win)
+  const scenario=JSON.parse(readFileSync(new URL('../pair/examples/cp97-body-hit.json',import.meta.url),'utf8'))
+  const body=doc.body,tile=doc.getElementById('tile')
+  const routed=['','base','tile','toggle','','','','toggle','tile','toggle','tile','toggle','base']
+  for(const [i,step] of scenario.steps.entries()){
+    if(step.action){
+      const [x,y]=step.action.at
+      if(step.action.type==='wheel')win.__emoonWheel(i===5?-1:tile._uid,x,y,0,120)
+      else assert.equal(win.__emoonPointerClick(routed[i],x,y,-1),true)
+    }
+    assert.equal(doc.body,body)
+    assert.equal(doc.getElementById('tile'),tile)
+    assert.equal(doc.getElementById('status').textContent,scenario.probes[step.ready[0]].text)
+    const snapshot=win.__emoonLayoutSnapshot(320,240)
+    assert.match(snapshot.html,/<section[^>]*id="tile"/)
+    assert.equal(body.id,i<3||i>=11?'base':'')
+  }
+})

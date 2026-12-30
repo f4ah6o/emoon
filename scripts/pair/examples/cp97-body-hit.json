@@ -1,0 +1,210 @@
+{
+  "schema": 1,
+  "name": "Negative layer body hit order",
+  "windows": {"main": {"size": [320, 240]}},
+  "probes": {
+    "tile": {"id": "tile"},
+    "toggle": {"id": "toggle"},
+    "status0": {"id": "status", "text": "Named B0 T0 W0,0"},
+    "status1": {"id": "status", "text": "Named B1 T0 W0,0"},
+    "status2": {"id": "status", "text": "Named B1 T1 W0,0"},
+    "status3": {"id": "status", "text": "Anonymous B1 T1 W0,0"},
+    "status4": {"id": "status", "text": "Anonymous B2 T1 W0,0"},
+    "status5": {"id": "status", "text": "Anonymous B2 T1 W1,0"},
+    "status6": {"id": "status", "text": "Anonymous B2 T1 W1,1"},
+    "status7": {"id": "status", "text": "Isolated B2 T1 W1,1"},
+    "status8": {"id": "status", "text": "Isolated B2 T2 W1,1"},
+    "status9": {"id": "status", "text": "NoPointer B2 T2 W1,1"},
+    "status10": {"id": "status", "text": "NoPointer B2 T3 W1,1"},
+    "status11": {"id": "status", "text": "Restored B2 T3 W1,1"},
+    "status12": {"id": "status", "text": "Restored B3 T3 W1,1"}
+  },
+  "steps": [
+    {
+      "id": "open",
+      "window": "main",
+      "observe": ["tile", "toggle", "status0"],
+      "ready": ["status0"]
+    },
+    {
+      "id": "inside",
+      "window": "main",
+      "observe": ["tile", "toggle", "status1"],
+      "ready": ["status1"],
+      "action": {"type": "click", "at": [18, 31]},
+      "checks": [
+        {"probe": "tile", "axis": "x", "range": [0, 0], "from": "open"},
+        {"probe": "tile", "axis": "y", "range": [0, 0], "from": "open"},
+        {"probe": "toggle", "axis": "x", "range": [0, 0], "from": "open"},
+        {"probe": "toggle", "axis": "y", "range": [0, 0], "from": "open"},
+        {"probe": "$scroll", "axis": "x", "range": [0, 0], "from": "open"},
+        {"probe": "$scroll", "axis": "y", "range": [0, 0], "from": "open"}
+      ]
+    },
+    {
+      "id": "outside",
+      "window": "main",
+      "observe": ["tile", "toggle", "status2"],
+      "ready": ["status2"],
+      "action": {"type": "click", "at": [5, 8]},
+      "checks": [
+        {"probe": "tile", "axis": "x", "range": [0, 0], "from": "inside"},
+        {"probe": "tile", "axis": "y", "range": [0, 0], "from": "inside"},
+        {"probe": "toggle", "axis": "x", "range": [0, 0], "from": "inside"},
+        {"probe": "toggle", "axis": "y", "range": [0, 0], "from": "inside"},
+        {"probe": "$scroll", "axis": "x", "range": [0, 0], "from": "inside"},
+        {"probe": "$scroll", "axis": "y", "range": [0, 0], "from": "inside"}
+      ]
+    },
+    {
+      "id": "anonymous",
+      "window": "main",
+      "observe": ["tile", "toggle", "status3"],
+      "ready": ["status3"],
+      "action": {"type": "click", "at": [264, 30]},
+      "checks": [
+        {"probe": "tile", "axis": "x", "range": [0, 0], "from": "outside"},
+        {"probe": "tile", "axis": "y", "range": [0, 0], "from": "outside"},
+        {"probe": "toggle", "axis": "x", "range": [0, 0], "from": "outside"},
+        {"probe": "toggle", "axis": "y", "range": [0, 0], "from": "outside"},
+        {"probe": "$scroll", "axis": "x", "range": [0, 0], "from": "outside"},
+        {"probe": "$scroll", "axis": "y", "range": [0, 0], "from": "outside"}
+      ]
+    },
+    {
+      "id": "anonymousInside",
+      "window": "main",
+      "observe": ["tile", "toggle", "status4"],
+      "ready": ["status4"],
+      "action": {"type": "click", "at": [18, 31]},
+      "checks": [
+        {"probe": "tile", "axis": "x", "range": [0, 0], "from": "anonymous"},
+        {"probe": "tile", "axis": "y", "range": [0, 0], "from": "anonymous"},
+        {"probe": "toggle", "axis": "x", "range": [0, 0], "from": "anonymous"},
+        {"probe": "toggle", "axis": "y", "range": [0, 0], "from": "anonymous"},
+        {"probe": "$scroll", "axis": "x", "range": [0, 0], "from": "anonymous"},
+        {"probe": "$scroll", "axis": "y", "range": [0, 0], "from": "anonymous"}
+      ]
+    },
+    {
+      "id": "anonymousWheel",
+      "window": "main",
+      "observe": ["tile", "toggle", "status5"],
+      "ready": ["status5"],
+      "action": {"type": "wheel", "at": [18, 31], "direction": "down", "ticks": 1},
+      "checks": [
+        {"probe": "tile", "axis": "x", "range": [0, 0], "from": "anonymousInside"},
+        {"probe": "tile", "axis": "y", "range": [0, 0], "from": "anonymousInside"},
+        {"probe": "toggle", "axis": "x", "range": [0, 0], "from": "anonymousInside"},
+        {"probe": "toggle", "axis": "y", "range": [0, 0], "from": "anonymousInside"},
+        {"probe": "$scroll", "axis": "x", "range": [0, 0], "from": "anonymousInside"},
+        {"probe": "$scroll", "axis": "y", "range": [0, 0], "from": "anonymousInside"}
+      ]
+    },
+    {
+      "id": "outsideWheel",
+      "window": "main",
+      "observe": ["tile", "toggle", "status6"],
+      "ready": ["status6"],
+      "action": {"type": "wheel", "at": [5, 8], "direction": "down", "ticks": 1},
+      "checks": [
+        {"probe": "tile", "axis": "x", "range": [0, 0], "from": "anonymousWheel"},
+        {"probe": "tile", "axis": "y", "range": [0, 0], "from": "anonymousWheel"},
+        {"probe": "toggle", "axis": "x", "range": [0, 0], "from": "anonymousWheel"},
+        {"probe": "toggle", "axis": "y", "range": [0, 0], "from": "anonymousWheel"},
+        {"probe": "$scroll", "axis": "x", "range": [0, 0], "from": "anonymousWheel"},
+        {"probe": "$scroll", "axis": "y", "range": [0, 0], "from": "anonymousWheel"}
+      ]
+    },
+    {
+      "id": "isolated",
+      "window": "main",
+      "observe": ["tile", "toggle", "status7"],
+      "ready": ["status7"],
+      "action": {"type": "click", "at": [264, 30]},
+      "checks": [
+        {"probe": "tile", "axis": "x", "range": [0, 0], "from": "outsideWheel"},
+        {"probe": "tile", "axis": "y", "range": [0, 0], "from": "outsideWheel"},
+        {"probe": "toggle", "axis": "x", "range": [0, 0], "from": "outsideWheel"},
+        {"probe": "toggle", "axis": "y", "range": [0, 0], "from": "outsideWheel"},
+        {"probe": "$scroll", "axis": "x", "range": [0, 0], "from": "outsideWheel"},
+        {"probe": "$scroll", "axis": "y", "range": [0, 0], "from": "outsideWheel"}
+      ]
+    },
+    {
+      "id": "isolatedInside",
+      "window": "main",
+      "observe": ["tile", "toggle", "status8"],
+      "ready": ["status8"],
+      "action": {"type": "click", "at": [18, 31]},
+      "checks": [
+        {"probe": "tile", "axis": "x", "range": [0, 0], "from": "isolated"},
+        {"probe": "tile", "axis": "y", "range": [0, 0], "from": "isolated"},
+        {"probe": "toggle", "axis": "x", "range": [0, 0], "from": "isolated"},
+        {"probe": "toggle", "axis": "y", "range": [0, 0], "from": "isolated"},
+        {"probe": "$scroll", "axis": "x", "range": [0, 0], "from": "isolated"},
+        {"probe": "$scroll", "axis": "y", "range": [0, 0], "from": "isolated"}
+      ]
+    },
+    {
+      "id": "noPointer",
+      "window": "main",
+      "observe": ["tile", "toggle", "status9"],
+      "ready": ["status9"],
+      "action": {"type": "click", "at": [264, 30]},
+      "checks": [
+        {"probe": "tile", "axis": "x", "range": [0, 0], "from": "isolatedInside"},
+        {"probe": "tile", "axis": "y", "range": [0, 0], "from": "isolatedInside"},
+        {"probe": "toggle", "axis": "x", "range": [0, 0], "from": "isolatedInside"},
+        {"probe": "toggle", "axis": "y", "range": [0, 0], "from": "isolatedInside"},
+        {"probe": "$scroll", "axis": "x", "range": [0, 0], "from": "isolatedInside"},
+        {"probe": "$scroll", "axis": "y", "range": [0, 0], "from": "isolatedInside"}
+      ]
+    },
+    {
+      "id": "noPointerInside",
+      "window": "main",
+      "observe": ["tile", "toggle", "status10"],
+      "ready": ["status10"],
+      "action": {"type": "click", "at": [18, 31]},
+      "checks": [
+        {"probe": "tile", "axis": "x", "range": [0, 0], "from": "noPointer"},
+        {"probe": "tile", "axis": "y", "range": [0, 0], "from": "noPointer"},
+        {"probe": "toggle", "axis": "x", "range": [0, 0], "from": "noPointer"},
+        {"probe": "toggle", "axis": "y", "range": [0, 0], "from": "noPointer"},
+        {"probe": "$scroll", "axis": "x", "range": [0, 0], "from": "noPointer"},
+        {"probe": "$scroll", "axis": "y", "range": [0, 0], "from": "noPointer"}
+      ]
+    },
+    {
+      "id": "restored",
+      "window": "main",
+      "observe": ["tile", "toggle", "status11"],
+      "ready": ["status11"],
+      "action": {"type": "click", "at": [264, 30]},
+      "checks": [
+        {"probe": "tile", "axis": "x", "range": [0, 0], "from": "noPointerInside"},
+        {"probe": "tile", "axis": "y", "range": [0, 0], "from": "noPointerInside"},
+        {"probe": "toggle", "axis": "x", "range": [0, 0], "from": "noPointerInside"},
+        {"probe": "toggle", "axis": "y", "range": [0, 0], "from": "noPointerInside"},
+        {"probe": "$scroll", "axis": "x", "range": [0, 0], "from": "noPointerInside"},
+        {"probe": "$scroll", "axis": "y", "range": [0, 0], "from": "noPointerInside"}
+      ]
+    },
+    {
+      "id": "restoredInside",
+      "window": "main",
+      "observe": ["tile", "toggle", "status12"],
+      "ready": ["status12"],
+      "action": {"type": "click", "at": [18, 31]},
+      "checks": [
+        {"probe": "tile", "axis": "x", "range": [0, 0], "from": "restored"},
+        {"probe": "tile", "axis": "y", "range": [0, 0], "from": "restored"},
+        {"probe": "toggle", "axis": "x", "range": [0, 0], "from": "restored"},
+        {"probe": "toggle", "axis": "y", "range": [0, 0], "from": "restored"},
+        {"probe": "$scroll", "axis": "x", "range": [0, 0], "from": "restored"},
+        {"probe": "$scroll", "axis": "y", "range": [0, 0], "from": "restored"}
+      ]
+    }
+  ]
+}

@@ -4,6 +4,15 @@ fn ipc_diagnostics_enabled() -> Bool {
 }
 
 ///|
+// IPC diagnostics are observed while the process remains live, including
+// the last reply after renderer work subsides. Do not depend on a host
+// stdout buffering policy or a later unrelated write to publish them.
+// Use the same whole-line, locked, explicitly flushed writer as layout.
+fn ipc_diagnostic(line : String) -> Unit {
+  write_layout_line(@utf8.encode(line))
+}
+
+///|
 fn ipc_embedded_json_array(json : String?) -> Array[Json]? {
   guard json is Some(text) else { return None }
   let inner = match (try { @json.parse(text) } catch { _ => return None }) {
@@ -63,7 +72,7 @@ fn ipc_pending_release(
   before : Int,
 ) -> Unit {
   if ipc_diagnostics_enabled() {
-    println(
+    ipc_diagnostic(
       "emoon: ipc pending-release window=\{id} reason=\{reason} before=\{before} after=\{ipc_pending_count(rt, id)} windows=\{rt.window_count()} total=\{ipc_pending_total(rt)}",
     )
   }
@@ -178,7 +187,7 @@ fn ipc_settle_preload(
                     Some(value) => value.to_string()
                     None => "0"
                   }
-                  println(
+                  ipc_diagnostic(
                     "emoon: ipc preload-settled window=\{id} document=\{document} request=\{outcome_request} js_id=\{outcome_id_text} channel=\{Json::string(outcome_channel).stringify()} ok=\{ok_text} type=\{type_name}",
                   )
                 }
@@ -192,7 +201,7 @@ fn ipc_settle_preload(
     None => ()
   }
   if ipc_diagnostics_enabled() && !evaluated {
-    println(
+    ipc_diagnostic(
       "emoon: ipc drop window=\{id} document=\{document} request=\{request} channel=\{Json::string(channel).stringify()} reason=preload-unavailable",
     )
   }
@@ -246,7 +255,7 @@ fn ipc_stage_outbox(
                     if request == 0UL {
                       if ipc_diagnostics_enabled() {
                         let mode = if during_load { "load" } else { "live" }
-                        println(
+                        ipc_diagnostic(
                           "emoon: ipc stage-failed window=\{id} document=\{current_doc} js_id=\{js_id} channel=\{Json::string(channel).stringify()} mode=\{mode}",
                         )
                       }
@@ -268,7 +277,7 @@ fn ipc_stage_outbox(
                       })
                       if ipc_diagnostics_enabled() {
                         let mode = if during_load { "load" } else { "live" }
-                        println(
+                        ipc_diagnostic(
                           "emoon: ipc stage window=\{id} document=\{current_doc} request=\{request} js_id=\{js_id} channel=\{Json::string(channel).stringify()} mode=\{mode}",
                         )
                       }
@@ -302,7 +311,7 @@ fn ipc_handle_reply(
   if win.ipc_document_token() == 0UL ||
     win.ipc_document_token() != reply.document {
     if ipc_diagnostics_enabled() {
-      println(
+      ipc_diagnostic(
         "emoon: ipc drop window=\{id} document=\{reply.document} request=\{reply.request} reason=stale-document",
       )
     }
@@ -312,7 +321,7 @@ fn ipc_handle_reply(
     Some(pending) => {
       if pending.document != reply.document {
         if ipc_diagnostics_enabled() {
-          println(
+          ipc_diagnostic(
             "emoon: ipc drop window=\{id} document=\{reply.document} request=\{reply.request} reason=stale-request",
           )
         }
@@ -320,7 +329,7 @@ fn ipc_handle_reply(
       }
       win.remove_ipc_pending(reply.request)
       if ipc_diagnostics_enabled() {
-        println(
+        ipc_diagnostic(
           "emoon: ipc reply window=\{id} document=\{reply.document} request=\{reply.request} js_id=\{pending.js_id} channel=\{Json::string(pending.channel).stringify()} success=\{reply.success}",
         )
       }
@@ -353,7 +362,7 @@ fn ipc_handle_reply(
     }
     None => {
       if ipc_diagnostics_enabled() {
-        println(
+        ipc_diagnostic(
           "emoon: ipc drop window=\{id} document=\{reply.document} request=\{reply.request} reason=unknown-request",
         )
       }
@@ -377,7 +386,7 @@ fn ipc_handle_notification(
   let id = notification.window.to_uint64()
   guard rt.windows.get(id) is Some(win) else {
     if ipc_diagnostics_enabled() {
-      println(
+      ipc_diagnostic(
         "emoon: ipc notify-drop window=\{id} document=\{notification.document} send_id=\{notification.send_id} channel=\{Json::string(notification.channel).stringify()} reason=window-gone",
       )
     }
@@ -386,7 +395,7 @@ fn ipc_handle_notification(
   if win.ipc_document_token() == 0UL ||
     win.ipc_document_token() != notification.document {
     if ipc_diagnostics_enabled() {
-      println(
+      ipc_diagnostic(
         "emoon: ipc notify-drop window=\{id} document=\{notification.document} send_id=\{notification.send_id} channel=\{Json::string(notification.channel).stringify()} reason=stale-document",
       )
     }
@@ -407,7 +416,7 @@ fn ipc_handle_notification(
   }
   if !evaluated {
     if ipc_diagnostics_enabled() {
-      println(
+      ipc_diagnostic(
         "emoon: ipc notify-drop window=\{id} document=\{notification.document} send_id=\{notification.send_id} channel=\{Json::string(notification.channel).stringify()} reason=preload-unavailable",
       )
     }
@@ -444,7 +453,7 @@ fn ipc_handle_notification(
                     Some(value) => value.to_string()
                     None => "0"
                   }
-                  println(
+                  ipc_diagnostic(
                     "emoon: ipc notify-delivered window=\{id} document=\{notification.document} send_id=\{send_text} channel=\{Json::string(outcome_channel).stringify()} listeners=\{listeners_text} errors=\{errors_text}",
                   )
                 }

@@ -1669,6 +1669,14 @@ fn collect_node(
   // Carry the original overflow contour through every descendant.
   let mut child_paint = paint_corners
   let mut image_painted = false
+  let body_surface = node.tag == "body" &&
+    source.hints.paint_order is Some({ body_in_flow: true, levels: [{ z, .. }, ..], .. }) &&
+    z < 0
+  let mut body_hit : (LayoutBox, CornerClip?)? = None
+  fn record_hit(visible : LayoutBox, corners : CornerClip?) -> Unit {
+    if corners is Some(c) { hit_corners[hit_boxes.length()] = c }
+    hit_boxes.push(visible)
+  }
   if w > 0.0 && h > 0.0 {
     let mask = source.masks.get(node.id)
     let box : LayoutBox = {
@@ -1680,7 +1688,7 @@ fn collect_node(
       height: h,
     }
     boxes.push(box)
-    if clips || box.id != "" {
+    if clips || box.id != "" || body_surface {
       let visible = intersect_clip(box, clip)
       if clips {
         child_clip = visible
@@ -1695,13 +1703,15 @@ fn collect_node(
       }
       // Filter before recording the index. Multiple nodes can share an
       // author ID and a synthetic probe must not intercept an ancestor.
-      if box.id != "" && visible.width > 0 && visible.height > 0 &&
+      if (box.id != "" || body_surface) && visible.width > 0 && visible.height > 0 &&
         !source.inert.contains(box.id) &&
         !(source.probes is Some((true,_,_)) && box.id.has_prefix(source.prefix)) {
-        if rounded_clip(inherited, box, node.paint, power) is Some(corners) {
-          hit_corners[hit_boxes.length()] = corners
+        let corners = rounded_clip(inherited, box, node.paint, power)
+        if body_surface && level is Some({ body_in_flow: true, .. }) {
+          body_hit = Some((visible, corners))
+        } else {
+          record_hit(visible, corners)
         }
-        hit_boxes.push(visible)
       }
     }
     if !node.paint.background_color.is_transparent() {
@@ -1860,6 +1870,7 @@ fn collect_node(
     }
   }
   paint_levels(true)
+  if body_hit is Some((visible, corners)) { record_hit(visible, corners) }
   for i, child in node.children {
     if image_painted && node.tag == "img" && child.tag == "#text" { continue }
     // The synthetic scroll clip is followed only by its own scrollbars.
@@ -1898,13 +1909,13 @@ pub fn DisplayList::hit_test_id(
   let mut i = self.hit_boxes.length() - 1
   while i >= 0 {
     let b = self.hit_boxes[i]
-    if b.id != "" &&
-      x >= b.x &&
+    if x >= b.x &&
       x < b.x + b.width &&
       y >= b.y &&
       y < b.y + b.height &&
       inside_corners(self.hit_corners.get(i), x, y) {
-      return Some(b.id)
+      // A body without an author ID still occludes controls behind it.
+      return if b.id == "" { None } else { Some(b.id) }
     }
     i = i - 1
   }

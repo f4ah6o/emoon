@@ -1,0 +1,24 @@
+<!doctype html><html><head><meta charset="utf-8"><style>
+html{scrollbar-width:none;background:white}
+body{position:relative;margin:24px 12px;width:120px;height:80px;color:#203342;font:14px/20px Arial}
+#tile{position:fixed;left:0;top:0;width:210px;height:160px;z-index:-1;background:#422360;pointer-events:auto}
+#toggle{position:fixed;left:224px;top:12px;width:80px;height:36px;background:#d0e6fb;pointer-events:auto}
+#status{position:fixed;left:8px;top:180px;width:304px;height:40px;pointer-events:auto}
+</style></head><body id="base"><section id="tile"></section><button id="toggle">Next</button><div id="status">Starting</div>
+<script>
+const body=document.body,tile=document.getElementById('tile'),toggle=document.getElementById('toggle'),status=document.getElementById('status')
+let mode=0,b=0,t=0,bw=0,tw=0
+const names=['Named','Anonymous','Isolated','NoPointer','Restored']
+const show=()=>{status.textContent=names[mode]+' B'+b+' T'+t+' W'+bw+','+tw}
+body.addEventListener('click',e=>{if(e.target===body){b++;show()}else if(e.target===tile){t++;show()}})
+body.addEventListener('wheel',e=>{if(e.target===body){bw++;show()}else if(e.target===tile){tw++;show()}})
+toggle.onclick=()=>{
+ mode++
+ if(mode===1)body.removeAttribute('id')
+ if(mode===2)body.style.isolation='isolate'
+ if(mode===3){body.style.isolation='auto';body.style.pointerEvents='none'}
+ if(mode===4){body.style.pointerEvents='auto';body.id='base'}
+ show()
+}
+show()
+</script></body></html>
