@@ -141,6 +141,27 @@ const path = require('node:path')
   ch.publish('hello-dc')
   assert.equal(dcVal, 'hello-dc')
 
+  // M2: tls.TLSSocket._handle._parentWrap (Electron Fiddle http2-wrapper real-trace),
+  // http.Agent, util.promisify.custom, util.inspect.custom, events.once, fs.mkdtempSync
+  const tls = require('node:tls')
+  const sock = new tls.TLSSocket(new PassThrough())
+  assert.equal(typeof sock._handle._parentWrap.constructor, 'function')
+  const http = require('node:http')
+  assert.equal(http.globalAgent instanceof http.Agent, true)
+  assert.equal(typeof util.promisify.custom, 'symbol')
+  assert.equal(typeof util.inspect.custom, 'symbol')
+  const customFn = () => {}
+  customFn[util.promisify.custom] = async () => 'custom-ok'
+  assert.equal(await util.promisify(customFn)(), 'custom-ok')
+  const EventEmitter = require('node:events')
+  const ee = new EventEmitter()
+  setTimeout(() => ee.emit('ping', 7), 0)
+  const [evVal] = await EventEmitter.once(ee, 'ping')
+  assert.equal(evVal, 7)
+  const tmpMk = fs.mkdtempSync(path.join(root, 'mkd-'))
+  assert.equal(fs.existsSync(tmpMk), true)
+  fs.rmSync(tmpMk, { recursive: true, force: true })
+
   // M2: CJS bundle containing literal import/export strings must NOT be corrupted by ESM transform,
   // and upward node_modules package.json main resolution must work.
   const appDir = path.join(root, 'cjs-pkg-test')

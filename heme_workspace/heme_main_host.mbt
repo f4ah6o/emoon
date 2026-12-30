@@ -539,6 +539,12 @@ fn heme_main_bootstrap_js() -> String {
     #|  }
     #|  EventEmitter.defaultMaxListeners = 10;
     #|  EventEmitter.EventEmitter = EventEmitter;
+    #|  EventEmitter.once = (emitter, name) => new Promise((res, rej) => {
+    #|    const onEv = (...args) => { emitter.off('error', onErr); res(args); };
+    #|    const onErr = (err) => { emitter.off(name, onEv); rej(err); };
+    #|    emitter.once(name, onEv);
+    #|    if (name !== 'error') emitter.once('error', onErr);
+    #|  });
     #|  const eventsMod = EventEmitter;
     #|
     #|  const B64_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
@@ -1104,10 +1110,19 @@ fn heme_main_bootstrap_js() -> String {
     #|  assertFn.strict = assertFn;
     #|  const assertMod = assertFn;
     #|
+    #|  const promisifyCustom = Symbol.for('nodejs.util.promisify.custom');
+    #|  const inspectCustom = Symbol.for('nodejs.util.inspect.custom');
+    #|  function utilInspect(v) { return formatArg(v); }
+    #|  utilInspect.custom = inspectCustom;
+    #|  function utilPromisify(fn) {
+    #|    if (fn && typeof fn[promisifyCustom] === 'function') return fn[promisifyCustom];
+    #|    return (...args) => new Promise((res, rej) => fn(...args, (e, v) => (e ? rej(e) : res(v))));
+    #|  }
+    #|  utilPromisify.custom = promisifyCustom;
     #|  const utilMod = {
     #|    format: (...a) => a.map(formatArg).join(' '),
-    #|    inspect: (v) => formatArg(v),
-    #|    promisify: (fn) => (...args) => new Promise((res, rej) => fn(...args, (e, v) => (e ? rej(e) : res(v)))),
+    #|    inspect: utilInspect,
+    #|    promisify: utilPromisify,
     #|    callbackify: (fn) => (...args) => {
     #|      const cb = args.pop();
     #|      Promise.resolve().then(() => fn(...args)).then((v) => cb(null, v), (e) => cb(e));
@@ -1265,6 +1280,15 @@ fn heme_main_bootstrap_js() -> String {
     #|  };
     #|  const streamMod = Stream;
     #|
+    #|  fsMod.ReadStream = Readable;
+    #|  fsMod.WriteStream = Writable;
+    #|  fsMod.mkdtempSync = (prefix) => {
+    #|    const dir = String(prefix || '/tmp/emoon-') + cryptoMod.randomBytes(6).toString('hex');
+    #|    fsMod.mkdirSync(dir);
+    #|    return dir;
+    #|  };
+    #|  fsMod.mkdtemp = fsAsyncWrap(fsMod.mkdtempSync);
+    #|  fsPromisesMod.mkdtemp = async (prefix) => fsMod.mkdtempSync(prefix);
     #|  fsMod.createReadStream = (p, opts = {}) => {
     #|    const r = new Readable();
     #|    const enc = typeof opts === 'string' ? opts : (opts && opts.encoding) || null;
@@ -1315,11 +1339,56 @@ fn heme_main_bootstrap_js() -> String {
     #|    err.code = 'EMOON_UNIMPLEMENTED_API';
     #|    return err;
     #|  }
+    #|  class NetSocket extends Duplex {
+    #|    constructor(opts = {}) {
+    #|      super(opts);
+    #|      this._handle = null;
+    #|      this.remoteAddress = undefined;
+    #|      this.remotePort = undefined;
+    #|      this.localAddress = undefined;
+    #|      this.localPort = undefined;
+    #|    }
+    #|    setTimeout() { return this; }
+    #|    setNoDelay() { return this; }
+    #|    setKeepAlive() { return this; }
+    #|    ref() { return this; }
+    #|    unref() { return this; }
+    #|    address() { return {}; }
+    #|  }
+    #|  class JSStreamSocket extends NetSocket {
+    #|    constructor(stream) {
+    #|      super();
+    #|      this.stream = stream || null;
+    #|    }
+    #|  }
+    #|  class TLSSocket extends NetSocket {
+    #|    constructor(socket, opts = {}) {
+    #|      super(opts);
+    #|      const parentWrap = socket instanceof JSStreamSocket ? socket : new JSStreamSocket(socket);
+    #|      this._handle = { _parentWrap: parentWrap };
+    #|      this._parent = socket || null;
+    #|      this.encrypted = true;
+    #|      this.authorized = false;
+    #|    }
+    #|  }
+    #|  class HttpAgent extends EventEmitter {
+    #|    constructor(opts = {}) {
+    #|      super();
+    #|      this.options = opts || {};
+    #|      this.maxSockets = opts && opts.maxSockets != null ? opts.maxSockets : Infinity;
+    #|      this.maxFreeSockets = opts && opts.maxFreeSockets != null ? opts.maxFreeSockets : 256;
+    #|      this.requests = {};
+    #|      this.sockets = {};
+    #|      this.freeSockets = {};
+    #|    }
+    #|    createConnection() { throw unimplementedErr('node:http.Agent.createConnection'); }
+    #|    destroy() {}
+    #|  }
     #|  const netMod = {
     #|    isIPv4,
     #|    isIPv6,
     #|    isIP: (s) => (isIPv4(s) ? 4 : isIPv6(s) ? 6 : 0),
-    #|    Socket: Duplex,
+    #|    Socket: NetSocket,
     #|    Server: EventEmitter,
     #|    connect: () => { throw unimplementedErr('node:net.connect'); },
     #|    createConnection: () => { throw unimplementedErr('node:net.createConnection'); },
@@ -1328,8 +1397,9 @@ fn heme_main_bootstrap_js() -> String {
     #|  const httpMod = {
     #|    METHODS: ['GET', 'HEAD', 'POST', 'PUT', 'DELETE', 'CONNECT', 'OPTIONS', 'TRACE', 'PATCH'],
     #|    STATUS_CODES: { 200: 'OK', 201: 'Created', 204: 'No Content', 301: 'Moved Permanently', 302: 'Found', 304: 'Not Modified', 400: 'Bad Request', 401: 'Unauthorized', 403: 'Forbidden', 404: 'Not Found', 500: 'Internal Server Error' },
-    #|    Agent: class Agent {},
-    #|    globalAgent: {},
+    #|    Agent: HttpAgent,
+    #|    globalAgent: new HttpAgent(),
+    #|    Server: EventEmitter,
     #|    IncomingMessage: Readable,
     #|    ClientRequest: Writable,
     #|    request: () => { throw unimplementedErr('node:http.request'); },
@@ -1337,14 +1407,20 @@ fn heme_main_bootstrap_js() -> String {
     #|    createServer: () => { throw unimplementedErr('node:http.createServer'); },
     #|  };
     #|  const httpsMod = {
-    #|    Agent: class Agent {},
-    #|    globalAgent: {},
+    #|    Agent: HttpAgent,
+    #|    globalAgent: new HttpAgent(),
+    #|    Server: EventEmitter,
     #|    request: () => { throw unimplementedErr('node:https.request'); },
     #|    get: () => { throw unimplementedErr('node:https.get'); },
     #|    createServer: () => { throw unimplementedErr('node:https.createServer'); },
     #|  };
     #|  const tlsMod = {
-    #|    TLSSocket: Duplex,
+    #|    TLSSocket,
+    #|    Server: EventEmitter,
+    #|    DEFAULT_ECDH_CURVE: 'auto',
+    #|    DEFAULT_MIN_VERSION: 'TLSv1.2',
+    #|    DEFAULT_MAX_VERSION: 'TLSv1.3',
+    #|    rootCertificates: [],
     #|    connect: () => { throw unimplementedErr('node:tls.connect'); },
     #|    createSecureContext: () => ({}),
     #|  };
@@ -1488,6 +1564,15 @@ fn heme_main_bootstrap_js() -> String {
     #|  };
     #|  const http2Mod = {
     #|    constants: { HTTP2_HEADER_STATUS: ':status', HTTP2_HEADER_METHOD: ':method', HTTP2_HEADER_PATH: ':path' },
+    #|    Http2Session: EventEmitter,
+    #|    ClientHttp2Session: EventEmitter,
+    #|    ServerHttp2Session: EventEmitter,
+    #|    Http2Stream: Duplex,
+    #|    ClientHttp2Stream: Duplex,
+    #|    ServerHttp2Stream: Duplex,
+    #|    getDefaultSettings: () => ({}),
+    #|    getPackedSettings: () => BufferImpl.alloc(0),
+    #|    getUnpackedSettings: () => ({}),
     #|    connect: () => { throw unimplementedErr('node:http2.connect'); },
     #|    createServer: () => { throw unimplementedErr('node:http2.createServer'); },
     #|  };
