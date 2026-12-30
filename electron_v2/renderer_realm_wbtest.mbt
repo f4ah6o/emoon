@@ -1,0 +1,61 @@
+///|
+test "register_renderer_backend skips V8 renderer context creation and invokes dispose" {
+  let created = { val: 0 }
+  let disposed = { val: 0 }
+  let evals : Array[String] = []
+  let backend : RendererBackend = {
+    name: "test-custom-renderer",
+    create_realm: fn() {
+      created.val = created.val + 1
+      Ok({
+        backend_name: "test-custom-renderer",
+        eval_script: fn(src, _file) {
+          evals.push(src)
+          Ok(())
+        },
+        eval_module: fn(_src, _spec) { Ok(()) },
+        register_module: fn(_p, _s, _u, _src) { Ok(()) },
+        eval_json: fn(_src, _file) { Some("true") },
+        install_measure: fn(_h) { true },
+        install_host_function: fn(_name, _h) { true },
+        drain_microtasks: fn() { Ok(()) },
+        dispose: fn() { disposed.val = disposed.val + 1 },
+      })
+    },
+  }
+  assert_eq(active_renderer_backend_name(), "v8")
+  register_renderer_backend(Some(backend))
+  defer register_renderer_backend(None)
+  assert_eq(active_renderer_backend_name(), "test-custom-renderer")
+  let vfs = @assets.Vfs::new().add_utf8("index.html", "<html><body></body></html>")
+  let rt = match ElectronV2Runtime::start(vfs, worker_threads=1) {
+    Ok(r) => r
+    Err(e) => fail(e)
+  }
+  let win_id = match rt.create_window("CustomRenderer", 320.0, 200.0) {
+    Ok(id) => id
+    Err(e) => {
+      let _ = rt.shutdown()
+      fail(e)
+    }
+  }
+  assert_eq(rt.v8_renderer_contexts_created(), 0)
+  assert_eq(created.val, 1)
+  guard rt.windows.get(win_id) is Some(win) else {
+    let _ = rt.shutdown()
+    fail("missing window")
+  }
+  assert_eq(win.renderer_backend_name(), "test-custom-renderer")
+  assert_true(win.has_custom_renderer_realm())
+  assert_true(win.renderer_eval_script("1+1", "<test>") is Ok(_))
+  assert_eq(evals.length(), 1)
+  assert_true(win.begin_document() is Ok(_))
+  assert_eq(created.val, 1)
+  assert_true(win.begin_document() is Ok(_))
+  assert_eq(disposed.val, 1)
+  assert_eq(created.val, 2)
+  assert_eq(rt.v8_renderer_contexts_created(), 0)
+  assert_true(rt.destroy_window(win_id) is Ok(_))
+  assert_eq(disposed.val, 2)
+  assert_true(rt.shutdown() is Ok(_))
+}

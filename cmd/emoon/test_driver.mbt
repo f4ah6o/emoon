@@ -16,11 +16,11 @@ fn dispatch_test_eval(
   }
   let id = n.to_int().to_uint64()
   guard rt.windows.get(id) is Some(win) && win.document_started else { return -2 }
-  guard win.renderer_ctx.eval_json(source, "<test-driver>") is Some(reply) else {
+  guard win.renderer_eval_json(source, "<test-driver>") is Some(reply) else {
     return -3
   }
-  guard win.isolate.perform_microtask_checkpoint() is Ok(_) else { return -4 }
-  if win.renderer_ctx.eval_json("__emoonNeedsLayout()", "<test-layout>") == Some("true") {
+  guard win.perform_microtask_checkpoint() is Ok(_) else { return -4 }
+  if win.renderer_eval_json("__emoonNeedsLayout()", "<test-layout>") == Some("true") {
     guard sync_renderer_dom(rt, id) else { return -5 }
   }
   let bytes = @utf8.encode(reply)

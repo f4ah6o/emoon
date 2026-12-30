@@ -1,0 +1,569 @@
+///|
+/// Pluggable Renderer JS realm abstraction (`electron_v2`).
+///
+/// Default builds leave `registered_renderer_backend` as `None`, keeping the
+/// existing libnode/V8 Renderer `V8Context` path completely unchanged.
+/// Alternative builds (e.g. `heme_workspace`) register a Pure MoonBit `heme`
+/// backend at startup so 0 V8 Renderer contexts are created and `contextBridge`
+/// crosses the Preload <-> Renderer boundary exclusively via explicit JSON
+/// serialization and settlement draining.
+
+///|
+pub(all) struct RendererRealm {
+  backend_name : String
+  eval_script : (String, String) -> Result[Unit, String]
+  eval_module : (String, String) -> Result[Unit, String]
+  register_module : (String, String, String, String) -> Result[Unit, String]
+  eval_json : (String, String) -> String?
+  install_measure : ((String) -> String) -> Bool
+  install_host_function : (String, (String) -> String) -> Bool
+  drain_microtasks : () -> Result[Unit, String]
+  dispose : () -> Unit
+}
+
+///|
+pub(all) struct RendererBackend {
+  name : String
+  create_realm : () -> Result[RendererRealm, String]
+}
+
+///|
+let registered_renderer_backend : Ref[RendererBackend?] = { val: None }
+
+///|
+let v8_renderer_contexts_total : Ref[Int] = { val: 0 }
+
+///|
+pub fn register_renderer_backend(backend : RendererBackend?) -> Unit {
+  registered_renderer_backend.val = backend
+}
+
+///|
+pub fn active_renderer_backend_name() -> String {
+  match registered_renderer_backend.val {
+    Some(b) => b.name
+    None => "v8"
+  }
+}
+
+///|
+pub fn v8_renderer_contexts_created_total() -> Int {
+  v8_renderer_contexts_total.val
+}
+
+///|
+pub fn ManagedWindow::renderer_backend_name(self : ManagedWindow) -> String {
+  match self.renderer_realm {
+    Some(r) => r.backend_name
+    None => "v8"
+  }
+}
+
+///|
+pub fn ManagedWindow::has_custom_renderer_realm(self : ManagedWindow) -> Bool {
+  self.renderer_realm is Some(_)
+}
+
+///|
+pub fn ManagedWindow::renderer_eval_script(
+  self : ManagedWindow,
+  source : String,
+  filename : String,
+) -> Result[Unit, String] {
+  match self.renderer_realm {
+    Some(r) => (r.eval_script)(source, filename)
+    None => self.renderer_ctx.eval_script(source, filename)
+  }
+}
+
+///|
+pub fn ManagedWindow::renderer_eval_module(
+  self : ManagedWindow,
+  source : String,
+  specifier : String,
+) -> Result[Unit, String] {
+  match self.renderer_realm {
+    Some(r) => (r.eval_module)(source, specifier)
+    None => self.renderer_ctx.eval_module(source, specifier)
+  }
+}
+
+///|
+pub fn ManagedWindow::renderer_register_module(
+  self : ManagedWindow,
+  parent : String,
+  specifier : String,
+  url : String,
+  source : String,
+) -> Result[Unit, String] {
+  match self.renderer_realm {
+    Some(r) => (r.register_module)(parent, specifier, url, source)
+    None => self.renderer_ctx.register_module(parent, specifier, url, source)
+  }
+}
+
+///|
+pub fn ManagedWindow::renderer_eval_json(
+  self : ManagedWindow,
+  source : String,
+  filename : String,
+) -> String? {
+  match self.renderer_realm {
+    Some(r) => (r.eval_json)(source, filename)
+    None => self.renderer_ctx.eval_json(source, filename)
+  }
+}
+
+///|
+pub fn ManagedWindow::renderer_install_measure(
+  self : ManagedWindow,
+  handler : (String) -> String,
+) -> Bool {
+  match self.renderer_realm {
+    Some(r) => (r.install_measure)(handler)
+    None => self.renderer_ctx.install_measure(handler)
+  }
+}
+
+///|
+/// Drain microtasks in the preload V8 isolate and, when a non-V8 RendererRealm
+/// is active, flush explicit serialized contextBridge settlements/callbacks
+/// and drain Renderer microtasks in lockstep.
+pub fn ManagedWindow::perform_microtask_checkpoint(
+  self : ManagedWindow,
+) -> Result[Unit, String] {
+  let iso_res = self.isolate.perform_microtask_checkpoint()
+  match self.renderer_realm {
+    Some(realm) => {
+      ignore(self.flush_bridge_settlements())
+      match (realm.drain_microtasks)() {
+        Ok(_) => iso_res
+        Err(e) => Err(e)
+      }
+    }
+    None => iso_res
+  }
+}
+
+///|
+fn preload_serialized_bridge_js() -> String {
+  #|(() => {
+  #|  if (globalThis.__emoonHemeBridge) return true;
+  #|  const fns = new Map();
+  #|  let nextFnId = 1;
+  #|  let nextCallId = 1;
+  #|  const settlements = [];
+  #|  const cbOutbox = [];
+  #|  function serializeValue(val, seen, depth) {
+  #|    if (val === undefined) return { t: 'undef' };
+  #|    if (val === null) return { t: 'null' };
+  #|    const ty = typeof val;
+  #|    if (ty === 'boolean' || ty === 'string') return { t: 'prim', v: val };
+  #|    if (ty === 'number') {
+  #|      if (Number.isNaN(val)) return { t: 'num', s: 'NaN' };
+  #|      if (val === Infinity) return { t: 'num', s: 'Infinity' };
+  #|      if (val === -Infinity) return { t: 'num', s: '-Infinity' };
+  #|      return { t: 'prim', v: val };
+  #|    }
+  #|    if (ty === 'function') {
+  #|      const id = nextFnId++;
+  #|      fns.set(id, val);
+  #|      return { t: 'fn', id };
+  #|    }
+  #|    if (ty === 'object') {
+  #|      if (depth > 16 || seen.has(val)) return { t: 'null' };
+  #|      seen.add(val);
+  #|      try {
+  #|        if (Array.isArray(val)) {
+  #|          const items = [];
+  #|          for (let i = 0; i < val.length; i++) {
+  #|            items.push(serializeValue(val[i], seen, depth + 1));
+  #|          }
+  #|          return { t: 'arr', items };
+  #|        }
+  #|        const entries = [];
+  #|        for (const k of Object.keys(val)) {
+  #|          entries.push([k, serializeValue(val[k], seen, depth + 1)]);
+  #|        }
+  #|        return { t: 'obj', entries };
+  #|      } finally {
+  #|        seen.delete(val);
+  #|      }
+  #|    }
+  #|    return { t: 'undef' };
+  #|  }
+  #|  function hydrateArg(desc) {
+  #|    if (!desc || typeof desc !== 'object') return desc;
+  #|    if (desc.t === 'undef') return undefined;
+  #|    if (desc.t === 'null') return null;
+  #|    if (desc.t === 'prim') return desc.v;
+  #|    if (desc.t === 'num') {
+  #|      if (desc.s === 'NaN') return NaN;
+  #|      if (desc.s === 'Infinity') return Infinity;
+  #|      if (desc.s === '-Infinity') return -Infinity;
+  #|      return 0;
+  #|    }
+  #|    if (desc.t === 'cb') {
+  #|      const cbId = Number(desc.id);
+  #|      return function (...cbArgs) {
+  #|        const packed = cbArgs.map(a => serializeValue(a, new Set(), 0));
+  #|        cbOutbox.push([cbId, packed]);
+  #|      };
+  #|    }
+  #|    if (desc.t === 'arr') return (desc.items || []).map(hydrateArg);
+  #|    if (desc.t === 'obj') {
+  #|      const out = {};
+  #|      for (const pair of (desc.entries || [])) {
+  #|        out[pair[0]] = hydrateArg(pair[1]);
+  #|      }
+  #|      return out;
+  #|    }
+  #|    return undefined;
+  #|  }
+  #|  globalThis.__emoonHemeBridge = Object.freeze({
+  #|    register(apiKey, value) {
+  #|      return serializeValue(value, new Set(), 0);
+  #|    },
+  #|    invoke(fnId, argsJson) {
+  #|      const fn = fns.get(Number(fnId));
+  #|      if (typeof fn !== 'function') {
+  #|        return { t: 'err', name: 'Error', message: 'contextBridge handle revoked' };
+  #|      }
+  #|      let rawArgs = [];
+  #|      try {
+  #|        const parsed = JSON.parse(String(argsJson));
+  #|        if (Array.isArray(parsed)) rawArgs = parsed.map(hydrateArg);
+  #|      } catch (e) {
+  #|        return { t: 'err', name: 'TypeError', message: String(e && e.message || e) };
+  #|      }
+  #|      try {
+  #|        const res = fn(...rawArgs);
+  #|        if (res !== null && (typeof res === 'object' || typeof res === 'function') && typeof res.then === 'function') {
+  #|          const callId = nextCallId++;
+  #|          res.then(
+  #|            v => { settlements.push([callId, true, serializeValue(v, new Set(), 0)]); },
+  #|            e => {
+  #|              const name = e && typeof e.name === 'string' ? e.name : 'Error';
+  #|              const message = e && e.message !== undefined ? String(e.message) : String(e);
+  #|              settlements.push([callId, false, { name, message }]);
+  #|            }
+  #|          );
+  #|          return { t: 'promise', id: callId };
+  #|        }
+  #|        return { t: 'ok', v: serializeValue(res, new Set(), 0) };
+  #|      } catch (e) {
+  #|        const name = e && typeof e.name === 'string' ? e.name : 'Error';
+  #|        const message = e && e.message !== undefined ? String(e.message) : String(e);
+  #|        return { t: 'err', name, message };
+  #|      }
+  #|    },
+  #|    takeSettlements() {
+  #|      if (settlements.length === 0) return [];
+  #|      return settlements.splice(0, settlements.length);
+  #|    },
+  #|    takeCallbacks() {
+  #|      if (cbOutbox.length === 0) return [];
+  #|      return cbOutbox.splice(0, cbOutbox.length);
+  #|    },
+  #|  });
+  #|  return true;
+  #|})()
+}
+
+///|
+fn renderer_serialized_bridge_js() -> String {
+  #|(() => {
+  #|  if (globalThis.__emoonHemeRendererBridge) return true;
+  #|  const rawCall = globalThis.__emoonBridgeCall;
+  #|  delete globalThis.__emoonBridgeCall;
+  #|  if (typeof rawCall !== 'function') throw Error('Missing __emoonBridgeCall host hook');
+  #|  const pending = new Map();
+  #|  const callbacks = new Map();
+  #|  let nextCbId = 1;
+  #|  function makeError(info) {
+  #|    const name = info && typeof info.name === 'string' ? info.name : 'Error';
+  #|    const msg = info && info.message !== undefined ? String(info.message) : '';
+  #|    const ctor = name === 'TypeError' ? TypeError
+  #|      : name === 'RangeError' ? RangeError
+  #|      : name === 'ReferenceError' ? ReferenceError
+  #|      : name === 'SyntaxError' ? SyntaxError
+  #|      : name === 'URIError' ? URIError
+  #|      : Error;
+  #|    const err = new ctor(msg);
+  #|    if (ctor === Error && name && name !== 'Error') err.name = name;
+  #|    return err;
+  #|  }
+  #|  function serializeArg(val, seen, depth) {
+  #|    if (val === undefined) return { t: 'undef' };
+  #|    if (val === null) return { t: 'null' };
+  #|    const ty = typeof val;
+  #|    if (ty === 'boolean' || ty === 'string') return { t: 'prim', v: val };
+  #|    if (ty === 'number') {
+  #|      if (Number.isNaN(val)) return { t: 'num', s: 'NaN' };
+  #|      if (val === Infinity) return { t: 'num', s: 'Infinity' };
+  #|      if (val === -Infinity) return { t: 'num', s: '-Infinity' };
+  #|      return { t: 'prim', v: val };
+  #|    }
+  #|    if (ty === 'function') {
+  #|      const id = nextCbId++;
+  #|      callbacks.set(id, val);
+  #|      return { t: 'cb', id };
+  #|    }
+  #|    if (ty === 'object') {
+  #|      if (depth > 16 || seen.has(val)) return { t: 'null' };
+  #|      seen.add(val);
+  #|      try {
+  #|        if (Array.isArray(val)) {
+  #|          const items = [];
+  #|          for (let i = 0; i < val.length; i++) {
+  #|            items.push(serializeArg(val[i], seen, depth + 1));
+  #|          }
+  #|          return { t: 'arr', items };
+  #|        }
+  #|        const entries = [];
+  #|        for (const k of Object.keys(val)) {
+  #|          entries.push([k, serializeArg(val[k], seen, depth + 1)]);
+  #|        }
+  #|        return { t: 'obj', entries };
+  #|      } finally {
+  #|        seen.delete(val);
+  #|      }
+  #|    }
+  #|    return { t: 'undef' };
+  #|  }
+  #|  function hydrate(desc) {
+  #|    if (!desc || typeof desc !== 'object') return undefined;
+  #|    if (desc.t === 'undef') return undefined;
+  #|    if (desc.t === 'null') return null;
+  #|    if (desc.t === 'prim') return desc.v;
+  #|    if (desc.t === 'num') {
+  #|      if (desc.s === 'NaN') return NaN;
+  #|      if (desc.s === 'Infinity') return Infinity;
+  #|      if (desc.s === '-Infinity') return -Infinity;
+  #|      return 0;
+  #|    }
+  #|    if (desc.t === 'fn') {
+  #|      const fnId = Number(desc.id);
+  #|      const fn = function (...args) {
+  #|        const packed = args.map(a => serializeArg(a, new Set(), 0));
+  #|        const respText = rawCall(JSON.stringify([fnId, JSON.stringify(packed)]));
+  #|        const resp = JSON.parse(String(respText || '{"t":"err","name":"Error","message":"Bridge call failed"}'));
+  #|        if (resp.t === 'ok') return hydrate(resp.v);
+  #|        if (resp.t === 'err') throw makeError(resp);
+  #|        if (resp.t === 'promise') {
+  #|          return new Promise((resolve, reject) => {
+  #|            pending.set(Number(resp.id), { resolve, reject });
+  #|          });
+  #|        }
+  #|        return undefined;
+  #|      };
+  #|      return Object.freeze(fn);
+  #|    }
+  #|    if (desc.t === 'arr') {
+  #|      const arr = (desc.items || []).map(hydrate);
+  #|      return Object.freeze(arr);
+  #|    }
+  #|    if (desc.t === 'obj') {
+  #|      const obj = {};
+  #|      for (const pair of (desc.entries || [])) {
+  #|        obj[pair[0]] = hydrate(pair[1]);
+  #|      }
+  #|      return Object.freeze(obj);
+  #|    }
+  #|    return undefined;
+  #|  }
+  #|  Object.defineProperty(globalThis, '__emoonHemeRendererBridge', {
+  #|    value: Object.freeze({
+  #|      install(apiKey, desc) {
+  #|        const value = hydrate(desc);
+  #|        Object.defineProperty(globalThis, String(apiKey), {
+  #|          value,
+  #|          writable: false,
+  #|          enumerable: true,
+  #|          configurable: false,
+  #|        });
+  #|        return true;
+  #|      },
+  #|      settle(callId, ok, payload) {
+  #|        const entry = pending.get(Number(callId));
+  #|        if (!entry) return false;
+  #|        pending.delete(Number(callId));
+  #|        if (ok) entry.resolve(hydrate(payload));
+  #|        else entry.reject(makeError(payload));
+  #|        return true;
+  #|      },
+  #|      invokeCallback(cbId, argsDescs) {
+  #|        const cb = callbacks.get(Number(cbId));
+  #|        if (typeof cb !== 'function') return false;
+  #|        const args = Array.isArray(argsDescs) ? argsDescs.map(hydrate) : [];
+  #|        cb(...args);
+  #|        return true;
+  #|      },
+  #|    }),
+  #|    writable: false,
+  #|    enumerable: false,
+  #|    configurable: false,
+  #|  });
+  #|  return true;
+  #|})()
+}
+
+///|
+fn ManagedWindow::ensure_serialized_bridge(
+  self : ManagedWindow,
+) -> Result[Unit, String] {
+  guard self.renderer_realm is Some(realm) else {
+    return Err("no custom renderer realm active")
+  }
+  if self.bridge_installed {
+    return Ok(())
+  }
+  match self.preload_ctx.eval_script(preload_serialized_bridge_js(), "<bridge-preload>") {
+    Ok(_) => ()
+    Err(e) => return Err("bridge preload install failed: " + e)
+  }
+  let installed = (realm.install_host_function)(
+    "__emoonBridgeCall",
+    fn(req_json) {
+      let parsed = try {
+        @json.parse(req_json)
+      } catch {
+        _ => return "{\"t\":\"err\",\"name\":\"TypeError\",\"message\":\"Invalid bridge request\"}"
+      }
+      match parsed {
+        Array([Number(fn_id, ..), String(args_json)]) => {
+          let call_script = "__emoonHemeBridge.invoke(" +
+            fn_id.to_int().to_string() +
+            "," +
+            Json::string(args_json).stringify() +
+            ")"
+          let resp = match self.preload_ctx.eval_json(call_script, "<bridge-invoke>") {
+            Some(s) => s
+            None => "{\"t\":\"err\",\"name\":\"Error\",\"message\":\"Preload bridge invoke failed\"}"
+          }
+          ignore(self.isolate.perform_microtask_checkpoint())
+          resp
+        }
+        _ => "{\"t\":\"err\",\"name\":\"TypeError\",\"message\":\"Malformed bridge call\"}"
+      }
+    },
+  )
+  if !installed {
+    return Err("failed to install __emoonBridgeCall host hook")
+  }
+  match (realm.eval_script)(renderer_serialized_bridge_js(), "<bridge-renderer>") {
+    Ok(_) => {
+      self.bridge_installed = true
+      Ok(())
+    }
+    Err(e) => Err("bridge renderer install failed: " + e)
+  }
+}
+
+///|
+pub fn ManagedWindow::expose_serialized_bridge(
+  self : ManagedWindow,
+  api_key : String,
+  preload_expr : String,
+) -> Result[Unit, String] {
+  guard self.renderer_realm is Some(realm) else {
+    return Err("no custom renderer realm active")
+  }
+  match self.ensure_serialized_bridge() {
+    Ok(_) => ()
+    Err(e) => return Err(e)
+  }
+  let reg_script = "__emoonHemeBridge.register(" +
+    Json::string(api_key).stringify() +
+    "," +
+    preload_expr +
+    ")"
+  let desc_json = match self.preload_ctx.eval_json(reg_script, "<bridge-register>") {
+    Some(s) => s
+    None => return Err("failed to serialize contextBridge descriptor for " + api_key)
+  }
+  let install_script = "__emoonHemeRendererBridge.install(" +
+    Json::string(api_key).stringify() +
+    "," +
+    desc_json +
+    ")"
+  (realm.eval_script)(install_script, "<bridge-expose>")
+}
+
+///|
+/// Drain pending Promise settlements and callback invocations queued on the
+/// Preload side of the explicit serialized contextBridge into the Renderer
+/// realm, looping until quiescent (bounded to 16 rounds).
+pub fn ManagedWindow::flush_bridge_settlements(self : ManagedWindow) -> Bool {
+  guard self.renderer_realm is Some(realm) && self.bridge_installed else {
+    return false
+  }
+  let mut any_work = false
+  let mut round = 0
+  while round < 16 {
+    round = round + 1
+    let mut round_work = false
+    match self.preload_ctx.eval_json("__emoonHemeBridge.takeSettlements()", "<bridge-take-settle>") {
+      Some(json) if json != "[]" =>
+        match (try { @json.parse(json) } catch { _ => Json::null() }) {
+          Array(items) if !items.is_empty() => {
+            round_work = true
+            any_work = true
+            for item in items {
+              match item {
+                Array([Number(call_id, ..), True, payload]) => {
+                  let script = "__emoonHemeRendererBridge.settle(" +
+                    call_id.to_int().to_string() +
+                    ",true," +
+                    payload.stringify() +
+                    ")"
+                  ignore((realm.eval_script)(script, "<bridge-settle>"))
+                }
+                Array([Number(call_id, ..), False, payload]) => {
+                  let script = "__emoonHemeRendererBridge.settle(" +
+                    call_id.to_int().to_string() +
+                    ",false," +
+                    payload.stringify() +
+                    ")"
+                  ignore((realm.eval_script)(script, "<bridge-settle>"))
+                }
+                _ => ()
+              }
+            }
+          }
+          _ => ()
+        }
+      _ => ()
+    }
+    match self.preload_ctx.eval_json("__emoonHemeBridge.takeCallbacks()", "<bridge-take-cb>") {
+      Some(json) if json != "[]" =>
+        match (try { @json.parse(json) } catch { _ => Json::null() }) {
+          Array(items) if !items.is_empty() => {
+            round_work = true
+            any_work = true
+            for item in items {
+              match item {
+                Array([Number(cb_id, ..), args]) => {
+                  let script = "__emoonHemeRendererBridge.invokeCallback(" +
+                    cb_id.to_int().to_string() +
+                    "," +
+                    args.stringify() +
+                    ")"
+                  ignore((realm.eval_script)(script, "<bridge-cb>"))
+                }
+                _ => ()
+              }
+            }
+          }
+          _ => ()
+        }
+      _ => ()
+    }
+    if !round_work {
+      break
+    }
+    ignore((realm.drain_microtasks)())
+    ignore(self.isolate.perform_microtask_checkpoint())
+  }
+  any_work
+}

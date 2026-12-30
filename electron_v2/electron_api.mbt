@@ -431,6 +431,8 @@ pub struct ManagedWindow {
   mut isolate : @libnode_ffi.V8Isolate
   mut preload_ctx : @libnode_ffi.V8Context
   mut renderer_ctx : @libnode_ffi.V8Context
+  mut renderer_realm : RendererRealm?
+  mut bridge_installed : Bool
   layout : @display_list.LiveDomLayout
   mut css : Array[String]
   dom_ime : DomImeState
@@ -517,6 +519,16 @@ pub struct ElectronV2Runtime {
   mut next_image_id : UInt
   mut shutting_down : Bool
   mut session_auth : ScopedSessionAuth?
+  v8_renderer_contexts_base : Int
+}
+
+///|
+/// Number of V8 Renderer contexts created by this runtime instance (0 when a
+/// non-V8 RendererRealm backend such as `heme` is active).
+pub fn ElectronV2Runtime::v8_renderer_contexts_created(
+  self : ElectronV2Runtime,
+) -> Int {
+  v8_renderer_contexts_total.val - self.v8_renderer_contexts_base
 }
 
 ///|
@@ -586,6 +598,7 @@ pub fn ElectronV2Runtime::start(
     next_image_id: 1U,
     shutting_down: false,
     session_auth: None,
+    v8_renderer_contexts_base: v8_renderer_contexts_total.val,
   })
 }
 
@@ -640,7 +653,7 @@ pub fn ElectronV2Runtime::has_scheme(
 }
 
 ///|
-fn new_document() -> Result[(@libnode_ffi.V8Isolate, @libnode_ffi.V8Context, @libnode_ffi.V8Context), String] {
+fn new_document() -> Result[(@libnode_ffi.V8Isolate, @libnode_ffi.V8Context, @libnode_ffi.V8Context, RendererRealm?), String] {
   let isolate = match @libnode_ffi.isolate_create() {
     Ok(i) => i
     Err(e) => {
@@ -655,16 +668,31 @@ fn new_document() -> Result[(@libnode_ffi.V8Isolate, @libnode_ffi.V8Context, @li
       return Err(e)
     }
   }
-  let renderer_ctx = match
-    isolate.create_context(@libnode_ffi.ContextKind::Renderer) {
-    Ok(c) => c
-    Err(e) => {
-      let _ = preload_ctx.destroy()
-      let _ = isolate.destroy()
-      return Err(e)
+  match registered_renderer_backend.val {
+    Some(backend) =>
+      match (backend.create_realm)() {
+        Ok(realm) =>
+          Ok((isolate, preload_ctx, @libnode_ffi.V8Context::empty(@libnode_ffi.ContextKind::Renderer), Some(realm)))
+        Err(e) => {
+          let _ = preload_ctx.destroy()
+          let _ = isolate.destroy()
+          Err(e)
+        }
+      }
+    None => {
+      let renderer_ctx = match
+        isolate.create_context(@libnode_ffi.ContextKind::Renderer) {
+        Ok(c) => c
+        Err(e) => {
+          let _ = preload_ctx.destroy()
+          let _ = isolate.destroy()
+          return Err(e)
+        }
+      }
+      v8_renderer_contexts_total.val = v8_renderer_contexts_total.val + 1
+      Ok((isolate, preload_ctx, renderer_ctx, None))
     }
   }
-  Ok((isolate, preload_ctx, renderer_ctx))
 }
 
 ///|
@@ -675,8 +703,17 @@ pub fn ManagedWindow::discard_document(self : ManagedWindow) -> Result[Unit, Str
   self.document_started = true
   self.ipc_document = 0UL
   self.ipc_pending.clear()
+  self.bridge_installed = false
   let _ = self.preload_ctx.destroy()
-  let _ = self.renderer_ctx.destroy()
+  match self.renderer_realm {
+    Some(realm) => {
+      (realm.dispose)()
+      self.renderer_realm = None
+    }
+    None => {
+      let _ = self.renderer_ctx.destroy()
+    }
+  }
   self.isolate.destroy()
 }
 
@@ -695,10 +732,12 @@ pub fn ManagedWindow::begin_document(self : ManagedWindow) -> Result[Unit, Strin
   guard self.discard_document() is Ok(_) else { return Err("document teardown failed") }
   match new_document() {
     Err(e) => Err(e)
-    Ok((isolate, preload, renderer)) => {
+    Ok((isolate, preload, renderer, realm)) => {
       self.isolate = isolate
       self.preload_ctx = preload
       self.renderer_ctx = renderer
+      self.renderer_realm = realm
+      self.bridge_installed = false
       Ok(())
     }
   }
@@ -723,7 +762,7 @@ pub fn ElectronV2Runtime::create_window(
     Ok(w) => w
     Err(e) => return Err(e)
   }
-  let (isolate, preload_ctx, renderer_ctx) = match new_document() {
+  let (isolate, preload_ctx, renderer_ctx, renderer_realm) = match new_document() {
     Ok(doc) => doc
     Err(e) => {
       let _ = self.gpui_host.destroy_window(gpui_window)
@@ -744,6 +783,8 @@ pub fn ElectronV2Runtime::create_window(
     isolate,
     preload_ctx,
     renderer_ctx,
+    renderer_realm,
+    bridge_installed: false,
     layout: @display_list.LiveDomLayout::new(width, height),
     css: [],
     dom_ime: DomImeState::new(),
@@ -1036,7 +1077,7 @@ pub fn ManagedWindow::sync_scroll_metrics(self : ManagedWindow) -> Bool {
   self.dom_ime.scroll_to(self.layout.scroll_x,self.layout.scroll_y)
   let rows = self.layout.scroll_metrics().stringify()
   let script = "typeof __emoonScrollMetrics === 'function' && __emoonScrollMetrics(" + rows + ")"
-  self.renderer_ctx.eval_json(script, "<scroll>") == Some("true")
+  self.renderer_eval_json(script, "<scroll>") == Some("true")
 }
 
 ///|
@@ -1159,12 +1200,12 @@ pub fn ElectronV2Runtime::poll_event(self : ElectronV2Runtime) -> NativeEvent? {
                 if win.frame_trace is Some(trace) { trace.wheel(x,y,dx,dy) }
                 let target = win.layout.wheel_target(x,y)
                 let script = "typeof __emoonWheel === 'function' ? __emoonWheel(\{target},\{x},\{y},\{dx},\{dy}) : null"
-                let allow = win.renderer_ctx.eval_json(script, "<wheel>")
+                let allow = win.renderer_eval_json(script, "<wheel>")
                 if allow != Some("false") {
                   ignore(win.layout.wheel(x, y, dx, dy, discrete~))
                 }
                 if allow is Some("true"|"false") {
-                  ignore(win.isolate.perform_microtask_checkpoint())
+                  ignore(win.perform_microtask_checkpoint())
                   // The DOM host must flush scroll listeners before presenting
                   // the frame. Bare windows without the shim redraw directly.
                   return Some({ window_id:win_id,kind:8,x,y,button:0,key_flags:0 })
@@ -1179,7 +1220,7 @@ pub fn ElectronV2Runtime::poll_event(self : ElectronV2Runtime) -> NativeEvent? {
             match self.windows.get(win_id) {
               Some(win) => {
                 win.layout.set_viewport(width, height)
-                if win.layout.dirty && win.renderer_ctx.eval_json("typeof __emoonLayoutSnapshot === 'function'", "<resize>") == Some("true") {
+                if win.layout.dirty && win.renderer_eval_json("typeof __emoonLayoutSnapshot === 'function'", "<resize>") == Some("true") {
                   return Some({ window_id:win_id,kind:8,x:0,y:0,button:0,key_flags:0 })
                 }
                 self.redraw_window(win)
@@ -1225,8 +1266,8 @@ fn ManagedWindow::sync_ime_preedit(self : ManagedWindow, preedit : String) -> Un
   let script = "typeof __emoonImeUpdate === 'function' && __emoonImeUpdate(" +
     Json::string(preedit).stringify() +
     ")"
-  ignore(self.renderer_ctx.eval_json(script, "<ime-update>"))
-  ignore(self.isolate.perform_microtask_checkpoint())
+  ignore(self.renderer_eval_json(script, "<ime-update>"))
+  ignore(self.perform_microtask_checkpoint())
 }
 
 ///|
@@ -1236,8 +1277,8 @@ fn ManagedWindow::sync_ime_commit(self : ManagedWindow, committed : String) -> U
   let script = "typeof __emoonImeCommit === 'function' && __emoonImeCommit(" +
     Json::string(committed).stringify() +
     ")"
-  ignore(self.renderer_ctx.eval_json(script, "<ime-commit>"))
-  ignore(self.isolate.perform_microtask_checkpoint())
+  ignore(self.renderer_eval_json(script, "<ime-commit>"))
+  ignore(self.perform_microtask_checkpoint())
 }
 
 ///|
@@ -1319,12 +1360,16 @@ pub fn ElectronV2Runtime::expose_in_main_world(
   match self.windows.get(window_id) {
     None => Err("unknown BrowserWindow id")
     Some(win) =>
-      @libnode_ffi.context_bridge_expose(
-        win.preload_ctx,
-        win.renderer_ctx,
-        api_key,
-        descriptor_json,
-      )
+      if win.renderer_realm is Some(_) {
+        win.expose_serialized_bridge(api_key, descriptor_json)
+      } else {
+        @libnode_ffi.context_bridge_expose(
+          win.preload_ctx,
+          win.renderer_ctx,
+          api_key,
+          descriptor_json,
+        )
+      }
   }
 }
 
