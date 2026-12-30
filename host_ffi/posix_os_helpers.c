@@ -24,10 +24,64 @@ extern char** environ;
 #endif
 #include "moonbit.h"
 
+/*
+ * Pure C11 POSIX host FFI helpers for emoon (no libnode, no V8, no C++ runtime).
+ */
+
 static uint64_t monotonic_ms(void) {
   struct timespec ts;
   if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
   return (uint64_t)ts.tv_sec * 1000ULL + (uint64_t)(ts.tv_nsec / 1000000L);
+}
+
+void emoon_ffi_sleep_ms(int32_t ms) {
+  if (ms <= 0) return;
+  struct timespec ts;
+  ts.tv_sec = ms / 1000;
+  ts.tv_nsec = (long)(ms % 1000) * 1000000L;
+  nanosleep(&ts, NULL);
+}
+
+uint64_t emoon_ffi_now_ms(void) {
+  return monotonic_ms();
+}
+
+moonbit_bytes_t emoon_ffi_random_hex_16(void) {
+  uint8_t raw[16];
+  FILE* f = fopen("/dev/urandom", "rb");
+  if (!f) return moonbit_make_bytes(0, 0);
+  size_t got = fread(raw, 1, sizeof(raw), f);
+  fclose(f);
+  if (got != sizeof(raw)) return moonbit_make_bytes(0, 0);
+  static const char hex[] = "0123456789abcdef";
+  moonbit_bytes_t out = moonbit_make_bytes(32, 0);
+  for (size_t i = 0; i < sizeof(raw); i++) {
+    out[i * 2] = (uint8_t)hex[(raw[i] >> 4) & 0x0f];
+    out[i * 2 + 1] = (uint8_t)hex[raw[i] & 0x0f];
+  }
+  return out;
+}
+
+moonbit_bytes_t emoon_ffi_real_path(moonbit_bytes_t path, int32_t len) {
+  if (path == NULL || len <= 0) return moonbit_make_bytes(0, 0);
+  char* copy = (char*)malloc((size_t)len + 1);
+  if (!copy) return moonbit_make_bytes(0, 0);
+  memcpy(copy, path, (size_t)len);
+  copy[len] = '\0';
+  char resolved[PATH_MAX > 4096 ? PATH_MAX : 4096];
+  const char* ok = realpath(copy, resolved);
+  free(copy);
+  if (!ok) return moonbit_make_bytes(0, 0);
+  size_t n = strlen(resolved);
+  if (n > (size_t)INT32_MAX) return moonbit_make_bytes(0, 0);
+  moonbit_bytes_t out = moonbit_make_bytes((int32_t)n, 0);
+  if (n > 0) memcpy(out, resolved, n);
+  return out;
+}
+
+int32_t emoon_ffi_should_run_as_node(void) {
+  const char* v = getenv("ELECTRON_RUN_AS_NODE");
+  return (v != NULL && strcmp(v, "1") == 0) ? 1 : 0;
 }
 
 moonbit_bytes_t emoon_ffi_platform_name(void) {
@@ -381,6 +435,10 @@ moonbit_bytes_t emoon_ffi_env_json(void) {
     }
   }
   db_append_cstr(&b, "}");
+  if (b.len > (size_t)INT32_MAX) {
+    free(b.data);
+    return moonbit_make_bytes(0, 0);
+  }
   moonbit_bytes_t out = moonbit_make_bytes((int32_t)b.len, 0);
   if (b.len > 0) memcpy(out, b.data, b.len);
   free(b.data);
