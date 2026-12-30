@@ -644,7 +644,7 @@ for(const name of names){
         assert.deepEqual(f.scrollers.port.offset,[0,inn])
         assert.deepEqual([f.boxes.tile.x,f.boxes.tile.y,f.boxes.tile.width,f.boxes.tile.height],[24,18-out,180,46])
         assert.deepEqual([f.boxes.owner.x,f.boxes.owner.y,f.boxes.owner.width,f.boxes.owner.height],[0,0,155,130])
-        assert.deepEqual([f.boxes.front.x,f.boxes.front.y,f.boxes.front.width,f.boxes.front.height],[0,-inn-out,240,70])
+        assert.deepEqual([f.boxes.front.x,f.boxes.front.y,f.boxes.front.width,f.boxes.front.height],[0,inn+out===0?0:-inn-out,240,70])
         const png=PNG.sync.read(readFileSync(join(dir,f.file)))
         const at=(x,y)=>[...png.data.subarray((y*png.width+x)*4,(y*png.width+x)*4+3)]
         assert.deepEqual(at(40,35-out),inn===0?[133,69,37]:[66,35,96],'CP98 sibling clip and restoration')
