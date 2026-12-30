@@ -503,7 +503,11 @@ fn heme_main_bootstrap_js() -> String {
     #|      },
     #|    };
     #|    const cryptoStub = {
-    #|      randomBytes(n) { return new Uint8Array(Number(n) || 0); },
+    #|      randomBytes() {
+    #|        const err = new Error('emoon: node:crypto.randomBytes is unavailable in heme standalone mode');
+    #|        err.code = 'EMOON_UNIMPLEMENTED_API';
+    #|        throw err;
+    #|      },
     #|      createHash() {
     #|        const err = new Error('emoon: node:crypto.createHash is unavailable in heme standalone mode');
     #|        err.code = 'EMOON_UNIMPLEMENTED_API';
@@ -571,6 +575,10 @@ fn heme_main_bootstrap_js() -> String {
     #|      },
     #|      onWindowDestroyed(id) {
     #|        latestDocByWindow.delete(id);
+    #|        const prefix = `${id}:`;
+    #|        for (const k of [...activeDocs.keys()]) {
+    #|          if (k.startsWith(prefix)) activeDocs.delete(k);
+    #|        }
     #|        rawWindowCall(JSON.stringify(['destroy', id]));
     #|      },
     #|      onIpcSend(windowId, channel, argsJson, sendId) {
@@ -580,8 +588,12 @@ fn heme_main_bootstrap_js() -> String {
     #|        return true;
     #|      },
     #|      onFileRevoked(id, enqueue) {
-    #|        for (const [k, fn] of activeDocs.entries()) {
-    #|          if (fn === enqueue) activeDocs.delete(k);
+    #|        const latestKey = latestDocByWindow.has(id) ? `${id}:${latestDocByWindow.get(id)}` : null;
+    #|        for (const [k, fn] of [...activeDocs.entries()]) {
+    #|          if (fn === enqueue) {
+    #|            activeDocs.delete(k);
+    #|            if (k === latestKey) latestDocByWindow.delete(id);
+    #|          }
     #|        }
     #|      },
     #|      onLoadFile(id, file, preload, enqueue, current, extraArguments, location, frames) {

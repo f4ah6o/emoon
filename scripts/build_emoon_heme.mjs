@@ -124,6 +124,7 @@ if (standalone) {
       /-L\.\/native\/libnode_shim\/build\s+-lemoon_node_shim\s+@\.\/native\/libnode_shim\/build\/libnode\.rsp\s*/g,
       '',
     )
+    assert.doesNotMatch(txt, /libnode_shim|libnode\.rsp/, `failed to strip libnode linker flags from ${relPkg}`)
     writeFileSync(p, txt)
   }
 

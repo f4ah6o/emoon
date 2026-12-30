@@ -64,6 +64,8 @@ const PROHIBITED_PATTERNS = [
 // Inspect ELF symbol table (dynamic + static if unstripped) and strings.
 const nmOut = runCmd('nm', ['-C', binary])
 const nmDynOut = runCmd('nm', ['-D', '-C', binary])
+assert.equal(nmDynOut.status, 0, `nm -D -C failed: ${nmDynOut.stderr}`)
+assert.notEqual(nmOut.status, null, `nm -C failed to execute: ${nmOut.stderr}`)
 const symText = `${nmOut.stdout}\n${nmDynOut.stdout}`
 const stringsOut = runCmd('strings', ['-n', '6', binary])
 assert.equal(stringsOut.status, 0, `strings failed: ${stringsOut.stderr}`)

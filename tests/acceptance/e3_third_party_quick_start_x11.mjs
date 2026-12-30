@@ -29,6 +29,9 @@ if (process.platform !== 'linux' || !process.env.DISPLAY) {
 }
 
 let actualCommit = ''
+if (expectedCommit) {
+  assert.ok(existsSync(join(appDir, '.git')), `expected git repository in ${appDir} to verify commit ${expectedCommit}`)
+}
 if (existsSync(join(appDir, '.git'))) {
   const rev = spawnSync('git', ['-C', appDir, 'rev-parse', 'HEAD'], { encoding: 'utf8' })
   assert.equal(rev.status, 0, `git rev-parse failed: ${rev.stderr}`)
@@ -156,12 +159,12 @@ for (let i = 1; i <= runs; i++) {
       return null
     }, 15000, 150, `run-${i} non-blank rendered frame`)
 
-    // Send real X11 Alt+F4 close keystroke (handled directly by emoon's X11
-    // host without requiring an EWMH window manager under xvfb-run) so
-    // unmodified main.js receives window-all-closed and calls app.quit().
+    // Send real X11 Alt+F4 close keystroke using core X11 focus/raise
+    // (no EWMH _NET_ACTIVE_WINDOW required under bare xvfb-run) so unmodified
+    // main.js receives window-all-closed and calls app.quit().
     const closeRes = spawnSync(
       'xdotool',
-      ['windowactivate', '--sync', String(win.id), 'windowfocus', '--sync', String(win.id), 'key', 'alt+F4'],
+      ['windowraise', String(win.id), 'windowfocus', '--sync', String(win.id), 'key', 'alt+F4'],
       { encoding: 'utf8' },
     )
     assert.equal(closeRes.status, 0, `xdotool alt+F4 close failed: ${closeRes.stderr}`)
