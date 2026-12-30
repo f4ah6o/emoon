@@ -807,8 +807,9 @@ jobs:
       - name: Boot unmodified Electron Fiddle on heme standalone (5 consecutive runs incl. restarts, Xvfb)
         run: |
           set -euo pipefail
-          rm -rf /tmp/fiddle-userdata _work/m2-fiddle-heme
+          rm -rf /tmp/fiddle-userdata _work/m2-fiddle-heme/run-*
           mkdir -p /tmp/fiddle-userdata _work/m2-fiddle-heme
+          test -f _work/m2-fiddle-heme/audit-standalone.json
           export EMOON_USER_DATA_DIR=/tmp/fiddle-userdata
           export EMOON_STARTUP_PROFILE=1
           export EMOON_RENDERER_DIAGNOSTICS=1
@@ -873,6 +874,7 @@ jobs:
             fi
 
             grep -Fq "emoon: main_backend backend=heme libnode=false v8_main_contexts=0" "$RUN_DIR/fiddle.log"
+            grep -Fq "emoon: renderer_backend id=1 backend=heme" "$RUN_DIR/fiddle.log"
             grep -Fq "emoon: ipcMain.handle registered" "$RUN_DIR/fiddle.log"
             grep -Fq "Creating main window" "$RUN_DIR/fiddle.log"
             grep -Fq "XWIN_CHILDREN=1" "$RUN_DIR/status.txt"
