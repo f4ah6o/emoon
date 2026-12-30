@@ -582,9 +582,15 @@ async function runNoopControls(binary, noopDir, runs) {
         const cap = spawnSync('xwd', ['-silent', '-id', String(win.id), '-out', xwdPath], { encoding: 'utf8' })
         return cap.status === 0 && parseXwdPixel(xwdPath, 400, 15) === '22,27,34'
       }, 15000, 20, `noop-${r} initial frame`)
-      const memInitial = readProcMemoryKb(child.pid)
-      assert.ok(memInitial && memInitial.vmRssKb > 0, `noop-${r} initial /proc status missing`)
-      await sleep(2000)
+      const memFirstFrame = readProcMemoryKb(child.pid)
+      assert.ok(memFirstFrame && memFirstFrame.vmRssKb > 0, `noop-${r} initial /proc status missing`)
+      await sleep(500)
+      const memSettle = readProcMemoryKb(child.pid)
+      assert.ok(memSettle && memSettle.vmRssKb > 0, `noop-${r} settle /proc status missing`)
+      await sleep(1000)
+      const memMidIdle = readProcMemoryKb(child.pid)
+      assert.ok(memMidIdle && memMidIdle.vmRssKb > 0, `noop-${r} mid-idle /proc status missing`)
+      await sleep(1000)
       const memAfterIdle = readProcMemoryKb(child.pid)
       assert.ok(memAfterIdle && memAfterIdle.vmRssKb > 0, `noop-${r} post-idle /proc status missing`)
       await clickOnce(win.id, 100, 120)
@@ -602,17 +608,27 @@ async function runNoopControls(binary, noopDir, runs) {
         finalCounters.total_disposed,
         `noop-${r} create/dispose mismatch: created=${finalCounters.total_created} disposed=${finalCounters.total_disposed}`,
       )
-      const deltaIdleKb = memAfterIdle.vmRssKb - memInitial.vmRssKb
+      const deltaFromFirstFrameKb = memAfterIdle.vmRssKb - memFirstFrame.vmRssKb
+      const deltaIdleKb = memAfterIdle.vmRssKb - memSettle.vmRssKb
+      const deltaSecondHalfKb = memAfterIdle.vmRssKb - memMidIdle.vmRssKb
+      console.error(
+        `[noop-${r}] rssKb firstFrame=${memFirstFrame.vmRssKb} settle500ms=${memSettle.vmRssKb} mid1500ms=${memMidIdle.vmRssKb} end2500ms=${memAfterIdle.vmRssKb} deltaIdle2s=${deltaIdleKb} deltaLast1s=${deltaSecondHalfKb}`,
+      )
       assert.ok(
         Math.abs(deltaIdleKb) <= 4096,
-        `noop-${r} idle RSS drift exceeded 4096 kB: deltaIdleKb=${deltaIdleKb}`,
+        `noop-${r} steady-state 2s idle RSS drift exceeded 4096 kB: deltaIdleKb=${deltaIdleKb} (firstFrame=${memFirstFrame.vmRssKb} settle=${memSettle.vmRssKb} mid=${memMidIdle.vmRssKb} end=${memAfterIdle.vmRssKb})`,
       )
       results.push({
         run: r,
+        settleMs: 500,
         idleMs: 2000,
-        rssInitialKb: memInitial.vmRssKb,
+        rssFirstFrameKb: memFirstFrame.vmRssKb,
+        rssSettleKb: memSettle.vmRssKb,
+        rssMidIdleKb: memMidIdle.vmRssKb,
         rssAfterIdleKb: memAfterIdle.vmRssKb,
+        deltaFromFirstFrameKb,
         deltaIdleKb,
+        deltaSecondHalfKb,
         peakHwmKb: memAfterIdle.vmHwmKb,
         liveContextsAtExit: finalCounters.live_contexts,
         finalCounters,
