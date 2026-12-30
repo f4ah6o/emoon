@@ -91,6 +91,7 @@ fn apply_auto_gutters(
   box : @core_layout.Layout,
   gutters : Map[Int32, ScrollbarGutter],
   insets : Map[String, Double],
+  positioned : PositionedOverflow,
 ) -> (@node.Node, Bool) {
   let mut changed = false
   let mut result = node
@@ -109,14 +110,14 @@ fn apply_auto_gutters(
     if !g.vertical &&
       g.width > 0 &&
       s.overflow_y == Auto &&
-      scroll_limit(node, box, false, vh, box.border.top) > 0 {
+      scroll_limit(node, box, false, vh, box.border.top, positioned) > 0 {
       reserve_scrollbar(node, g, true)
       changed = true
     }
     if !g.horizontal &&
       g.height > 0 &&
       s.overflow_x == Auto &&
-      scroll_limit(node, box, true, vw, left) > 0 {
+      scroll_limit(node, box, true, vw, left, positioned) > 0 {
       reserve_scrollbar(node, g, false)
       changed = true
     }
@@ -157,6 +158,7 @@ fn apply_auto_gutters(
       child,
       gutters,
       insets,
+      positioned,
     )
     if reflow {
       node.children[j] = updated

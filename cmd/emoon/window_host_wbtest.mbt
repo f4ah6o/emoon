@@ -670,3 +670,87 @@ test "a deadline crossed before resize delivery is not lost on the next layout p
     )
   })
 }
+
+///|
+test "a renderer deadline during submission is handled once before the next redraw" {
+  if is_stub_shim() { return }
+  let html = "<html><body><div id='panel' style='width:25px;height:16px'></div></body></html>"
+  let vfs = @assets.Vfs::new().add_utf8("submit.html", html)
+  with_runtime(vfs, rt => {
+    assert_eq(dispatch_window(rt, "[\"create\",\"view\",320,240]"), 1)
+    assert_eq(dispatch_window(rt, "[\"loadFile\",1,\"submit.html\",null]"), 1)
+    guard rt.windows.get(1UL) is Some(win) else { fail("missing window") }
+    // Advance time immediately after the last pre-paint check. A frame
+    // can cross several deadlines even with no further input or layout.
+    let script =
+      #|const clock = { now: 1000, calls: [] };
+      #|Date.now = () => clock.now;
+      #|const run = globalThis.__emoonRunTimers;
+      #|globalThis.__emoonRunTimers = frame => {
+      #|  const fired = run(frame);
+      #|  if (frame) clock.now += 30;
+      #|  return fired;
+      #|};
+      #|const panel = document.getElementById('panel');
+      #|const pulse = setInterval(() => clock.calls.push('tick'), 10);
+      #|setTimeout(() => {
+      #|  clock.calls.push('due');
+      #|  clearTimeout(cancelled);
+      #|  queueMicrotask(() => panel.style.width = '76px');
+      #|  setTimeout(() => clock.calls.push('next'), 0);
+      #|}, 20);
+      #|const cancelled = setTimeout(() => clock.calls.push('cancelled'), 25);
+    assert_true(win.renderer_ctx.eval_script(script, "clock") is Ok(_))
+    assert_true(sync_renderer_dom(rt, 1UL))
+    assert_eq(
+      win.renderer_ctx.eval_json("clock.calls", "frame"),
+      Some("[\"tick\",\"due\"]"),
+    )
+    guard win.layout.get_bounding_client_rect("panel") is Some(box) else { fail("panel") }
+    assert_eq(box.width, 76.0)
+    assert_eq(
+      win.renderer_ctx.eval_json("clearInterval(pulse);__emoonRunTimers();clock.calls", "next"),
+      Some("[\"tick\",\"due\",\"next\"]"),
+    )
+  })
+}
+
+///|
+test "a hover reflow keeps the original timer boundary for the whole frame" {
+  if is_stub_shim() { return }
+  let html = "<html><body><div id='panel' style='width:48px;height:40px'></div></body></html>"
+  let vfs = @assets.Vfs::new().add_utf8("pointer.html", html)
+  with_runtime(vfs, rt => {
+    assert_eq(dispatch_window(rt, "[\"create\",\"view\",320,240]"), 1)
+    assert_eq(dispatch_window(rt, "[\"loadFile\",1,\"pointer.html\",null]"), 1)
+    guard rt.windows.get(1UL) is Some(win) else { fail("missing window") }
+    let script =
+      #|const clock = { now: 1000, calls: [] };
+      #|Date.now = () => clock.now;
+      #|const metrics = globalThis.__emoonScrollMetrics;
+      #|globalThis.__emoonScrollMetrics = rows => {
+      #|  clock.now += 10;
+      #|  return metrics(rows);
+      #|};
+      #|const panel = document.getElementById('panel');
+      #|panel.addEventListener('pointerenter', () => {
+      #|  clock.calls.push('enter');
+      #|  panel.style.width = '56px';
+      #|  setTimeout(() => clock.calls.push('new'), 5);
+      #|});
+      #|__emoonPointerAt(null, 12, 12, false);
+      #|setTimeout(() => clock.calls.push('due'), 15);
+    assert_true(win.renderer_ctx.eval_script(script, "clock") is Ok(_))
+    assert_true(sync_renderer_dom(rt, 1UL))
+    assert_eq(
+      win.renderer_ctx.eval_json("clock.calls", "frame"),
+      Some("[\"enter\",\"due\"]"),
+    )
+    guard win.layout.get_bounding_client_rect("panel") is Some(box) else { fail("panel") }
+    assert_eq(box.width, 56.0)
+    assert_eq(
+      win.renderer_ctx.eval_json("__emoonRunTimers();clock.calls", "next"),
+      Some("[\"enter\",\"due\",\"new\"]"),
+    )
+  })
+}

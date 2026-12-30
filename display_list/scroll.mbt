@@ -5,7 +5,6 @@ priv struct ScrollStyle {
   sticky : Bool
   stop_x : Bool
   stop_y : Bool
-  translate : String
   no_marker : Bool
   clip : String
 }
@@ -330,6 +329,7 @@ fn overflow_end(
   node : @node.Node,
   b : @core_layout.Layout,
   x_axis : Bool,
+  positioned : PositionedOverflow,
   cache? : Map[Int32, Double],
 ) -> Double {
   if svg_viewport(node) { return 0.0 }
@@ -338,7 +338,10 @@ fn overflow_end(
   if cache is Some(values) && values.get(node.uid) is Some(value) {
     return value
   }
-  let mut end = 0.0
+  let mut end = match positioned.edges.get(node.uid) {
+    Some((right, bottom)) => if x_axis { right } else { bottom }
+    None => 0.0
+  }
   let mut j = 0
   for child in b.children {
     j = matching_child(node, j)
@@ -347,10 +350,11 @@ fn overflow_end(
     }
     let src = node.children[j]
     j += 1
-    if src.style.position == Fixed {
+    if src.style.position == Fixed || positioned.bypass.contains(src.uid) {
       continue
     }
-    let a = if x_axis { child.x } else { child.y }
+    let (dx, dy) = positioned.translation(src, child)
+    let a = if x_axis { child.x + dx } else { child.y + dy }
     // Visible overflow propagates border edges. Margins participate only
     // in the containing flow, never in a passive element's own extent.
     end = end.max(a + (if x_axis { child.width } else { child.height }))
@@ -362,7 +366,7 @@ fn overflow_end(
     }
     if (if x_axis { child.overflow_x } else { child.overflow_y }) == Visible &&
       !child.children.is_empty() {
-      end = end.max(a + overflow_end(src, child, x_axis, cache?))
+      end = end.max(a + overflow_end(src, child, x_axis, positioned, cache?))
     }
   }
   if cache is Some(values) {
@@ -456,10 +460,19 @@ fn flow_end(
       src.children[idx].style.position is (Fixed | Absolute) {
       continue
     }
+    // Crater has already applied transform:translate() to the visual
+    // coordinates. An in-flow box still occupies its pre-transform area
+    // when it moves toward the start of the scrollport.
+    let delta = if idx < src.children.length() {
+      let transform = src.children[idx].style.transform
+      if horizontal { transform.compute_translate_x(child.width) } else {
+        transform.compute_translate_y(child.height)
+      }
+    } else { 0.0 }
     let edge = if horizontal {
-      child.x + child.width + child.margin.right
+      child.x - delta + child.width + child.margin.right
     } else {
-      child.y + child.height + child.margin.bottom
+      child.y - delta + child.height + child.margin.bottom
     }
     flow = flow.max(edge)
   }
@@ -484,6 +497,7 @@ fn scroll_limit(
   horizontal : Bool,
   client : Double,
   origin : Double,
+  positioned : PositionedOverflow,
   cache? : Map[Int32, Double],
 ) -> Double {
   if svg_viewport(src) { return 0.0 }
@@ -493,7 +507,7 @@ fn scroll_limit(
   } else {
     flow + b.padding.bottom + b.border.bottom - b.height
   }
-  let visible = overflow_end(src, b, horizontal, cache?) - origin
+  let visible = overflow_end(src, b, horizontal, positioned, cache?) - origin
   scroll_range(client, (client + padded).max(visible))
 }
 
@@ -519,6 +533,36 @@ fn place_sticky(
     out = out.max((lower + px).min(end - size))
   }
   out
+}
+
+///|
+// Overflow between a positioned descendant and its containing block
+// neither clips nor scrolls the descendant. Remember the input chain
+// at that block and undo only the intervening scroll translations.
+// A clip-path is independent of overflow: its established clip survives.
+priv struct PositionSpace {
+  port : ScrollPort
+  clip : LayoutBox
+  corners : CornerClip?
+  paint_corners : CornerClip?
+  dx : Double
+  dy : Double
+}
+
+///|
+fn PositionSpace::through(
+  self : PositionSpace,
+  dx : Double,
+  dy : Double,
+  path : LayoutBox?,
+) -> PositionSpace {
+  if dx == 0 && dy == 0 && path is None { return self }
+  {
+    ..self,
+    dx: self.dx + dx,
+    dy: self.dy + dy,
+    clip: path.unwrap_or(self.clip),
+  }
 }
 
 ///|
@@ -638,10 +682,11 @@ fn ScrollState::place(
     (b.overflow_x != Visible || b.overflow_y != Visible) {
     { ..layout, children: [{ ..b, overflow_x: Visible, overflow_y: Visible }] }
   } else { layout }
+  let out_of_flow = hints.positioned_overflow
   let ends_x : Map[Int32, Double] = Map([])
   let ends_y : Map[Int32, Double] = Map([])
   let end_x = layout.width.max(flow_end(root, layout, true))
-    .max(overflow_end(root, layout, true, cache=ends_x))
+    .max(overflow_end(root, layout, true, out_of_flow, cache=ends_x))
   let max_x = scroll_range(viewport_w, layout.x + end_x)
   // Crater expands a viewport-height body to cover *all* descendants,
   // even the ones in clipped flex panes. Start at the declared minimum
@@ -653,7 +698,7 @@ fn ScrollState::place(
   // A descendant that overflows a shorter document contributes its
   // border edge. Trailing root padding and margin follow normal flow
   // only, not the furthest overflowing descendant.
-  let overflow_y = layout.y + overflow_end(root, layout, false, cache=ends_y)
+  let overflow_y = layout.y + overflow_end(root, layout, false, out_of_flow, cache=ends_y)
   let height = if root.style.height is Auto || paint.tag == "html" {
     layout.height.max(body_min)
   } else { declared }
@@ -723,7 +768,8 @@ fn ScrollState::place(
     delta_y : Double,
     port : ScrollPort,
     clip : LayoutBox,
-    fixed_clip : LayoutBox,
+    absolute_space : PositionSpace,
+    fixed_space : PositionSpace,
     ancestors : CornerClip?,
     limits : LayoutBox,
     no_marker : Bool,
@@ -742,6 +788,13 @@ fn ScrollState::place(
     serial -= 1
     let info = effects.get(uid)
     let fixed = s.position == Fixed
+    let absolute = s.position == Absolute
+    let space = if fixed || (absolute && hints.local_fixed.contains(src.uid)) {
+      fixed_space
+    } else { absolute_space }
+    let port = if absolute || fixed { space.port } else { port }
+    let ancestors = if absolute || fixed { space.corners } else { ancestors }
+    let paint_corners = if absolute || fixed { space.paint_corners } else { paint_corners }
     let inset = if info is Some({ sticky: true, .. }) {
       hints.sticky_insets.get(uid).unwrap_or(s.inset)
     } else { s.inset }
@@ -768,6 +821,9 @@ fn ScrollState::place(
     if fixed {
       x = n.x
       y = n.y
+    } else if absolute {
+      x += space.dx
+      y += space.dy
     }
     if info is Some(effect) {
       if effect.sticky {
@@ -792,25 +848,10 @@ fn ScrollState::place(
           inset.bottom,
         )
       }
-      if effect.translate != "" {
-        let parts = effect.translate
-          .split(" ")
-          .filter(fn(v) { !v.is_empty() })
-          .to_array()
-        if parts.length() >= 1 {
-          x += scroll_length(
-            @computed.parse_dimension(parts[0].to_owned()),
-            n.width,
-          ).unwrap_or(0.0)
-        }
-        if parts.length() >= 2 {
-          y += scroll_length(
-            @computed.parse_dimension(parts[1].to_owned()),
-            n.height,
-          ).unwrap_or(0.0)
-        }
-      }
     }
+    let (tx, ty) = hints.positioned_overflow.translation(src, b)
+    x += tx
+    y += ty
     let outer : LayoutBox = {
       id: "",
       tag: n.tag,
@@ -856,11 +897,8 @@ fn ScrollState::place(
       Some(e) => inset_rect(e.clip, n.width, n.height).unwrap_or(n.clip)
       None => n.clip
     }
-    // A fixed descendant escapes ordinary overflow but inherits the clip
-    // that was in effect where an ancestor established its clip-path.
-    let parent_clip = if fixed { fixed_clip } else { clip }
+    let parent_clip = if fixed || absolute { space.clip } else { clip }
     let input_clip = clipped_to(parent_clip, rect, x, y)
-    let fixed_clip = if rect is Rect(..) { input_clip } else { fixed_clip }
     let layer = ancestors is Some({ shaped: true, .. }) &&
       (s.position != Static || n.paint.opacity < 1 || !s.transform.is_none())
     let inherited = if fixed { None } else if layer { layer_hit_clip(ancestors) } else { ancestors }
@@ -871,9 +909,10 @@ fn ScrollState::place(
     // Layout, scroll chaining, clip ancestry and probe order stay local.
     let positioned = s.position != Static || info is Some({ sticky: true, .. })
     let indexed = (positioned || item) && n.paint.z_index is Value(_)
+    let contains_fixed = establishes_fixed_box(src, hints)
     let isolated = indexed || fixed || info is Some({ sticky: true, .. }) ||
       rect is Rect(..) || n.paint.opacity < 1 ||
-      establishes_fixed_box(src, hints) || hints.stacking_contexts.contains(uid)
+      contains_fixed || hints.stacking_contexts.contains(uid)
     let raised = drawn && src.uid != root.uid && n.tag != "#text" &&
       (positioned || isolated)
     let group = if raised {
@@ -919,12 +958,12 @@ fn ScrollState::place(
         let mx = if s.overflow_x == Clip {
           0.0
         } else {
-          scroll_limit(src, b, true, client.width, client.x - x, cache=ends_x)
+          scroll_limit(src, b, true, client.width, client.x - x, out_of_flow, cache=ends_x)
         }
         let my = if s.overflow_y == Clip {
           0.0
         } else {
-          scroll_limit(src, b, false, client.height, client.y - y, cache=ends_y)
+          scroll_limit(src, b, false, client.height, client.y - y, out_of_flow, cache=ends_y)
         }
         let (prev_x, prev_y) = match self.requested.get(uid) {
           Some(req) => req
@@ -971,8 +1010,8 @@ fn ScrollState::place(
     if n.tag != "html" && n.tag != "body" && n.tag != "#text" &&
       s.overflow_x is (Visible | Clip) && s.overflow_y is (Visible | Clip) &&
       !inline_lines && !b.children.is_empty() {
-      let w = overflow_end(src, b, true, cache=ends_x) - b.border.left
-      let h = overflow_end(src, b, false, cache=ends_y) - b.border.top
+      let w = overflow_end(src, b, true, out_of_flow, cache=ends_x) - b.border.left
+      let h = overflow_end(src, b, false, out_of_flow, cache=ends_y) - b.border.top
       if (w + 0.5).floor() > (client_width + 0.5).floor() ||
         (h + 0.5).floor() > (client_height + 0.5).floor() {
         let passive : ScrollPort = {
@@ -1005,6 +1044,7 @@ fn ScrollState::place(
       effective_radius(n.paint, outer.width, outer.height) > 0 {
       effective_corner_power(p, effective_radius(n.paint, outer.width, outer.height))
     } else { 2.0 }
+    let origin = if hints.pseudo_hosts.is_empty() { None } else { hints.pseudo_hosts.get(src.uid) }
     if drawn &&
       n.tag != "#text" &&
       s.pointer_events != None &&
@@ -1017,7 +1057,8 @@ fn ScrollState::place(
       if raised || (src.uid == root.uid && !base.body_in_flow) {
         group.first = true
       }
-      group.hits.push((visible, uid, nested, rounded_clip(inherited, outer, n.paint, power)))
+      let target = if origin is Some((_, id)) { id } else { uid }
+      group.hits.push((visible, target, nested, rounded_clip(inherited, outer, n.paint, power)))
     }
     let child_corners = if n.clips_content() && !n.children.is_empty() {
       rounded_clip(inherited, outer, n.paint, power, padding=true)
@@ -1030,6 +1071,23 @@ fn ScrollState::place(
     } else if n.clips_content() && !n.children.is_empty() {
       rounded_clip(paint_corners, outer, n.paint, power, padding=true)
     } else { paint_corners }
+    // A transform establishes both containing blocks. A relative
+    // intermediary owns absolute descendants but not local fixed ones.
+    let path = if rect is Rect(..) { Some(input_clip) } else { None }
+    // Preserve the SVG's local viewport for offset shapes. They must
+    // not jump across the scroller just because the layout is absolute.
+    let absolute_space = if (positioned || contains_fixed || svg_viewport(src)) &&
+      s.display != Contents {
+      PositionSpace::{
+        port: nested, clip: child_clip, corners: child_corners,
+        paint_corners: child_paint, dx: 0, dy: 0,
+      }
+    } else {
+      absolute_space.through(dx, dy, path)
+    }
+    let fixed_space = if contains_fixed { absolute_space } else {
+      fixed_space.through(dx, dy, path)
+    }
     let children = n.children.copy()
     let mut j = 0
     let eliminate = no_marker || info is Some({ no_marker: true, .. })
@@ -1045,7 +1103,8 @@ fn ScrollState::place(
         dy,
         nested,
         child_clip,
-        fixed_clip,
+        absolute_space,
+        fixed_space,
         child_corners,
         child_limits,
         eliminate,
@@ -1059,7 +1118,7 @@ fn ScrollState::place(
       if drawn &&
         source.dom_id is Some(k) &&
         effects.get(k) is Some({ focus: true, .. }) &&
-        !hints.placed_corner(children[i]).3 {
+        !hints.placed_corner(children[i]).raised {
         append_focus_ring(children, children[i])
       }
     }
@@ -1183,8 +1242,12 @@ fn ScrollState::place(
         append_bar(children, nested, g, x, y, false, true)
       }
     }
+    let paint = if n.tag == "button" && hints.button_edges.get(uid) is Some(edge) {
+      button_paint(n.paint, edge)
+    } else { n.paint }
     let placed = {
       ..n,
+      paint,
       x: x - ox,
       y: y - oy,
       children,
@@ -1197,14 +1260,20 @@ fn ScrollState::place(
       placed
     }
     if raised { group.node = result }
-    if power != 2 || layer || fixed || raised {
+    if power != 2 || layer || fixed || raised || origin is Some(_) {
+      let placement : PlacedBox = {
+        power, layer, fixed, raised, pseudo_host: origin.map(host => host.0),
+      }
       let key = (result.id, result.x, result.y)
       match hints.placed_corners.get(key) {
-        Some(items) => items.push((result, power, layer, fixed, raised))
-        None => hints.placed_corners[key] = [(result, power, layer, fixed, raised)]
+        Some(items) => items.push((result, placement))
+        None => hints.placed_corners[key] = [(result, placement)]
       }
     }
     result
+  }
+  let initial : PositionSpace = {
+    port: page, clip: viewport, corners: None, paint_corners: None, dx: 0, dy: 0,
   }
   let result = visit(
     root,
@@ -1216,7 +1285,8 @@ fn ScrollState::place(
     0,
     page,
     viewport,
-    viewport,
+    initial,
+    initial,
     None,
     { ..viewport, x: -scroll_x, y: -scroll_y,
       width: viewport_w + max_x, height: viewport_h + max_y },

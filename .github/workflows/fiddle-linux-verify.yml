@@ -102,6 +102,29 @@ jobs:
             2>&1 | tee /tmp/emoon-cp49-frame.log
           grep -F 'Total tests: 1, passed: 1, failed: 0.' /tmp/emoon-cp49-frame.log
 
+      - name: Verify real linked renderer timer submission and hover cutoff (CP102)
+        run: |
+          set -euo pipefail
+          mkdir -p _work/cp102-timers
+          GPUI_NATIVE_E2E=1 xvfb-run -a -s "-screen 0 1024x768x24 -nolisten tcp" \
+            node scripts/verify_real_libnode_wbtest.mjs \
+              --smoke native/libnode_shim/build/emoon_node_smoke \
+              --filter 'a renderer deadline during submission is handled once before the next redraw' \
+              --filter 'a hover reflow keeps the original timer boundary for the whole frame' \
+              --filter 'a deadline crossed in layout updates the submitted frame once without starving paint' \
+              --filter 'a deadline crossed before resize delivery is not lost on the next layout pass' \
+              --filter 'follow-up IPC on alternating windows cannot starve input and timers' \
+              --report-out _work/cp102-timers/summary.json
+          jq -e '.ok and (.libnodeVersion | startswith("libnode:")) and (.results | length == 5 and all(.ok and .total == 1 and .passed == 1 and .failed == 0))' _work/cp102-timers/summary.json
+
+      - name: Upload CP102 real linked renderer timer evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cp102-real-linked-timers
+          if-no-files-found: warn
+          path: _work/cp102-timers/summary.json
+
       - name: Verify real linked Electron net streaming on loopback
         run: |
           set -euo pipefail
@@ -176,6 +199,10 @@ jobs:
             _work/cp21-fixture-failure/cp94-layout/startup-stderr.txt
             _work/cp21-fixture-failure/cp94-reveal/startup-stderr.txt
             _work/cp21-fixture-failure/cp97-body-hit/startup-stderr.txt
+            _work/cp21-fixture-failure/cp98-positioned-overflow/startup-stderr.txt
+            _work/cp21-fixture-failure/cp100-button-controls/startup-stderr.txt
+            _work/cp21-fixture-failure/cp100-generated-targets/startup-stderr.txt
+            _work/cp21-fixture-failure/cp102-translated-overflow/startup-stderr.txt
 
       - name: Verify E0 real linked X11/Xvfb vertical slice (5 consecutive runs)
         run: |

@@ -2398,3 +2398,227 @@ test('CP97 authored body hit fixture keeps exact event target counters across id
     assert.equal(body.id,i<3||i>=11?'base':'')
   }
 })
+
+test('CP98 authored positioned overflow fixture reports actual owner and inner scroll separately', () => {
+  const win=renderer(),doc=win.document
+  const html=readFileSync(new URL('../pair/examples/cp98-positioned-overflow-app/index.html',import.meta.url),'utf8')
+  const css=[...html.matchAll(/<style[^>]*>([\s\S]*?)<\/style>/g)].map(x=>x[1])
+  win.__emoonSetBodyHtml(html,css.map((_,i)=>['style',i]))
+  runInNewContext(/<script>([\s\S]*?)<\/script>/.exec(html)[1],win)
+  const scenario=JSON.parse(readFileSync(new URL('../pair/examples/cp98-positioned-overflow.json',import.meta.url),'utf8'))
+  const owner=doc.getElementById('owner'),port=doc.getElementById('port'),tile=doc.getElementById('tile')
+  const routed=['','front','tile','floor','inner','tile','','tile','reset','front']
+  const metrics=(inn,out)=>win.__emoonScrollMetrics([[owner._uid,0,out,155,130,204,150],[port._uid,0,inn,90,105,320,190]])
+  metrics(0,0)
+  for(const [i,step] of scenario.steps.entries()){
+    if(step.action){
+      const [x,y]=step.action.at
+      if(step.action.type==='wheel'){win.__emoonWheel(tile._uid,x,y,0,120);metrics(85,20)}
+      else assert.equal(win.__emoonPointerClick(routed[i],x,y,-1),true)
+    }
+    assert.equal(doc.getElementById('status').textContent,scenario.probes[step.ready[0]].text)
+    assert.equal(port.scrollTop,i>=4&&i<=7?85:0)
+    assert.equal(owner.scrollTop,i===6||i===7?20:0)
+    const snapshot=win.__emoonLayoutSnapshot(340,240)
+    assert.match(snapshot.html,/<aside[^>]*id="tile"/)
+  }
+})
+
+test('disabled controls keep pointer events and suppress native mouse activation', () => {
+  const win = renderer(), doc = win.document
+  for (const tag of ['button', 'input', 'textarea', 'select']) {
+    const control = doc.createElement(tag)
+    control.id = tag
+    control.setAttribute('disabled', '')
+    doc.body.appendChild(control)
+    const log = []
+    for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) {
+      control.addEventListener(type, e => log.push(e.type))
+    }
+    win.__emoonLayoutSnapshot(480, 280)
+    assert.equal(win.__emoonPointerClick(tag, 8, 12), true)
+    control.click()
+    assert.deepEqual(log, ['pointerdown', 'pointerup'], tag)
+    control.dispatchEvent(new win.MouseEvent('click', { bubbles: true }))
+    assert.deepEqual(log, ['pointerdown', 'pointerup', 'click'], tag)
+  }
+})
+
+test('a native mouse path ends at the disabled control without shortening script events', () => {
+  const win = renderer(), doc = win.document
+  const outer = doc.createElement('main'), button = doc.createElement('button'), child = doc.createElement('span')
+  doc.body.appendChild(outer)
+  outer.appendChild(button)
+  button.appendChild(child)
+  button.disabled = true
+  child.id = 'child'
+  const log = []
+  for (const node of [outer, button, child]) {
+    for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) {
+      node.addEventListener(type, e => log.push(type + '/' + node.localName))
+    }
+    node.addEventListener('click', () => log.push('capture/' + node.localName), true)
+  }
+  let path
+  child.onclick = e => { path = Array.from(e.composedPath(), n => n.localName) }
+  win.__emoonLayoutSnapshot(480, 280)
+  assert.equal(win.__emoonPointerClick('child', 8, 12), true)
+  assert.deepEqual(log, [
+    'pointerdown/span', 'pointerdown/button', 'pointerdown/main', 'mousedown/span',
+    'pointerup/span', 'pointerup/button', 'pointerup/main', 'mouseup/span', 'capture/span', 'click/span',
+  ])
+  assert.deepEqual(path, ['span'])
+  log.length = 0
+  child.click()
+  assert.deepEqual(log, ['capture/main', 'capture/button', 'capture/span', 'click/span', 'click/button', 'click/main'])
+})
+
+test('only the first legend exempts a control from a disabled fieldset', () => {
+  const win = renderer(), doc = win.document
+  const group = doc.createElement('fieldset')
+  group.setAttribute('disabled', '')
+  doc.body.appendChild(group)
+  const log = []
+  function add(id, tag, legend) {
+    const parent = legend ? group.appendChild(doc.createElement('legend')) : group
+    const node = parent.appendChild(doc.createElement(tag))
+    node.id = id
+    node.onclick = () => log.push(id)
+    return node
+  }
+  const first = add('first', 'button', true)
+  const regular = add('regular', 'button', false)
+  const second = add('second', 'button', true)
+  const plain = add('plain', 'div', false)
+  win.__emoonLayoutSnapshot(480, 280)
+  assert.equal(first.matches(':enabled'), true)
+  assert.equal(regular.matches(':disabled'), true)
+  assert.equal(regular.disabled, false)
+  assert.equal(second.matches(':disabled'), true)
+  for (const node of [first, regular, second, plain]) {
+    win.__emoonPointerClick(node.id, 14, 12)
+    node.click()
+  }
+  assert.deepEqual(log, ['first', 'first', 'plain', 'plain'])
+  group.removeAttribute('disabled')
+  assert.equal(second.matches(':enabled'), true)
+  second.click()
+  assert.equal(log.at(-1), 'second')
+})
+
+test('a control disabled during pointerdown still receives pointerup', () => {
+  const win = renderer(), doc = win.document, control = doc.createElement('button')
+  doc.body.appendChild(control)
+  control.id = 'changed'
+  const log = []
+  control.onpointerdown = () => { log.push('down'); control.disabled = true }
+  control.onpointerup = () => log.push('up')
+  control.onmousedown = () => log.push('mouse')
+  control.onclick = () => log.push('click')
+  win.__emoonLayoutSnapshot(480, 280)
+  assert.equal(win.__emoonPointerClick(control.id, 8, 12), true)
+  assert.deepEqual(log, ['down', 'up'])
+})
+
+test('disabled is reflected by form controls and stays distinct from group disabledness', () => {
+  const win = renderer(), doc = win.document
+  for (const tag of ['input', 'button', 'select', 'textarea', 'fieldset', 'optgroup', 'option']) {
+    const el = doc.createElement(tag)
+    assert.equal(el.disabled, false)
+    el.setAttribute('disabled', 'false')
+    assert.equal(el.disabled, true)
+    el.disabled = false
+    assert.equal(el.hasAttribute('disabled'), false)
+    el.disabled = true
+    assert.equal(el.getAttribute('disabled'), '')
+    el.removeAttribute('disabled')
+    assert.equal(el.disabled, false)
+  }
+  const group = doc.createElement('optgroup')
+  const option = group.appendChild(doc.createElement('option'))
+  group.disabled = true
+  assert.equal(option.disabled, false)
+  assert.equal(option.matches(':disabled'), true)
+  group.disabled = false
+  assert.equal(option.matches(':enabled'), true)
+})
+
+test('CP100 actual button fixture preserves disabled native and script event paths', () => {
+  const win=renderer(),doc=win.document
+  const html=readFileSync(new URL('../pair/examples/cp100-button-controls-app/index.html',import.meta.url),'utf8')
+  const css=[...html.matchAll(/<style[^>]*>([\s\S]*?)<\/style>/g)].map(x=>x[1])
+  win.__emoonSetBodyHtml(html,css.map((_,i)=>['style',i]))
+  runInNewContext(/<script>([\s\S]*?)<\/script>/.exec(html)[1],win)
+  const scenario=JSON.parse(readFileSync(new URL('../pair/examples/cp100-button-controls.json',import.meta.url),'utf8'))
+  const routed=['','native','disabled','dynamic','first','regular','second','child','script']
+  for(const [i,step] of scenario.steps.entries()){
+    if(step.action)assert.equal(win.__emoonPointerClick(routed[i],...step.action.at,-1),true)
+    assert.equal(doc.getElementById('status').textContent,scenario.probes[step.ready[0]].text)
+    assert.equal(doc.getElementById('dynamic').disabled,i>=3)
+    assert.equal(doc.getElementById('regular').disabled,false)
+    assert.equal(doc.getElementById('regular').matches(':disabled'),true)
+    assert.equal(doc.getElementById('first').matches(':enabled'),true)
+    assert.equal(doc.getElementById('second').matches(':disabled'),true)
+  }
+})
+
+test('CP100 generated-target fixture keeps real origin, transparency and SVG wheel counters', () => {
+  const win=renderer(),doc=win.document
+  const html=readFileSync(new URL('../pair/examples/cp100-generated-targets-app/index.html',import.meta.url),'utf8')
+  const css=[...html.matchAll(/<style[^>]*>([\s\S]*?)<\/style>/g)].map(x=>x[1])
+  win.__emoonSetBodyHtml(html,css.map((_,i)=>['style',i]))
+  runInNewContext(/<script>([\s\S]*?)<\/script>/.exec(html)[1],win)
+  const scenario=JSON.parse(readFileSync(new URL('../pair/examples/cp100-generated-targets.json',import.meta.url),'utf8'))
+  const port=doc.getElementById('port'),svg=doc.getElementById('svgPort'),rect=doc.getElementById('rect')
+  const metrics=(inn,out)=>win.__emoonScrollMetrics([[port._uid,0,inn,300,120,300,236],[svg._uid,0,out,128,56,128,88]])
+  metrics(0,0)
+  const anon=doc.querySelector('.anon')
+  const routed=['','scroll','open','next','under','next','open','rect','','rect','','','order','named','order','']
+  for(const [i,step] of scenario.steps.entries()){
+    const snapshot=win.__emoonLayoutSnapshot(600,300)
+    assert.equal(anon.id,'')
+    assert.match(snapshot.html,/<span id="emoonHit1"[^>]*class="anon"/)
+    assert.equal(win.__emoonHitTarget('emoonHit1'),anon)
+    if(step.action){
+      if(step.action.type==='wheel'){win.__emoonWheel(i===11?anon._uid:rect._uid,...step.action.at,0,120);metrics(100,32)}
+      else assert.equal(win.__emoonPointerClick(routed[i]||'emoonHit1',...step.action.at,routed[i]?-1:anon._uid),true)
+    }
+    assert.equal(doc.getElementById('status').textContent,scenario.probes[step.ready[0]].text)
+    assert.equal(port.scrollTop,i>=1?100:0)
+    assert.equal(svg.scrollTop,i>=8?32:0)
+  }
+})
+
+test('CP102 translated fixture requests and reports actual owners separately across clamp and wheel', () => {
+  const win=renderer(),doc=win.document
+  const html=readFileSync(new URL('../pair/examples/cp102-translated-overflow-app/index.html',import.meta.url),'utf8')
+  const css=[...html.matchAll(/<style[^>]*>([\s\S]*?)<\/style>/g)].map(x=>x[1])
+  win.__emoonSetBodyHtml(html,css.map((_,i)=>['style',i]))
+  runInNewContext(/<script>([\s\S]*?)<\/script>/.exec(html)[1],win)
+  const scenario=JSON.parse(readFileSync(new URL('../pair/examples/cp102-translated-overflow.json',import.meta.url),'utf8'))
+  const port=doc.getElementById('port'),owner=doc.getElementById('owner'),inner=doc.getElementById('inner'),outer=doc.getElementById('outerTile')
+  const positions=[[0,0,174,128],[84,36,174,128],[84,36,174,128],[70,28,160,120],[0,0,208,154],[118,62,208,154],[70,28,160,120]]
+  const metrics=i=>{
+    const [x,y,w,h]=positions[Math.min(i,6)]
+    win.__emoonScrollMetrics([[port._uid,x,y,90,92,w,h],
+      [owner._uid,i>=7?123:0,i>=7&&i!==9?95:0,200,160,323,255],
+      [inner._uid,i>=7?70:0,i>=7?28:0,90,92,160,120]])
+  }
+  metrics(0)
+  const routed=['','max','tile','negative','calc','max','transform','ownerMax','outerTile','','ownerMax','outerTile']
+  for(const [i,step] of scenario.steps.entries()){
+    win.__emoonLayoutSnapshot(660,300)
+    if(step.action){
+      if(step.action.type==='wheel')win.__emoonWheel(outer._uid,...step.action.at,0,-120)
+      else assert.equal(win.__emoonPointerClick(routed[i],...step.action.at,-1),true)
+    }
+    // The real linked gate establishes actual native metrics. Here only
+    // replay their committed values through the renderer identity/requests.
+    win.__emoonLayoutSnapshot(660,300)
+    metrics(i)
+    assert.equal(doc.getElementById('status').textContent,scenario.probes[step.ready[0]].text)
+    assert.deepEqual([port.scrollLeft,port.scrollTop],positions[Math.min(i,6)].slice(0,2))
+    assert.deepEqual([owner.scrollLeft,owner.scrollTop],[i>=7?123:0,i>=7&&i!==9?95:0])
+    assert.deepEqual([inner.scrollLeft,inner.scrollTop],[i>=7?70:0,i>=7?28:0])
+  }
+})

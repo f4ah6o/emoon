@@ -229,6 +229,9 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|      if (typeof handler === 'function' && handler.call(node, ev) === false) ev.preventDefault();
     #|    }
     #|  }
+    #|  // Only native compatibility mouse events have this boundary. Script
+    #|  // dispatch and pointer events use the complete propagation path.
+    #|  const mouseBoundaries = new WeakMap();
     #|  class EventTarget {
     #|    constructor() { this._listeners = new Map(); }
     #|    addEventListener(type, fn, opts) {
@@ -252,9 +255,13 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|      ev.target = this;
     #|      const path = [];
     #|      let cur = this;
-    #|      while (cur) { path.push(cur); cur = cur.parentNode; }
-    #|      if (path[path.length - 1] !== document && this !== g) path.push(document);
-    #|      if (path[path.length - 1] !== g) path.push(g);
+    #|      const boundary = mouseBoundaries.get(ev);
+    #|      if (boundary) mouseBoundaries.delete(ev);
+    #|      while (cur && cur !== boundary) { path.push(cur); cur = cur.parentNode; }
+    #|      if (!boundary) {
+    #|        if (path[path.length - 1] !== document && this !== g) path.push(document);
+    #|        if (path[path.length - 1] !== g) path.push(g);
+    #|      }
     #|      ev._path = path;
     #|      for (let i = path.length - 1; i >= 1; i--) {
     #|        if (ev._stopped) break;
@@ -277,12 +284,12 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|      }
     #|      ev.currentTarget = null;
     #|      ev.eventPhase = 0;
-    #|      if (ev.type === 'click' && !ev.defaultPrevented && this instanceof Element) {
+    #|      if (!boundary && ev.type === 'click' && !ev.defaultPrevented && this instanceof Element) {
     #|        focusFromClick(this);
     #|        if (ev instanceof MouseEvent && ev.button === 0) {
     #|          for (let p = this; p; p = p.parentElement) {
     #|            if (p instanceof HTMLButtonElement || p instanceof HTMLInputElement) {
-    #|              if (p.type === 'submit' && !p.disabled && !p.hasAttribute('disabled'))
+    #|              if (p.type === 'submit' && !elementIsDisabled(p))
     #|                p.form?.requestSubmit(p);
     #|              break;
     #|            }
@@ -823,7 +830,7 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|      if (name === 'checked') return el => !!el.checked || !!el.selected;
     #|      if (name === 'enabled' || name === 'disabled') return el =>
     #|        /^(?:button|fieldset|input|option|optgroup|select|textarea)$/.test(el.localName) &&
-    #|        !!(el.disabled || el.hasAttribute('disabled')) === (name === 'disabled');
+    #|        elementIsDisabled(el) === (name === 'disabled');
     #|      if (name === 'nth-child' || name === 'nth-last-child') {
     #|        const m = read(/\(\s*(odd|even|[+-]?\d+|[+-]?\d*n(?:\s*[+-]\s*\d+)?)\s*\)/iy);
     #|        if (!m) invalid();
@@ -1141,8 +1148,7 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    get onclick() { return this._onclick; }
     #|    set onclick(fn) { this._onclick = typeof fn === 'function' ? fn : null; }
     #|    click() {
-    #|      if ((this instanceof HTMLButtonElement || this instanceof HTMLInputElement) &&
-    #|          (this.disabled || this.hasAttribute('disabled'))) return;
+    #|      if (disabledMouseControl(this)) return;
     #|      return this.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
     #|    }
     #|    get options() { return this.querySelectorAll('option'); }
@@ -1309,6 +1315,8 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|  class HTMLElement extends Element {}
     #|  class HTMLIFrameElement extends HTMLElement {}
     #|  class HTMLSelectElement extends HTMLElement {}
+    #|  class HTMLFieldSetElement extends HTMLElement {}
+    #|  class HTMLOptGroupElement extends HTMLElement {}
     #|  function formOwner(control) {
     #|    const id = control.getAttribute('form');
     #|    const form = id === null ? control.closest('form') : document.getElementById(id);
@@ -1321,8 +1329,6 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|      return type === 'button' || type === 'reset' ? type : 'submit';
     #|    }
     #|    set type(value) { this.setAttribute('type', value); }
-    #|    get disabled() { return this.hasAttribute('disabled'); }
-    #|    set disabled(value) { this.toggleAttribute('disabled', Boolean(value)); }
     #|  }
     #|  class HTMLAnchorElement extends HTMLElement {}
     #|  class HTMLFormElement extends HTMLElement {
@@ -1479,7 +1485,6 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|      this._value = '';
     #|      this._valueDirty = false;
     #|      this._checked = false;
-    #|      this.disabled = false;
     #|      this.readOnly = false;
     #|      this.selectionStart = 0;
     #|      this.selectionEnd = 0;
@@ -1517,7 +1522,6 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|      super('textarea');
     #|      this._value = '';
     #|      this._valueDirty = false;
-    #|      this.disabled = false;
     #|      this.readOnly = false;
     #|      this.selectionStart = 0;
     #|      this.selectionEnd = 0;
@@ -1530,6 +1534,14 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|      this.selectionDirection = this.selectionStart === this.selectionEnd ? 'none' : 'forward';
     #|    }
     #|    select() { this.setSelectionRange(0, this.value.length); }
+    #|  }
+    #|  for (const ctor of [HTMLButtonElement, HTMLInputElement, HTMLTextAreaElement, HTMLSelectElement,
+    #|      HTMLFieldSetElement, HTMLOptGroupElement, HTMLOptionElement]) {
+    #|    Object.defineProperty(ctor.prototype, 'disabled', {
+    #|      configurable: true, enumerable: true,
+    #|      get() { return this.hasAttribute('disabled'); },
+    #|      set(value) { this.toggleAttribute('disabled', Boolean(value)); }
+    #|    });
     #|  }
     #|  Object.defineProperty(HTMLTextAreaElement.prototype, 'value', {
     #|    configurable: true,
@@ -1607,7 +1619,38 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|  }
     #|  function elementIsDisabled(el) {
     #|    if (!['input', 'textarea', 'select', 'button', 'fieldset', 'optgroup', 'option'].includes(el.localName)) return false;
-    #|    return Boolean(el.disabled) || el.attributes.has('disabled');
+    #|    if (el.hasAttribute('disabled')) return true;
+    #|    if (el.localName === 'option') {
+    #|      const group = el.parentElement;
+    #|      return group?.localName === 'optgroup' && elementIsDisabled(group);
+    #|    }
+    #|    if (el.localName === 'optgroup') return false;
+    #|    // Disabledness is inherited by form controls, but the first legend
+    #|    // of each fieldset is exempt. The reflected property stays local.
+    #|    for (let p = el.parentElement; p; p = p.parentElement) {
+    #|      if (p.localName !== 'fieldset' || !p.hasAttribute('disabled')) continue;
+    #|      const legend = p.children.find(child => child.localName === 'legend');
+    #|      if (!legend?.contains(el)) return true;
+    #|    }
+    #|    return false;
+    #|  }
+    #|  function disabledMouseControl(el) {
+    #|    return /^(?:button|input|select|textarea)$/.test(el.localName) && elementIsDisabled(el);
+    #|  }
+    #|  function dispatchNativeMouse(el, event) {
+    #|    // The pointer handler can toggle disabled or reparent the target.
+    #|    // Recompute the boundary independently for down, up and activation.
+    #|    for (let p = el; p; p = p.parentElement) {
+    #|      if (!disabledMouseControl(p)) continue;
+    #|      if (p === el) {
+    #|        if (event.type === 'mousedown' && document.activeElement !== document.body)
+    #|          document.activeElement?.blur();
+    #|        return;
+    #|      }
+    #|      mouseBoundaries.set(event, p);
+    #|      break;
+    #|    }
+    #|    el.dispatchEvent(event);
     #|  }
     #|  function elementIsReadOnly(el) {
     #|    if (el.localName !== 'input' && el.localName !== 'textarea') return false;
@@ -2451,6 +2494,8 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|      if (t === 'textarea') return new HTMLTextAreaElement();
     #|      if (t === 'iframe') return new HTMLIFrameElement(t);
     #|      if (t === 'select') return new HTMLSelectElement(t);
+    #|      if (t === 'fieldset') return new HTMLFieldSetElement(t);
+    #|      if (t === 'optgroup') return new HTMLOptGroupElement(t);
     #|      if (t === 'button') return new HTMLButtonElement(t);
     #|      if (t === 'a') return new HTMLAnchorElement(t);
     #|      if (t === 'form') return new HTMLFormElement(t);
@@ -3277,6 +3322,8 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|  g.HTMLElement = HTMLElement;
     #|  g.HTMLIFrameElement = HTMLIFrameElement;
     #|  g.HTMLSelectElement = HTMLSelectElement;
+    #|  g.HTMLFieldSetElement = HTMLFieldSetElement;
+    #|  g.HTMLOptGroupElement = HTMLOptGroupElement;
     #|  g.HTMLButtonElement = HTMLButtonElement;
     #|  g.HTMLAnchorElement = HTMLAnchorElement;
     #|  g.HTMLFormElement = HTMLFormElement;
@@ -3302,6 +3349,7 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|  // platform objects. Reactive libraries use this to preserve identity.
     #|  for (const ctor of [Node, Document, Element, HTMLElement, HTMLIFrameElement, HTMLSelectElement,
     #|      HTMLButtonElement, HTMLAnchorElement, HTMLFormElement, HTMLImageElement, HTMLOptionElement,
+    #|      HTMLFieldSetElement, HTMLOptGroupElement,
     #|      HTMLScriptElement, HTMLStyleElement, HTMLLinkElement, HTMLDivElement, HTMLSpanElement,
     #|      HTMLHeadingElement, HTMLParagraphElement, HTMLCanvasElement, SVGElement, HTMLInputElement,
     #|      HTMLTextAreaElement, Text, Comment, DocumentFragment, Range, StaticRange, Selection]) {
@@ -3546,11 +3594,11 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    if (!el) return false;
     #|    const init = { clientX, clientY, button: 0, buttons: 1, view: g, bubbles: true, cancelable: true, composed: true };
     #|    const mouse = el.dispatchEvent(new PointerEvent('pointerdown', init));
-    #|    if (mouse) el.dispatchEvent(new MouseEvent('mousedown', init));
+    #|    if (mouse) dispatchNativeMouse(el, new MouseEvent('mousedown', init));
     #|    init.buttons = 0;
     #|    el.dispatchEvent(new PointerEvent('pointerup', init));
-    #|    if (mouse) el.dispatchEvent(new MouseEvent('mouseup', init));
-    #|    if (el.isConnected) el.dispatchEvent(new PointerEvent('click', init));
+    #|    if (mouse) dispatchNativeMouse(el, new MouseEvent('mouseup', init));
+    #|    if (el.isConnected) dispatchNativeMouse(el, new PointerEvent('click', init));
     #|    return true;
     #|  };
     #|  g.__emoonWheel = (uid, clientX, clientY, deltaX, deltaY) => {

@@ -1,0 +1,43 @@
+<!doctype html><html><head><meta charset="utf-8"><style>
+html,*{scrollbar-width:none}body{margin:0;background:white;color:#203342;font:14px/20px Arial}
+#port{position:absolute;left:20px;top:20px;width:300px;height:120px;overflow:auto;background:#f0f5f7}
+#lead{height:140px}#card{position:relative;width:240px;height:96px;background:#d0e6fb}
+#under{position:absolute;inset:0;background:#d0e6fb}
+#wrap{padding:16px;pointer-events:none}
+#open{position:static;display:block;pointer-events:auto;padding:0;border:0;width:64px;height:24px;background:#422360;color:white}
+#open::after{content:'';position:absolute;inset:0;pointer-events:auto}
+#card.off #open::after{pointer-events:none}
+#svgPort{position:absolute;left:350px;top:20px;width:128px;height:56px;overflow:auto;background:#f0f5f7}
+svg{display:block}
+#next{position:absolute;left:350px;top:100px;width:100px;height:36px}
+#scroll{position:absolute;left:460px;top:100px;width:100px;height:36px}
+#layers{position:absolute;left:350px;top:160px;width:220px;height:50px}
+#layerBase{position:absolute;inset:0;background:#f0f5f7}
+.anon,#named{display:contents}
+.anon::before,#named::before{content:'';position:absolute;left:15px;top:5px;width:100px;height:40px}
+.anon::before{z-index:2;background:#422360}
+#named::before{z-index:1;background:#854525}
+#layers.namedFirst #named::before{z-index:3}
+#order{position:absolute;left:20px;top:175px;width:100px;height:36px}
+#status{position:absolute;left:12px;top:230px;width:560px;height:40px}
+</style></head><body>
+<main id="port"><div id="lead"></div><article id="card"><div id="under"></div><section id="wrap"><button id="open">Open</button></section></article></main>
+<div id="svgPort"><svg id="icon" width="128" height="88" viewBox="0 0 128 88"><rect id="rect" x="28" y="20" width="72" height="48" fill="#475980"></rect></svg></div>
+<button id="next">Toggle</button><button id="scroll">Scroll</button><div id="layers"><div id="layerBase"></div><span class="anon"></span><span id="named"></span></div><button id="order">Order</button><div id="status">Starting</div>
+<script>
+const g=id=>document.getElementById(id),port=g('port'),card=g('card'),status=g('status')
+let o=0,u=0,w=0,r=0,a=0,k=0,aw=0,phase='Ready'
+const show=()=>{status.textContent=phase+' O'+o+' U'+u+' W'+w+' R'+r+' A'+a+' K'+k+' AW'+aw}
+g('open').onclick=()=>{o++;show()}
+g('under').onclick=()=>{u++;show()}
+g('rect').addEventListener('wheel',()=>{w++;show()})
+g('rect').onclick=()=>{r++;show()}
+const anon=document.querySelector('.anon'),layers=g('layers')
+anon.onclick=()=>{a++;show()}
+anon.addEventListener('wheel',()=>{aw++;show()})
+g('named').onclick=()=>{k++;show()}
+g('order').onclick=()=>{layers.className=layers.className?'':'namedFirst';phase=layers.className?'Named first':'Anonymous first';show()}
+g('scroll').onclick=()=>{port.scrollTo(0,100);phase='Scrolled '+port.scrollTop;show()}
+g('next').onclick=()=>{card.className=card.className?'':'off';phase=card.className?'Off':'On';show()}
+show()
+</script></body></html>

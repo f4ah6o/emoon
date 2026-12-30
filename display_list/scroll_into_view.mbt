@@ -107,6 +107,24 @@ fn ScrollReveal::place(
 }
 
 ///|
+// Keep the percentage term until the final reference box is known.
+// Math expressions and viewport units need the CSS computation context.
+fn scroll_dimension(
+  value : String,
+  ctx : @renderer.RenderContext,
+) -> @values.Dimension {
+  if value == "auto" || value == "0" || value.has_suffix("px") ||
+    value.has_suffix("%") {
+    @computed.parse_dimension(value)
+  } else {
+    let viewport = @computed.ComputeContext::with_viewport(
+      ctx.viewport_width, ctx.viewport_height,
+    )
+    @computed.compute_inline_raw("margin-top:" + value, viewport).margin.top
+  }
+}
+
+///|
 // Compare the winning shorthand and longhand for each edge. Logical edges
 // here follow the renderer's horizontal, left-to-right coordinate system.
 fn reveal_insets(
@@ -146,15 +164,7 @@ fn reveal_insets(
     }
     // Use the length-percentage computation for math and viewport units.
     // Percentages must stay unresolved until the final gutters are known.
-    let dimension = if value == "auto" || value == "0" || value.has_suffix("px") ||
-      value.has_suffix("%") {
-      @computed.parse_dimension(value)
-    } else {
-      let viewport = @computed.ComputeContext::with_viewport(
-        ctx.viewport_width, ctx.viewport_height,
-      )
-      @computed.compute_inline_raw("margin-top:" + value, viewport).margin.top
-    }
+    let dimension = scroll_dimension(value, ctx)
     if base == "scroll-margin" && dimension is (Percent(_) | Calc(_, _)) {
       Auto
     } else {

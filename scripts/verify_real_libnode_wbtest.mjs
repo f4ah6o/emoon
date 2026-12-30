@@ -17,6 +17,8 @@ const DEFAULT_FILTERS = [
   'dispatch returns runtime IDs*',
   'renderer DOM shim supports*',
   'find_node_script_entry*',
+  'a renderer deadline during submission is handled once before the next redraw',
+  'a hover reflow keeps the original timer boundary for the whole frame',
 ]
 
 function isPlainObject(v) {

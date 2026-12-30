@@ -57,9 +57,12 @@ priv struct TextLayoutHints {
   scroll_padding : Map[Int, @values.Rect[@values.Dimension]]
   document_height : Double?
   mut has_fixed : Bool
+  mut has_absolute : Bool
+  positioned_overflow : PositionedOverflow
   mut has_sticky : Bool
   sticky_insets : Map[Int, @values.Rect[@values.Dimension]]
   fixed_containers : Map[Int, Bool]
+  local_fixed : Map[Int, Bool]
   stacking_contexts : Map[Int, Bool]
   mut paint_order : PaintLevel?
   mut page_anchor : Bool
@@ -74,12 +77,14 @@ priv struct TextLayoutHints {
   normal_lines : Map[Int, (Double, Double)]
   placed_text : Map[String, TextPaintHint]
   auto_inputs : Map[Int, Bool]
+  button_edges : Map[Int, ButtonEdge]
   autospace : Map[Int, Bool]
   clip_svg : Map[Int, Bool]
   wrapped : Map[Int, WrappedText]
   markers : Map[Int, DecimalMarker]
   corner_shapes : Map[Int, Double]
-  placed_corners : Map[(String, Double, Double), Array[(@model.PaintNode, Double, Bool, Bool, Bool)]]
+  pseudo_hosts : Map[Int, (String, Int)]
+  placed_corners : Map[(String, Double, Double), Array[(@model.PaintNode, PlacedBox)]]
   borders : Map[Int, @values.Rect[@values.Color?]]
 }
 
@@ -111,6 +116,7 @@ fn resolve_display_vars(
   let mut pointer = false
   let mut typography = false
   let mut inputs = false
+  let mut buttons = false
   let mut mixes = false
   let mut border_colors = false
   let mut curves = false
@@ -200,7 +206,7 @@ fn resolve_display_vars(
     }
     if el.tag == "ol" { ordered.push(el) }
     if el.tag == "input" { inputs = true }
-    if el.tag == "button" { typography = true }
+    if el.tag == "button" { typography = true; buttons = true }
     if el.tag == "svg" { scrollbar = true }
     if el.tag == "use" {
       if el.attributes.get("href") is Some(ref_id) { uses[ref_id] = true }
@@ -277,14 +283,27 @@ fn resolve_display_vars(
     if names.length() == before { break }
   }
   let index = @css.Stylesheet::new(Author)
+  let controls = @css.Stylesheet::new(Author)
   for sheet in prepared.stylesheets {
     for rule in sheet.rules {
+      // Keep form-control declarations out of the cascade used for every
+      // text run. This second index is queried only for actual buttons.
+      if buttons && !rule.selector_text.contains("[data-emoon-scrollbar]") {
+        let props = rule.declarations.filter(d => button_property(d.property))
+        if !props.is_empty() {
+          match rule.media_query {
+            Some(query) => controls.add_rule_with_media(rule.selector_text, rule.selector, props, query)
+            None => controls.add_rule(rule.selector_text, rule.selector, props)
+          }
+        }
+      }
       let decls = if rule.selector_text.contains("[data-emoon-scrollbar]") {
         rule.declarations.filter(fn(d) { d.property is ("width" | "height" | "display") }).map(fn(d) {
           { ..d, property: match d.property { "width" => "-emoon-scrollbar-size"; "height" => "-emoon-scrollbar-height"; _ => "-emoon-scrollbar-display" } }
         })
       } else { rule.declarations.filter(fn(d) {
         if d.property is ("text-align" | "font-family" | "font-weight" | "line-height" | "font" | "text-autospace") { typography = true; return true }
+        if buttons && d.property == "color-scheme" { return true }
         if d.property == "pointer-events" { pointer = true; return true }
         if d.property == "corner-shape" { return true }
         if shadow_vars && d.property == "box-shadow" { return true }
@@ -304,9 +323,10 @@ fn resolve_display_vars(
   }
   if !inputs && !display_rules && !curves && !border_colors && !typography && !has_masks && names.is_empty() && !clamps && !scrollbar && !effects_found && !pointer { return }
   let sheets = [@css.IndexedStylesheet::new(index)]
+  let button_sheets = if buttons { [@css.IndexedStylesheet::new(controls)] } else { [] }
   narrow_style_candidates(root, sheets, scrollbars=scrollbar)
   let media = Some(@css.MediaEnvironment::with_color_scheme(ctx.viewport_width, ctx.viewport_height, ctx.color_scheme))
-  fn visit(el : @html.Element, parent : @css.Element?, inherited : Map[String,String], parent_leading : WebLeading?, centered : Bool, weight : String?, blocked : Bool, inherited_spacing : Bool, inherited_family : String?, in_svg : Bool, viewport_container : Bool, flow : Bool) -> @html.Element {
+  fn visit(el : @html.Element, parent : @css.Element?, inherited : Map[String,String], parent_leading : WebLeading?, centered : Bool, weight : String?, blocked : Bool, inherited_spacing : Bool, inherited_family : String?, in_svg : Bool, viewport_container : Bool, flow : Bool, dark_controls : Bool, in_disabled_group : Bool) -> @html.Element {
     let mut sel = @css.Element::with_classes(el.tag, el.classes)
     if el.id is Some(id) { sel = sel.set_id(id) }
     if parent is Some(p) { sel = sel.set_parent(p) }
@@ -322,8 +342,8 @@ fn resolve_display_vars(
     let inline_curve = curves && inline.contains("corner-shape")
     let inline_shadow = shadow_vars && inline.contains("box-shadow")
     let inline_clamp = clamps && (inline.contains("display") || inline.contains("-webkit-"))
-    let declarations = if !inline.is_empty() && (inline.contains("pointer-events") || inline_mask || text_input || inline_font || inline_curve || inline_shadow || inline_border || inline_clamp || scrollbar || effects_found) && @css.parse_stylesheet("*{" + inline + "}").rules is [rule] {
-      rule.declarations.filter(fn(d) { mask_prop(d.property) || gutter_prop(d.property) || effect_prop(d.property) || d.property == "pointer-events" ||
+    let declarations = if !inline.is_empty() && (inline.contains("pointer-events") || inline_mask || (buttons && (el.tag == "button" || inline.contains("color-scheme"))) || text_input || inline_font || inline_curve || inline_shadow || inline_border || inline_clamp || scrollbar || effects_found) && @css.parse_stylesheet("*{" + inline + "}").rules is [rule] {
+      rule.declarations.filter(fn(d) { d.property == "color-scheme" || (el.tag == "button" && button_property(d.property)) || mask_prop(d.property) || gutter_prop(d.property) || effect_prop(d.property) || d.property == "pointer-events" ||
         (inline_curve && d.property == "corner-shape") ||
         (inline_shadow && d.property == "box-shadow") ||
         (inline_border && border_color_property(d.property)) ||
@@ -463,17 +483,28 @@ fn resolve_display_vars(
         resolved("outline","auto") == "auto" && resolved("outline-style","auto") == "auto" &&
         !(resolved("outline-width","") is ("0"|"0px"))
       if position == "fixed" { hints.has_fixed = true }
+      if position == "absolute" { hints.has_absolute = true }
       let sticky = position == "sticky"
       if sticky { hints.has_sticky = true }
-      let translate = resolved("translate","")
+      let translate = resolved("translate", "")
+      if translate != "" && translate != "none" {
+        let parts = margin_components(translate)
+        if parts.length() >= 1 && parts.length() <= 3 {
+          let dx = scroll_dimension(parts[0], ctx)
+          let dy = if parts.length() > 1 {
+            scroll_dimension(parts[1], ctx)
+          } else { Length(0.0) }
+          hints.positioned_overflow.translations[layout_id(el)] = (dx, dy)
+        }
+      }
       let clip = resolved("clip-path","")
       let none = resolved("list-style-type",resolved("list-style","")) == "none"
       let over = resolved("overscroll-behavior","auto")
       let parts = over.split(" ").filter(fn(v) { !v.is_empty() }).to_array()
       let stop_x = resolved("overscroll-behavior-x",if parts.is_empty() { "auto" } else { parts[0].to_owned() }) is ("contain" | "none")
       let stop_y = resolved("overscroll-behavior-y",if parts.is_empty() { "auto" } else { parts[parts.length()-1].to_owned() }) is ("contain" | "none")
-      if focus || sticky || translate != "" || stop_x || stop_y || none || clip.has_prefix("inset(") {
-        effects[layout_id(el)] = { focus, sticky, translate, stop_x, stop_y, no_marker: none, clip }
+      if focus || sticky || stop_x || stop_y || none || clip.has_prefix("inset(") {
+        effects[layout_id(el)] = { focus, sticky, stop_x, stop_y, no_marker: none, clip }
       }
     }
     if scrollbar && (rules.has("scrollbar-gutter") || rules.has("overflow") || rules.has("overflow-y") || rules.has("overflow-x")) &&
@@ -501,6 +532,22 @@ fn resolve_display_vars(
       hints.borders[layout_id(el)] = colors
     }
     let mut style = inline
+    let dark_controls = if buttons && rules.has("color-scheme") {
+      let scheme = resolved("color-scheme", "normal").to_lower()
+      if scheme is ("inherit" | "unset") { dark_controls } else {
+        scheme.contains("dark") && (!scheme.contains("light") || ctx.color_scheme is Dark)
+      }
+    } else { dark_controls }
+    let mut reset_button = false
+    if el.tag == "button" {
+      let props = @css.cascade_element_indexed(sel, button_sheets, declarations, media)
+      reset_button = props.get_value("all") is Some("unset")
+      let (defaults, edge) = button_defaults(
+        el, props, rules, dark_controls, in_disabled_group || el.attributes.contains("disabled"),
+      )
+      if edge is Some(b) { hints.button_edges[layout_id(el)] = b }
+      style += defaults
+    }
     // Scoped custom properties can only be expanded after the cascade.
     // The shorthand parser can split a var() fallback into several shadow
     // layers. Expand the winning value first, preserving the scope of its
@@ -539,7 +586,7 @@ fn resolve_display_vars(
     }
     // Chromium centers a button's label by default. An author declaration
     // (including start, inherit or initial) takes precedence over this UA rule.
-    let button_center = el.tag == "button" && !rules.has("text-align") && !inline.contains("text-align")
+    let button_center = el.tag == "button" && !reset_button && !rules.has("text-align") && !inline.contains("text-align")
     let center = !inline.contains("text-align") && (match rules.get_value("text-align") {
       Some("center") => true
       None => button_center || centered
@@ -685,6 +732,10 @@ fn resolve_display_vars(
     if spacing && el.children.any(fn(c) { c is Text(_) }) {
       hints.autospace[layout_id(el)] = true
     }
+    if el.tag == "button" && !rules.has("line-height") &&
+      (!rules.has("font") || (inherit_font && parent_leading is (None | Some(DefaultNormal)))) {
+      leading = Some(FontMetrics)
+    }
     if leading is Some(FontMetrics) && el.children.any(fn(c) { c is Text(_) }) {
       hints.normal_text[layout_id(el)] = true
     }
@@ -714,13 +765,18 @@ fn resolve_display_vars(
     // Keep the markup intact for selector matching and instance expansion.
     let definitions = !in_svg && el.tag == "svg" && only_symbol_definitions(el.children)
     let nested = in_svg || el.tag is ("svg" | "symbol")
+    let disabled_group = buttons && el.tag == "fieldset" && el.attributes.contains("disabled")
+    let mut first_legend = disabled_group
     for i, child in el.children {
       if child is Element(e) {
         if definitions && !(e.id is Some(id) && uses.contains("#" + id)) {
           continue
         }
+        let exempt = first_legend && e.tag == "legend"
+        if exempt { first_legend = false }
         el.children[i] = Element(visit(e, Some(sel), vars, leading, center,
-          inherited_weight, disabled, spacing, family, nested, child_viewport, child_flow))
+          inherited_weight, disabled, spacing, family, nested, child_viewport, child_flow,
+          dark_controls, in_disabled_group || (disabled_group && !exempt)))
       }
     }
     if is_anchor {
@@ -729,7 +785,7 @@ fn resolve_display_vars(
     }
     if style == inline { element } else { { ..element, style: Some(style) } }
   }
-  ignore(visit(root, None, Map([]), Some(DefaultNormal), false, None, false, false, None, false, true, true))
+  ignore(visit(root, None, Map([]), Some(DefaultNormal), false, None, false, false, None, false, true, true, false, false))
 }
 
 ///|

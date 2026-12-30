@@ -1,0 +1,7 @@
+{
+  "name": "cp100-button-controls",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "main": "main.js"
+}
