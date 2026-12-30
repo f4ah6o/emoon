@@ -8,7 +8,7 @@
 | --- | --- | --- | --- |
 | Upstream JS engine | `context-dot-dev/blood-browser` | `b19ecb0e0e1c3501ef0f910569a9e6e826faf8fb` | Unmodified upstream source |
 | Transpiler | `f4ah6o/bmoon` | `806e4e41d780fa4eeac73982cd0793aa14d61a6f` | Deterministic Blood-to-MoonBit emitter |
-| Pure MoonBit JS library | `f4ah6o/heme` | `5bed16c43abb0d9487ae904b0018135990bb03a7` | Includes PR #5 (`host_fn_mod` RC-cycle fix); differential 240/240 (100%), upstream 391/391 (100%), Test262 46,059/47,163 executed (97.66%, `transpiler_shim=0`) |
+| Pure MoonBit JS library | `f4ah6o/heme` | `3eb6d71c209ac5b61f1ae6e5dd8d6cf382ca66ec` | Includes PR #5 (`host_fn_mod` RC-cycle fix) and PR #6 (Phase E5 `@js.copy_window` bootstrap snapshot + `CompiledScript` AST reuse); differential 240/240 (100%), upstream 391/391 (100%), Test262 46,059/47,163 executed (97.66%, `transpiler_shim=0`) |
 | Unmodified third-party app | `electron/minimal-repro` | `3a4fa9365b6278a7a4165295b1e667ddf479b53a` | Official Electron quick-start template (CC0-1.0) |
 
 ## 2. Measurement Environment
@@ -92,13 +92,62 @@ Key observations:
 - **Fix (`f4ah6o/heme#5`, `5bed16c4`)**: Replaced the capturing closure with a top-level non-capturing `host_fn_mod` dispatch shim and a recycled `host_ctx_slots : Array[Context?]` registry cleared in `Context::finalize_dispose()`, storing `(slot_id, self.id)` in native function hidden state via `Runtime::new_native_with` and validating `ctx.id` on dispatch.
 - **Result & Regression Gate**: 100x reload RSS growth dropped by **98.26%** (`+443,312 kB` → `+7,704 kB`), and peak `VmHWM` after 100 reloads is now **`157.62 MiB`**, remaining **30.52 MiB (−16.22%) lower than `libnode` (`188.14 MiB`)**. `scripts/e4_abba_eval.mjs` now enforces `--max-heme-rss-growth-per-cycle-kb` (default `250 kB/cycle`) so any RC-cycle regression fails CI immediately.
 
-## 7. Adoption Recommendation & Follow-Up Gates
+## 7. Phase E5: Cold Startup Optimization (`< 400 ms`) & 1,000x Reload Convergence
+
+### Implemented Optimizations (`f4ah6o/heme#6` + `f4ah6o/emoon#36`)
+
+1. **Pre-initialized builtins / Runtime bootstrap template (`@engine.warm_bootstrap_template()` + `@engine.Context::new()`)**: Deep-clones a lazily warmed `@js.Runtime` template via `@js.copy_window` (preserving strict realm isolation with fresh mutable state and unique odd object serials) instead of re-running `init_atoms` and all 13 builtin installers per realm.
+2. **Pre-compiled bootstrap AST sharing (`@engine.compile_script` + `eval_compiled`)**: Shares immutable `CompiledScript` ASTs in a bounded process-wide cache (max 64 entries, 1 KiB–512 KiB) across Main/Preload/Renderer realms and document reloads, with aligned `<dom-bootstrap>` payloads so Renderer gets a `parse_ms=0` cache hit from Preload.
+3. **Eliminating redundant initialization**: Replaced the Main-process `electron_virtual_module_js()` double-JSON/regex/`new Function` round-trip with direct static evaluation (`prepare_electron_factory_js`), separated dynamic preload/renderer variables from static cacheable scripts, and switched `JSON.stringify` lookup to lazy zero-parse `get_global`/`get_property`.
+
+### Decomposed Startup Profile (`EMOON_STARTUP_PROFILE=1`, `Intel(R) Xeon(R) 6975P-C`, 5 runs p50)
+
+| Stage | Sub-phase | p50 | Notes |
+| --- | --- | ---: | --- |
+| Runtime & builtins | Cold template (`warm_bootstrap_template`) | 1 ms | Once per process; Main/Preload/Renderer clone p50 = `0 ms` each |
+| Main | `host_register` / `bootstrap_eval` / `electron_factory_eval` / `entry_eval` | 0 / 3 / 12 / 3 ms | `<electron-virtual-module>` 137 KiB: parse `9 ms` + eval `1 ms` |
+| Window | `window.create` (X11/EGL/GPUI) | 50 ms | Native window & surface setup |
+| Preload | `dom_bootstrap` / `setup_eval` / `user_eval` / `bridge_expose` | 20 / 1 / 0 / 1 ms | `<dom-bootstrap>` 215 KiB: parse `16 ms` + eval `3 ms` |
+| Document | `html_css_init` / `pre_script_render` | 0 / 52 ms | Initial GPUI paint |
+| Renderer | `host_register` / `dom_bootstrap` / `dom_init` / `user_scripts` / `first_frame_sync` | 0 / 4 / 6 / 2 / 2 ms | `<dom-bootstrap>` `cache_hit=true` (`parse_ms=0`, `eval_ms=3`) |
+
+### Same-Runner ABBA Results by CPU SKU (20 Samples / Variant)
+
+#### `Intel(R) Xeon(R) 6975P-C` — Same-Runner Before vs. After (`e5-startup-eval-x11`, Run `52737844221`, artifact #`18235317950`)
+
+| Metric | Baseline `heme@5bed16c4` p50 (p95) | Optimized `heme@3eb6d71c` p50 (p95) | Delta (p50) |
+| --- | ---: | ---: | ---: |
+| Launch → X11 window | 460.43 ms (469.75) | **76.36 ms (78.14)** | **−83.42% (6.03x)** |
+| Launch → first frame | 570.39 ms (583.67) | **172.78 ms (195.76)** | **−69.71% (3.30x)** |
+| Total lifecycle | 808.70 ms (823.08) | **413.50 ms (435.64)** | **−48.87%** |
+| Peak RSS (`VmHWM`) | 149,108 kB (149,400) | **148,346 kB (148,864)** | **−0.51%** |
+| Binary size | 11,537,832 B (11.00 MiB) | 11,679,088 B (11.14 MiB) | +141 kB (+1.22%) |
+
+#### `AMD EPYC 7763 64-Core Processor` — `libnode` vs. Optimized `heme` (`e4-abba-eval-x11`, Run `52737844221`, artifact #`18235013523`)
+
+| Metric | Backend A (`libnode`) p50 (p95) | Backend B (`heme@3eb6d71c`) p50 (p95) | Ratio (B / A p50) |
+| --- | ---: | ---: | ---: |
+| Launch → X11 window | 245.12 ms (273.18) | **118.35 ms (122.53)** | **0.48x (2.07x faster)** |
+| Launch → first frame | 403.29 ms (410.91) | **280.52 ms (286.69)** | **0.70x (−30.4% faster)** |
+| Click → IPC → render | 137.47 ms (139.18) | 138.45 ms (140.42) | 1.01x |
+| Quit click → exit `0` | 132.87 ms (134.09) | 132.16 ms (133.33) | 0.99x |
+| Total lifecycle | 673.53 ms (680.64) | **551.66 ms (557.56)** | **0.82x** |
+| Peak RSS (`VmHWM`) | 190,620 kB (191,012) | **148,192 kB (148,604)** | **0.78x (−22.26%)** |
+
+### 1,000x Reload RSS Convergence (`e5-startup-eval-x11`, Run `52737844221`)
+
+- Completed **1,000 / 1,000** consecutive reloads + IPC round-trips in `19,093.39 ms` (**`19.09 ms/cycle`**, exit `0`).
+- `VmRSS` milestones: `c1=144,504`, `c10=147,892`, `c25=150,636`, `c50=153,072`, `c75=156,404`, `c100=160,464`, `c250=178,336`, `c500=206,032`, `c750=238,104`, `c1000=266,896 kB`.
+- Net slope (`c10 → c1000`): **`+120.21 kB/cycle`** (`c10→c100`: `139.69`, `c100→c500`: `113.92`, `c500→c1000`: `121.73 kB/cycle`) — stable linear residual (97.6% below the pre-E4-fix `4,926 kB/cycle`), though not yet zero-slope plateau at 1,000x.
+
+## 8. Adoption Recommendation & Follow-Up Gates
 
 **Verdict: `conditional-opt-in`**
 
-1. **Adopt now (opt-in `--standalone`)** for lightweight and multi-reload Linux x86_64 Electron apps where an **11.00 MiB (−86.35%)** standalone binary with **zero `libnode`/V8/QuickJS linkage**, **−22% initial peak RSS**, and **−16% lower RSS even after 100 reloads** is the primary goal.
-2. **Keep `libnode` as the default backend** for general-purpose Electron apps requiring fast cold startup or broad Node.js builtin APIs (including DeepSeek Harness Desktop and Electron Fiddle).
+1. **Adopt now (opt-in `--standalone`)** for lightweight and multi-reload Linux x86_64 Electron apps where an **11.14 MiB (−86.20%)** standalone binary with **zero `libnode`/V8/QuickJS linkage**, **faster-than-`libnode` cold first frame (`172.78–280.52 ms` p50)**, **−22% initial peak RSS**, and **−16% lower RSS even after 100 reloads** is the primary goal.
+2. **Keep `libnode` as the default backend** for general-purpose Electron apps requiring broad Node.js builtin APIs (including DeepSeek Harness Desktop and Electron Fiddle).
 3. **Follow-up gates before considering default-backend promotion**:
-   - ~~Eliminate the 100x reload RSS leak (`+4.81 MiB/cycle`)~~ — **RESOLVED** in `f4ah6o/heme#5` (`5bed16c4`): dropped 98.26% to `+85.60 kB/cycle`, guarded by `scripts/e4_abba_eval.mjs` (`<= 250 kB/cycle`).
-   - Reduce 3-context cold initialization overhead (`738.75–1,210.14 ms` → `< 400 ms` first frame) via pre-built prototype/builtin templates.
+   - ~~Eliminate the 100x reload RSS leak (`+4.81 MiB/cycle`)~~ — **RESOLVED** in `f4ah6o/heme#5` (`5bed16c4`): dropped 98.26% to `+85.60–140.09 kB/cycle`, guarded by `scripts/e4_abba_eval.mjs` (`<= 250 kB/cycle`).
+   - ~~Reduce 3-context cold initialization overhead (`738.75–1,210.14 ms` → `< 400 ms` first frame)~~ — **RESOLVED** in Phase E5 (`f4ah6o/heme#6` + `f4ah6o/emoon#36`): `172.78 ms` p50 on `Intel Xeon 6975P-C` (−69.71%) and `280.52 ms` p50 on `AMD EPYC 7763` (−76.82%, `0.70x` vs `libnode`).
+   - Investigate the remaining `~120 kB/cycle` residual RSS growth across 1,000x reloads toward a zero-slope plateau.
    - Expand Node.js builtin coverage (`crypto`, `http`/`https`, `child_process`, streams) for heavier third-party apps.

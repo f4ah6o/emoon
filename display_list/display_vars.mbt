@@ -51,13 +51,70 @@ priv struct TextPaintHint {
 }
 
 ///|
+priv enum MaskBox {
+  Border
+  Padding
+  Content
+}
+
+///|
+priv struct MaskArea {
+  bounded : Bool
+  horizontal : MaskBox?
+  vertical : MaskBox?
+}
+
+///|
+// For an ordinary CSS box the first geometry in the shorthand supplies
+// the origin. The last supplies the clip, unless no-clip was specified.
+// A non-repeated, auto-sized gradient covers just the positioning area.
+fn mask_area_hint(clip : String, origin : String, repeat : String) -> MaskArea {
+  fn box(value : String) -> MaskBox? {
+    match value {
+      "border-box" | "stroke-box" | "view-box" => Some(Border)
+      "padding-box" => Some(Padding)
+      "content-box" | "fill-box" => Some(Content)
+      _ => None
+    }
+  }
+  let mut bounded = true
+  let mut edge : MaskBox = Border
+  for word in css_components(clip) {
+    if word == "no-clip" { bounded = false }
+    if box(word) is Some(value) { edge = value }
+  }
+  let mut start : MaskBox = Border
+  for word in css_components(origin) {
+    if box(word) is Some(value) {
+      start = value
+      break
+    }
+  }
+  let repeats = css_components(repeat).filter(word => word is
+    ("repeat-x" | "repeat-y" | "no-repeat" | "repeat" | "space" | "round"))
+  let (once_x, once_y) = match repeats {
+    ["repeat-x"] => (false, true)
+    ["repeat-y"] => (true, false)
+    ["no-repeat"] => (true, true)
+    [a, b] => (a == "no-repeat", b == "no-repeat")
+    _ => (false, false)
+  }
+  fn limit(once : Bool) -> MaskBox? {
+    if !bounded { return if once { Some(start) } else { None } }
+    // The border clip has already been applied to both paint and input.
+    if edge is Content || (once && start is Content) { Some(Content) } else if edge is Padding || (once && start is Padding) { Some(Padding) } else { None }
+  }
+  { bounded, horizontal: limit(once_x), vertical: limit(once_y) }
+}
+
+///|
 // Compositing effects are independent of scroll and positioning ancestry.
 priv struct LayerHint {
   isolated : Bool
   promoted : Bool
   z_change : Bool
   paint_clip : Bool
-  mask_box : Bool
+  mask_area : MaskArea?
 }
 
 ///|
@@ -212,23 +269,32 @@ fn resolve_display_vars(
     key is ("mask" | "-webkit-mask" | "mask-image" | "-webkit-mask-image")
   }
   let mut has_masks = false
-  // The mask shorthand resets mask-image. Normalize just the local
-  // hint index, before cascade, so later declarations, specificity and
-  // !important still select the winning image.
-  fn mask_names(decls : Array[@css.Declaration]) -> Unit {
-    if !has_masks { return }
-    for i, d in decls {
-      if d.property is ("mask" | "-webkit-mask" | "-webkit-mask-image") {
-        decls[i] = { ..d, property: "mask-image" }
-      } else if d.property == "-webkit-mask-clip" {
-        decls[i] = { ..d, property: "mask-clip" }
+  // Expand only the local hints. A mask shorthand resets each longhand
+  // with its original priority and source order. Resolve variables after
+  // cascade so a single var() can supply the image and both boxes.
+  fn mask_names(decls : Array[@css.Declaration]) -> Array[@css.Declaration] {
+    if !has_masks || !decls.any(d => mask_prop(d.property) ||
+      d.property.has_prefix("-webkit-mask-")) { return decls }
+    let out = []
+    for d in decls {
+      match d.property {
+        "mask" | "-webkit-mask" =>
+          for property in ["mask-image", "mask-clip", "mask-origin", "mask-repeat"] {
+            out.push({ ..d, property })
+          }
+        "-webkit-mask-image" | "-webkit-mask-clip" | "-webkit-mask-origin" |
+        "-webkit-mask-repeat" =>
+          out.push({ ..d, property: d.property[8:].to_owned() })
+        _ => out.push(d)
       }
     }
+    out
   }
   fn layer_prop(key : String) -> Bool {
     key is ("transform" | "rotate" | "scale" | "perspective" | "will-change" |
       "isolation" | "transform-style" | "backface-visibility" | "mix-blend-mode" |
-      "content-visibility" | "contain" | "mask-clip" | "-webkit-mask-clip")
+      "content-visibility" | "contain" | "mask-clip" | "-webkit-mask-clip" |
+      "mask-origin" | "-webkit-mask-origin" | "mask-repeat" | "-webkit-mask-repeat")
   }
   fn effect_prop(key : String) -> Bool {
     (insets && (key.has_prefix("scroll-margin") || key.has_prefix("scroll-padding"))) ||
@@ -435,7 +501,7 @@ fn resolve_display_vars(
         d.property is ("width" | "box-sizing" | "display" | "font-size" | "-webkit-line-clamp" | "-webkit-box-orient") || names.contains(d.property)
       }) }
       if !decls.is_empty() {
-        mask_names(decls)
+        let decls = mask_names(decls)
         match rule.media_query {
           Some(query) => index.add_rule_with_media(rule.selector_text, rule.selector, decls, query)
           None => index.add_rule(rule.selector_text, rule.selector, decls)
@@ -476,8 +542,7 @@ fn resolve_display_vars(
         (inline_clamp && d.property is ("display" | "-webkit-line-clamp" | "-webkit-box-orient")) ||
         (text_input && d.property is ("box-sizing" | "width")) })
     } else { [] }
-    mask_names(declarations)
-    let rules = @css.cascade_element_indexed(sel, sheets, declarations, media)
+    let rules = @css.cascade_element_indexed(sel, sheets, mask_names(declarations), media)
     let mut element = el
     if (has_masks || inline_mask) && el.children.is_empty() && !(el.tag is ("img" | "svg")) {
       if rules.get_value("mask-image") is Some(value) &&
@@ -603,13 +668,16 @@ fn resolve_display_vars(
           }
         }
       }
-      let mut mask_box = false
+      let mut mask_area : MaskArea? = None
       if has_masks && rules.has("mask-image") {
         let image = resolved("mask-image", "").to_lower()
         if image.contains("url(") || image.contains("gradient(") || image.contains("image-set(") {
           isolated = true
-          mask_box = resolved("mask-clip", "border-box").to_lower() == "border-box" &&
-            !image.contains("no-clip")
+          mask_area = Some(mask_area_hint(
+            resolved("mask-clip", "border-box").to_lower(),
+            resolved("mask-origin", "border-box").to_lower(),
+            resolved("mask-repeat", "repeat").to_lower(),
+          ))
         }
       }
       // Crater also sets contain.paint for filters to establish a
@@ -620,7 +688,7 @@ fn resolve_display_vars(
         }))
       if fixed_box || paint_clip { hints.fixed_containers[layout_id(el)] = true }
       if isolated || promoted || z_change || paint_clip {
-        hints.layers[layout_id(el)] = { isolated, promoted, z_change, paint_clip, mask_box }
+        hints.layers[layout_id(el)] = { isolated, promoted, z_change, paint_clip, mask_area }
       }
       if flow || viewport_container {
         let off = resolved("overflow-anchor", "auto").to_lower() == "none"

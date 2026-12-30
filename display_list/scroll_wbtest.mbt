@@ -4083,3 +4083,161 @@ test "later mask declarations can remove the image and its default clip" {
   assert_eq(page.wheel_target(110, 25), 2)
   assert_eq(layer_color(page, 110), 0x422360ffU)
 }
+
+///|
+// Compare the opaque paint at the edge with both input paths. The border
+// occupies [20,23) and [107,110), the content starts at 29 and ends at 101.
+test "a mask can hide paint at an edge without removing the input target" {
+  let edge = "box-sizing:border-box;border:3px solid #164737;padding:6px;"
+  for (decl, left, right) in [
+    ("mask-image:linear-gradient(black,black);mask-clip:padding-box", 23, 107),
+    ("mask:linear-gradient(black, black) content-box", 29, 101),
+    ("--cover:linear-gradient(black,black) border-box content-box;mask:var(--cover)", 29, 101),
+    ("-webkit-mask:linear-gradient(black,black) padding-box!important;mask-clip:border-box", 23, 107),
+    ("mask-clip:content-box;mask:linear-gradient(black,black)", 20, 110),
+  ] {
+    let page = layer_sample(edge + decl, "position:absolute")
+    for x in [left.to_double(), right.to_double() - 1] {
+      assert_eq(layer_color(page, x), 0x422360ffU)
+    }
+    assert_eq(layer_color(page, left.to_double() - 1), 0x854525ffU)
+    assert_eq(layer_color(page, right.to_double()), 0xffffffffU)
+    for x in [20.0, 109.0] {
+      assert_eq(page.ensure_layout().hit_test_id(x, 25), Some("tile"))
+      assert_eq(page.wheel_target(x, 25), 2)
+    }
+    assert_eq(page.ensure_layout().hit_test_id(19, 25), Some("cover"))
+    assert_false(page.wheel_target(110, 25) == 2)
+  }
+}
+
+///|
+test "mask no-clip keeps positioned overflow and bounds the ordinary flow" {
+  let edge = "box-sizing:border-box;border:3px solid #164737;padding:6px;"
+  let decl = edge + "mask:linear-gradient(black,black) no-clip;"
+  let flow = layer_sample(decl, "")
+  assert_eq(layer_color(flow, 109), 0x422360ffU)
+  assert_eq(layer_color(flow, 110), 0xffffffffU)
+  assert_false(flow.ensure_layout().hit_test_id(110, 25) == Some("tile"))
+  assert_false(flow.wheel_target(110, 25) == 2)
+  for (repeat, color) in [("repeat", 0x422360ffU), ("no-repeat", 0xffffffffU)] {
+    let page = layer_sample(decl + "mask-repeat:" + repeat, "position:absolute")
+    assert_eq(page.ensure_layout().hit_test_id(118, 25), Some("tile"))
+    assert_eq(page.wheel_target(118, 25), 2)
+    assert_eq(layer_color(page, 118), color)
+  }
+}
+
+///|
+test "paint containment retains flow input on the border but clips raised children" {
+  let edge = "box-sizing:border-box;border:3px solid #164737;padding:6px;contain:paint"
+  for (child, name, id) in [("", "tile", 2), ("position:absolute", "base", 1)] {
+    let page = layer_sample(edge, child)
+    assert_eq(layer_color(page, 106), 0x422360ffU)
+    assert_eq(layer_color(page, 107), 0x164737ffU)
+    assert_eq(page.ensure_layout().hit_test_id(107, 25), Some(name))
+    assert_eq(page.wheel_target(107, 25), id)
+    assert_false(page.wheel_target(110, 25) == 2)
+  }
+}
+
+///|
+test "mask origin and repeat are resolved separately on each axis" {
+  let edge = "box-sizing:border-box;border:3px solid #164737;padding:6px;"
+  let gradient = "mask:linear-gradient(black,black) "
+  for (decl, outside) in [
+    ("no-clip repeat-x", true), ("no-clip repeat-y", false),
+    ("no-clip;mask-repeat:repeat no-repeat", true),
+    ("no-clip;mask-repeat:no-repeat repeat", false),
+  ] {
+    let page = layer_sample(edge + gradient + decl, "position:absolute")
+    assert_eq(layer_color(page, 118) == 0x422360ffU, outside)
+    assert_eq(page.ensure_layout().hit_test_id(118, 25), Some("tile"))
+    assert_eq(page.wheel_target(118, 25), 2)
+  }
+  let page = layer_sample(
+    edge + gradient + "content-box border-box no-repeat",
+    "position:absolute",
+  )
+  assert_eq(layer_color(page, 100), 0x422360ffU)
+  assert_eq(layer_color(page, 101), 0xffffffffU)
+  assert_eq(page.wheel_target(101, 25), 2)
+  assert_false(page.wheel_target(110, 25) == 2)
+}
+
+///|
+test "static inline position uses the normal parent even for fixed descendants" {
+  let html =
+    #|<header></header><main data-crater-domid="1"><section><aside id="tile" data-crater-domid="2"></aside></section></main>
+  let css =
+    #|html{direction:rtl}body{margin:0}header{height:20px}
+    #|main{height:86px;overflow:auto;width:200px}section{position:relative;width:286px;height:40px}
+    #|aside{direction:ltr;width:24px;height:18px;top:6px;margin:2px 7px 3px 4px}
+  for (position, y) in [("absolute", 28.0), ("fixed", 8.0)] {
+    let page = LiveDomLayout::new(660, 400)
+    page.set_document(html, css=[css, "aside{position:\{position}}"])
+    let list = page.ensure_layout()
+    let before = scrolled_box(page, "tile")
+    assert_eq((before.x, before.y), (629.0, y))
+    assert_eq(list.hit_test_id(639, y + 3), Some("tile"))
+    assert_eq(page.wheel_target(639, y + 3), 2)
+    page.request_scroll(1, -37, 0)
+    let after = page.ensure_layout()
+    let fixed = position == "fixed"
+    assert_eq(scrolled_box(page, "tile").x, if fixed { 629.0 } else { 666.0 })
+    assert_eq(after.hit_test_id(639, y + 3) == Some("tile"), fixed)
+    assert_eq(page.wheel_target(639, y + 3) == 2, fixed)
+  }
+}
+
+///|
+test "a fixed static block position follows the previous sibling in normal flow" {
+  let html =
+    #|<header></header><main data-crater-domid="1"><section><div></div><aside id="tile" data-crater-domid="2"></aside></section></main>
+  let css =
+    #|html{direction:rtl}body{margin:0}header{height:20px}
+    #|main{height:86px;overflow:auto;width:200px}section{width:236px;height:40px}
+    #|div{width:54px;height:14px;margin-bottom:4px;position:relative;top:2px;transform:translateY(3px)}
+    #|aside{position:fixed;width:24px;height:18px}
+  for (decl, x, y, moved) in [
+    ("", 636.0, 38.0, 636.0),
+    ("aside{left:8px}", 8.0, 38.0, 8.0),
+    ("aside{margin:3px 5px;transform:translate(4px,6px)}", 635.0, 47.0, 635.0),
+    ("section{transform:translate(0,0)}", 636.0, 38.0, 672.0),
+  ] {
+    let page = LiveDomLayout::new(660, 400)
+    page.set_document(html, css=[css, decl])
+    let _ = page.ensure_layout()
+    let before = scrolled_box(page, "tile")
+    assert_eq((before.x, before.y), (x, y))
+    page.request_scroll(1, -37, 0)
+    let _ = page.ensure_layout()
+    let after = scrolled_box(page, "tile")
+    assert_eq((after.x, after.y), (moved, y))
+  }
+}
+
+///|
+test "static alignment uses content edges while insets use the scrollbar-free padding box" {
+  let html =
+    #|<header></header><main data-crater-domid="1"><aside id="tile" data-crater-domid="2"></aside></main>
+  let css =
+    #|html{direction:rtl}body{margin:0}header{height:20px}
+    #|main{position:relative;overflow:scroll;scrollbar-gutter:stable both-edges;box-sizing:border-box;border:3px solid;padding:6px 11px;width:144px;height:40px}
+    #|aside{position:absolute;top:6px;width:24px;height:18px}
+  for (decl, x, width) in [
+    ("justify-self:normal", 607.0, 24.0),
+    ("justify-self:end", 545.0, 24.0),
+    ("justify-self:center", 576.0, 24.0),
+    ("width:25%;margin-right:6%", 597.53125, 27.0),
+    ("right:10px", 608.0, 24.0),
+    ("left:17px;right:12px;width:auto", 551.0, 79.0),
+    ("left:17px;right:12px", 606.0, 24.0),
+  ] {
+    let page = LiveDomLayout::new(660, 400)
+    page.set_document(html, css=[css, "aside{\{decl}}"])
+    let _ = page.ensure_layout()
+    let tile = scrolled_box(page, "tile")
+    assert_eq((tile.x, tile.y, tile.width), (x, 29.0, width))
+  }
+}

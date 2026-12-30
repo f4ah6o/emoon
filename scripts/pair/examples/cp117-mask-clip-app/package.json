@@ -1,0 +1,7 @@
+{
+  "name": "cp117-mask-clip",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "main": "main.js"
+}

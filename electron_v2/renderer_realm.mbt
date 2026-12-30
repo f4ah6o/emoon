@@ -374,160 +374,158 @@ fn preload_serialized_bridge_js() -> String {
 }
 
 ///|
-fn renderer_serialized_bridge_js(token : String) -> String {
-  let prefix = "(() => {\n  const expectedToken = " +
-    Json::string(token).stringify() +
-    ";\n"
+fn renderer_serialized_bridge_factory_js() -> String {
   let body =
+    #|globalThis.__emoonInstallRendererBridge = (expectedToken) => {
     #|  if (globalThis.__emoonHemeRendererBridge) return true;
-  #|  const rawCall = globalThis.__emoonBridgeCall;
-  #|  delete globalThis.__emoonBridgeCall;
-  #|  if (typeof rawCall !== 'function') throw Error('Missing __emoonBridgeCall host hook');
-  #|  const pending = new Map();
-  #|  const callbacks = new Map();
-  #|  const cbToId = typeof WeakMap === 'function' ? new WeakMap() : new Map();
-  #|  const MAX_BRIDGE_CALLBACKS = 4096;
-  #|  let nextCbId = 1;
-  #|  function makeError(info) {
-  #|    const name = info && typeof info.name === 'string' ? info.name : 'Error';
-  #|    const msg = info && info.message !== undefined ? String(info.message) : '';
-  #|    const ctor = name === 'TypeError' ? TypeError
-  #|      : name === 'RangeError' ? RangeError
-  #|      : name === 'ReferenceError' ? ReferenceError
-  #|      : name === 'SyntaxError' ? SyntaxError
-  #|      : name === 'URIError' ? URIError
-  #|      : Error;
-  #|    const err = new ctor(msg);
-  #|    if (ctor === Error && name && name !== 'Error') err.name = name;
-  #|    return err;
-  #|  }
-  #|  function serializeArg(val, seen, depth) {
-  #|    if (val === undefined) return { t: 'undef' };
-  #|    if (val === null) return { t: 'null' };
-  #|    const ty = typeof val;
-  #|    if (ty === 'boolean' || ty === 'string') return { t: 'prim', v: val };
-  #|    if (ty === 'number') {
-  #|      if (Number.isNaN(val)) return { t: 'num', s: 'NaN' };
-  #|      if (val === Infinity) return { t: 'num', s: 'Infinity' };
-  #|      if (val === -Infinity) return { t: 'num', s: '-Infinity' };
-  #|      return { t: 'prim', v: val };
-  #|    }
-  #|    if (ty === 'function') {
-  #|      let id = cbToId.get(val);
-  #|      if (id === undefined || !callbacks.has(id)) {
-  #|        if (callbacks.size >= MAX_BRIDGE_CALLBACKS) {
-  #|          const oldestId = callbacks.keys().next().value;
-  #|          const oldestFn = callbacks.get(oldestId);
-  #|          callbacks.delete(oldestId);
-  #|          if (oldestFn !== undefined) cbToId.delete(oldestFn);
-  #|        }
-  #|        id = nextCbId++;
-  #|        cbToId.set(val, id);
-  #|        callbacks.set(id, val);
-  #|      }
-  #|      return { t: 'cb', id };
-  #|    }
-  #|    if (ty === 'object') {
-  #|      if (depth > 16 || seen.has(val)) return { t: 'null' };
-  #|      seen.add(val);
-  #|      try {
-  #|        if (Array.isArray(val)) {
-  #|          const items = [];
-  #|          for (let i = 0; i < val.length; i++) {
-  #|            items.push(serializeArg(val[i], seen, depth + 1));
-  #|          }
-  #|          return { t: 'arr', items };
-  #|        }
-  #|        const entries = [];
-  #|        for (const k of Object.keys(val)) {
-  #|          entries.push([k, serializeArg(val[k], seen, depth + 1)]);
-  #|        }
-  #|        return { t: 'obj', entries };
-  #|      } finally {
-  #|        seen.delete(val);
-  #|      }
-  #|    }
-  #|    return { t: 'undef' };
-  #|  }
-  #|  function hydrate(desc) {
-  #|    if (!desc || typeof desc !== 'object') return undefined;
-  #|    if (desc.t === 'undef') return undefined;
-  #|    if (desc.t === 'null') return null;
-  #|    if (desc.t === 'prim') return desc.v;
-  #|    if (desc.t === 'num') {
-  #|      if (desc.s === 'NaN') return NaN;
-  #|      if (desc.s === 'Infinity') return Infinity;
-  #|      if (desc.s === '-Infinity') return -Infinity;
-  #|      return 0;
-  #|    }
-  #|    if (desc.t === 'fn') {
-  #|      const fnId = Number(desc.id);
-  #|      const fn = function (...args) {
-  #|        const packed = args.map(a => serializeArg(a, new Set(), 0));
-  #|        const respText = rawCall(JSON.stringify([fnId, JSON.stringify(packed)]));
-  #|        const resp = JSON.parse(String(respText || '{"t":"err","name":"Error","message":"Bridge call failed"}'));
-  #|        if (resp.t === 'ok') return hydrate(resp.v);
-  #|        if (resp.t === 'err') throw makeError(resp);
-  #|        if (resp.t === 'promise') {
-  #|          return new Promise((resolve, reject) => {
-  #|            pending.set(Number(resp.id), { resolve, reject });
-  #|          });
-  #|        }
-  #|        return undefined;
-  #|      };
-  #|      return Object.freeze(fn);
-  #|    }
-  #|    if (desc.t === 'arr') {
-  #|      const arr = (desc.items || []).map(hydrate);
-  #|      return Object.freeze(arr);
-  #|    }
-  #|    if (desc.t === 'obj') {
-  #|      const obj = {};
-  #|      for (const pair of (desc.entries || [])) {
-  #|        obj[pair[0]] = hydrate(pair[1]);
-  #|      }
-  #|      return Object.freeze(obj);
-  #|    }
-  #|    return undefined;
-  #|  }
-  #|  Object.defineProperty(globalThis, '__emoonHemeRendererBridge', {
-  #|    value: Object.freeze({
-  #|      install(tok, apiKey, desc) {
-  #|        if (tok !== expectedToken) throw new TypeError('Forbidden');
-  #|        const value = hydrate(desc);
-  #|        Object.defineProperty(globalThis, String(apiKey), {
-  #|          value,
-  #|          writable: false,
-  #|          enumerable: true,
-  #|          configurable: false,
-  #|        });
-  #|        return true;
-  #|      },
-  #|      settle(tok, callId, ok, payload) {
-  #|        if (tok !== expectedToken) throw new TypeError('Forbidden');
-  #|        const entry = pending.get(Number(callId));
-  #|        if (!entry) return false;
-  #|        pending.delete(Number(callId));
-  #|        if (ok) entry.resolve(hydrate(payload));
-  #|        else entry.reject(makeError(payload));
-  #|        return true;
-  #|      },
-  #|      invokeCallback(tok, cbId, argsDescs) {
-  #|        if (tok !== expectedToken) throw new TypeError('Forbidden');
-  #|        const cb = callbacks.get(Number(cbId));
-  #|        if (typeof cb !== 'function') return false;
-  #|        const args = Array.isArray(argsDescs) ? argsDescs.map(hydrate) : [];
-  #|        cb(...args);
-  #|        return true;
-  #|      },
-  #|    }),
-  #|    writable: false,
-  #|    enumerable: false,
-  #|    configurable: false,
-  #|  });
-  #|  return true;
-  #|})()
-  prefix + body
+    #|  const rawCall = globalThis.__emoonBridgeCall;
+    #|  delete globalThis.__emoonBridgeCall;
+    #|  if (typeof rawCall !== 'function') throw Error('Missing __emoonBridgeCall host hook');
+    #|  const pending = new Map();
+    #|  const callbacks = new Map();
+    #|  const cbToId = typeof WeakMap === 'function' ? new WeakMap() : new Map();
+    #|  const MAX_BRIDGE_CALLBACKS = 4096;
+    #|  let nextCbId = 1;
+    #|  function makeError(info) {
+    #|    const name = info && typeof info.name === 'string' ? info.name : 'Error';
+    #|    const msg = info && info.message !== undefined ? String(info.message) : '';
+    #|    const ctor = name === 'TypeError' ? TypeError
+    #|      : name === 'RangeError' ? RangeError
+    #|      : name === 'ReferenceError' ? ReferenceError
+    #|      : name === 'SyntaxError' ? SyntaxError
+    #|      : name === 'URIError' ? URIError
+    #|      : Error;
+    #|    const err = new ctor(msg);
+    #|    if (ctor === Error && name && name !== 'Error') err.name = name;
+    #|    return err;
+    #|  }
+    #|  function serializeArg(val, seen, depth) {
+    #|    if (val === undefined) return { t: 'undef' };
+    #|    if (val === null) return { t: 'null' };
+    #|    const ty = typeof val;
+    #|    if (ty === 'boolean' || ty === 'string') return { t: 'prim', v: val };
+    #|    if (ty === 'number') {
+    #|      if (Number.isNaN(val)) return { t: 'num', s: 'NaN' };
+    #|      if (val === Infinity) return { t: 'num', s: 'Infinity' };
+    #|      if (val === -Infinity) return { t: 'num', s: '-Infinity' };
+    #|      return { t: 'prim', v: val };
+    #|    }
+    #|    if (ty === 'function') {
+    #|      let id = cbToId.get(val);
+    #|      if (id === undefined || !callbacks.has(id)) {
+    #|        if (callbacks.size >= MAX_BRIDGE_CALLBACKS) {
+    #|          const oldestId = callbacks.keys().next().value;
+    #|          const oldestFn = callbacks.get(oldestId);
+    #|          callbacks.delete(oldestId);
+    #|          if (oldestFn !== undefined) cbToId.delete(oldestFn);
+    #|        }
+    #|        id = nextCbId++;
+    #|        cbToId.set(val, id);
+    #|        callbacks.set(id, val);
+    #|      }
+    #|      return { t: 'cb', id };
+    #|    }
+    #|    if (ty === 'object') {
+    #|      if (depth > 16 || seen.has(val)) return { t: 'null' };
+    #|      seen.add(val);
+    #|      try {
+    #|        if (Array.isArray(val)) {
+    #|          const items = [];
+    #|          for (let i = 0; i < val.length; i++) {
+    #|            items.push(serializeArg(val[i], seen, depth + 1));
+    #|          }
+    #|          return { t: 'arr', items };
+    #|        }
+    #|        const entries = [];
+    #|        for (const k of Object.keys(val)) {
+    #|          entries.push([k, serializeArg(val[k], seen, depth + 1)]);
+    #|        }
+    #|        return { t: 'obj', entries };
+    #|      } finally {
+    #|        seen.delete(val);
+    #|      }
+    #|    }
+    #|    return { t: 'undef' };
+    #|  }
+    #|  function hydrate(desc) {
+    #|    if (!desc || typeof desc !== 'object') return undefined;
+    #|    if (desc.t === 'undef') return undefined;
+    #|    if (desc.t === 'null') return null;
+    #|    if (desc.t === 'prim') return desc.v;
+    #|    if (desc.t === 'num') {
+    #|      if (desc.s === 'NaN') return NaN;
+    #|      if (desc.s === 'Infinity') return Infinity;
+    #|      if (desc.s === '-Infinity') return -Infinity;
+    #|      return 0;
+    #|    }
+    #|    if (desc.t === 'fn') {
+    #|      const fnId = Number(desc.id);
+    #|      const fn = function (...args) {
+    #|        const packed = args.map(a => serializeArg(a, new Set(), 0));
+    #|        const respText = rawCall(JSON.stringify([fnId, JSON.stringify(packed)]));
+    #|        const resp = JSON.parse(String(respText || '{"t":"err","name":"Error","message":"Bridge call failed"}'));
+    #|        if (resp.t === 'ok') return hydrate(resp.v);
+    #|        if (resp.t === 'err') throw makeError(resp);
+    #|        if (resp.t === 'promise') {
+    #|          return new Promise((resolve, reject) => {
+    #|            pending.set(Number(resp.id), { resolve, reject });
+    #|          });
+    #|        }
+    #|        return undefined;
+    #|      };
+    #|      return Object.freeze(fn);
+    #|    }
+    #|    if (desc.t === 'arr') {
+    #|      const arr = (desc.items || []).map(hydrate);
+    #|      return Object.freeze(arr);
+    #|    }
+    #|    if (desc.t === 'obj') {
+    #|      const obj = {};
+    #|      for (const pair of (desc.entries || [])) {
+    #|        obj[pair[0]] = hydrate(pair[1]);
+    #|      }
+    #|      return Object.freeze(obj);
+    #|    }
+    #|    return undefined;
+    #|  }
+    #|  Object.defineProperty(globalThis, '__emoonHemeRendererBridge', {
+    #|    value: Object.freeze({
+    #|      install(tok, apiKey, desc) {
+    #|        if (tok !== expectedToken) throw new TypeError('Forbidden');
+    #|        const value = hydrate(desc);
+    #|        Object.defineProperty(globalThis, String(apiKey), {
+    #|          value,
+    #|          writable: false,
+    #|          enumerable: true,
+    #|          configurable: false,
+    #|        });
+    #|        return true;
+    #|      },
+    #|      settle(tok, callId, ok, payload) {
+    #|        if (tok !== expectedToken) throw new TypeError('Forbidden');
+    #|        const entry = pending.get(Number(callId));
+    #|        if (!entry) return false;
+    #|        pending.delete(Number(callId));
+    #|        if (ok) entry.resolve(hydrate(payload));
+    #|        else entry.reject(makeError(payload));
+    #|        return true;
+    #|      },
+    #|      invokeCallback(tok, cbId, argsDescs) {
+    #|        if (tok !== expectedToken) throw new TypeError('Forbidden');
+    #|        const cb = callbacks.get(Number(cbId));
+    #|        if (typeof cb !== 'function') return false;
+    #|        const args = Array.isArray(argsDescs) ? argsDescs.map(hydrate) : [];
+    #|        cb(...args);
+    #|        return true;
+    #|      },
+    #|    }),
+    #|    writable: false,
+    #|    enumerable: false,
+    #|    configurable: false,
+    #|  });
+    #|  return true;
+    #|};
+  body
 }
 
 ///|
@@ -577,7 +575,14 @@ fn ManagedWindow::ensure_serialized_bridge(
     Ok(t) => t
     Err(e) => return Err(e)
   }
-  match (realm.eval_script)(renderer_serialized_bridge_js(token), "<bridge-renderer>") {
+  match (realm.eval_script)(renderer_serialized_bridge_factory_js(), "<bridge-renderer-factory>") {
+    Ok(_) => ()
+    Err(e) => return Err("bridge renderer factory failed: " + e)
+  }
+  let init_script = "(() => { const f = globalThis.__emoonInstallRendererBridge; delete globalThis.__emoonInstallRendererBridge; return f(" +
+    Json::string(token).stringify() +
+    "); })()"
+  match (realm.eval_script)(init_script, "<bridge-renderer-init>") {
     Ok(_) => {
       self.bridge_token = token
       self.bridge_installed = true

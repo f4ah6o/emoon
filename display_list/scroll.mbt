@@ -693,6 +693,8 @@ priv struct PaintLevel {
   mut next : Int
   mut first : Bool
   mut body_in_flow : Bool
+  // Viewport area of the mask on the nearest enclosing context.
+  mut mask_paint : LayoutBox?
   hits : Array[(LayoutBox, Int32, ScrollPort, CornerClip?)]
 }
 
@@ -709,7 +711,7 @@ fn PaintLevel::new(
   focus : Bool,
 ) -> PaintLevel {
   { node, ox, oy, clip, corners, paint_corners, z, order, focus,
-    levels: [], next: 0, first: false, body_in_flow: false, hits: [] }
+    levels: [], next: 0, first: false, body_in_flow: false, mask_paint: None, hits: [] }
 }
 
 ///|
@@ -840,6 +842,7 @@ fn ScrollState::place(
     delta_y : Double,
     port : ScrollPort,
     clip : LayoutBox,
+    flow_hit : LayoutBox?,
     absolute_space : PositionSpace,
     fixed_space : PositionSpace,
     ancestors : CornerClip?,
@@ -974,9 +977,13 @@ fn ScrollState::place(
       Some(e) => inset_rect(e.clip, n.width, n.height).unwrap_or(n.clip)
       None => n.clip
     }
-    // The default CSS mask area bounds descendants in the local border
-    // box, including those with a more distant containing block.
-    let rect : @values.ClipRect = if effect is Some({ mask_box: true, .. }) {
+    // For masked elements Blink bounds hit tests by the border box.
+    // A smaller padding/content mask changes paint only.
+    let mask = match effect {
+      Some(h) => h.mask_area
+      None => None
+    }
+    let rect : @values.ClipRect = if mask is Some({ bounded: true, .. }) {
       match rect {
         Auto => Rect(top=0, right=n.width, bottom=n.height, left=0)
         Rect(top~, right~, bottom~, left~) =>
@@ -989,7 +996,6 @@ fn ScrollState::place(
     let layer = ancestors is Some({ shaped: true, .. }) &&
       (s.position != Static || n.paint.opacity < 1 || !s.transform.is_none())
     let inherited = if fixed { None } else if layer { layer_hit_clip(ancestors) } else { ancestors }
-    let visible = intersect_clip(outer, input_clip)
     // Opacity changes compositing, not pointer targeting. Visibility is
     // inherited in the computed style and a child can override it.
     let box_visible = n.paint.visibility is Visible
@@ -1005,13 +1011,24 @@ fn ScrollState::place(
       ((positioned || item) && effect is Some({ z_change: true, .. }))
     let raised = src.uid != root.uid && n.tag != "#text" &&
       (positioned || isolated || effect is Some({ promoted: true, .. }))
+    let flow_hit = if raised { None } else { flow_hit }
+    let hit_clip = match flow_hit {
+      Some(area) => clipped_to(area, rect, x, y)
+      None => input_clip
+    }
+    let visible = intersect_clip(outer, hit_clip)
     let group = if raised {
+      let paint_area = match scope.mask_paint {
+        Some(area) => intersect_clip(parent_clip, area)
+        None => parent_clip
+      }
       let level = PaintLevel::new(
-        n, ox, oy, parent_clip, if fixed { None } else { ancestors },
+        n, ox, oy, paint_area, if fixed { None } else { ancestors },
         if fixed { None } else { paint_corners },
         if indexed { n.paint.z_index_value() } else { 0 },
         scope.levels.length(), info is Some({ focus: true, .. }),
       )
+      level.mask_paint = scope.mask_paint
       scope.levels.push(level)
       level
     } else { group }
@@ -1030,6 +1047,34 @@ fn ScrollState::place(
       height: (inner_h - b.padding.top - b.padding.bottom).max(0.0),
     }
     let mut child_limits = content
+    let mut mask_rect = rect
+    // The border clip is already in the input path. Keep tighter
+    // image bounds separate so a hit can still reach an unpainted edge.
+    if mask is Some({ horizontal, vertical, .. }) &&
+      (horizontal is Some(_) || vertical is Some(_)) {
+      fn bounds(box : MaskBox?) -> LayoutBox {
+        match box {
+          Some(Content) => content
+          Some(Padding) => { ..outer, x: x + b.border.left, y: y + b.border.top,
+            width: inner_w.max(0.0), height: inner_h.max(0.0) }
+          Some(Border) => outer
+          None => input_clip
+        }
+      }
+      let across = bounds(horizontal)
+      let down = bounds(vertical)
+      let painted = intersect_clip({ ..across, y: down.y, height: down.height }, input_clip)
+      let area = match group.mask_paint {
+        Some(parent) => intersect_clip(painted, parent)
+        None => painted
+      }
+      group.mask_paint = Some(area)
+      mask_rect = Rect(
+        left=area.x - x, top=area.y - y,
+        right=area.x + area.width - x, bottom=area.y + area.height - y,
+      )
+    }
+    let mut child_hit = flow_hit.map(_ => hit_clip)
     if n.clips_content() {
       let client : LayoutBox = {
         ..outer,
@@ -1039,6 +1084,12 @@ fn ScrollState::place(
         height: client_height,
       }
       child_clip = intersect_clip(client, input_clip)
+      child_hit = if effect is Some({ paint_clip: true, .. }) &&
+        s.overflow_x == Clip && s.overflow_y == Clip {
+        Some(visible)
+      } else {
+        child_hit.map(area => intersect_clip(client, area))
+      }
       if n.tag != "html" &&
         n.tag != "body" &&
         (
@@ -1185,6 +1236,11 @@ fn ScrollState::place(
     let fixed_space = if contains_fixed { absolute_space } else {
       fixed_space.through(dx, dy, path)
     }
+    // A no-clip mask bounds ordinary in-flow contents, while promoted
+    // descendants paint in their own layer outside this box.
+    if mask is Some({ bounded: false, .. }) {
+      child_hit = Some(intersect_clip(visible, child_clip))
+    }
     let children = n.children.copy()
     let mut j = 0
     let eliminate = no_marker || info is Some({ no_marker: true, .. })
@@ -1200,6 +1256,7 @@ fn ScrollState::place(
         dy,
         nested,
         child_clip,
+        child_hit,
         absolute_space,
         fixed_space,
         child_corners,
@@ -1325,6 +1382,14 @@ fn ScrollState::place(
     } else {
       children
     }
+    let children = if mask is Some({ bounded: false, .. }) && !children.is_empty() {
+      [
+        @model.PaintNode::new(
+          "", "#mask-flow", 0, 0, 0, 0, @model.PaintProperties::default(), children,
+          clip=Rect(left=0, top=0, right=n.width, bottom=n.height),
+        ),
+      ]
+    } else { children }
     if box_visible && nested.uid == uid && bar is Some(g) {
       if g.vertical &&
         nested.wheel_y &&
@@ -1346,7 +1411,7 @@ fn ScrollState::place(
       x: x - ox,
       y: y - oy,
       children,
-      clip: rect,
+      clip: mask_rect,
       visual_polygon: image_corners(src, n),
     }
     let result = if box_visible && n.tag == "input" &&
@@ -1356,9 +1421,12 @@ fn ScrollState::place(
       placed
     }
     if raised { group.node = result }
-    if power != 2 || layer || fixed || raised || origin is Some(_) {
+    let hit_area = if flow_hit is Some(_) || group.mask_paint is Some(_) {
+      Some(visible)
+    } else { None }
+    if power != 2 || layer || fixed || raised || origin is Some(_) || hit_area is Some(_) {
       let placement : PlacedBox = {
-        power, layer, fixed, raised, pseudo_host: origin.map(host => host.0),
+        power, layer, fixed, raised, hit_area, pseudo_host: origin.map(host => host.0),
       }
       let key = (result.id, result.x, result.y)
       match hints.placed_corners.get(key) {
@@ -1381,6 +1449,7 @@ fn ScrollState::place(
     0,
     page,
     viewport,
+    None,
     initial,
     initial,
     None,

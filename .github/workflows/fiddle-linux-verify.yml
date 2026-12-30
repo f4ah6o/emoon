@@ -214,6 +214,9 @@ jobs:
             _work/cp21-fixture-failure/cp110-rtl-wheel/startup-stderr.txt
             _work/cp21-fixture-failure/cp112-reverse-column/startup-stderr.txt
             _work/cp21-fixture-failure/cp115-fractional-overflow/startup-stderr.txt
+            _work/cp21-fixture-failure/cp117-mask-clip/startup-stderr.txt
+            _work/cp21-fixture-failure/cp118-static-owner/startup-stderr.txt
+            _work/cp21-fixture-failure/cp118-static-gutter/startup-stderr.txt
 
       - name: Verify E0 real linked X11/Xvfb vertical slice (5 consecutive runs)
         run: |

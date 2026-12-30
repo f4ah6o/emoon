@@ -38,13 +38,19 @@ fn normalize_box_edges(
 // Whitespace inside calc() is part of a single side. Do not split a
 // top-level var(): it can expand to multiple components at computed time.
 fn margin_components(raw : String) -> Array[String] {
+  css_components(raw, calc_only=true)
+}
+
+///|
+// Keep a complete CSS function together when splitting a shorthand.
+fn css_components(raw : String, calc_only? : Bool = false) -> Array[String] {
   let parts = []
   let mut depth = 0
   let mut start = 0
   for i in 0..<raw.length() {
     match raw.get_char(i) {
       Some('(') => {
-        if depth == 0 && raw[start:i] != "calc" { return [] }
+        if calc_only && depth == 0 && raw[start:i] != "calc" { return [] }
         depth += 1
       }
       Some(')') => {
