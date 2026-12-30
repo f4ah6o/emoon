@@ -223,9 +223,34 @@ const path = require('node:path')
 
   const badWs = fs.createWriteStream(path.join(root, 'no-such-dir', 'x.txt'))
   let wsEndErr = null
+  let wsClosed = false
   badWs.on('error', () => {})
+  badWs.on('close', () => { wsClosed = true })
   badWs.end('data', (e) => { wsEndErr = e })
   assert.ok(wsEndErr instanceof Error)
+  assert.equal(wsClosed, true)
+
+  // Calling end(cb) again on already-finished Writable must invoke cb
+  let secondEndCalled = false
+  badWs.end(() => { secondEndCalled = true })
+  assert.equal(secondEndCalled, true)
+
+  // Throwing module must NOT poison require.cache
+  const badModPath = path.join(appDir, 'throws.js')
+  await fsp.writeFile(badModPath, 'exports.partial = 1; throw new Error("init-fail");\\n')
+  assert.throws(() => require(badModPath))
+  assert.equal(Object.prototype.hasOwnProperty.call(require.cache, badModPath), false)
+  assert.throws(() => require(badModPath))
+
+  // Stream.pipeline with empty stream list invokes callback and cleans error listeners on success
+  let emptyPipeCalled = false
+  stream.pipeline((e) => { emptyPipeCalled = !e })
+  assert.equal(emptyPipeCalled, true)
+  const closeStream = new stream.Readable()
+  let finishedOnClose = false
+  stream.finished(closeStream, () => { finishedOnClose = true })
+  closeStream.destroy()
+  assert.equal(finishedOnClose, true)
 
   process.stdout.write(JSON.stringify({ ok: true, platform: os.platform(), arch: os.arch() }) + '\\n')
 })().catch((e) => {

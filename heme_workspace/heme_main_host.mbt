@@ -1263,6 +1263,10 @@ fn heme_main_bootstrap_js() -> String {
     #|    end(chunk, enc, cb) {
     #|      if (typeof chunk === 'function') { cb = chunk; chunk = undefined; }
     #|      else if (typeof enc === 'function') { cb = enc; enc = 'utf8'; }
+    #|      if (this._finished) {
+    #|        if (typeof cb === 'function') cb();
+    #|        return this;
+    #|      }
     #|      if (typeof cb === 'function') this._endCbs.push(cb);
     #|      this._ending = true;
     #|      if (chunk !== undefined) this.write(chunk, enc);
@@ -1323,6 +1327,10 @@ fn heme_main_bootstrap_js() -> String {
     #|    end(chunk, enc, cb) {
     #|      if (typeof chunk === 'function') { cb = chunk; chunk = undefined; }
     #|      else if (typeof enc === 'function') { cb = enc; enc = 'utf8'; }
+    #|      if (this._finished) {
+    #|        if (typeof cb === 'function') cb();
+    #|        return this;
+    #|      }
     #|      if (typeof cb === 'function') this._endCbs.push(cb);
     #|      this._ending = true;
     #|      if (chunk !== undefined) this.write(chunk, enc);
@@ -1370,32 +1378,46 @@ fn heme_main_bootstrap_js() -> String {
     #|  Stream.finished = (s, cb) => {
     #|    if (typeof cb !== 'function') return () => {};
     #|    let settled = false;
+    #|    const needRead = Boolean(s.readable);
+    #|    const needWrite = Boolean(s.writable);
+    #|    let readDone = !needRead;
+    #|    let writeDone = !needWrite;
     #|    const done = (err) => {
     #|      if (settled) return;
     #|      settled = true;
     #|      cleanup();
     #|      cb(err);
     #|    };
-    #|    const onEnd = () => done();
-    #|    const onFinish = () => done();
+    #|    const onEnd = () => { readDone = true; if (readDone && writeDone) done(); };
+    #|    const onFinish = () => { writeDone = true; if (readDone && writeDone) done(); };
+    #|    const onClose = () => done();
     #|    const onErr = (e) => done(e);
     #|    const cleanup = () => {
     #|      s.off('end', onEnd);
     #|      s.off('finish', onFinish);
+    #|      s.off('close', onClose);
     #|      s.off('error', onErr);
     #|    };
     #|    s.once('end', onEnd);
     #|    s.once('finish', onFinish);
+    #|    s.once('close', onClose);
     #|    s.once('error', onErr);
     #|    return cleanup;
     #|  };
     #|  Stream.pipeline = (...args) => {
     #|    const cb = typeof args[args.length - 1] === 'function' ? args.pop() : null;
     #|    const streams = args.length === 1 && Array.isArray(args[0]) ? args[0] : args;
+    #|    if (streams.length === 0) {
+    #|      if (cb) cb();
+    #|      return undefined;
+    #|    }
     #|    let settled = false;
     #|    const finish = (err) => {
     #|      if (settled) return;
     #|      settled = true;
+    #|      for (const s of streams) {
+    #|        if (s && typeof s.off === 'function') s.off('error', finish);
+    #|      }
     #|      if (err) {
     #|        for (const s of streams) {
     #|          if (s && typeof s.destroy === 'function') {
@@ -1409,8 +1431,8 @@ fn heme_main_bootstrap_js() -> String {
     #|      if (s && typeof s.on === 'function') s.on('error', finish);
     #|    }
     #|    for (let i = 0; i + 1 < streams.length; i++) streams[i].pipe(streams[i + 1]);
-    #|    const dest = streams.length > 0 ? streams[streams.length - 1] : undefined;
-    #|    if (dest) Stream.finished(dest, finish);
+    #|    const dest = streams[streams.length - 1];
+    #|    Stream.finished(dest, finish);
     #|    return dest;
     #|  };
     #|  const streamMod = Stream;
@@ -1444,13 +1466,14 @@ fn heme_main_bootstrap_js() -> String {
     #|        cb();
     #|      },
     #|      final(cb) {
+    #|        let err = null;
     #|        try {
     #|          fsMod.writeFileSync(p, BufferImpl.concat(chunks));
-    #|          cb();
-    #|          w.emit('close');
     #|        } catch (e) {
-    #|          cb(e);
+    #|          err = e;
     #|        }
+    #|        cb(err);
+    #|        w.emit('close');
     #|      },
     #|    });
     #|    return w;
@@ -1962,27 +1985,32 @@ fn heme_main_bootstrap_js() -> String {
     #|      const mod = { exports: {}, filename: absPath, id: absPath, loaded: false, children: [], paths: [] };
     #|      if (!mainModule) mainModule = mod;
     #|      moduleCache[absPath] = mod;
-    #|      if (traceThis) rawStderr(`EMOON_PROFILE module.begin file=${absPath}\n`);
-    #|      const src = fsMod.readFileSync(absPath, 'utf8');
-    #|      if (absPath.endsWith('.json')) {
-    #|        mod.exports = JSON.parse(src);
+    #|      try {
+    #|        if (traceThis) rawStderr(`EMOON_PROFILE module.begin file=${absPath}\n`);
+    #|        const src = fsMod.readFileSync(absPath, 'utf8');
+    #|        if (absPath.endsWith('.json')) {
+    #|          mod.exports = JSON.parse(src);
+    #|          mod.loaded = true;
+    #|          return mod.exports;
+    #|        }
+    #|        const localReq = makeRequire(dir);
+    #|        mod.require = localReq;
+    #|        const esm = isEsmFile(absPath);
+    #|        const t1 = trace ? nowMs() : 0;
+    #|        if (trace && (traceThis || src.length > 65536)) rawStderr(`EMOON_PROFILE module.read file=${absPath} bytes=${src.length} esm=${esm} ms=${Math.round(t1 - t0)}\n`);
+    #|        const code = esm ? transformEsmToCjs(src) : src;
+    #|        const fn = new Function('exports', 'require', 'module', '__filename', '__dirname', code);
+    #|        const t2 = trace ? nowMs() : 0;
+    #|        if (trace && (traceThis || src.length > 65536)) rawStderr(`EMOON_PROFILE module.compile file=${absPath} ms=${Math.round(t2 - t1)}\n`);
+    #|        fn(mod.exports, localReq, mod, absPath, dir);
+    #|        const t3 = trace ? nowMs() : 0;
+    #|        if (trace && (traceThis || src.length > 65536)) rawStderr(`EMOON_PROFILE module.exec file=${absPath} ms=${Math.round(t3 - t2)}\n`);
     #|        mod.loaded = true;
     #|        return mod.exports;
+    #|      } catch (err) {
+    #|        delete moduleCache[absPath];
+    #|        throw err;
     #|      }
-    #|      const localReq = makeRequire(dir);
-    #|      mod.require = localReq;
-    #|      const esm = isEsmFile(absPath);
-    #|      const t1 = trace ? nowMs() : 0;
-    #|      if (trace && (traceThis || src.length > 65536)) rawStderr(`EMOON_PROFILE module.read file=${absPath} bytes=${src.length} esm=${esm} ms=${Math.round(t1 - t0)}\n`);
-    #|      const code = esm ? transformEsmToCjs(src) : src;
-    #|      const fn = new Function('exports', 'require', 'module', '__filename', '__dirname', code);
-    #|      const t2 = trace ? nowMs() : 0;
-    #|      if (trace && (traceThis || src.length > 65536)) rawStderr(`EMOON_PROFILE module.compile file=${absPath} ms=${Math.round(t2 - t1)}\n`);
-    #|      fn(mod.exports, localReq, mod, absPath, dir);
-    #|      const t3 = trace ? nowMs() : 0;
-    #|      if (trace && (traceThis || src.length > 65536)) rawStderr(`EMOON_PROFILE module.exec file=${absPath} ms=${Math.round(t3 - t2)}\n`);
-    #|      mod.loaded = true;
-    #|      return mod.exports;
     #|    }
     #|    const moduleMod = {
     #|      builtinModules: Object.keys(builtins),
