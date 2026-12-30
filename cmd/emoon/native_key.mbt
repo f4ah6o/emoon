@@ -88,9 +88,9 @@ fn dispatch_native_key(
       let script = "typeof __emoonImeCommit === 'function' && __emoonImeCommit(" +
         Json::string(preedit).stringify() +
         ")"
-      ignore(win.renderer_ctx.eval_json(script, "<ime-commit>"))
+      ignore(win.renderer_eval_json(script, "<ime-commit>"))
       // V8 kAuto microtask policy drains the entire microtask queue recursively in one checkpoint.
-      ignore(win.isolate.perform_microtask_checkpoint())
+      ignore(win.perform_microtask_checkpoint())
       if @env.get_env_var("EMOON_TEST_IME_DIAGNOSTICS") == Some("1") {
         println(
           "emoon: test-ime event=commit id=\{id} utf8_bytes=\{@utf8.encode(preedit).length()}",
@@ -102,9 +102,9 @@ fn dispatch_native_key(
       // Cancel composition only so it cannot collide with plain Esc shortcuts (e.g. Esc x 2).
       win.dom_ime.composition_end("")
       let script = "typeof __emoonImeCancel === 'function' && __emoonImeCancel()"
-      ignore(win.renderer_ctx.eval_json(script, "<ime-cancel>"))
+      ignore(win.renderer_eval_json(script, "<ime-cancel>"))
       // V8 kAuto microtask policy drains the entire microtask queue recursively in one checkpoint.
-      ignore(win.isolate.perform_microtask_checkpoint())
+      ignore(win.perform_microtask_checkpoint())
       if @env.get_env_var("EMOON_TEST_IME_DIAGNOSTICS") == Some("1") {
         println("emoon: test-ime event=cancel id=\{id} utf8_bytes=0")
       }
@@ -115,11 +115,11 @@ fn dispatch_native_key(
       let script = "typeof __emoonDispatchKey === 'function' && (__emoonDispatchKey(" +
         Json::string(key).stringify() +
         "," + flags.to_string() + "), true)"
-      guard win.renderer_ctx.eval_json(script, "<key>") == Some("true") else {
+      guard win.renderer_eval_json(script, "<key>") == Some("true") else {
         return false
       }
       // V8 kAuto microtask policy drains the entire microtask queue recursively in one checkpoint.
-      ignore(win.isolate.perform_microtask_checkpoint())
+      ignore(win.perform_microtask_checkpoint())
       if @env.get_env_var("EMOON_INPUT_DIAGNOSTICS") == Some("1") &&
         (
           key == "Enter" ||
@@ -129,7 +129,7 @@ fn dispatch_native_key(
           key == "Delete"
         ) {
         let diag = match
-          win.renderer_ctx.eval_json(
+          win.renderer_eval_json(
             "JSON.stringify({ key: globalThis.__emoonLastKeyDiag ?? null, ws: globalThis.__emoonWsDiag ?? null })",
             "<key-diag>",
           ) {
@@ -156,6 +156,6 @@ fn flush_native_keys(rt : @electron_v2.ElectronV2Runtime, id : UInt64) -> Unit {
   let probe = "(() => { const e = document.activeElement; return !!e?.isContentEditable && e.textContent === " +
     Json::string(expected).stringify() +
     "; })()"
-  let matched = win.renderer_ctx.eval_json(probe, "<editable-check>") == Some("true")
+  let matched = win.renderer_eval_json(probe, "<editable-check>") == Some("true")
   println("emoon: editable-check id=\{id} matched=\{matched}")
 }

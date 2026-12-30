@@ -1,0 +1,1935 @@
+{
+  "schema": 1,
+  "name": "Visibility separates rendering, diagnostics and pointer input",
+  "windows": {
+    "main": {
+      "size": [
+        520,
+        410
+      ]
+    }
+  },
+  "probes": {
+    "floor": {
+      "id": "floor"
+    },
+    "portFloor": {
+      "id": "portFloor"
+    },
+    "hiddenFloor": {
+      "id": "hiddenFloor"
+    },
+    "next": {
+      "id": "next"
+    },
+    "tile": {
+      "id": "tile"
+    },
+    "child": {
+      "id": "child"
+    },
+    "status0": {
+      "id": "status",
+      "text": "Zero T0 F0 P0 W0 O0 C0 H0 S0"
+    },
+    "status1": {
+      "id": "status",
+      "text": "Zero T1 F0 P0 W0 O0 C0 H0 S0"
+    },
+    "status2": {
+      "id": "status",
+      "text": "Tiny T1 F0 P0 W0 O0 C0 H0 S0"
+    },
+    "status3": {
+      "id": "status",
+      "text": "Tiny T2 F0 P0 W0 O0 C0 H0 S0"
+    },
+    "status4": {
+      "id": "status",
+      "text": "None T2 F0 P0 W0 O0 C0 H0 S0"
+    },
+    "status5": {
+      "id": "status",
+      "text": "None T2 F1 P0 W0 O0 C0 H0 S0"
+    },
+    "status6": {
+      "id": "status",
+      "text": "Hidden T2 F1 P0 W0 O0 C0 H0 S0"
+    },
+    "status7": {
+      "id": "status",
+      "text": "Hidden T2 F2 P0 W0 O0 C0 H0 S0"
+    },
+    "status8": {
+      "id": "status",
+      "text": "Hidden T2 F2 P1 W0 O0 C0 H0 S0"
+    },
+    "status9": {
+      "id": "status",
+      "text": "Hidden T2 F2 P1 W0 O1 C0 H0 S0"
+    },
+    "status10": {
+      "id": "status",
+      "text": "Hidden T2 F2 P1 W1 O1 C0 H0 S85"
+    },
+    "status11": {
+      "id": "status",
+      "text": "Hidden T2 F2 P1 W1 O1 C0 H1 S85"
+    },
+    "status12": {
+      "id": "status",
+      "text": "Child T2 F2 P1 W1 O1 C0 H1 S85"
+    },
+    "status13": {
+      "id": "status",
+      "text": "Child T2 F2 P1 W1 O1 C1 H1 S85"
+    },
+    "status14": {
+      "id": "status",
+      "text": "Child T2 F2 P1 W1 O1 C1 H2 S85"
+    },
+    "status15": {
+      "id": "status",
+      "text": "Restored T2 F2 P1 W1 O1 C1 H2 S85"
+    },
+    "status16": {
+      "id": "status",
+      "text": "Restored T3 F2 P1 W1 O1 C1 H2 S85"
+    }
+  },
+  "steps": [
+    {
+      "id": "open",
+      "window": "main",
+      "observe": [
+        "floor",
+        "portFloor",
+        "hiddenFloor",
+        "next",
+        "status0"
+      ],
+      "ready": [
+        "status0"
+      ]
+    },
+    {
+      "id": "zero",
+      "window": "main",
+      "observe": [
+        "floor",
+        "portFloor",
+        "hiddenFloor",
+        "next",
+        "status1"
+      ],
+      "ready": [
+        "status1"
+      ],
+      "action": {
+        "type": "click",
+        "at": [
+          54,
+          41
+        ]
+      },
+      "checks": [
+        {
+          "probe": "floor",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "open"
+        },
+        {
+          "probe": "floor",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "open"
+        },
+        {
+          "probe": "portFloor",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "open"
+        },
+        {
+          "probe": "portFloor",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "open"
+        },
+        {
+          "probe": "hiddenFloor",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "open"
+        },
+        {
+          "probe": "hiddenFloor",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "open"
+        },
+        {
+          "probe": "next",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "open"
+        },
+        {
+          "probe": "next",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "open"
+        },
+        {
+          "probe": "$scroll",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "open"
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "open"
+        }
+      ]
+    },
+    {
+      "id": "tiny",
+      "window": "main",
+      "observe": [
+        "floor",
+        "portFloor",
+        "hiddenFloor",
+        "next",
+        "tile",
+        "status2"
+      ],
+      "ready": [
+        "status2"
+      ],
+      "action": {
+        "type": "click",
+        "at": [
+          290,
+          340
+        ]
+      },
+      "checks": [
+        {
+          "probe": "floor",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "zero"
+        },
+        {
+          "probe": "floor",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "zero"
+        },
+        {
+          "probe": "portFloor",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "zero"
+        },
+        {
+          "probe": "portFloor",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "zero"
+        },
+        {
+          "probe": "hiddenFloor",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "zero"
+        },
+        {
+          "probe": "hiddenFloor",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "zero"
+        },
+        {
+          "probe": "next",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "zero"
+        },
+        {
+          "probe": "next",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "zero"
+        },
+        {
+          "probe": "$scroll",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "zero"
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "zero"
+        }
+      ]
+    },
+    {
+      "id": "tinyHit",
+      "window": "main",
+      "observe": [
+        "floor",
+        "portFloor",
+        "hiddenFloor",
+        "next",
+        "tile",
+        "status3"
+      ],
+      "ready": [
+        "status3"
+      ],
+      "action": {
+        "type": "click",
+        "at": [
+          54,
+          41
+        ]
+      },
+      "checks": [
+        {
+          "probe": "floor",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "tiny"
+        },
+        {
+          "probe": "floor",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "tiny"
+        },
+        {
+          "probe": "portFloor",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "tiny"
+        },
+        {
+          "probe": "portFloor",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "tiny"
+        },
+        {
+          "probe": "hiddenFloor",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "tiny"
+        },
+        {
+          "probe": "hiddenFloor",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "tiny"
+        },
+        {
+          "probe": "next",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "tiny"
+        },
+        {
+          "probe": "next",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "tiny"
+        },
+        {
+          "probe": "$scroll",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "tiny"
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "tiny"
+        }
+      ]
+    },
+    {
+      "id": "noPointer",
+      "window": "main",
+      "observe": [
+        "floor",
+        "portFloor",
+        "hiddenFloor",
+        "next",
+        "tile",
+        "status4"
+      ],
+      "ready": [
+        "status4"
+      ],
+      "action": {
+        "type": "click",
+        "at": [
+          290,
+          340
+        ]
+      },
+      "checks": [
+        {
+          "probe": "floor",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "tinyHit"
+        },
+        {
+          "probe": "floor",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "tinyHit"
+        },
+        {
+          "probe": "portFloor",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "tinyHit"
+        },
+        {
+          "probe": "portFloor",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "tinyHit"
+        },
+        {
+          "probe": "hiddenFloor",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "tinyHit"
+        },
+        {
+          "probe": "hiddenFloor",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "tinyHit"
+        },
+        {
+          "probe": "next",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "tinyHit"
+        },
+        {
+          "probe": "next",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "tinyHit"
+        },
+        {
+          "probe": "$scroll",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "tinyHit"
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "tinyHit"
+        }
+      ]
+    },
+    {
+      "id": "fallthrough",
+      "window": "main",
+      "observe": [
+        "floor",
+        "portFloor",
+        "hiddenFloor",
+        "next",
+        "tile",
+        "status5"
+      ],
+      "ready": [
+        "status5"
+      ],
+      "action": {
+        "type": "click",
+        "at": [
+          54,
+          41
+        ]
+      },
+      "checks": [
+        {
+          "probe": "floor",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "noPointer"
+        },
+        {
+          "probe": "floor",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "noPointer"
+        },
+        {
+          "probe": "portFloor",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "noPointer"
+        },
+        {
+          "probe": "portFloor",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "noPointer"
+        },
+        {
+          "probe": "hiddenFloor",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "noPointer"
+        },
+        {
+          "probe": "hiddenFloor",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "noPointer"
+        },
+        {
+          "probe": "next",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "noPointer"
+        },
+        {
+          "probe": "next",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "noPointer"
+        },
+        {
+          "probe": "$scroll",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "noPointer"
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "noPointer"
+        }
+      ]
+    },
+    {
+      "id": "hidden",
+      "window": "main",
+      "observe": [
+        "floor",
+        "portFloor",
+        "hiddenFloor",
+        "next",
+        "status6"
+      ],
+      "ready": [
+        "status6"
+      ],
+      "action": {
+        "type": "click",
+        "at": [
+          290,
+          340
+        ]
+      },
+      "checks": [
+        {
+          "probe": "floor",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "fallthrough"
+        },
+        {
+          "probe": "floor",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "fallthrough"
+        },
+        {
+          "probe": "portFloor",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "fallthrough"
+        },
+        {
+          "probe": "portFloor",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "fallthrough"
+        },
+        {
+          "probe": "hiddenFloor",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "fallthrough"
+        },
+        {
+          "probe": "hiddenFloor",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "fallthrough"
+        },
+        {
+          "probe": "next",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "fallthrough"
+        },
+        {
+          "probe": "next",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "fallthrough"
+        },
+        {
+          "probe": "$scroll",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "fallthrough"
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "fallthrough"
+        }
+      ]
+    },
+    {
+      "id": "hiddenHit",
+      "window": "main",
+      "observe": [
+        "floor",
+        "portFloor",
+        "hiddenFloor",
+        "next",
+        "status7"
+      ],
+      "ready": [
+        "status7"
+      ],
+      "action": {
+        "type": "click",
+        "at": [
+          54,
+          41
+        ]
+      },
+      "checks": [
+        {
+          "probe": "floor",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "hidden"
+        },
+        {
+          "probe": "floor",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "hidden"
+        },
+        {
+          "probe": "portFloor",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "hidden"
+        },
+        {
+          "probe": "portFloor",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "hidden"
+        },
+        {
+          "probe": "hiddenFloor",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "hidden"
+        },
+        {
+          "probe": "hiddenFloor",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "hidden"
+        },
+        {
+          "probe": "next",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "hidden"
+        },
+        {
+          "probe": "next",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "hidden"
+        },
+        {
+          "probe": "$scroll",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "hidden"
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "hidden"
+        }
+      ]
+    },
+    {
+      "id": "portHit",
+      "window": "main",
+      "observe": [
+        "floor",
+        "portFloor",
+        "hiddenFloor",
+        "next",
+        "status8"
+      ],
+      "ready": [
+        "status8"
+      ],
+      "action": {
+        "type": "click",
+        "at": [
+          300,
+          45
+        ]
+      },
+      "checks": [
+        {
+          "probe": "floor",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "hiddenHit"
+        },
+        {
+          "probe": "floor",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "hiddenHit"
+        },
+        {
+          "probe": "portFloor",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "hiddenHit"
+        },
+        {
+          "probe": "portFloor",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "hiddenHit"
+        },
+        {
+          "probe": "hiddenFloor",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "hiddenHit"
+        },
+        {
+          "probe": "hiddenFloor",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "hiddenHit"
+        },
+        {
+          "probe": "next",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "hiddenHit"
+        },
+        {
+          "probe": "next",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "hiddenHit"
+        },
+        {
+          "probe": "$scroll",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "hiddenHit"
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "hiddenHit"
+        }
+      ]
+    },
+    {
+      "id": "outsidePort",
+      "window": "main",
+      "observe": [
+        "floor",
+        "portFloor",
+        "hiddenFloor",
+        "next",
+        "status9"
+      ],
+      "ready": [
+        "status9"
+      ],
+      "action": {
+        "type": "click",
+        "at": [
+          350,
+          45
+        ]
+      },
+      "checks": [
+        {
+          "probe": "floor",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "portHit"
+        },
+        {
+          "probe": "floor",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "portHit"
+        },
+        {
+          "probe": "portFloor",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "portHit"
+        },
+        {
+          "probe": "portFloor",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "portHit"
+        },
+        {
+          "probe": "hiddenFloor",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "portHit"
+        },
+        {
+          "probe": "hiddenFloor",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "portHit"
+        },
+        {
+          "probe": "next",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "portHit"
+        },
+        {
+          "probe": "next",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "portHit"
+        },
+        {
+          "probe": "$scroll",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "portHit"
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "portHit"
+        }
+      ]
+    },
+    {
+      "id": "portWheel",
+      "window": "main",
+      "observe": [
+        "floor",
+        "portFloor",
+        "hiddenFloor",
+        "next",
+        "status10"
+      ],
+      "ready": [
+        "status10"
+      ],
+      "action": {
+        "type": "wheel",
+        "at": [
+          300,
+          45
+        ],
+        "direction": "down",
+        "ticks": 1
+      },
+      "checks": [
+        {
+          "probe": "floor",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "outsidePort"
+        },
+        {
+          "probe": "floor",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "outsidePort"
+        },
+        {
+          "probe": "portFloor",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "outsidePort"
+        },
+        {
+          "probe": "portFloor",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "outsidePort"
+        },
+        {
+          "probe": "hiddenFloor",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "outsidePort"
+        },
+        {
+          "probe": "hiddenFloor",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "outsidePort"
+        },
+        {
+          "probe": "next",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "outsidePort"
+        },
+        {
+          "probe": "next",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "outsidePort"
+        },
+        {
+          "probe": "$scroll",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "outsidePort"
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "outsidePort"
+        }
+      ]
+    },
+    {
+      "id": "hiddenChild",
+      "window": "main",
+      "observe": [
+        "floor",
+        "portFloor",
+        "hiddenFloor",
+        "next",
+        "status11"
+      ],
+      "ready": [
+        "status11"
+      ],
+      "action": {
+        "type": "click",
+        "at": [
+          54,
+          221
+        ]
+      },
+      "checks": [
+        {
+          "probe": "floor",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "portWheel"
+        },
+        {
+          "probe": "floor",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "portWheel"
+        },
+        {
+          "probe": "portFloor",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "portWheel"
+        },
+        {
+          "probe": "portFloor",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "portWheel"
+        },
+        {
+          "probe": "hiddenFloor",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "portWheel"
+        },
+        {
+          "probe": "hiddenFloor",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "portWheel"
+        },
+        {
+          "probe": "next",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "portWheel"
+        },
+        {
+          "probe": "next",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "portWheel"
+        },
+        {
+          "probe": "$scroll",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "portWheel"
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "portWheel"
+        }
+      ]
+    },
+    {
+      "id": "visibleChild",
+      "window": "main",
+      "observe": [
+        "floor",
+        "portFloor",
+        "hiddenFloor",
+        "next",
+        "child",
+        "status12"
+      ],
+      "ready": [
+        "status12"
+      ],
+      "action": {
+        "type": "click",
+        "at": [
+          290,
+          340
+        ]
+      },
+      "checks": [
+        {
+          "probe": "floor",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "hiddenChild"
+        },
+        {
+          "probe": "floor",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "hiddenChild"
+        },
+        {
+          "probe": "portFloor",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "hiddenChild"
+        },
+        {
+          "probe": "portFloor",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "hiddenChild"
+        },
+        {
+          "probe": "hiddenFloor",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "hiddenChild"
+        },
+        {
+          "probe": "hiddenFloor",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "hiddenChild"
+        },
+        {
+          "probe": "next",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "hiddenChild"
+        },
+        {
+          "probe": "next",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "hiddenChild"
+        },
+        {
+          "probe": "$scroll",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "hiddenChild"
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "hiddenChild"
+        }
+      ]
+    },
+    {
+      "id": "childHit",
+      "window": "main",
+      "observe": [
+        "floor",
+        "portFloor",
+        "hiddenFloor",
+        "next",
+        "child",
+        "status13"
+      ],
+      "ready": [
+        "status13"
+      ],
+      "action": {
+        "type": "click",
+        "at": [
+          54,
+          221
+        ]
+      },
+      "checks": [
+        {
+          "probe": "floor",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "visibleChild"
+        },
+        {
+          "probe": "floor",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "visibleChild"
+        },
+        {
+          "probe": "portFloor",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "visibleChild"
+        },
+        {
+          "probe": "portFloor",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "visibleChild"
+        },
+        {
+          "probe": "hiddenFloor",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "visibleChild"
+        },
+        {
+          "probe": "hiddenFloor",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "visibleChild"
+        },
+        {
+          "probe": "next",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "visibleChild"
+        },
+        {
+          "probe": "next",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "visibleChild"
+        },
+        {
+          "probe": "$scroll",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "visibleChild"
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "visibleChild"
+        }
+      ]
+    },
+    {
+      "id": "childClipped",
+      "window": "main",
+      "observe": [
+        "floor",
+        "portFloor",
+        "hiddenFloor",
+        "next",
+        "child",
+        "status14"
+      ],
+      "ready": [
+        "status14"
+      ],
+      "action": {
+        "type": "click",
+        "at": [
+          111,
+          221
+        ]
+      },
+      "checks": [
+        {
+          "probe": "floor",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "childHit"
+        },
+        {
+          "probe": "floor",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "childHit"
+        },
+        {
+          "probe": "portFloor",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "childHit"
+        },
+        {
+          "probe": "portFloor",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "childHit"
+        },
+        {
+          "probe": "hiddenFloor",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "childHit"
+        },
+        {
+          "probe": "hiddenFloor",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "childHit"
+        },
+        {
+          "probe": "next",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "childHit"
+        },
+        {
+          "probe": "next",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "childHit"
+        },
+        {
+          "probe": "$scroll",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "childHit"
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "childHit"
+        }
+      ]
+    },
+    {
+      "id": "restored",
+      "window": "main",
+      "observe": [
+        "floor",
+        "portFloor",
+        "hiddenFloor",
+        "next",
+        "tile",
+        "status15"
+      ],
+      "ready": [
+        "status15"
+      ],
+      "action": {
+        "type": "click",
+        "at": [
+          290,
+          340
+        ]
+      },
+      "checks": [
+        {
+          "probe": "floor",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "childClipped"
+        },
+        {
+          "probe": "floor",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "childClipped"
+        },
+        {
+          "probe": "portFloor",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "childClipped"
+        },
+        {
+          "probe": "portFloor",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "childClipped"
+        },
+        {
+          "probe": "hiddenFloor",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "childClipped"
+        },
+        {
+          "probe": "hiddenFloor",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "childClipped"
+        },
+        {
+          "probe": "next",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "childClipped"
+        },
+        {
+          "probe": "next",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "childClipped"
+        },
+        {
+          "probe": "$scroll",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "childClipped"
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "childClipped"
+        }
+      ]
+    },
+    {
+      "id": "restoredHit",
+      "window": "main",
+      "observe": [
+        "floor",
+        "portFloor",
+        "hiddenFloor",
+        "next",
+        "tile",
+        "status16"
+      ],
+      "ready": [
+        "status16"
+      ],
+      "action": {
+        "type": "click",
+        "at": [
+          54,
+          41
+        ]
+      },
+      "checks": [
+        {
+          "probe": "floor",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "restored"
+        },
+        {
+          "probe": "floor",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "restored"
+        },
+        {
+          "probe": "portFloor",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "restored"
+        },
+        {
+          "probe": "portFloor",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "restored"
+        },
+        {
+          "probe": "hiddenFloor",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "restored"
+        },
+        {
+          "probe": "hiddenFloor",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "restored"
+        },
+        {
+          "probe": "next",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "restored"
+        },
+        {
+          "probe": "next",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "restored"
+        },
+        {
+          "probe": "$scroll",
+          "axis": "x",
+          "range": [
+            0,
+            0
+          ],
+          "from": "restored"
+        },
+        {
+          "probe": "$scroll",
+          "axis": "y",
+          "range": [
+            0,
+            0
+          ],
+          "from": "restored"
+        }
+      ]
+    }
+  ]
+}

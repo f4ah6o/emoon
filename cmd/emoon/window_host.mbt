@@ -977,18 +977,22 @@ fn register_navigation_modules(
 ) -> Int {
   match resources {
     AppResources =>
-      match app_dir {
-        Some(path) => {
-          let root = @utf8.encode(path)
-          install_module_root(win.renderer_ctx.raw, root, root.length())
+      if win.has_custom_renderer_realm() {
+        0
+      } else {
+        match app_dir {
+          Some(path) => {
+            let root = @utf8.encode(path)
+            install_module_root(win.renderer_ctx.raw, root, root.length())
+          }
+          None => 0
         }
-        None => 0
       }
     UrlResources(bundle) => {
       for _, resource in bundle.resources {
         ignore((resource.status, resource.headers, resource.imports))
         let source = @utf8.decode_lossy(resource.body[:])
-        guard win.renderer_ctx.register_module(
+        guard win.renderer_register_module(
           resource.parent,
           resource.reference,
           resource.url,
@@ -1124,7 +1128,7 @@ fn run_renderer(
     geometry(m, scratch.committed_scroll(uid))
   }
   let mut scratch_revision = -1.0
-  guard win.renderer_ctx.install_measure(fn(request) {
+  guard win.renderer_install_measure(fn(request) {
     let snapshot = try { @json.parse(request) } catch { _ => return "" }
     if snapshot is { "uid": Number(uid,..), .. } {
       guard live.committed_geometry(uid.to_int()) is Some(m) else {
@@ -1176,14 +1180,14 @@ fn run_renderer(
     ";" + @electron_v2.web_primitives_js() +
     ";\n" + @electron_v2.svg_parser_js() + ";\n" +
     "document.readyState = 'loading';"
-  match win.renderer_ctx.eval_script(setup, page) {
+  match win.renderer_eval_script(setup, page) {
     Ok(_) => ()
     Err(e) => {
       if diag { println("emoon: renderer setup error: " + e) }
       return -7
     }
   }
-  match win.renderer_ctx.eval_script(renderer_location_script(input), page) {
+  match win.renderer_eval_script(renderer_location_script(input), page) {
     Ok(_) => ()
     Err(e) => {
       if diag { println("emoon: renderer location error: " + e) }
@@ -1194,7 +1198,7 @@ fn run_renderer(
   let body_call = "globalThis.innerWidth=\{live.viewport_w};globalThis.innerHeight=\{live.viewport_h};__emoonSetBodyHtml(" +
     Json::string(input.html).stringify() + "," + Json::array(sheet_slots).stringify() +
     ");"
-  match win.renderer_ctx.eval_script(body_call, page) {
+  match win.renderer_eval_script(body_call, page) {
     Ok(_) => ()
     Err(e) => {
       if diag { println("emoon: renderer body error: " + e) }
@@ -1202,7 +1206,7 @@ fn run_renderer(
     }
   }
   install_renderer_resources(win)
-  guard win.isolate.perform_microtask_checkpoint() is Ok(_) else { return -7 }
+  guard win.perform_microtask_checkpoint() is Ok(_) else { return -7 }
   let mut renderer_log_path = page
   let mut found_renderer_path = false
   for script in scripts {
@@ -1236,12 +1240,12 @@ fn run_renderer(
         let enter_script = "(() => { const s = document.createElement('script'); s._emoonEvaluated = true; const u = " +
           Json::string(script_url).stringify() +
           "; if (u) s.src = u; document.head.appendChild(s); document.currentScript = s; })()"
-        ignore(win.renderer_ctx.eval_script(enter_script, "<script-enter>"))
-        let res = win.renderer_ctx.eval_script(code, filename)
-        ignore(win.renderer_ctx.eval_script("document.currentScript = null;", "<script-exit>"))
+        ignore(win.renderer_eval_script(enter_script, "<script-enter>"))
+        let res = win.renderer_eval_script(code, filename)
+        ignore(win.renderer_eval_script("document.currentScript = null;", "<script-exit>"))
         res
       }
-      Module => win.renderer_ctx.eval_module(code, filename)
+      Module => win.renderer_eval_module(code, filename)
     }
     match result {
       Ok(_) => ()
@@ -1250,7 +1254,7 @@ fn run_renderer(
         return -7
       }
     }
-    guard win.isolate.perform_microtask_checkpoint() is Ok(_) else { return -7 }
+    guard win.perform_microtask_checkpoint() is Ok(_) else { return -7 }
   }
   // wait_dispatch owns this document until we return. Main is still
   // waiting for the navigation call, so never wait for IPC or retain a continuation.
@@ -1264,19 +1268,24 @@ fn run_renderer(
     #|window.dispatchEvent(new Event('load'));
   for task in [interactive, complete] {
     if has_preload {
-      guard win.preload_ctx.eval_script(task, page) is Ok(_) else { return -5 }
+      guard win.preload_eval_script(task, page) is Ok(_) else { return -5 }
     }
-    match win.renderer_ctx.eval_script(task, page) {
+    match win.renderer_eval_script(task, page) {
       Ok(_) => ()
       Err(e) => {
         if diag { println("emoon: renderer lifecycle error: " + e) }
         return -7
       }
     }
-    guard win.isolate.perform_microtask_checkpoint() is Ok(_) else { return -7 }
+    guard win.perform_microtask_checkpoint() is Ok(_) else { return -7 }
   }
   ipc_stage_outbox(rt, id, true)
   guard sync_renderer_dom(rt, id) else { return -3 }
+  if win.has_custom_renderer_realm() || diag {
+    println(
+      "emoon: renderer_backend id=\{id} backend=\{win.renderer_backend_name()} v8_renderer_contexts=\{rt.v8_renderer_contexts_created()}",
+    )
+  }
   println("emoon: executed renderer id=\{id} path=\{renderer_log_path}")
   0
 }
@@ -1321,10 +1330,10 @@ fn run_frame_timers(
 ) -> Bool {
   guard frame is Some((start, last)) else { return false }
   let timers = "typeof __emoonRunTimers === 'function' && __emoonRunTimers([\{start},\{last}])"
-  guard win.renderer_ctx.eval_json(timers, "<frame-timers>") == Some("true") else {
+  guard win.renderer_eval_json(timers, "<frame-timers>") == Some("true") else {
     return false
   }
-  ignore(win.isolate.perform_microtask_checkpoint())
+  ignore(win.perform_microtask_checkpoint())
   true
 }
 
@@ -1343,7 +1352,7 @@ fn sync_renderer_dom(
     println("emoon: sync_renderer_dom id=\{id} failed: unknown window")
     return false
   }
-  guard win.renderer_ctx.eval_json("__emoonLayoutSnapshot(\{win.layout.viewport_w},\{win.layout.viewport_h})", "<serialize>") is Some(json) else {
+  guard win.renderer_eval_json("__emoonLayoutSnapshot(\{win.layout.viewport_w},\{win.layout.viewport_h})", "<serialize>") is Some(json) else {
     println("emoon: sync_renderer_dom id=\{id} failed: layout snapshot eval returned none")
     return false
   }
@@ -1396,7 +1405,7 @@ fn sync_renderer_dom(
       }
     }
     let script = "__emoonDeliverSizes(" + Json::array(rows).stringify() + ")"
-    if win.renderer_ctx.eval_json(script, "<resize>") == Some("true") {
+    if win.renderer_eval_json(script, "<resize>") == Some("true") {
       changed = true
     }
   }
@@ -1406,7 +1415,7 @@ fn sync_renderer_dom(
     win.defer_layout_resync()
   }
   if changed {
-    ignore(win.isolate.perform_microtask_checkpoint())
+    ignore(win.perform_microtask_checkpoint())
     if pass < 2 {
       return sync_renderer_dom(
         rt, id, pass=pass + 1, pointer_pending~, check_timers~, timer_frame~,
@@ -1420,7 +1429,7 @@ fn sync_renderer_dom(
     snapshot is { "pointer": [Number(x,..), Number(y,..)], .. } &&
     update_pointer(win, x, y, false)
   if moved {
-    ignore(win.isolate.perform_microtask_checkpoint())
+    ignore(win.perform_microtask_checkpoint())
   }
   // Layout can take longer than a pending renderer timeout. After size
   // delivery and pointer transitions, reconcile a newly due batch before
@@ -1472,7 +1481,7 @@ fn update_pointer(
     win.layout.wheel_target(x, y).to_string()
   }
   let script = "typeof __emoonPointerAt === 'function' && __emoonPointerAt(\{target},\{x},\{y},\{moved})"
-  win.renderer_ctx.eval_json(script, "<pointer>") == Some("true")
+  win.renderer_eval_json(script, "<pointer>") == Some("true")
 }
 
 ///|
@@ -1481,7 +1490,7 @@ fn update_pointer(
 fn leave_pointer(win : @electron_v2.ManagedWindow, x : Double, y : Double) -> Bool {
   if !win.document_started { return false }
   let script = "typeof __emoonPointerLeave === 'function' && __emoonPointerLeave(\{x},\{y})"
-  win.renderer_ctx.eval_json(script, "<pointer-leave>") == Some("true")
+  win.renderer_eval_json(script, "<pointer-leave>") == Some("true")
 }
 
 ///|
@@ -1501,11 +1510,11 @@ fn dispatch_pointer_click(
   let script = "__emoonPointerClick(" +
     Json::string(target).stringify() +
     ",\{x},\{y},\{uid})"
-  guard win.renderer_ctx.eval_json(script, "<input>") == Some("true") else {
+  guard win.renderer_eval_json(script, "<input>") == Some("true") else {
     return
   }
   // V8 kAuto microtask policy drains the entire microtask queue recursively in one checkpoint.
-  ignore(win.isolate.perform_microtask_checkpoint())
+  ignore(win.perform_microtask_checkpoint())
   win.record_click(x, y)
   if sync_renderer_dom(rt, window_id) {
     println("emoon: dispatched click id=\{window_id} target=\{target}")
@@ -1522,12 +1531,13 @@ fn pump_renderer_timers(rt : @electron_v2.ElectronV2Runtime) -> Unit {
     match rt.windows.get(id) {
       Some(win) =>
         if win.document_started {
+          let bridge_changed = win.flush_bridge_settlements()
           let probe = "typeof __emoonRunTimers === 'function' && __emoonRunTimers()"
-          let timer_changed = win.renderer_ctx.eval_json(probe, "<timers>") == Some("true")
+          let timer_changed = win.renderer_eval_json(probe, "<timers>") == Some("true")
           let layout_pending = win.take_layout_resync()
-          if timer_changed || layout_pending {
+          if bridge_changed || timer_changed || layout_pending {
             // V8 kAuto microtask policy drains the entire microtask queue recursively in one checkpoint.
-            ignore(win.isolate.perform_microtask_checkpoint())
+            ignore(win.perform_microtask_checkpoint())
             ignore(sync_renderer_dom(rt, id))
           }
         }
@@ -1566,13 +1576,13 @@ fn pump_ui(rt : @electron_v2.ElectronV2Runtime) -> Unit {
           9 =>
             if rt.windows.get(event.window_id) is Some(win) {
               let changed = leave_pointer(win, event.x, event.y)
-              ignore(win.isolate.perform_microtask_checkpoint())
+              ignore(win.perform_microtask_checkpoint())
               if changed { ignore(sync_renderer_dom(rt, event.window_id)) }
             }
           2 =>
             if rt.windows.get(event.window_id) is Some(win) {
               let changed = update_pointer(win, event.x, event.y, true)
-              ignore(win.isolate.perform_microtask_checkpoint())
+              ignore(win.perform_microtask_checkpoint())
               if changed { ignore(sync_renderer_dom(rt, event.window_id)) }
             }
           1 =>

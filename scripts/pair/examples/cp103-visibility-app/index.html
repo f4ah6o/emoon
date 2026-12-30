@@ -1,0 +1,50 @@
+<!doctype html><html><head><meta charset="utf-8"><style>
+html,*{scrollbar-width:none}body{margin:0;background:white;color:#203342;font:14px/20px Arial}
+#floor{position:absolute;left:10px;top:10px;width:220px;height:160px;background:#b4d8ba}
+#tile{position:absolute;left:24px;top:18px;width:120px;height:40px;background:#422360;border:2px solid #224488;opacity:0}
+#portFloor{position:absolute;left:250px;top:10px;width:230px;height:156px;background:#d0e6fb}
+#port{width:90px;height:105px;overflow:auto;opacity:0}
+#wide{position:relative;isolation:isolate;width:320px;height:190px}
+#portTile{position:absolute;z-index:-1;left:24px;top:18px;width:180px;height:46px;background:#422360}
+#hiddenFloor{position:absolute;left:10px;top:190px;width:220px;height:120px;background:#b4d8ba}
+#hidden{position:relative;width:90px;height:80px;overflow:hidden;visibility:hidden;background:#bf2834}
+#child{position:absolute;left:24px;top:18px;width:120px;height:48px;background:#422360;visibility:inherit}
+#chrome{position:absolute;left:250px;top:190px;width:190px;height:110px;visibility:hidden;background:#bf2834;color:#422360}
+#chrome input{width:130px;height:30px}
+#chrome ol{margin:0;padding:0 24px}
+#next{position:absolute;left:250px;top:320px;width:90px;height:36px}
+#status{position:absolute;left:10px;top:365px;width:490px;height:30px}
+</style></head><body><main id="floor"><aside id="tile"></aside></main>
+<article id="portFloor"><main id="port"><section id="wide"><aside id="portTile"></aside></section></main></article>
+<article id="hiddenFloor"><main id="hidden"><aside id="child"></aside></main></article>
+<article id="chrome"><input id="field" value="field"><ol><li>item</li></ol></article>
+<button id="next">Next</button><div id="status">Starting</div>
+<script>
+const g=id=>document.getElementById(id),tile=g('tile'),child=g('child'),status=g('status'),port=g('port')
+let mode=0,t=0,f=0,p=0,pw=0,o=0,c=0,h=0
+const names=['Zero','Tiny','None','Hidden','Child','Restored']
+const show=()=>status.textContent=names[mode]+' T'+t+' F'+f+' P'+p+' W'+pw+' O'+o+' C'+c+' H'+h+' S'+port.scrollTop
+document.body.addEventListener('click',e=>{
+ const id=e.target.id
+ if(id==='tile')t++
+ else if(id==='floor')f++
+ else if(id==='portTile')p++
+ else if(id==='portFloor')o++
+ else if(id==='child')c++
+ else if(id==='hiddenFloor')h++
+ else return
+ show()
+})
+port.addEventListener('scroll',show)
+g('portTile').addEventListener('wheel',()=>{pw++;show()})
+g('next').onclick=()=>{
+ mode++
+ if(mode===1)tile.style.opacity='0.0001'
+ if(mode===2)tile.style.pointerEvents='none'
+ if(mode===3){tile.style.pointerEvents='auto';tile.style.opacity='1';tile.style.visibility='hidden'}
+ if(mode===4)child.style.visibility='visible'
+ if(mode===5){tile.style.visibility='visible';child.style.visibility='inherit'}
+ show()
+}
+show()
+</script></body></html>

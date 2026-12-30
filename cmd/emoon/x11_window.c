@@ -7,10 +7,20 @@
 #include <stdint.h>
 
 #if defined(__linux__)
+#include <ctype.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 #include <xcb/xcb.h>
+
+static int has_non_empty_display(void) {
+  const char *display = getenv("DISPLAY");
+  if (!display) return 0;
+  for (const unsigned char *p = (const unsigned char *)display; *p; p++) {
+    if (!isspace(*p)) return 1;
+  }
+  return 0;
+}
 
 static xcb_atom_t window_atom(xcb_connection_t *c, const char *name) {
   xcb_intern_atom_reply_t *r = xcb_intern_atom_reply(
@@ -72,7 +82,7 @@ static int bind_or_raise(xcb_connection_t *c, int screen, uint32_t id, int raise
 
 int32_t emoon_x11_window_action(int32_t id, int32_t raise) {
 #if defined(__linux__)
-  if (id <= 0) return -1;
+  if (id <= 0 || !has_non_empty_display()) return -1;
   int screen = 0;
   xcb_connection_t *c = xcb_connect(NULL, &screen);
   if (!c) return -1;

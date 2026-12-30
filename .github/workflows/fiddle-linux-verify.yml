@@ -203,6 +203,7 @@ jobs:
             _work/cp21-fixture-failure/cp100-button-controls/startup-stderr.txt
             _work/cp21-fixture-failure/cp100-generated-targets/startup-stderr.txt
             _work/cp21-fixture-failure/cp102-translated-overflow/startup-stderr.txt
+            _work/cp21-fixture-failure/cp103-visibility/startup-stderr.txt
 
       - name: Verify E0 real linked X11/Xvfb vertical slice (5 consecutive runs)
         run: |

@@ -2622,3 +2622,23 @@ test('CP102 translated fixture requests and reports actual owners separately acr
     assert.deepEqual([inner.scrollLeft,inner.scrollTop],[i>=7?70:0,i>=7?28:0])
   }
 })
+
+test('CP103 visibility fixture retains native target identity and committed invisible scrolling', () => {
+  const win=renderer(),doc=win.document
+  const html=readFileSync(new URL('../pair/examples/cp103-visibility-app/index.html',import.meta.url),'utf8')
+  const css=[...html.matchAll(/<style[^>]*>([\s\S]*?)<\/style>/g)].map(x=>x[1])
+  win.__emoonSetBodyHtml(html,css.map((_,i)=>['style',i]))
+  runInNewContext(/<script>([\s\S]*?)<\/script>/.exec(html)[1],win)
+  const scenario=JSON.parse(readFileSync(new URL('../pair/examples/cp103-visibility.json',import.meta.url),'utf8'))
+  const port=doc.getElementById('port'),portTile=doc.getElementById('portTile')
+  const routed=['','tile','next','tile','next','floor','next','floor','portTile','portFloor','','hiddenFloor','next','child','hiddenFloor','next','tile']
+  for(const [i,step] of scenario.steps.entries()){
+    win.__emoonLayoutSnapshot(520,410)
+    if(step.action?.type==='wheel')win.__emoonWheel(portTile._uid,...step.action.at,0,120)
+    else if(step.action)assert.equal(win.__emoonPointerClick(routed[i],...step.action.at,-1),true)
+    win.__emoonLayoutSnapshot(520,410)
+    win.__emoonScrollMetrics([[port._uid,0,i>=10?85:0,90,105,320,190]])
+    assert.equal(doc.getElementById('status').textContent,scenario.probes[step.ready[0]].text)
+    assert.equal(port.scrollTop,i>=10?85:0)
+  }
+})

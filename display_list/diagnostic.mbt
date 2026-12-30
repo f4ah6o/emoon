@@ -80,12 +80,16 @@ fn diagnostic_boxes(
   requested : Map[String, Bool]?,
 ) -> String {
   let opacity = parent_opacity * node.paint.opacity
-  if !node.paint.should_render() || opacity <= 0.001 {
-    return ""
-  }
   let x = ox + node.x
   let y = oy + node.y
-  let aliases = ids.get(node.id).unwrap_or([])
+  // Frame probes use Element.checkVisibility with opacity and visibility.
+  // Hidden children still contribute textContent, and a visible descendant
+  // can override an ancestor's visibility. Only zero opacity hides a group.
+  let aliases = if node.paint.visibility is Visible && opacity > 0.0 {
+    ids.get(node.id).unwrap_or([])
+  } else {
+    []
+  }
   // The text is only available after visiting children. Reserve slots in
   // pre-order so an occurrence index follows document order for nested hits.
   let slot = rows.length()

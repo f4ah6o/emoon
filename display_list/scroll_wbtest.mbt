@@ -3186,3 +3186,119 @@ test "a negative transform does not shorten the original in-flow area" {
   let tile = scrolled_box(page, "tile")
   assert_eq((tile.x, tile.y), (-14.0, -8.0))
 }
+
+///|
+test "transparent controls take clicks and wheel input without painting their ink" {
+  let page = LiveDomLayout::new(300, 200)
+  let html =
+    #|<main id="floor" data-crater-domid="1"><aside id="tile" data-crater-domid="2"></aside></main>
+  let css =
+    #|body{margin:0}main{position:relative;width:200px;height:120px;background:#b4d8ba}
+    #|aside{position:absolute;left:24px;top:18px;width:120px;height:40px;background:#422360;border:2px solid #224488}
+  for alpha in ["0", "0.0001"] {
+    page.set_document(html, css=[css + "aside{opacity:\{alpha}}"])
+    let dl = page.ensure_layout()
+    assert_eq(dl.hit_test_id(50, 31), Some("tile"))
+    assert_eq(page.wheel_target(50, 31), 2)
+    assert_eq(dl.hit_test_id(12, 31), Some("floor"))
+    assert_true(!dl.cmds.any(fn(c) {
+      c.op == 1 && ((c.rgba >> 8) == 0x422360U || (c.rgba >> 8) == 0x224488U)
+    }))
+  }
+  for rule in ["opacity:0;pointer-events:none", "visibility:hidden"] {
+    page.set_document(html, css=[css + "aside{\{rule}}"])
+    assert_eq(page.ensure_layout().hit_test_id(50, 31), Some("floor"))
+    assert_eq(page.wheel_target(50, 31), 1)
+  }
+}
+
+///|
+test "an invisible scrollport still routes wheel input and clips a negative level" {
+  let page = LiveDomLayout::new(340, 240)
+  let html =
+    #|<article id="base" data-crater-domid="1"><main id="port" data-crater-domid="2"><section data-crater-domid="3"><aside id="tile" data-crater-domid="4"></aside></section></main></article>
+  let css =
+    #|html,*{scrollbar-width:none}body{margin:0}article{width:230px;height:156px}
+    #|main{width:90px;height:105px;overflow:auto;opacity:0}section{position:relative;opacity:1;isolation:isolate;width:320px;height:190px}
+    #|aside{position:absolute;z-index:-1;left:24px;top:18px;width:180px;height:46px;background:#422360}
+  page.set_document(html, css=[css])
+  let dl = page.ensure_layout()
+  assert_eq(dl.hit_test_id(50, 35), Some("tile"))
+  assert_eq(page.wheel_target(50, 35), 4)
+  assert_eq(dl.hit_test_id(90, 35), Some("base"))
+  assert_eq(page.wheel_target(90, 35), 1)
+  assert_true(!dl.cmds.any(fn(c) { c.op == 1 && (c.rgba >> 8) == 0x422360U }))
+  assert_eq(page.wheel(50, 35, 0, 38), Some(2))
+  assert_true(page.ensure_layout().hit_test_id(50, 35) != Some("tile"))
+  assert_eq(page.committed_scroll(2), Some((320.0, 190.0, 0.0, 38.0)))
+}
+
+///|
+test "a visible descendant can opt back in under a visibility-hidden clip" {
+  let page = LiveDomLayout::new(320, 240)
+  let html =
+    #|<article id="base" data-crater-domid="1"><main id="hidden" data-crater-domid="2"><aside id="tile" data-crater-domid="3"></aside></main></article>
+  let css =
+    #|body{margin:0}article{width:220px;height:160px}
+    #|main{position:relative;width:90px;height:80px;overflow:hidden;visibility:hidden;background:#bf2834}
+    #|aside{position:absolute;left:24px;top:18px;width:120px;height:48px;background:#422360}
+  for show in [false, true] {
+    let extra = if show { "aside{visibility:visible}" } else { "" }
+    page.set_document(html, css=[css + extra])
+    let dl = page.ensure_layout()
+    assert_eq(dl.hit_test_id(48, 35), if show { Some("tile") } else { Some("base") })
+    assert_eq(page.wheel_target(48, 35), if show { 3 } else { 1 })
+    assert_eq(dl.hit_test_id(12, 35), Some("base"))
+    assert_eq(dl.hit_test_id(91, 35), Some("base"))
+    assert_true(!dl.cmds.any(fn(c) { c.op == 1 && c.rgba == 0xbf2834ffU }))
+    assert_eq(dl.cmds.any(fn(c) { c.op == 1 && c.rgba == 0x422360ffU }), show)
+  }
+}
+
+///|
+test "visible frame probes and transparent hit targets follow different CSS rules" {
+  let page = LiveDomLayout::new(340, 240)
+  let html =
+    #|<main id="outer"><div id="panel">a<span id="child">b</span></div></main>
+  let css =
+    #|body{margin:0}main{width:260px;height:160px}div{width:160px;height:84px}span{display:block;width:128px;height:40px}
+  let keys = Map([("outer", true), ("panel", false), ("child", false)])
+  for (parent, child, panel_visible, child_visible, hit) in [
+    ("visibility:hidden", "inherit", false, false, false),
+    ("visibility:hidden", "visible", false, true, true),
+    ("visibility:collapse", "initial", false, true, true),
+    ("display:contents;visibility:hidden", "visible", false, true, true),
+    ("display:contents;visibility:hidden", "unset", false, false, false),
+    ("opacity:0", "visible", false, false, true),
+    ("opacity:0.0001", "visible", true, true, true),
+  ] {
+    page.set_document(html, css=[css + "div{\{parent}}span{visibility:\{child}}"])
+    let rows = page.prepare_frame_probes(keys, []).stringify()
+    assert_true(rows.contains("\"text\":\"ab\""))
+    assert_eq(rows.contains("\"id\":\"panel\""), panel_visible)
+    assert_eq(rows.contains("\"id\":\"child\""), child_visible)
+    let dl = page.ensure_layout()
+    assert_eq(dl.hit_test_id(10, 30) == Some("child"), hit)
+  }
+}
+
+///|
+test "hidden control chrome, input runs and ordered markers leave no visible ink" {
+  let page = LiveDomLayout::new(320, 240)
+  let css =
+    #|body{margin:0}main{width:168px;height:90px;overflow:auto}section{height:180px}
+    #|input{display:block;width:130px;height:30px;font:15px/20px sans-serif}
+    #|main::-webkit-scrollbar{width:10px;height:10px}
+  for (html, selector) in [
+    ("<input value='field'>", "input"),
+    ("<main><section></section></main>", "main"),
+    ("<ol><li>item</li></ol>", "ol"),
+    ("<article>plain text<br><div>other</div></article>", "article"),
+  ] {
+    page.set_document(html, css=[css + selector + "{visibility:hidden}"])
+    let dl = page.ensure_layout()
+    assert_true(dl.cmds.all(fn(c) { c.op == 3 || c.op == 4 }))
+    assert_eq(dl.text_pool.length(), 0)
+    assert_true(dl.boxes.all(b => b.tag != "scrollbar"))
+  }
+}

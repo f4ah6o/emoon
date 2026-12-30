@@ -4,6 +4,22 @@
 #include <stdio.h>
 #include <stdlib.h>
 
+moonbit_bytes_t emoon_ffi_random_hex_16(void) {
+  uint8_t raw[16];
+  FILE* f = fopen("/dev/urandom", "rb");
+  if (!f) return moonbit_make_bytes(0, 0);
+  size_t got = fread(raw, 1, sizeof(raw), f);
+  fclose(f);
+  if (got != sizeof(raw)) return moonbit_make_bytes(0, 0);
+  static const char hex[] = "0123456789abcdef";
+  moonbit_bytes_t out = moonbit_make_bytes(32, 0);
+  for (size_t i = 0; i < sizeof(raw); i++) {
+    out[i * 2] = (uint8_t)hex[(raw[i] >> 4) & 0x0f];
+    out[i * 2 + 1] = (uint8_t)hex[raw[i] & 0x0f];
+  }
+  return out;
+}
+
 moonbit_bytes_t emoon_ffi_real_path(moonbit_bytes_t path, int32_t len) {
   if (path == NULL || len <= 0) return moonbit_make_bytes(0, 0);
   char* copy = (char*)malloc((size_t)len + 1);

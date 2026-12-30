@@ -461,6 +461,10 @@ fn expand_flex_contents(
   }
   if (node.id == "textarea" || node.id.has_prefix("textarea#") || node.id.has_prefix("textarea.")) &&
      s.font_family == "serif" { s.font_family = "monospace" }
+  if s.visibility is Visible && node.dom_id is Some(uid) &&
+    hints.hidden_visibility.contains(uid) {
+    s.visibility = Hidden
+  }
   if node.dom_id is Some(uid) && hints.clip_svg.contains(uid) {
     s.overflow_x = Hidden
     s.overflow_y = Hidden
@@ -495,6 +499,7 @@ fn expand_flex_contents(
   for i in 0..<node.children.length() {
     let child = node.children[i]
     if child.id == "#text" {
+      if s.visibility != Visible { child.style.visibility = s.visibility }
       if (node.id == "textarea" || node.id.has_prefix("textarea#") || node.id.has_prefix("textarea.")) &&
          child.style.font_family == "serif" {
         child.style.font_family = "monospace"
@@ -1307,7 +1312,7 @@ fn layout_document(
     live_anchors: Map([]),
     families: Map([]), normal_text: Map([]), normal_lines: Map([]), placed_text: Map([]),
     auto_inputs: Map([]), button_edges: Map([]),
-    autospace: Map([]), clip_svg: Map([]),
+    autospace: Map([]), clip_svg: Map([]), hidden_visibility: Map([]),
     wrapped: Map([]),
     markers: Map([]),
     corner_shapes: Map([]), placed_corners: Map([]), pseudo_hosts: Map([]),
@@ -1736,13 +1741,12 @@ fn collect_node(
   level : PaintLevel?,
   tail? : PaintLevel? = None,
 ) -> Unit {
-  if !node.paint.should_render() {
-    return
-  }
+  // Even when no ink is visible, retain the clip and stacking order
+  // for hit testing. A visibility:hidden parent can contain visible
+  // children, while the opacity of an entire group multiplies down.
   let opacity = parent_opacity * node.paint.opacity
-  if opacity <= 0.001 {
-    return
-  }
+  let visible_box = node.paint.visibility is Visible
+  let draw_ink = visible_box && opacity > 0.001
   let x = ox + node.x
   let y = oy + node.y
   let w = node.width
@@ -1801,8 +1805,8 @@ fn collect_node(
     // Keep diagnostics and the host rectangle unchanged. Only the
     // input region extends into the generated box, respecting its clip.
     let input_id = pseudo_host.unwrap_or(box.id)
-    let can_hit = pseudo_host is Some(_) ||
-      ((box.id != "" || body_surface) && !source.inert.contains(box.id))
+    let can_hit = visible_box && (pseudo_host is Some(_) ||
+      ((box.id != "" || body_surface) && !source.inert.contains(box.id)))
     if clips || can_hit {
       let visible = intersect_clip(box, clip)
       if clips {
@@ -1829,7 +1833,7 @@ fn collect_node(
         }
       }
     }
-    if !node.paint.background_color.is_transparent() {
+    if draw_ink && !node.paint.background_color.is_transparent() {
       let bg = pack_rgba_with_opacity(node.paint.background_color, opacity)
       if mask is Some((src,_)) {
         source.icons.emit_svg(if is_svg_path(src) { local_icon(src) } else { src }, x, y, w, h, (bg & 255U).to_double() / 255.0, cmds, text_bytes, tint=Some(bg), turns=image_turns(node))
@@ -1841,12 +1845,12 @@ fn collect_node(
         }
       }
     }
-    if mask is None { paint_inset_rings(cmds, box, node.paint, opacity, power) }
+    if draw_ink && mask is None { paint_inset_rings(cmds, box, node.paint, opacity, power) }
     let bt = node.paint.border_top_width
     let br = node.paint.border_right_width
     let bb = node.paint.border_bottom_width
     let bl = node.paint.border_left_width
-    if bt > 0.0 && bt == br && bt == bb && bt == bl && !node.paint.border_top_color.is_transparent() &&
+    if draw_ink && bt > 0.0 && bt == br && bt == bb && bt == bl && !node.paint.border_top_color.is_transparent() &&
        node.paint.border_top_color == node.paint.border_bottom_color &&
        node.paint.border_top_color == node.paint.border_left_color &&
        node.paint.border_top_color == node.paint.border_right_color {
@@ -1854,10 +1858,10 @@ fn collect_node(
       if (bc & 0xFFU) > 0U {
         paint_box(cmds, box, node.paint, bc, bt, power)
       }
-    } else if bt > 0 || bb > 0 || bl > 0 || br > 0 {
+    } else if draw_ink && (bt > 0 || bb > 0 || bl > 0 || br > 0) {
       paint_border_edges(cmds, box, node.paint, opacity)
     }
-    if node.src is Some(src) {
+    if draw_ink && node.src is Some(src) {
       let before = cmds.length()
       let image = if node.tag == "svg" {
         inline_svg_source(src)
@@ -1871,7 +1875,7 @@ fn collect_node(
     }
     match node.text {
       Some(full) =>
-        if !image_painted && full.length() > 0 {
+        if draw_ink && !image_painted && full.length() > 0 {
           let fg = pack_rgba_with_opacity(node.paint.color, opacity)
           if (fg & 0xFFU) > 0U {
             let hint = source.hints.placed_text.get(node.id)
@@ -2021,7 +2025,7 @@ fn collect_node(
     ignore(active.pop())
     cmds.push(clip_cmd(child_clip, 4))
   }
-  if parent_opacity == 1.0 && opacity < 1.0 &&
+  if draw_ink && parent_opacity == 1.0 && opacity < 1.0 &&
      !node.children.is_empty() && !node.paint.background_color.is_transparent() {
     flatten_opacity(cmds, group_start, clip, opacity, backdrop_index)
   }

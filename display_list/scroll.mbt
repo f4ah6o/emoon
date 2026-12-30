@@ -773,7 +773,6 @@ fn ScrollState::place(
     ancestors : CornerClip?,
     limits : LayoutBox,
     no_marker : Bool,
-    active : Bool,
     in_fixed : Bool,
     paint_corners : CornerClip?,
     group : PaintLevel,
@@ -903,7 +902,9 @@ fn ScrollState::place(
       (s.position != Static || n.paint.opacity < 1 || !s.transform.is_none())
     let inherited = if fixed { None } else if layer { layer_hit_clip(ancestors) } else { ancestors }
     let visible = intersect_clip(outer, input_clip)
-    let drawn = active && n.paint.should_render() && n.paint.opacity > 0.001
+    // Opacity changes compositing, not pointer targeting. Visibility is
+    // inherited in the computed style and a child can override it.
+    let box_visible = n.paint.visibility is Visible
     // A positioned element with z-index:auto moves in front of later
     // normal flow but does not trap its own positioned descendants.
     // Layout, scroll chaining, clip ancestry and probe order stay local.
@@ -913,7 +914,7 @@ fn ScrollState::place(
     let isolated = indexed || fixed || info is Some({ sticky: true, .. }) ||
       rect is Rect(..) || n.paint.opacity < 1 ||
       contains_fixed || hints.stacking_contexts.contains(uid)
-    let raised = drawn && src.uid != root.uid && n.tag != "#text" &&
+    let raised = src.uid != root.uid && n.tag != "#text" &&
       (positioned || isolated)
     let group = if raised {
       let level = PaintLevel::new(
@@ -1045,7 +1046,7 @@ fn ScrollState::place(
       effective_corner_power(p, effective_radius(n.paint, outer.width, outer.height))
     } else { 2.0 }
     let origin = if hints.pseudo_hosts.is_empty() { None } else { hints.pseudo_hosts.get(src.uid) }
-    if drawn &&
+    if box_visible &&
       n.tag != "#text" &&
       s.pointer_events != None &&
       visible.width > 0 &&
@@ -1108,15 +1109,13 @@ fn ScrollState::place(
         child_corners,
         child_limits,
         eliminate,
-        drawn,
         in_fixed || fixed,
         child_paint,
         group,
         scope,
         s.display is (Flex | InlineFlex | Grid | InlineGrid),
       )
-      if drawn &&
-        source.dom_id is Some(k) &&
+      if source.dom_id is Some(k) &&
         effects.get(k) is Some({ focus: true, .. }) &&
         !hints.placed_corner(children[i]).raised {
         append_focus_ring(children, children[i])
@@ -1128,7 +1127,7 @@ fn ScrollState::place(
       // Suppressing just the glyph would leave the background and border
       // as an extra box in the margin. Visible markers inherit text only.
       if child.id == "#list-marker" {
-        let omit = eliminate || s.display is (None | Contents)
+        let omit = eliminate || !box_visible || s.display is (None | Contents)
         let p = child.paint
         let ink = {
           ..@model.PaintProperties::default(),
@@ -1230,7 +1229,7 @@ fn ScrollState::place(
     } else {
       children
     }
-    if nested.uid == uid && bar is Some(g) {
+    if box_visible && nested.uid == uid && bar is Some(g) {
       if g.vertical &&
         nested.wheel_y &&
         (nested.max_y > 0 || s.overflow_y == Scroll) {
@@ -1254,7 +1253,8 @@ fn ScrollState::place(
       clip: rect,
       visual_polygon: image_corners(src, n),
     }
-    let result = if n.tag == "input" && n.text is Some(value) && s.writing_mode == HorizontalTb {
+    let result = if box_visible && n.tag == "input" &&
+      n.text is Some(value) && s.writing_mode == HorizontalTb {
       place_input_text(placed, b, value)
     } else {
       placed
@@ -1291,7 +1291,6 @@ fn ScrollState::place(
     { ..viewport, x: -scroll_x, y: -scroll_y,
       width: viewport_w + max_x, height: viewport_h + max_y },
     false,
-    true,
     false,
     None,
     base,

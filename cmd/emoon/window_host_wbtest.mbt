@@ -754,3 +754,124 @@ test "a hover reflow keeps the original timer boundary for the whole frame" {
     )
   })
 }
+
+///|
+test "frame timer cutoff uses custom renderer realm and its microtask checkpoint" {
+  let evaluations : Array[(String, String)] = []
+  let drains : Ref[Int] = { val: 0 }
+  let fired : Ref[Bool] = { val: false }
+  let backend : @electron_v2.RendererBackend = {
+    name: "timer-test-realm",
+    create_realm: fn() {
+      Ok({
+        backend_name: "timer-test-realm",
+        eval_script: fn(_src, _file) { Ok(()) },
+        eval_module: fn(_src, _spec) { Ok(()) },
+        register_module: fn(_p, _s, _u, _src) { Ok(()) },
+        eval_json: fn(src, file) {
+          evaluations.push((src, file))
+          if file == "<frame-timers>" && fired.val { Some("true") } else { Some("false") }
+        },
+        install_measure: fn(_h) { true },
+        install_host_function: fn(_name, _h) { true },
+        drain_microtasks: fn() {
+          drains.val = drains.val + 1
+          Ok(())
+        },
+        dispose: fn() { () },
+      })
+    },
+  }
+  @electron_v2.register_renderer_backend(Some(backend))
+  defer @electron_v2.register_renderer_backend(None)
+  with_runtime(@assets.Vfs::new(), rt => {
+    assert_true(rt.create_window("TimerRealm", 320.0, 200.0) is Ok(1UL))
+    guard rt.windows.get(1UL) is Some(win) else { fail("missing window") }
+    assert_eq(rt.v8_renderer_contexts_created(), 0)
+    assert_true(win.has_custom_renderer_realm())
+    evaluations.clear()
+    let before = drains.val
+    assert_false(run_frame_timers(win, None))
+    assert_eq(evaluations.length(), 0)
+    assert_eq(drains.val, before)
+    assert_false(run_frame_timers(win, Some((1000.0, 7.0))))
+    assert_eq(evaluations.length(), 1)
+    assert_eq(drains.val, before)
+    fired.val = true
+    assert_true(run_frame_timers(win, Some((1000.0, 7.0))))
+    let timer_evals = evaluations.filter(e => e.1 == "<frame-timers>")
+    assert_eq(timer_evals.length(), 2)
+    assert_eq(timer_evals[0], timer_evals[1])
+    let start = 1000.0
+    let last = 7.0
+    assert_true(timer_evals[0].0.contains("__emoonRunTimers([\{start},\{last}])"))
+    assert_eq(drains.val, before + 1)
+    assert_eq(rt.v8_renderer_contexts_created(), 0)
+  })
+}
+
+///|
+test "frame timer cutoff drains dual custom preload and renderer realms once" {
+  let evaluations : Array[(String, String)] = []
+  let renderer_drains : Ref[Int] = { val: 0 }
+  let preload_drains : Ref[Int] = { val: 0 }
+  let fired : Ref[Bool] = { val: false }
+  fn backend(name : String, drains : Ref[Int], preload : Bool) -> @electron_v2.RendererBackend {
+    {
+      name,
+      create_realm: fn() {
+        Ok({
+          backend_name: name,
+          eval_script: fn(_src, _file) { Ok(()) },
+          eval_module: fn(_src, _spec) { Ok(()) },
+          register_module: fn(_p, _s, _u, _src) { Ok(()) },
+          eval_json: fn(src, file) {
+            if file == "<frame-timers>" {
+              evaluations.push((src, if preload { "preload-timer" } else { file }))
+              Some(if fired.val { "true" } else { "false" })
+            } else {
+              Some("false")
+            }
+          },
+          install_measure: fn(_h) { true },
+          install_host_function: fn(_name, _h) { true },
+          drain_microtasks: fn() {
+            drains.val = drains.val + 1
+            Ok(())
+          },
+          dispose: fn() { () },
+        })
+      },
+    }
+  }
+  @electron_v2.register_renderer_backend(Some(backend("timer-renderer", renderer_drains, false)))
+  @electron_v2.register_preload_backend(Some(backend("timer-preload", preload_drains, true)))
+  defer {
+    @electron_v2.register_preload_backend(None)
+    @electron_v2.register_renderer_backend(None)
+  }
+  with_runtime(@assets.Vfs::new(), rt => {
+    assert_true(rt.create_window("DualTimerRealm", 320.0, 200.0) is Ok(1UL))
+    guard rt.windows.get(1UL) is Some(win) else { fail("missing window") }
+    assert_eq(rt.v8_renderer_contexts_created(), 0)
+    assert_eq(rt.v8_preload_contexts_created(), 0)
+    assert_true(win.has_custom_renderer_realm())
+    assert_true(win.has_custom_preload_realm())
+    let r = renderer_drains.val
+    let p = preload_drains.val
+    assert_false(run_frame_timers(win, None))
+    assert_false(run_frame_timers(win, Some((1000.0, 7.0))))
+    assert_eq(evaluations.length(), 1)
+    assert_eq(renderer_drains.val, r)
+    assert_eq(preload_drains.val, p)
+    fired.val = true
+    assert_true(run_frame_timers(win, Some((1000.0, 7.0))))
+    assert_eq(evaluations.length(), 2)
+    assert_eq(evaluations[0], evaluations[1])
+    assert_eq(evaluations[0].1, "<frame-timers>")
+    assert_eq(renderer_drains.val, r + 1)
+    assert_eq(preload_drains.val, p + 1)
+    assert_eq(rt.v8_renderer_contexts_created(), 0)
+    assert_eq(rt.v8_preload_contexts_created(), 0)
+  })
+}

@@ -9,7 +9,7 @@ import { capture } from '../capture.mjs'
 import { validate } from '../scenario.mjs'
 const bin=resolve(process.env.EMOON_BIN)
 const point=(f,k)=>k==='$scroll'?f.scroll:f.boxes[k]&&[f.boxes[k].x,f.boxes[k].y]
-const names=['grid-labels','page-offsets','resize-scroll','color-wheels','live-size','aligned-items','wrapped-text','ipc-layout','ipc-primary','svg-definitions','font-fallback','list-markers','cp37-edges','cp39-corners','cp40-opacity','round-targets','corner-shapes','cp49-overflow-svg','cp51-class-baseline','cp52-has-cache','cp55-relative-selectors','cp56-fractional-svg','cp58-image-sizing','cp61-svg-viewport','cp65-backdrop-ink','cp66-resize-observer','resize-page','cp94-reveal','cp94-layout','cp97-body-hit','cp98-positioned-overflow','cp100-button-controls','cp100-generated-targets','cp102-translated-overflow']
+const names=['grid-labels','page-offsets','resize-scroll','color-wheels','live-size','aligned-items','wrapped-text','ipc-layout','ipc-primary','svg-definitions','font-fallback','list-markers','cp37-edges','cp39-corners','cp40-opacity','round-targets','corner-shapes','cp49-overflow-svg','cp51-class-baseline','cp52-has-cache','cp55-relative-selectors','cp56-fractional-svg','cp58-image-sizing','cp61-svg-viewport','cp65-backdrop-ink','cp66-resize-observer','resize-page','cp94-reveal','cp94-layout','cp97-body-hit','cp98-positioned-overflow','cp100-button-controls','cp100-generated-targets','cp102-translated-overflow','cp103-visibility']
 for(const name of names){
   const root=resolve(import.meta.dirname,'../examples')
   const raw=JSON.parse(readFileSync(join(root,name+'.json'),'utf8'))
@@ -31,7 +31,7 @@ for(const name of names){
     const app=name==='ipc-primary'?resolve(root,'../../../tests/fixtures/app-dir-ipc'):join(root,name==='resize-page'?'page-offsets-app':name+'-app')
     // Only the authored CP52/CP55/CP56 apps need bounded startup diagnostics when
     // they exit before the first native frame; preserve no arbitrary app logs.
-    const onStderr=(name==='cp52-has-cache'||name==='cp55-relative-selectors'||name==='cp56-fractional-svg'||name==='cp58-image-sizing'||name==='cp61-svg-viewport'||name==='cp65-backdrop-ink'||name==='cp66-resize-observer'||name==='cp94-layout'||name==='cp94-reveal'||name==='cp97-body-hit'||name==='cp98-positioned-overflow'||name==='cp100-button-controls'||name==='cp100-generated-targets'||name==='cp102-translated-overflow')?chunk=>{
+    const onStderr=(name==='cp52-has-cache'||name==='cp55-relative-selectors'||name==='cp56-fractional-svg'||name==='cp58-image-sizing'||name==='cp61-svg-viewport'||name==='cp65-backdrop-ink'||name==='cp66-resize-observer'||name==='cp94-layout'||name==='cp94-reveal'||name==='cp97-body-hit'||name==='cp98-positioned-overflow'||name==='cp100-button-controls'||name==='cp100-generated-targets'||name==='cp102-translated-overflow'||name==='cp103-visibility')?chunk=>{
       startupStderr=(startupStderr+chunk).slice(-8192)
     }:undefined
     trace=await capture({s,app,engine:'emoon',bin,dir,side:'cp21',onStderr})
@@ -709,7 +709,27 @@ for(const name of names){
         assert.deepEqual(at(330,130),i>=7&&i!==9?[133,69,37]:[240,245,247],'CP102 translated absolute child follows actual containing owner')
         assert.deepEqual(at(410,130),[255,255,255],'CP102 translated absolute child clipped outside owner')
       }
-      const checkpoint=name==='live-size'?'CP24':name==='aligned-items'||name==='wrapped-text'?'CP28b':name==='ipc-layout'||name==='ipc-primary'||name==='svg-definitions'?'CP31':name==='font-fallback'?'CP34':name==='list-markers'?'CP35':name==='cp37-edges'?'CP37':name==='cp39-corners'?'CP39':name==='cp40-opacity'?'CP40':name==='round-targets'?'CP43':name==='corner-shapes'?'CP45':name==='cp49-overflow-svg'?'CP49':name==='cp51-class-baseline'?'CP51':name==='cp52-has-cache'?'CP52':name==='cp55-relative-selectors'?'CP55':name==='cp56-fractional-svg'?'CP56':name==='cp58-image-sizing'?'CP58':name==='cp61-svg-viewport'?'CP61':name==='cp65-backdrop-ink'?'CP65':name==='cp66-resize-observer'?'CP66':name==='resize-page'?'CP75':name==='cp94-layout'||name==='cp94-reveal'?'CP94':name==='cp97-body-hit'?'CP97':name==='cp98-positioned-overflow'?'CP98':name==='cp100-button-controls'||name==='cp100-generated-targets'?'CP100':name==='cp102-translated-overflow'?'CP102':'CP21'
+      if(name==='cp103-visibility'){
+        for(const [id,x,y,w,h] of [['floor',10,10,220,160],['portFloor',250,10,230,156],['hiddenFloor',10,190,220,120],['next',250,320,90,36]]){
+          const b=f.boxes[id];assert.deepEqual([b.x,b.y,b.width,b.height],[x,y,w,h])
+        }
+        if(i>=2&&i<=5||i>=15){
+          const b=f.boxes.tile;assert.deepEqual([b.x,b.y,b.width,b.height],[34,28,124,44])
+        }
+        if(i>=12&&i<=14){
+          const b=f.boxes.child;assert.deepEqual([b.x,b.y,b.width,b.height],[34,208,120,48])
+        }
+        const png=PNG.sync.read(readFileSync(join(dir,f.file)))
+        const at=(x,y)=>[...png.data.subarray((y*png.width+x)*4,(y*png.width+x)*4+3)]
+        assert.deepEqual(at(54,41),i>=15?[66,35,96]:[180,216,186],'CP103 opacity zero or hidden suppresses ink, not always input')
+        assert.deepEqual(at(300,45),[208,230,251],'CP103 invisible negative layer does not paint')
+        assert.deepEqual(at(350,45),[208,230,251],'CP103 invisible scroller clip exterior')
+        assert.deepEqual(at(54,221),i>=12&&i<=14?[66,35,96]:[180,216,186],'CP103 visible descendant can paint')
+        assert.deepEqual(at(111,221),[180,216,186],'CP103 hidden ancestor clips visible descendant')
+        for(const [x,y] of [[260,200],[300,215],[260,250],[400,270]])assert.deepEqual(at(x,y),[255,255,255],'CP103 invisible control chrome and marker area')
+        assert.deepEqual(f.scroll,[0,0])
+      }
+      const checkpoint=name==='live-size'?'CP24':name==='aligned-items'||name==='wrapped-text'?'CP28b':name==='ipc-layout'||name==='ipc-primary'||name==='svg-definitions'?'CP31':name==='font-fallback'?'CP34':name==='list-markers'?'CP35':name==='cp37-edges'?'CP37':name==='cp39-corners'?'CP39':name==='cp40-opacity'?'CP40':name==='round-targets'?'CP43':name==='corner-shapes'?'CP45':name==='cp49-overflow-svg'?'CP49':name==='cp51-class-baseline'?'CP51':name==='cp52-has-cache'?'CP52':name==='cp55-relative-selectors'?'CP55':name==='cp56-fractional-svg'?'CP56':name==='cp58-image-sizing'?'CP58':name==='cp61-svg-viewport'?'CP61':name==='cp65-backdrop-ink'?'CP65':name==='cp66-resize-observer'?'CP66':name==='resize-page'?'CP75':name==='cp94-layout'||name==='cp94-reveal'?'CP94':name==='cp97-body-hit'?'CP97':name==='cp98-positioned-overflow'?'CP98':name==='cp100-button-controls'||name==='cp100-generated-targets'?'CP100':name==='cp102-translated-overflow'?'CP102':name==='cp103-visibility'?'CP103':'CP21'
       console.log('PASS native '+checkpoint+' '+JSON.stringify({name,step:st.id,checks:st.checks.length,scroll:f.scroll,clicks:f.clicks,wheels:f.wheels}))
     }
   }catch(error){
@@ -720,7 +740,7 @@ for(const name of names){
         const out=join(resolve(process.env.EMOON_CP21_FAILURE_DIR),name)
         mkdirSync(out,{recursive:true})
         writeFileSync(join(out,'failure.json'),JSON.stringify({name,message:String(error.message),trace},null,2))
-        if((name==='cp52-has-cache'||name==='cp55-relative-selectors'||name==='cp56-fractional-svg'||name==='cp58-image-sizing'||name==='cp61-svg-viewport'||name==='cp65-backdrop-ink'||name==='cp66-resize-observer'||name==='cp94-layout'||name==='cp94-reveal'||name==='cp97-body-hit'||name==='cp98-positioned-overflow'||name==='cp100-button-controls'||name==='cp100-generated-targets'||name==='cp102-translated-overflow')&&startupStderr)
+        if((name==='cp52-has-cache'||name==='cp55-relative-selectors'||name==='cp56-fractional-svg'||name==='cp58-image-sizing'||name==='cp61-svg-viewport'||name==='cp65-backdrop-ink'||name==='cp66-resize-observer'||name==='cp94-layout'||name==='cp94-reveal'||name==='cp97-body-hit'||name==='cp98-positioned-overflow'||name==='cp100-button-controls'||name==='cp100-generated-targets'||name==='cp102-translated-overflow'||name==='cp103-visibility')&&startupStderr)
           writeFileSync(join(out,'startup-stderr.txt'),startupStderr.replace(/[^\x09\x0a\x0d\x20-\x7e\u0080-\uffff]/g,''))
         for(const frame of trace?.steps??[]){
           if(!/^cp21-[a-zA-Z0-9_-]+\.png$/.test(frame.file))throw Error('unexpected frame filename')

@@ -80,6 +80,7 @@ priv struct TextLayoutHints {
   button_edges : Map[Int, ButtonEdge]
   autospace : Map[Int, Bool]
   clip_svg : Map[Int, Bool]
+  hidden_visibility : Map[Int, Bool]
   wrapped : Map[Int, WrappedText]
   markers : Map[Int, DecimalMarker]
   corner_shapes : Map[Int, Double]
@@ -128,7 +129,7 @@ fn resolve_display_vars(
   let mut insets = false
   fn effect_prop(key : String) -> Bool {
     (insets && (key.has_prefix("scroll-margin") || key.has_prefix("scroll-padding"))) ||
-    key is ("outline" | "outline-style" | "outline-width" | "position" | "translate" | "overflow-anchor" | "overscroll-behavior" | "overscroll-behavior-x" | "overscroll-behavior-y" | "clip-path" | "list-style" | "list-style-type") ||
+    key is ("visibility" | "outline" | "outline-style" | "outline-width" | "position" | "translate" | "overflow-anchor" | "overscroll-behavior" | "overscroll-behavior-x" | "overscroll-behavior-y" | "clip-path" | "list-style" | "list-style-type") ||
     (anchors && key is ("transform" | "rotate" | "scale" | "perspective" | "will-change" | "isolation"))
   }
   fn collect(value : String) -> Unit {
@@ -234,6 +235,10 @@ fn resolve_display_vars(
         collect(style)
       }
       if style.contains("overflow") || style.contains("scrollbar-") { scrollbar = true }
+      if style.contains("visibility") {
+        effects_found = true
+        collect(style)
+      }
       if style.contains("scroll-margin") || style.contains("scroll-padding") {
         insets = true
         effects_found = true
@@ -326,7 +331,7 @@ fn resolve_display_vars(
   let button_sheets = if buttons { [@css.IndexedStylesheet::new(controls)] } else { [] }
   narrow_style_candidates(root, sheets, scrollbars=scrollbar)
   let media = Some(@css.MediaEnvironment::with_color_scheme(ctx.viewport_width, ctx.viewport_height, ctx.color_scheme))
-  fn visit(el : @html.Element, parent : @css.Element?, inherited : Map[String,String], parent_leading : WebLeading?, centered : Bool, weight : String?, blocked : Bool, inherited_spacing : Bool, inherited_family : String?, in_svg : Bool, viewport_container : Bool, flow : Bool, dark_controls : Bool, in_disabled_group : Bool) -> @html.Element {
+  fn visit(el : @html.Element, parent : @css.Element?, inherited : Map[String,String], parent_leading : WebLeading?, centered : Bool, weight : String?, blocked : Bool, inherited_spacing : Bool, inherited_family : String?, in_svg : Bool, viewport_container : Bool, flow : Bool, dark_controls : Bool, in_disabled_group : Bool, parent_hidden : Bool) -> @html.Element {
     let mut sel = @css.Element::with_classes(el.tag, el.classes)
     if el.id is Some(id) { sel = sel.set_id(id) }
     if parent is Some(p) { sel = sel.set_parent(p) }
@@ -398,6 +403,20 @@ fn resolve_display_vars(
         None => fallback
       }
     }
+    // A hidden box still participates in layout. Inherit visibility
+    // through the DOM before display:contents flattens its children.
+    let hidden = if !rules.has("visibility") {
+      parent_hidden
+    } else if rules.get("visibility") is Some({ value: Initial, .. }) {
+      false
+    } else {
+      match resolved("visibility", "").to_lower() {
+        "visible" | "initial" => false
+        "hidden" | "collapse" => true
+        _ => parent_hidden
+      }
+    }
+    if hidden { hints.hidden_visibility[layout_id(el)] = true }
     if insets {
       if properties.any(fn(k) { k.has_prefix("scroll-margin") }) {
         let target = match el.tag {
@@ -776,7 +795,7 @@ fn resolve_display_vars(
         if exempt { first_legend = false }
         el.children[i] = Element(visit(e, Some(sel), vars, leading, center,
           inherited_weight, disabled, spacing, family, nested, child_viewport, child_flow,
-          dark_controls, in_disabled_group || (disabled_group && !exempt)))
+          dark_controls, in_disabled_group || (disabled_group && !exempt), hidden))
       }
     }
     if is_anchor {
@@ -785,7 +804,7 @@ fn resolve_display_vars(
     }
     if style == inline { element } else { { ..element, style: Some(style) } }
   }
-  ignore(visit(root, None, Map([]), Some(DefaultNormal), false, None, false, false, None, false, true, true, false, false))
+  ignore(visit(root, None, Map([]), Some(DefaultNormal), false, None, false, false, None, false, true, true, false, false, false))
 }
 
 ///|
