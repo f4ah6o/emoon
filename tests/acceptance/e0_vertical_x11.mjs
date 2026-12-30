@@ -21,6 +21,7 @@ const smokeBin = resolve(opt('--smoke', join(ROOT, 'native/libnode_shim/build/em
 const fixture = resolve(opt('--fixture', join(ROOT, 'tests/fixtures/app-dir-e0-vertical')))
 const outDir = resolve(opt('--out', join(ROOT, '_work/e0-vertical-verify')))
 const runs = Number(opt('--runs', '5'))
+const expectRendererBackend = opt('--expect-renderer-backend', '')
 
 assert.ok(Number.isInteger(runs) && runs >= 1, `invalid --runs: ${runs}`)
 assert.ok(existsSync(binary), `emoon binary not found: ${binary}`)
@@ -201,6 +202,12 @@ for (let i = 1; i <= runs; i++) {
     ).then(() => true).catch(() => false)
     assert.ok(gone, `run-${i} window remained visible after exit`)
 
+    if (expectRendererBackend) {
+      const log = `${stdout}\n${stderr}`
+      const re = new RegExp(`emoon: renderer_backend id=1 backend=${expectRendererBackend} v8_renderer_contexts=0`)
+      assert.match(log, re, `run-${i} expected backend=${expectRendererBackend} with v8_renderer_contexts=0:\n${log}`)
+    }
+
     results.push({
       run: i,
       status: 'PASS',
@@ -222,7 +229,9 @@ for (let i = 1; i <= runs; i++) {
 }
 
 const summary = {
-  phase: 'E0',
+  phase: expectRendererBackend ? 'E1' : 'E0',
+  rendererBackend: expectRendererBackend || 'v8',
+  v8RendererContexts: expectRendererBackend ? 0 : undefined,
   binary,
   binarySha256,
   smokeVersion: smokeText.trim(),

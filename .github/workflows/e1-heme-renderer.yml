@@ -1,0 +1,115 @@
+name: E1 Heme Renderer Verification (X11/Xvfb)
+
+on:
+  pull_request:
+    paths:
+      - "electron_v2/renderer_realm*.mbt"
+      - "electron_v2/electron_api.mbt"
+      - "cmd/emoon/**"
+      - "heme_workspace/**"
+      - "scripts/build_emoon_heme.mjs"
+      - "tests/acceptance/e0_vertical_x11.mjs"
+      - ".github/workflows/e1-heme-renderer.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  e1-heme-renderer-x11:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      LIBNODE_STAGE_DIR: third_party/libnode-producer-sdk-linux-x64
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install native build & Xvfb dependencies
+        run: |\n          sudo apt-get update
+          sudo apt-get install -y \
+            cmake ninja-build pkg-config \
+            libx11-dev libssl-dev libzstd-dev \
+            libegl1-mesa-dev libgles2-mesa-dev libxkbcommon-dev \
+            libpango1.0-dev libfontconfig1-dev fontconfig \
+            libuv1-dev libnghttp2-dev libbrotli-dev libicu-dev \
+            fonts-dejavu-core fonts-noto-cjk fonts-liberation xvfb xauth xdotool x11-apps x11-utils mesa-utils
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Install MoonBit CLI
+        run: |
+          curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
+          echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
+
+      - name: Stage prebuilt static libnode SDK from integration.lock.json
+        run: |
+          set -euo pipefail
+          LOCK_NC_RUN="$(jq -r '.producers.nodecute.runId' integration.lock.json)"
+          LOCK_NC_ART="$(jq -r '.producers.nodecute.artifact' integration.lock.json)"
+          LOCK_NC_SHA="$(jq -r '.repositories.nodecute.sha' integration.lock.json)"
+          LOCK_NC_PROFILE="$(jq -r '.profiles.nodecute' integration.lock.json)"
+          LOCK_NC_EVIDENCE_SHA="$(jq -r '.producers.nodecute.evidenceSha256' integration.lock.json)"
+          rm -rf /tmp/nodecute-producer-sdk "$LIBNODE_STAGE_DIR"
+          mkdir -p /tmp/nodecute-producer-sdk
+          gh run download "$LOCK_NC_RUN" \
+            -R f4ah6o/nodecute \
+            -n "$LOCK_NC_ART" \
+            -D /tmp/nodecute-producer-sdk
+          node scripts/stage_producer_sdk.mjs \
+            --artifact-dir /tmp/nodecute-producer-sdk \
+            --stage-dir "$LIBNODE_STAGE_DIR" \
+            --expected-profile "$LOCK_NC_PROFILE" \
+            --expected-revision "$LOCK_NC_SHA" \
+            --expected-evidence-sha256 "$LOCK_NC_EVIDENCE_SHA" \
+            --out /tmp/nodecute-producer-sdk.json
+
+      - name: Build native shims (libnode_shim + packed)
+        run: |
+          set -euo pipefail
+          moon update
+          EMOON_LINK_ENABLE_GC_SECTIONS=1 moon run scripts/link_with_libnode.mbtx --target native -- "$LIBNODE_STAGE_DIR"
+
+      - name: Checkout pinned f4ah6o/heme (no upstream blood-browser fetch or regen)
+        run: |
+          set -euo pipefail
+          HEME_REPO="$(jq -r '.repository' heme_workspace/heme.lock.json)"
+          HEME_SHA="$(jq -r '.pinned_commit' heme_workspace/heme.lock.json)"
+          rm -rf /tmp/heme
+          git init /tmp/heme
+          git -C /tmp/heme remote add origin "https://github.com/${HEME_REPO}.git"
+          git -C /tmp/heme fetch --depth 1 origin "$HEME_SHA"
+          git -C /tmp/heme checkout --detach FETCH_HEAD
+          test "$(git -C /tmp/heme rev-parse HEAD)" = "$HEME_SHA"
+
+      - name: Build emoon with Pure MoonBit heme Renderer backend
+        run: |
+          set -euo pipefail
+          node scripts/build_emoon_heme.mjs --heme-dir /tmp/heme --out-dir /tmp/emoon-heme-build
+          ls -lh /tmp/emoon-heme-build/_build/native/release/build/cmd/emoon/emoon.exe
+
+      - name: Verify E1 heme Renderer on real X11/Xvfb (5 consecutive runs + v8_renderer_contexts=0)
+        run: |
+          set -euo pipefail
+          xvfb-run -a -s "-screen 0 1024x768x24 -nolisten tcp" \
+            node tests/acceptance/e0_vertical_x11.mjs \
+            --binary /tmp/emoon-heme-build/_build/native/release/build/cmd/emoon/emoon.exe \
+            --runs 5 \
+            --expect-renderer-backend heme \
+            --out _work/e1-heme-renderer-verify
+
+      - name: Upload E1 heme Renderer X11 evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e1-heme-renderer-x11-evidence
+          if-no-files-found: warn
+          path: |
+            _work/e1-heme-renderer-verify/summary.json
+            _work/e1-heme-renderer-verify/run-*/*.png
+            _work/e1-heme-renderer-verify/run-*/stdout.log
+            _work/e1-heme-renderer-verify/run-*/stderr.log

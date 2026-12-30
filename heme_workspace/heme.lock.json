@@ -1,0 +1,7 @@
+{
+  "schema_version": 1,
+  "repository": "f4ah6o/heme",
+  "pinned_commit": "f6b249a9c5c4f8a1e7faca9b3a28cf4314c9cbb9",
+  "engine_package": "f4ah6o/heme/engine",
+  "note": "Pinned verified main commit of f4ah6o/heme. Consumer builds never auto-regenerate or fetch blood-browser."
+}
