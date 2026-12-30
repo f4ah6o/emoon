@@ -156,12 +156,17 @@ for (let i = 1; i <= runs; i++) {
       return null
     }, 15000, 150, `run-${i} non-blank rendered frame`)
 
-    // Send real X11 WM_DELETE_WINDOW close event so unmodified main.js receives
-    // window-all-closed and calls app.quit().
-    const closeRes = spawnSync('xdotool', ['windowclose', String(win.id)], { encoding: 'utf8' })
-    assert.equal(closeRes.status, 0, `xdotool windowclose failed: ${closeRes.stderr}`)
+    // Send real X11 Alt+F4 close keystroke (handled directly by emoon's X11
+    // host without requiring an EWMH window manager under xvfb-run) so
+    // unmodified main.js receives window-all-closed and calls app.quit().
+    const closeRes = spawnSync(
+      'xdotool',
+      ['windowactivate', '--sync', String(win.id), 'windowfocus', '--sync', String(win.id), 'key', 'alt+F4'],
+      { encoding: 'utf8' },
+    )
+    assert.equal(closeRes.status, 0, `xdotool alt+F4 close failed: ${closeRes.stderr}`)
 
-    await waitFor(() => exited !== null, 15000, 50, `run-${i} clean exit after windowclose`)
+    await waitFor(() => exited !== null, 15000, 50, `run-${i} clean exit after alt+F4 close`)
     assert.equal(exited.code, 0, `run-${i} expected exit code 0, got ${JSON.stringify(exited)}\n${stdout}\n${stderr}`)
     assert.equal(exited.signal, null, `run-${i} expected null signal, got ${JSON.stringify(exited)}`)
 
