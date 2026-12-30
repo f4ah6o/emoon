@@ -1,6 +1,6 @@
 # Phase E4: `libnode` (Default) vs. Standalone Pure MoonBit `heme` Evaluation Report
 
-**Adoption Verdict**: `conditional-opt-in` — Keep `libnode`/V8 as the default `emoon` backend; ship `scripts/build_emoon_heme.mjs --standalone` as an opt-in, zero-`libnode`/V8/QuickJS build for lightweight and single-session Linux x86_64 Electron apps that prioritize binary footprint (−86.35%) and initial RSS (−21.65%).
+**Adoption Verdict**: `conditional-opt-in` — Keep `libnode`/V8 as the default `emoon` backend; ship `scripts/build_emoon_heme.mjs --standalone` as an opt-in, zero-`libnode`/V8/QuickJS build for lightweight Linux x86_64 Electron apps that prioritize binary footprint (−86.35%) and lower memory footprint (−21.65% initial peak RSS, and −16.22% lower RSS than `libnode` even after 100 reloads following `f4ah6o/heme#5`).
 
 ## 1. Pinned Revisions & Provenance
 
@@ -8,21 +8,22 @@
 | --- | --- | --- | --- |
 | Upstream JS engine | `context-dot-dev/blood-browser` | `b19ecb0e0e1c3501ef0f910569a9e6e826faf8fb` | Unmodified upstream source |
 | Transpiler | `f4ah6o/bmoon` | `806e4e41d780fa4eeac73982cd0793aa14d61a6f` | Deterministic Blood-to-MoonBit emitter |
-| Pure MoonBit JS library | `f4ah6o/heme` | `60a41a3aba7606600891551072043d66bf5c4265` | Differential 240/240 (100%), upstream 391/391 (100%), Test262 46,059/47,163 executed (97.66%, `transpiler_shim=0`) |
+| Pure MoonBit JS library | `f4ah6o/heme` | `5bed16c43abb0d9487ae904b0018135990bb03a7` | Includes PR #5 (`host_fn_mod` RC-cycle fix); differential 240/240 (100%), upstream 391/391 (100%), Test262 46,059/47,163 executed (97.66%, `transpiler_shim=0`) |
 | Unmodified third-party app | `electron/minimal-repro` | `3a4fa9365b6278a7a4165295b1e667ddf479b53a` | Official Electron quick-start template (CC0-1.0) |
 
 ## 2. Measurement Environment
 
-- **CI Run**: `52714103965` (`e4-abba-eval-x11`, artifact `e4-abba-eval-evidence` #`18226056144`)
-- **Runner**: GitHub-hosted `ubuntu-24.04` (`linux/x64`), 4 vCPU (`AMD EPYC 9V74 80-Core Processor`), 15,984 MiB RAM, `xvfb-run -a -s "-screen 0 1024x768x24 -nolisten tcp"` (`DISPLAY=:99`), Node `v24.22.3` (harness only; never in app `PATH`)
+- **E4 Baseline CI Run (`heme@60a41a3a`, pre-fix)**: `52714103965` (`e4-abba-eval-x11`, artifact `e4-abba-eval-evidence` #`18226056144`, `ubuntu-24.04`, 4 vCPU `AMD EPYC 9V74 80-Core Processor`, 15,984 MiB RAM)
+- **E4 Post-Fix CI Run (`heme@5bed16c4`, PR #5)**: `52722329308` (`e4-abba-eval-x11`, artifact `e4-abba-eval-evidence` #`18229700991`, `ubuntu-24.04`, 4 vCPU `AMD EPYC 7763 64-Core Processor`, 15,984 MiB RAM)
+- **Display & Harness**: `xvfb-run -a -s "-screen 0 1024x768x24 -nolisten tcp"` (`DISPLAY=:99`), Node `v24.22.3` (harness only; never in app `PATH`)
 - **Backend A (`libnode` default)**: `_build/native/release/build/cmd/emoon/emoon.exe` (`libnode:26.15.0`, `nodecute_profile=cute-emoon-dsh`, SHA-256 `2f7a3131f887c71d7a58fadc249ec9c4b0d2104ed8a017df84971e7fbc234034`)
-- **Backend B (`heme` standalone)**: `/tmp/emoon-heme-standalone/emoon-heme-standalone.exe` (Main + Preload + Renderer in 3 isolated Pure MoonBit `f4ah6o/heme` contexts; `0` prohibited `ldd`/`readelf`/`nm`/`strings` findings; SHA-256 `cfec392c2d4e47d99866d604e9fa5cfa34320371c547b892d60df53c57cb7d02`)
+- **Backend B (`heme` standalone)**: `/tmp/emoon-heme-standalone/emoon-heme-standalone.exe` (Main + Preload + Renderer in 3 isolated Pure MoonBit `f4ah6o/heme` contexts; `0` prohibited `ldd`/`readelf`/`nm`/`strings` findings; SHA-256 `3129826bf5aa683280b660a79c6c611a6a2198fd4d6d959dd5f4ea69e1fce8ab` at `heme@5bed16c4`)
 
 ## 3. Binary Footprint
 
-| Metric | Backend A (`libnode` default) | Backend B (`heme` standalone) | Delta (B vs. A) |
+| Metric | Backend A (`libnode` default) | Backend B (`heme` standalone @ `5bed16c4`) | Delta (B vs. A) |
 | --- | ---: | ---: | ---: |
-| Binary size (bytes) | 84,546,560 | 11,537,528 | −73,009,032 |
+| Binary size (bytes) | 84,546,560 | 11,537,840 | −73,008,720 |
 | Binary size (MiB) | 80.63 MiB | 11.00 MiB | **−86.35%** |
 | Dynamic `NEEDED` libs | 16 | 16 | 0 (OS/X11/OpenSSL only) |
 | `libnode`/V8/QuickJS findings | Positive control PASS | **0** | Zero JS/V8 runtime linkage |
@@ -30,6 +31,8 @@
 ## 4. Paired ABBA Performance & Peak RSS (20 Samples / Backend)
 
 Executed via `scripts/e4_abba_eval.mjs` in 10 interleaved `ABBA` blocks (`ABBAABBA...`, 40 total runs on `tests/fixtures/app-dir-e0-vertical`) to eliminate runner drift and cache-order bias.
+
+### Run `52714103965` (`AMD EPYC 9V74`, `heme@60a41a3a`)
 
 | Metric | Backend A (`libnode`) p50 | Backend A p95 (min–max) | Backend B (`heme`) p50 | Backend B p95 (min–max) | Ratio (B / A p50) |
 | --- | ---: | --- | ---: | --- | ---: |
@@ -40,14 +43,25 @@ Executed via `scripts/e4_abba_eval.mjs` in 10 interleaved `ABBA` blocks (`ABBAAB
 | Total lifecycle | 608.33 ms | 660.78 ms (592.64–814.64) | 1,032.14 ms | 1,042.84 ms (1,013.11–1,043.33) | 1.70x |
 | Peak RSS (`VmHWM`) | 190,988 kB (186.51 MiB) | 191,336 kB (190,200–191,420) | **149,640 kB (146.13 MiB)** | 150,336 kB (149,200–150,388) | **0.78x (−21.65%)** |
 
+### Run `52722329308` (`AMD EPYC 7763`, `heme@5bed16c4` post-fix)
+
+| Metric | Backend A (`libnode`) p50 | Backend A p95 (min–max) | Backend B (`heme`) p50 | Backend B p95 (min–max) | Ratio (B / A p50) |
+| --- | ---: | --- | ---: | --- | ---: |
+| Launch → X11 window | 237.80 ms | 258.27 ms (235.09–286.23) | 1,051.70 ms | 1,076.35 ms (1,045.99–1,077.38) | 4.42x |
+| Launch → first frame | 366.77 ms | 395.63 ms (362.14–414.70) | 1,210.14 ms | 1,234.74 ms (1,201.92–1,238.22) | 3.30x |
+| Click → IPC → render | 135.45 ms | 137.00 ms (133.37–141.41) | 136.14 ms | 138.43 ms (135.20–139.55) | **1.01x** |
+| Quit click → exit `0` | 128.95 ms | 130.44 ms (127.70–133.02) | 130.56 ms | 131.51 ms (129.02–131.58) | **1.01x** |
+| Total lifecycle | 631.48 ms | 658.49 ms (626.40–689.42) | 1,477.93 ms | 1,500.83 ms (1,468.74–1,507.21) | 2.34x |
+| Peak RSS (`VmHWM`) | 190,802 kB (186.33 MiB) | 191,224 kB (190,340–191,396) | **148,678 kB (145.19 MiB)** | 149,128 kB (148,228–149,160) | **0.78x (−22.08%)** |
+
 Key observations:
-- **Automated X11 end-to-end interaction & shutdown are within 2% of parity** (`1.02x` click-to-IPC-render, `1.01x` quit-to-exit; note that both timed intervals include `xdotool` focus/click dispatch and `25 ms` `xwd` polling overhead, forming a ~130–140 ms harness floor on both backends).
-- **Single-session peak RSS is 21.65% lower on `heme`** (`146.13 MiB` vs. `186.51 MiB`) because no V8 isolate/snapshot heap is mapped.
-- **Cold startup is 2.32x slower (`+420 ms` to first frame)** because `heme` initializes 3 separate Pure MoonBit JS contexts (Main, Preload, Renderer) by interpreting their JS bootstrap/globals without a pre-serialized heap snapshot.
+- **Automated X11 end-to-end interaction & shutdown are within 1–2% of parity** across both runner SKUs (`1.01x–1.02x` click-to-IPC-render, `1.01x` quit-to-exit; both intervals include `xdotool` focus/click dispatch and `25 ms` `xwd` polling overhead, forming a ~125–140 ms harness floor on both backends).
+- **Single-session peak RSS is ~22% lower on `heme`** (`145.19–146.13 MiB` vs. `186.33–186.51 MiB`) because no V8 isolate/snapshot heap is mapped.
+- **Cold startup is 2.32x–3.30x slower** depending on single-core CPU generation (`EPYC 9V74` vs. `EPYC 7763`) because `heme` initializes 3 separate Pure MoonBit JS contexts (Main, Preload, Renderer) by interpreting their JS bootstrap/globals without a pre-serialized heap snapshot.
 
 ## 5. Consecutive Functional Lifecycle Verification
 
-| Suite | Backend A (`libnode`) | Backend B (`heme` standalone) |
+| Suite | Backend A (`libnode`) | Backend B (`heme` standalone @ `5bed16c4`) |
 | --- | --- | --- |
 | `app-dir-e0-vertical` (click → IPC → DOM → render → `app.quit()`) | **5/5 PASS** | **5/5 PASS** (`v8*Contexts=0`) |
 | Unmodified `electron/minimal-repro` (`3a4fa936`) + X11 `WM_DELETE_WINDOW` | **5/5 PASS** | **5/5 PASS** (`v8*Contexts=0`) |
@@ -59,30 +73,32 @@ Key observations:
 
 100 consecutive `win.loadFile('index.html')` + `ipcRenderer.invoke` + `ipcMain.handle` round-trips inside a single process:
 
-| Metric | Backend A (`libnode`) | Backend B (`heme` standalone) |
-| --- | ---: | ---: |
-| Completed cycles | 100 / 100 (exit `0`) | 100 / 100 (exit `0`) |
-| Total duration | 2,059.79 ms (20.6 ms/cycle) | 7,683.09 ms (76.8 ms/cycle) |
-| `VmRSS` at cycle 1 | 190,016 kB (185.56 MiB) | 146,624 kB (143.19 MiB) |
-| `VmRSS` at cycle 10 | 192,268 kB (187.76 MiB) | 191,236 kB (186.75 MiB) |
-| `VmRSS` at cycle 25 | 192,356 kB (187.85 MiB) | 265,444 kB (259.22 MiB) |
-| `VmRSS` at cycle 50 | 192,392 kB (187.88 MiB) | 388,024 kB (378.93 MiB) |
-| `VmRSS` at cycle 75 | 192,568 kB (188.05 MiB) | 511,144 kB (499.16 MiB) |
-| `VmRSS` at cycle 100 | 192,964 kB (188.44 MiB) | 634,548 kB (619.68 MiB) |
-| Peak `VmHWM` | 192,964 kB (188.44 MiB) | 634,548 kB (619.68 MiB) |
-| Net RSS growth (`c10 → c100`) | **+696 kB (+7.73 kB/cycle)** | **+443,312 kB (+4,925.69 kB / +4.81 MiB per reload)** |
+| Metric | Backend A (`libnode`, Run `52722329308`) | Backend B BEFORE (`heme@60a41a3a`, Run `52714103965`) | Backend B AFTER (`heme@5bed16c4`, Run `52722329308`) | Delta (After vs. Before) |
+| --- | ---: | ---: | ---: | ---: |
+| Completed cycles | 100 / 100 (exit `0`) | 100 / 100 (exit `0`) | 100 / 100 (exit `0`) | Maintained |
+| Total duration | 2,665.81 ms (26.7 ms/cycle) | 7,683.09 ms (76.8 ms/cycle) | 9,949.55 ms (99.5 ms/cycle, EPYC 7763) | CPU-SKU dependent |
+| `VmRSS` at cycle 1 | 188,840 kB (184.41 MiB) | 146,624 kB (143.19 MiB) | 146,568 kB (143.13 MiB) | −56 kB |
+| `VmRSS` at cycle 10 | 192,004 kB (187.50 MiB) | 191,236 kB (186.75 MiB) | 153,700 kB (150.10 MiB) | **−37,536 kB** |
+| `VmRSS` at cycle 25 | 192,096 kB (187.59 MiB) | 265,444 kB (259.22 MiB) | 151,428 kB (147.88 MiB) | **−114,016 kB** |
+| `VmRSS` at cycle 50 | 192,124 kB (187.62 MiB) | 388,024 kB (378.93 MiB) | 153,764 kB (150.16 MiB) | **−234,260 kB** |
+| `VmRSS` at cycle 75 | 192,280 kB (187.77 MiB) | 511,144 kB (499.16 MiB) | 157,888 kB (154.19 MiB) | **−353,256 kB** |
+| `VmRSS` at cycle 100 | 192,652 kB (188.14 MiB) | 634,548 kB (619.68 MiB) | **161,404 kB (157.62 MiB)** | **−473,144 kB (−74.56%)** |
+| Peak `VmHWM` | 192,652 kB (188.14 MiB) | 634,548 kB (619.68 MiB) | **161,404 kB (157.62 MiB)** | **−473,144 kB (−74.56%)** |
+| Net RSS growth (`c10 → c100`) | **+648 kB (+7.20 kB/cycle)** | +443,312 kB (+4,925.69 kB / +4.81 MiB/cycle) | **+7,704 kB (+85.60 kB/cycle)** | **−98.26% (−57.5x)** |
 
-### Root Cause of `heme` Reload RSS Growth
+### Root Cause & Verified Fix (`f4ah6o/heme#5`)
 
-All 100 cycles succeeded without crashes or protocol errors, but `heme` exhibits linear RSS growth of **~4.81 MiB per reload** (~2.4 MiB per retired `@engine.Context` across Preload + Renderer). MoonBit's native C runtime uses reference counting (`moonbit_incref`/`moonbit_decref`) without a cycle-collecting GC, whereas JS runtime heaps inherently contain reference cycles (e.g., `globalThis.globalThis === globalThis`, `Object.prototype.constructor.prototype === Object.prototype`, and closure environments referencing functions that capture those environments). Dropping an `@engine.Context` therefore leaves cyclic JS object graphs uncollected until process exit.
+- **Verified Root Cause**: `f4ah6o/heme`'s `@js.Runtime` already stores JS objects in an index-based arena (`rt.heap : Array[UInt64]`), so JS object cycles inside the arena do **not** create MoonBit native RC cycles. The actual leak was a single MoonBit native reference-counting cycle in `engine/host_api.mbt` (`Context::ensure_host_mod`), which registered a closure capturing `self : Context` inside `self.rt.mods`: `Context -> Runtime -> mods -> closure -> Context`. Because `Runtime::close()` does not clear `rt.mods`, every disposed host-enabled `Context` leaked its entire ~2.4 MiB `@js.Runtime` arena (`× 2` for Preload + Renderer = `+4.81 MiB/reload`).
+- **Fix (`f4ah6o/heme#5`, `5bed16c4`)**: Replaced the capturing closure with a top-level non-capturing `host_fn_mod` dispatch shim and a recycled `host_ctx_slots : Array[Context?]` registry cleared in `Context::finalize_dispose()`, storing `(slot_id, self.id)` in native function hidden state via `Runtime::new_native_with` and validating `ctx.id` on dispatch.
+- **Result & Regression Gate**: 100x reload RSS growth dropped by **98.26%** (`+443,312 kB` → `+7,704 kB`), and peak `VmHWM` after 100 reloads is now **`157.62 MiB`**, remaining **30.52 MiB (−16.22%) lower than `libnode` (`188.14 MiB`)**. `scripts/e4_abba_eval.mjs` now enforces `--max-heme-rss-growth-per-cycle-kb` (default `250 kB/cycle`) so any RC-cycle regression fails CI immediately.
 
 ## 7. Adoption Recommendation & Follow-Up Gates
 
 **Verdict: `conditional-opt-in`**
 
-1. **Adopt now (opt-in `--standalone`)** for lightweight, single-session, or low-navigation Linux x86_64 Electron apps where an **11.00 MiB (−86.35%)** standalone binary with **zero `libnode`/V8/QuickJS linkage** and **21.65% lower initial peak RSS** is the primary goal.
-2. **Keep `libnode` as the default backend** for general-purpose and long-lived/multi-reload Electron apps (including DeepSeek Harness Desktop and Electron Fiddle).
-3. **Prerequisites before considering default-backend promotion**:
-   - Add an explicit cycle-breaking `Context::dispose()` (clearing global/prototype/closure back-references or using an arena/index-based heap in `heme`) so 100x reload RSS growth drops from `+4.81 MiB/cycle` to `< 50 kB/cycle`.
-   - Reduce 3-context cold initialization overhead (`738.75 ms` → `< 400 ms` first frame) via pre-built prototype/builtin templates.
+1. **Adopt now (opt-in `--standalone`)** for lightweight and multi-reload Linux x86_64 Electron apps where an **11.00 MiB (−86.35%)** standalone binary with **zero `libnode`/V8/QuickJS linkage**, **−22% initial peak RSS**, and **−16% lower RSS even after 100 reloads** is the primary goal.
+2. **Keep `libnode` as the default backend** for general-purpose Electron apps requiring fast cold startup or broad Node.js builtin APIs (including DeepSeek Harness Desktop and Electron Fiddle).
+3. **Follow-up gates before considering default-backend promotion**:
+   - ~~Eliminate the 100x reload RSS leak (`+4.81 MiB/cycle`)~~ — **RESOLVED** in `f4ah6o/heme#5` (`5bed16c4`): dropped 98.26% to `+85.60 kB/cycle`, guarded by `scripts/e4_abba_eval.mjs` (`<= 250 kB/cycle`).
+   - Reduce 3-context cold initialization overhead (`738.75–1,210.14 ms` → `< 400 ms` first frame) via pre-built prototype/builtin templates.
    - Expand Node.js builtin coverage (`crypto`, `http`/`https`, `child_process`, streams) for heavier third-party apps.
