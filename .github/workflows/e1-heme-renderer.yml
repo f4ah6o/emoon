@@ -809,8 +809,9 @@ jobs:
           export MESA_GL_VERSION_OVERRIDE=3.3
 
           set +e
-          PATH=/nonexistent xvfb-run -a -s "-screen 0 1280x800x24" \
+          xvfb-run -a -s "-screen 0 1280x800x24" \
             timeout -s TERM 25s \
+            env PATH=/nonexistent \
             /tmp/emoon-heme-standalone/emoon-heme-standalone.exe \
             --app-dir /tmp/fiddle-app \
             > /tmp/fiddle-heme-emoon.log 2>&1
