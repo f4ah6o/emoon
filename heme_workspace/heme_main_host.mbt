@@ -1605,6 +1605,8 @@ fn heme_main_bootstrap_js() -> String {
     #|    }
     #|    function loadModule(absPath) {
     #|      if (moduleCache.has(absPath)) return moduleCache.get(absPath).exports;
+    #|      const trace = envObj.EMOON_STARTUP_PROFILE === '1';
+    #|      const t0 = trace ? nowMs() : 0;
     #|      const dir = pathMod.dirname(absPath);
     #|      const mod = { exports: {}, filename: absPath, id: absPath, loaded: false, children: [], paths: [] };
     #|      if (!mainModule) mainModule = mod;
@@ -1617,9 +1619,16 @@ fn heme_main_bootstrap_js() -> String {
     #|      }
     #|      const localReq = makeRequire(dir);
     #|      mod.require = localReq;
-    #|      const code = isEsmFile(absPath) ? transformEsmToCjs(src) : src;
+    #|      const esm = isEsmFile(absPath);
+    #|      const t1 = trace ? nowMs() : 0;
+    #|      if (trace && src.length > 65536) rawStderr(`EMOON_PROFILE module.read file=${absPath} bytes=${src.length} esm=${esm} ms=${Math.round(t1 - t0)}\n`);
+    #|      const code = esm ? transformEsmToCjs(src) : src;
     #|      const fn = new Function('exports', 'require', 'module', '__filename', '__dirname', code);
+    #|      const t2 = trace ? nowMs() : 0;
+    #|      if (trace && src.length > 65536) rawStderr(`EMOON_PROFILE module.compile file=${absPath} ms=${Math.round(t2 - t1)}\n`);
     #|      fn(mod.exports, localReq, mod, absPath, dir);
+    #|      const t3 = trace ? nowMs() : 0;
+    #|      if (trace && src.length > 65536) rawStderr(`EMOON_PROFILE module.exec file=${absPath} ms=${Math.round(t3 - t2)}\n`);
     #|      mod.loaded = true;
     #|      return mod.exports;
     #|    }

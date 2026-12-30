@@ -809,19 +809,19 @@ jobs:
           set -euo pipefail
           mkdir -p /tmp/fiddle-userdata _work/m2-fiddle-heme
           export EMOON_USER_DATA_DIR=/tmp/fiddle-userdata
-          export EMOON_PROFILE=1
+          export EMOON_STARTUP_PROFILE=1
           export EMOON_RENDERER_DIAGNOSTICS=1
           export LIBGL_ALWAYS_SOFTWARE=1
           export MESA_GL_VERSION_OVERRIDE=3.3
 
           xvfb-run -a -s "-screen 0 1280x800x24 -nolisten tcp" bash -c '
             set +e
-            /tmp/emoon-heme-standalone/emoon-heme-standalone.exe \
+            stdbuf -oL -eL /tmp/emoon-heme-standalone/emoon-heme-standalone.exe \
               --app-dir /tmp/fiddle-app \
               > _work/m2-fiddle-heme/fiddle.log 2>&1 &
             APP_PID=$!
             XWIN_CHILDREN=0
-            for i in $(seq 1 25); do
+            for i in $(seq 1 45); do
               if ! kill -0 "$APP_PID" 2>/dev/null; then
                 break
               fi
