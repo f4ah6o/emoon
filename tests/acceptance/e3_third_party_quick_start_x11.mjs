@@ -20,6 +20,9 @@ const appDir = resolve(opt('--app-dir', '/tmp/third-party-minimal-repro'))
 const expectedCommit = opt('--expected-commit', '')
 const outDir = resolve(opt('--out', join(ROOT, '_work/e3-third-party-minimal-repro')))
 const runs = Number(opt('--runs', '5'))
+const expectBackend = opt('--expect-backend', 'heme')
+
+assert.ok(expectBackend === 'heme' || expectBackend === 'libnode', `invalid --expect-backend: ${expectBackend}`)
 
 assert.ok(Number.isInteger(runs) && runs >= 1, `invalid --runs: ${runs}`)
 assert.ok(existsSync(binary), `emoon binary not found: ${binary}`)
@@ -206,9 +209,11 @@ for (let i = 1; i <= runs; i++) {
     assert.equal(exited.signal, null, `run-${i} expected null signal, got ${JSON.stringify(exited)}`)
 
     const log = `${stdout}\n${stderr}`
-    assert.match(log, /emoon: main_backend backend=heme libnode=false v8_main_contexts=0(?:\s|$)/, `missing heme main marker:\n${log}`)
-    assert.match(log, /emoon: preload_backend id=1 backend=heme v8_preload_contexts=0(?:\s|$)/, `missing heme preload marker:\n${log}`)
-    assert.match(log, /emoon: renderer_backend id=1 backend=heme v8_renderer_contexts=0(?:\s|$)/, `missing heme renderer marker:\n${log}`)
+    if (expectBackend === 'heme') {
+      assert.match(log, /emoon: main_backend backend=heme libnode=false v8_main_contexts=0(?:\s|$)/, `missing heme main marker:\n${log}`)
+      assert.match(log, /emoon: preload_backend id=1 backend=heme v8_preload_contexts=0(?:\s|$)/, `missing heme preload marker:\n${log}`)
+      assert.match(log, /emoon: renderer_backend id=1 backend=heme v8_renderer_contexts=0(?:\s|$)/, `missing heme renderer marker:\n${log}`)
+    }
 
     results.push({
       run: i,
@@ -230,17 +235,17 @@ for (let i = 1; i <= runs; i++) {
 }
 
 const summary = {
-  phase: 'E3-third-party-unmodified',
+  phase: expectBackend === 'heme' ? 'E3-third-party-unmodified' : 'E4-third-party-libnode',
   app: 'electron/minimal-repro',
   commit: actualCommit,
   unmodified: true,
-  mainBackend: 'heme',
-  preloadBackend: 'heme',
-  rendererBackend: 'heme',
-  libnode: false,
-  v8MainContexts: 0,
-  v8PreloadContexts: 0,
-  v8RendererContexts: 0,
+  mainBackend: expectBackend,
+  preloadBackend: expectBackend === 'heme' ? 'heme' : 'v8',
+  rendererBackend: expectBackend === 'heme' ? 'heme' : 'v8',
+  libnode: expectBackend !== 'heme',
+  v8MainContexts: expectBackend === 'heme' ? 0 : undefined,
+  v8PreloadContexts: expectBackend === 'heme' ? 0 : undefined,
+  v8RendererContexts: expectBackend === 'heme' ? 0 : undefined,
   binary,
   binarySha256,
   runs,
