@@ -404,13 +404,14 @@ jobs:
       - name: Audit Backend B (zero libnode/V8) and Backend A (positive control)
         run: |
           set -euo pipefail
+          mkdir -p _work/e4-audit
           node scripts/audit_no_libnode.mjs \
             --binary /tmp/emoon-heme-standalone/emoon-heme-standalone.exe \
-            --out _work/e4-abba-eval/audit-standalone.json
+            --out _work/e4-audit/audit-standalone.json
           node scripts/audit_no_libnode.mjs \
             --binary _build/native/release/build/cmd/emoon/emoon.exe \
             --expect-prohibited \
-            --out _work/e4-abba-eval/audit-libnode-control.json
+            --out _work/e4-audit/audit-libnode-control.json
 
       - name: Run paired ABBA benchmark (20 samples/backend), 5x functional, and 100x leak check on X11/Xvfb
         run: |
@@ -436,8 +437,8 @@ jobs:
           if-no-files-found: warn
           path: |
             _work/e4-abba-eval/summary.json
-            _work/e4-abba-eval/audit-standalone.json
-            _work/e4-abba-eval/audit-libnode-control.json
+            _work/e4-audit/audit-standalone.json
+            _work/e4-audit/audit-libnode-control.json
             _work/e4-abba-eval/leak/libnode/stdout.log
             _work/e4-abba-eval/leak/libnode/stderr.log
             _work/e4-abba-eval/leak/heme/stdout.log
