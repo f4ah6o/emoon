@@ -217,10 +217,12 @@ fn stage_renderer_resource_outbox(
   if document == 0UL {
     return
   }
-  if win.has_custom_renderer_realm() && renderer_res_dirty.get(id) != Some(true) {
-    return
+  if win.has_custom_renderer_realm() {
+    if renderer_res_dirty.get(id) != Some(true) {
+      return
+    }
+    renderer_res_dirty.set(id, false)
   }
-  renderer_res_dirty.set(id, false)
   match win.renderer_eval_json(
     "__emoonTakeRendererResourceRequests()",
     "<renderer-resource-outbox>",
@@ -922,11 +924,15 @@ fn renderer_resources_js() -> String {
 /// owner calls this after body initialization and before evaluating the first
 /// document script. Installation is idempotent within that renderer context.
 fn install_renderer_resources(win : @electron_v2.ManagedWindow) -> Unit {
-  let win_id = win.id
-  renderer_res_dirty.set(win_id, false)
-  ignore(win.renderer_install_host_function("__emoonResOutboxDirty", fn(_unused) {
-    renderer_res_dirty.set(win_id, true)
-    ""
-  }))
+  if win.has_custom_renderer_realm() {
+    let win_id = win.id
+    if !renderer_res_dirty.contains(win_id) {
+      renderer_res_dirty.set(win_id, false)
+    }
+    ignore(win.renderer_install_host_function("__emoonResOutboxDirty", fn(_unused) {
+      renderer_res_dirty.set(win_id, true)
+      ""
+    }))
+  }
   ignore(win.renderer_eval_script(renderer_resources_js(), "<renderer-resources>"))
 }

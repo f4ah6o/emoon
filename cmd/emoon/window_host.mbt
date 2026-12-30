@@ -14,11 +14,12 @@ fn renderer_timer_wake_hook_js() -> String {
     #|  const origCI = globalThis.clearInterval;
     #|  const origRAF = globalThis.requestAnimationFrame;
     #|  const origCAF = globalThis.cancelAnimationFrame;
-    #|  const activeIds = new Set();
+    #|  const activeTimerIds = new Set();
+    #|  const activeRafIds = new Set();
     #|  let stickyActive = false;
     #|  let reported = false;
     #|  function sync() {
-    #|    const need = stickyActive || activeIds.size > 0;
+    #|    const need = stickyActive || activeTimerIds.size > 0 || activeRafIds.size > 0;
     #|    if (need !== reported) {
     #|      reported = need;
     #|      wake(need ? '1' : '0');
@@ -33,19 +34,19 @@ fn renderer_timer_wake_hook_js() -> String {
     #|      }
     #|      let id = 0;
     #|      const wrapped = function(...cbArgs) {
-    #|        activeIds.delete(id);
+    #|        activeTimerIds.delete(id);
     #|        try { return fn.apply(this, cbArgs); }
     #|        finally { sync(); }
     #|      };
     #|      id = origST.call(this, wrapped, delay, ...args);
-    #|      if (id !== undefined && id !== null) activeIds.add(id);
+    #|      if (id !== undefined && id !== null) activeTimerIds.add(id);
     #|      sync();
     #|      return id;
     #|    };
     #|  }
     #|  if (typeof origCT === 'function') {
     #|    globalThis.clearTimeout = function(id) {
-    #|      activeIds.delete(id);
+    #|      activeTimerIds.delete(id);
     #|      sync();
     #|      return origCT.call(this, id);
     #|    };
@@ -53,7 +54,7 @@ fn renderer_timer_wake_hook_js() -> String {
     #|  if (typeof origSI === 'function') {
     #|    globalThis.setInterval = function(fn, delay, ...args) {
     #|      const id = origSI.call(this, fn, delay, ...args);
-    #|      if (id !== undefined && id !== null) activeIds.add(id);
+    #|      if (id !== undefined && id !== null) activeTimerIds.add(id);
     #|      else stickyActive = true;
     #|      sync();
     #|      return id;
@@ -61,7 +62,7 @@ fn renderer_timer_wake_hook_js() -> String {
     #|  }
     #|  if (typeof origCI === 'function') {
     #|    globalThis.clearInterval = function(id) {
-    #|      activeIds.delete(id);
+    #|      activeTimerIds.delete(id);
     #|      sync();
     #|      return origCI.call(this, id);
     #|    };
@@ -75,19 +76,19 @@ fn renderer_timer_wake_hook_js() -> String {
     #|      }
     #|      let id = 0;
     #|      const wrapped = function(ts) {
-    #|        activeIds.delete(id);
+    #|        activeRafIds.delete(id);
     #|        try { return fn.call(this, ts); }
     #|        finally { sync(); }
     #|      };
     #|      id = origRAF.call(this, wrapped);
-    #|      if (id !== undefined && id !== null) activeIds.add(id);
+    #|      if (id !== undefined && id !== null) activeRafIds.add(id);
     #|      sync();
     #|      return id;
     #|    };
     #|  }
     #|  if (typeof origCAF === 'function') {
     #|    globalThis.cancelAnimationFrame = function(id) {
-    #|      activeIds.delete(id);
+    #|      activeRafIds.delete(id);
     #|      sync();
     #|      return origCAF.call(this, id);
     #|    };
@@ -175,6 +176,7 @@ fn dispatch_window(rt : @electron_v2.ElectronV2Runtime, request : String, testin
               renderer_timers_active.remove(id)
               preload_ipc_dirty.remove(id)
               renderer_res_dirty.remove(id)
+              @electron_v2.clear_bridge_dirty(id)
               let windows = rt.window_count()
               println(
                 "emoon: destroyed window id=\{id} windows=\{windows}",

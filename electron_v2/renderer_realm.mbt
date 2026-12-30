@@ -43,6 +43,11 @@ let v8_renderer_contexts_total : Ref[Int] = { val: 0 }
 let bridge_dirty_windows : Map[UInt64, Bool] = {}
 
 ///|
+pub fn clear_bridge_dirty(id : UInt64) -> Unit {
+  bridge_dirty_windows.remove(id)
+}
+
+///|
 fn alloc_bridge_token() -> Result[String, String] {
   match @libnode_ffi.random_hex_16() {
     Some(hex) => Ok("emoon_bt_" + hex)
@@ -573,12 +578,14 @@ fn ManagedWindow::ensure_serialized_bridge(
   if self.bridge_installed {
     return Ok(())
   }
-  let win_id = self.id
-  bridge_dirty_windows.set(win_id, false)
-  ignore(self.preload_install_host_function("__emoonBridgeNotifyDirty", fn(_unused) {
-    bridge_dirty_windows.set(win_id, true)
-    ""
-  }))
+  if self.preload_realm is Some(_) {
+    let win_id = self.id
+    bridge_dirty_windows.set(win_id, false)
+    ignore(self.preload_install_host_function("__emoonBridgeNotifyDirty", fn(_unused) {
+      bridge_dirty_windows.set(win_id, true)
+      ""
+    }))
+  }
   match self.preload_eval_script(preload_serialized_bridge_js(), "<bridge-preload>") {
     Ok(_) => ()
     Err(e) => return Err("bridge preload install failed: " + e)
@@ -673,10 +680,12 @@ pub fn ManagedWindow::flush_bridge_settlements(self : ManagedWindow) -> Bool {
   guard self.renderer_realm is Some(realm) && self.bridge_installed && !self.flushing_bridge else {
     return false
   }
-  if self.preload_realm is Some(_) && bridge_dirty_windows.get(self.id) != Some(true) {
-    return false
+  if self.preload_realm is Some(_) {
+    if bridge_dirty_windows.get(self.id) != Some(true) {
+      return false
+    }
+    bridge_dirty_windows.set(self.id, false)
   }
-  bridge_dirty_windows.set(self.id, false)
   self.flushing_bridge = true
   let tok_lit = Json::string(self.bridge_token).stringify()
   let mut any_work = false

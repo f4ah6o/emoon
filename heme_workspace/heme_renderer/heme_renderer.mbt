@@ -113,7 +113,7 @@ fn emit_resource_counters(event : String) -> Unit {
       " live_host_functions=" +
       live_host_functions.val.to_string() +
       " compiled_cache_entries=" +
-      compiled_script_cache.length().to_string(),
+      (compiled_script_cache.length() + eval_json_compiled_cache.length()).to_string(),
     )
   }
 }
@@ -986,12 +986,13 @@ pub fn create_heme_renderer_realm() -> Result[@electron_v2.RendererRealm, String
       }
       try {
         let v = if source.length() <= eval_json_cache_max_bytes {
-          match eval_json_compiled_cache.get(source) {
+          let cache_key = filename + "\u0000" + source
+          match eval_json_compiled_cache.get(cache_key) {
             Some(compiled) => ctx.eval_compiled(compiled, filename~)
             None => {
               let compiled = @engine.compile_script(source, filename~)
               if eval_json_compiled_cache.length() < eval_json_cache_max_entries {
-                eval_json_compiled_cache.set(source, compiled)
+                eval_json_compiled_cache.set(cache_key, compiled)
               }
               ctx.eval_compiled(compiled, filename~)
             }

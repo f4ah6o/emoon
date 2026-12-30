@@ -217,10 +217,12 @@ fn ipc_stage_outbox(
   during_load : Bool,
 ) -> Unit {
   guard rt.windows.get(id) is Some(win) else { return }
-  if !during_load && win.has_custom_preload_realm() && preload_ipc_dirty.get(id) != Some(true) {
-    return
+  if win.has_custom_preload_realm() {
+    if !during_load && preload_ipc_dirty.get(id) != Some(true) {
+      return
+    }
+    preload_ipc_dirty.set(id, false)
   }
-  preload_ipc_dirty.set(id, false)
   let current_doc = if during_load {
     host_current_document()
   } else {
