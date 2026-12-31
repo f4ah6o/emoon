@@ -1538,6 +1538,7 @@ pub fn electron_virtual_module_js() -> String {
     #|      this._destroyed = false;
     #|      this._loaded = false;
     #|      this._visible = show;
+    #|      this._visibleOnAllWorkspaces = false;
     #|      this._minimized = false;
     #|      this._maximized = false;
     #|      this._fullscreen = Boolean(opts.fullscreen);
@@ -1584,6 +1585,8 @@ pub fn electron_virtual_module_js() -> String {
     #|    isMinimized() { return this._minimized; }
     #|    isMaximized() { return this._maximized; }
     #|    isVisible() { return this._visible; }
+    #|    setVisibleOnAllWorkspaces(visible) { this._visibleOnAllWorkspaces = Boolean(visible); }
+    #|    isVisibleOnAllWorkspaces() { return this._visibleOnAllWorkspaces; }
     #|    // Compatibility state/events only: these three setters do not change the native window.
     #|    isFullScreen() { return this._fullscreen; }
     #|    isAlwaysOnTop() { return this._alwaysOnTop; }

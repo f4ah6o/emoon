@@ -541,7 +541,18 @@ fn heme_main_node_builtins_core_js() -> String {
   #|    toJSON() { return { type: 'Buffer', data: Array.from(this) }; }
   #|  }
   #|  globalThis.Buffer = BufferImpl;
-  #|  const bufferMod = { Buffer: BufferImpl, SlowBuffer: BufferImpl };
+  #|  const bufferConstants = {
+  #|    MAX_LENGTH: 0x7fffffff,
+  #|    MAX_STRING_LENGTH: 0x1fffffe8,
+  #|  };
+  #|  const bufferMod = {
+  #|    Buffer: BufferImpl,
+  #|    SlowBuffer: BufferImpl,
+  #|    constants: bufferConstants,
+  #|    INSPECT_MAX_BYTES: 50,
+  #|    kMaxLength: bufferConstants.MAX_LENGTH,
+  #|    kStringMaxLength: bufferConstants.MAX_STRING_LENGTH,
+  #|  };
   #|
   #|  const envObj = (() => {
   #|    try {
