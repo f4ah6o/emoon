@@ -82,6 +82,7 @@ test "Main bootstrap onLoadFile evicts superseded document keys from activeDocs"
     Ok(_) => ()
     Err(e) => fail("__emoonMainBoot failed: " + e)
   }
+  ignore((realm.call_global_str)("__emoonMainRunTimers", []))
   ignore((realm.drain_microtasks)())
   assert_eq(doc_seq.val, 25)
   assert_eq(
