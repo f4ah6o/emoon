@@ -35,6 +35,12 @@ pub(all) struct HemeRealm {
 let startup_profile_flag : Ref[Bool?] = { val: None }
 
 ///|
+let use_cold_ctx_flag : Ref[Bool?] = { val: None }
+
+///|
+let disable_compiled_cache_flag : Ref[Bool?] = { val: None }
+
+///|
 let resource_counters_flag : Ref[Bool?] = { val: None }
 
 ///|
@@ -83,6 +89,30 @@ pub fn startup_profile_enabled() -> Bool {
     None => {
       let enabled = @env.get_env_var("EMOON_STARTUP_PROFILE") == Some("1")
       startup_profile_flag.val = Some(enabled)
+      enabled
+    }
+  }
+}
+
+///|
+fn use_cold_ctx_enabled() -> Bool {
+  match use_cold_ctx_flag.val {
+    Some(v) => v
+    None => {
+      let enabled = @env.get_env_var("EMOON_HEME_USE_COLD_CTX") == Some("1")
+      use_cold_ctx_flag.val = Some(enabled)
+      enabled
+    }
+  }
+}
+
+///|
+fn disable_compiled_cache_enabled() -> Bool {
+  match disable_compiled_cache_flag.val {
+    Some(v) => v
+    None => {
+      let enabled = @env.get_env_var("EMOON_HEME_DISABLE_COMPILED_CACHE") == Some("1")
+      disable_compiled_cache_flag.val = Some(enabled)
       enabled
     }
   }
@@ -197,7 +227,8 @@ fn eval_with_compiled_cache(
 ) -> Result[Unit, String] {
   let profile = startup_profile_enabled()
   let src_len = source.length()
-  let eligible = src_len >= compiled_script_cache_min_bytes &&
+  let eligible = !disable_compiled_cache_enabled() &&
+    src_len >= compiled_script_cache_min_bytes &&
     src_len <= compiled_script_cache_max_bytes
   if eligible {
     match compiled_script_cache.get(source) {
@@ -840,9 +871,10 @@ fn esm_runner_bootstrap_js() -> String {
 ///|
 pub fn create_heme_renderer_realm() -> Result[HemeRealm, String] {
   let profile = startup_profile_enabled()
+  let use_cold = use_cold_ctx_enabled()
   let mut warm_ms = 0UL
-  let was_cold = !bootstrap_template_warmed.val
-  if was_cold {
+  let was_cold = use_cold || !bootstrap_template_warmed.val
+  if !use_cold && !bootstrap_template_warmed.val {
     let t_warm0 = if profile { startup_profile_now_ms() } else { 0UL }
     @engine.warm_bootstrap_template()
     bootstrap_template_warmed.val = true
@@ -851,7 +883,11 @@ pub fn create_heme_renderer_realm() -> Result[HemeRealm, String] {
     }
   }
   let t_clone0 = if profile { startup_profile_now_ms() } else { 0UL }
-  let ctx = @engine.Context::new()
+  let ctx = if use_cold {
+    @engine.Context::new_cold()
+  } else {
+    @engine.Context::new()
+  }
   live_contexts.val += 1
   total_contexts_created.val += 1
   emit_resource_counters("create")
@@ -1032,7 +1068,8 @@ pub fn create_heme_renderer_realm() -> Result[HemeRealm, String] {
         None => return None
       }
       try {
-        let v = if source.length() <= eval_json_cache_max_bytes {
+        let v = if !disable_compiled_cache_enabled() &&
+          source.length() <= eval_json_cache_max_bytes {
           let cache_key = filename + "\u0000" + source
           match eval_json_compiled_cache.get(cache_key) {
             Some(compiled) => ctx.eval_compiled(compiled, filename~)

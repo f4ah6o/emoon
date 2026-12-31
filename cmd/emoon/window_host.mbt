@@ -336,6 +336,7 @@ fn dispatch_create_window(
     return -1
   }
   let profile = @env.get_env_var("EMOON_STARTUP_PROFILE") == Some("1")
+  perf_trace("window.create.start", "")
   let t_win0 = if profile { @host_ffi.now_ms() } else { 0UL }
   match rt.create_window(title, w, h, visible~) {
     Err(_) => -1
@@ -343,6 +344,7 @@ fn dispatch_create_window(
       if rt.gpui_backend_name() is Ok("gpui-x11") {
         ignore(x11_window_action(id.to_int(), 0))
       }
+      perf_trace("window.create.done", "id=" + id.to_string())
       if profile {
         println("EMOON_PROFILE window.create id=" + id.to_string() + " ms=" + (@host_ffi.now_ms() - t_win0).to_string())
       }
@@ -791,6 +793,7 @@ fn load_document(
     ipc_stage_outbox(rt, id, true)
   }
   let profile = @env.get_env_var("EMOON_STARTUP_PROFILE") == Some("1")
+  perf_trace("document.html_css_init.start", input.page)
   let t_html0 = if profile { @host_ffi.now_ms() } else { 0UL }
   let parsed_root = @html.parse_document_v2(input.html)
   let sheet_slots = []
@@ -802,11 +805,17 @@ fn load_document(
   // Browser UA default: the HTML hidden attribute removes an element from layout.
   css.push("[hidden]{display:none !important}")
   guard rt.window_set_html(id, input.html, css~) is Ok(_) else { return -1 }
+  perf_trace("document.html_css_init.done", input.page)
   if profile {
     println("EMOON_PROFILE document.html_css_init ms=" + (@host_ffi.now_ms() - t_html0).to_string())
   }
+  // Prepare Crater layout geometry without performing a redundant pre-script
+  // GPU present; sync_renderer_dom() performs the first frame submission once
+  // renderer scripts and DOMContentLoaded/load finish.
+  perf_trace("document.pre_script_layout.start", "")
   let t_pre0 = if profile { @host_ffi.now_ms() } else { 0UL }
-  guard rt.window_render_to_gpui(id) is Ok(commands) else { return -3 }
+  let commands = window.layout.ensure_layout().cmds.length()
+  perf_trace("document.pre_script_layout.done", "commands=" + commands.to_string())
   if profile {
     println("EMOON_PROFILE document.pre_script_render ms=" + (@host_ffi.now_ms() - t_pre0).to_string())
   }
@@ -1433,6 +1442,7 @@ fn run_renderer(
   // Advertise the extended page tuple only on a bridge that supplies it.
   // Keep the static DOM+WebPrimitives+SVG bootstrap identical to Preload so
   // CompiledScript AST caching eliminates repeated parsing across realms.
+  perf_trace("renderer.dom_bootstrap.start", "")
   let t_rdom0 = if profile { @host_ffi.now_ms() } else { 0UL }
   if win.has_custom_renderer_realm() {
     ignore(win.renderer_install_host_function("__emoonRendererSha256Hex", fn(hex) {
@@ -1482,9 +1492,11 @@ fn run_renderer(
     }))
     ignore(win.renderer_eval_script(renderer_timer_wake_hook_js(), "<renderer-timer-wake>"))
   }
+  perf_trace("renderer.dom_bootstrap.done", "")
   if profile {
     println("EMOON_PROFILE renderer.dom_bootstrap ms=" + (@host_ffi.now_ms() - t_rdom0).to_string())
   }
+  perf_trace("renderer.dom_init.start", "")
   let t_rinit0 = if profile { @host_ffi.now_ms() } else { 0UL }
   match win.renderer_eval_script(renderer_location_script(input), page) {
     Ok(_) => ()
@@ -1506,6 +1518,7 @@ fn run_renderer(
   }
   install_renderer_resources(win)
   guard win.perform_microtask_checkpoint() is Ok(_) else { return -7 }
+  perf_trace("renderer.dom_init.done", "")
   if profile {
     println("EMOON_PROFILE renderer.dom_init ms=" + (@host_ffi.now_ms() - t_rinit0).to_string())
   }
@@ -1514,6 +1527,7 @@ fn run_renderer(
       "emoon: renderer_backend id=\{id} backend=\{win.renderer_backend_name()} v8_renderer_contexts=\{rt.v8_renderer_contexts_created()}",
     )
   }
+  perf_trace("renderer.user_scripts.start", "")
   let t_rscripts0 = if profile { @host_ffi.now_ms() } else { 0UL }
   let mut renderer_log_path = page
   let mut found_renderer_path = false
@@ -1593,12 +1607,15 @@ fn run_renderer(
     }
     guard win.perform_microtask_checkpoint() is Ok(_) else { return -7 }
   }
+  perf_trace("renderer.user_scripts.done", "")
   if profile {
     println("EMOON_PROFILE renderer.user_scripts ms=" + (@host_ffi.now_ms() - t_rscripts0).to_string())
   }
   ipc_stage_outbox(rt, id, true)
+  perf_trace("renderer.first_frame_sync.start", "")
   let t_sync0 = if profile { @host_ffi.now_ms() } else { 0UL }
   guard sync_renderer_dom(rt, id) else { return -3 }
+  perf_trace("renderer.first_frame_sync.done", "")
   if profile {
     println("EMOON_PROFILE renderer.first_frame_sync ms=" + (@host_ffi.now_ms() - t_sync0).to_string())
   }

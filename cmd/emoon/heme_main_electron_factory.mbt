@@ -1,29 +1,36 @@
 ///|
 /// Electron virtual module factory wrapper for the `f4ah6o/heme` Main realm.
+let prepared_electron_factory_cache : Ref[(String, String)?] = { val: None }
 
 ///|
 fn prepare_electron_factory_js(raw : String) -> String {
+  match prepared_electron_factory_cache.val {
+    Some((cached_raw, cached_out)) if cached_raw == raw => return cached_out
+    _ => ()
+  }
   let buf = StringBuilder::new()
   buf.write_string(
     "globalThis.__emoonCreateElectronModule = function(http, crypto, execFile, EventEmitter, Readable, homedir, tmpdir, dirname, isAbsolute, join, resolve, fileURLToPath, pathToFileURL) {\n",
   )
   for line_view in raw.split("\n") {
-    let line = line_view.to_owned()
-    if line.trim().to_owned().has_prefix("import ") {
+    let trimmed = line_view.trim()
+    if trimmed.has_prefix("import ") {
       continue
     }
-    if line.contains("export function createElectronModule") {
+    if line_view.contains("export function createElectronModule") {
       buf.write_string(
-        line.replace_all(
+        line_view.to_owned().replace_all(
           old="export function createElectronModule",
           new="function createElectronModule",
         ),
       )
     } else {
-      buf.write_string(line)
+      buf.write_string(line_view.to_owned())
     }
     buf.write_string("\n")
   }
   buf.write_string("return createElectronModule;\n};\n")
-  buf.to_string()
+  let out = buf.to_string()
+  prepared_electron_factory_cache.val = Some((raw, out))
+  out
 }

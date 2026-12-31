@@ -69,7 +69,7 @@ fn run_preload(
   let platform_json = Json::string(platform).stringify()
   let preload_location_json = Json::string(location_data_json).stringify()
   let setup =
-    #|const __emoonPreload = ((preloadArgs, preloadPlatform, preloadLocationJson) => {
+    #|const __emoonPreload = ((preloadArgs, preloadPlatform, preloadLocationJson, ipcDiag) => {
     #|  'use strict';
     #|  if (typeof require !== 'undefined' || typeof module !== 'undefined' ||
     #|      typeof exports !== 'undefined' || typeof global !== 'undefined' ||
@@ -134,7 +134,7 @@ fn run_preload(
     #|  }
     #|  const ipcNotifyOutcomes = [];
     #|  function recordNotifyOutcome(sendId, channel, delivered, errors) {
-    #|    ipcNotifyOutcomes.push([Number(sendId), String(channel), delivered, errors]);
+    #|    if (ipcDiag) ipcNotifyOutcomes.push([Number(sendId), String(channel), delivered, errors]);
     #|  }
     #|  globalThis.__emoonTakeIpcNotifyOutcomes = () => {
     #|    if (ipcNotifyOutcomes.length === 0) return '[]';
@@ -213,10 +213,13 @@ fn run_preload(
     #|    return json;
     #|  };
     #|  globalThis.__emoonSettleIpc = (id, success, payloadJson) => {
-    #|    const entry = pendingInvokes.get(Number(id));
+    #|    const numId = Number(id);
+    #|    const entry = pendingInvokes.get(numId);
     #|    if (!entry || entry.settled) return false;
     #|    entry.settled = true;
-    #|    if (!success) {
+    #|    pendingInvokes.delete(numId);
+    #|    const ok = success === true || success === 'true' || success === '1';
+    #|    if (!ok) {
     #|      entry.reject(Error('emoon: invoke failed'));
     #|      return true;
     #|    }
@@ -244,16 +247,16 @@ fn run_preload(
     #|      pendingInvokes.set(id, entry);
     #|      ipcOutbox.push([id, channel, argsJson]);
     #|      if (notifyIpcOutbox) notifyIpcOutbox('');
-    #|      promise.then(
-    #|        value => {
-    #|          ipcOutcomes.push([id, entry.channel, true, value === null ? 'null' : typeof value]);
-    #|          pendingInvokes.delete(id);
-    #|        },
-    #|        () => {
-    #|          ipcOutcomes.push([id, entry.channel, false, 'error']);
-    #|          pendingInvokes.delete(id);
-    #|        },
-    #|      );
+    #|      if (ipcDiag) {
+    #|        promise.then(
+    #|          value => {
+    #|            ipcOutcomes.push([id, entry.channel, true, value === null ? 'null' : typeof value]);
+    #|          },
+    #|          () => {
+    #|            ipcOutcomes.push([id, entry.channel, false, 'error']);
+    #|          },
+    #|        );
+    #|      }
     #|      return promise;
     #|    },
     #|    send(channel, ...args) {
@@ -308,7 +311,7 @@ fn run_preload(
     #|    return electron;
     #|  }
     #|  return Object.freeze({require: sandboxRequire, names: () => keys(apis), get: key => apis[key]});
-    #|})(__emoonPreloadArgs, __emoonPreloadPlatform, __emoonPreloadLocationJson)
+    #|})(__emoonPreloadArgs, __emoonPreloadPlatform, __emoonPreloadLocationJson, __emoonPreloadIpcDiag)
   let profile = @env.get_env_var("EMOON_STARTUP_PROFILE") == Some("1")
   let preload_vars = "const __emoonPreloadArgs = " +
     args_json +
@@ -316,16 +319,20 @@ fn run_preload(
     platform_json +
     ";\nconst __emoonPreloadLocationJson = " +
     preload_location_json +
+    ";\nconst __emoonPreloadIpcDiag = " +
+    (if ipc_diagnostics_enabled() { "true" } else { "false" }) +
     ";\n"
   // Compile CommonJS separately in the isolated preload document realm.
   // Share the exact static DOM+WebPrimitives+SVG bootstrap string with Renderer
   // so CompiledScript AST caching eliminates repeated parsing.
+  perf_trace("preload.dom_bootstrap.start", "")
   let t_dom0 = if profile { @host_ffi.now_ms() } else { 0UL }
   guard win.preload_eval_script(
     renderer_dom_bootstrap() + ";" + @electron_v2.web_primitives_js() +
     ";\n" + @electron_v2.svg_parser_js(),
     "<dom-bootstrap>",
   ) is Ok(_) else { return -5 }
+  perf_trace("preload.dom_bootstrap.done", "")
   if profile {
     println("EMOON_PROFILE preload.dom_bootstrap ms=" + (@host_ffi.now_ms() - t_dom0).to_string())
   }
@@ -337,12 +344,15 @@ fn run_preload(
     preload_ipc_dirty.set(id, true)
     ""
   }))
+  perf_trace("preload.setup_eval.start", "")
   let t_setup0 = if profile { @host_ffi.now_ms() } else { 0UL }
   guard win.preload_eval_script(preload_vars, "<preload-vars>") is Ok(_) else { return -5 }
   guard win.preload_eval_script(setup, path) is Ok(_) else { return -5 }
+  perf_trace("preload.setup_eval.done", "")
   if profile {
     println("EMOON_PROFILE preload.setup_eval ms=" + (@host_ffi.now_ms() - t_setup0).to_string())
   }
+  perf_trace("preload.user_eval.start", path)
   let t_user0 = if profile { @host_ffi.now_ms() } else { 0UL }
   for source in scripts {
     let run_code = "Function('require', " +
@@ -359,9 +369,11 @@ fn run_preload(
     }
   }
   ignore(win.perform_microtask_checkpoint())
+  perf_trace("preload.user_eval.done", path)
   if profile {
     println("EMOON_PROFILE preload.user_eval ms=" + (@host_ffi.now_ms() - t_user0).to_string())
   }
+  perf_trace("preload.bridge_expose.start", "")
   let t_bridge0 = if profile { @host_ffi.now_ms() } else { 0UL }
   guard win.preload_eval_json("__emoonPreload.names()", path) is Some(json) else { return -5 }
   let keys = @json.parse(json) catch { _ => return -5 }
@@ -371,6 +383,7 @@ fn run_preload(
     let expr = "__emoonPreload.get(" + name.stringify() + ")"
     guard rt.expose_in_main_world(id, key, expr) is Ok(_) else { return -5 }
   }
+  perf_trace("preload.bridge_expose.done", "exposed=" + names.length().to_string())
   if profile {
     println("EMOON_PROFILE preload.bridge_expose ms=" + (@host_ffi.now_ms() - t_bridge0).to_string())
   }

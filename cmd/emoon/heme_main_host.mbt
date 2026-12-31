@@ -22,6 +22,7 @@ fn run_heme_main_backend(
   let resources_path = if app_dir == "" { "/@emoon-vfs" } else { parent_directory(app_dir) }
   let vfs_mount = if app_dir == "" { Some(rt.vfs) } else { None }
   let profile = @heme_renderer.startup_profile_enabled()
+  perf_trace("main.realm_create.start", "")
   let t_main0 = if profile { @heme_renderer.startup_profile_now_ms() } else { 0UL }
   let main_realm = match @heme_renderer.create_heme_renderer_realm() {
     Ok(r) => r
@@ -30,6 +31,7 @@ fn run_heme_main_backend(
       return 1
     }
   }
+  perf_trace("main.realm_create.done", "")
   if profile {
     let dt = @heme_renderer.startup_profile_now_ms() - t_main0
     @heme_renderer.startup_profile_log("main.realm_create", "ms=" + dt.to_string())
@@ -109,6 +111,7 @@ fn run_heme_main_backend(
     (main_realm.dispose)()
   }
 
+  perf_trace("main.host_register.start", "")
   let t_host0 = if profile { @heme_renderer.startup_profile_now_ms() } else { 0UL }
   ignore((main_realm.install_host_function)("__emoonMainWindowCall", fn(req_json) {
     layouts.flush()
@@ -182,11 +185,13 @@ fn run_heme_main_backend(
     }
     ""
   }))
+  perf_trace("main.host_register.done", "")
   if profile {
     let dt = @heme_renderer.startup_profile_now_ms() - t_host0
     @heme_renderer.startup_profile_log("main.host_register", "ms=" + dt.to_string())
   }
 
+  perf_trace("main.bootstrap_eval.start", "")
   let t_boot0 = if profile { @heme_renderer.startup_profile_now_ms() } else { 0UL }
   match (main_realm.eval_script)(heme_main_bootstrap_js(), "<heme-main-bootstrap>") {
     Ok(_) => ()
@@ -195,11 +200,13 @@ fn run_heme_main_backend(
       return 1
     }
   }
+  perf_trace("main.bootstrap_eval.done", "")
   if profile {
     let dt = @heme_renderer.startup_profile_now_ms() - t_boot0
     @heme_renderer.startup_profile_log("main.bootstrap_eval", "ms=" + dt.to_string())
   }
 
+  perf_trace("main.electron_factory_eval.start", "")
   let t_fac0 = if profile { @heme_renderer.startup_profile_now_ms() } else { 0UL }
   let electron_factory_src = prepare_electron_factory_js(
     @electron_v2.electron_virtual_module_js(),
@@ -211,6 +218,7 @@ fn run_heme_main_backend(
       return 1
     }
   }
+  perf_trace("main.electron_factory_eval.done", "")
   if profile {
     let dt = @heme_renderer.startup_profile_now_ms() - t_fac0
     @heme_renderer.startup_profile_log("main.electron_factory_eval", "ms=" + dt.to_string())
@@ -231,6 +239,7 @@ fn run_heme_main_backend(
     ]),
   ).stringify()
 
+  perf_trace("main.entry_eval.start", manifest.main_entry)
   let t_entry0 = if profile { @heme_renderer.startup_profile_now_ms() } else { 0UL }
   let boot_call = "__emoonMainBoot(" + Json::string(cfg_json).stringify() + ")"
   match (main_realm.eval_script)(boot_call, manifest.main_entry) {
@@ -241,6 +250,7 @@ fn run_heme_main_backend(
     }
   }
   ignore((main_realm.drain_microtasks)())
+  perf_trace("main.entry_eval.done", manifest.main_entry)
   if profile {
     let dt = @heme_renderer.startup_profile_now_ms() - t_entry0
     @heme_renderer.startup_profile_log("main.entry_eval", "ms=" + dt.to_string())

@@ -14,6 +14,7 @@ pub(all) struct RendererRealm {
   register_module : (String, String, String, String) -> Result[Unit, String]
   set_module_resolver : (((String, String) -> (String, String)?)?) -> Unit
   eval_json : (String, String) -> String?
+  call_global_str : (String, Array[String]) -> Result[String?, String]
   install_measure : ((String) -> String) -> Bool
   install_host_function : (String, (String) -> String) -> Bool
   drain_microtasks : () -> Result[Unit, String]
@@ -37,6 +38,7 @@ fn create_default_heme_realm() -> Result[RendererRealm, String] {
         register_module: r.register_module,
         set_module_resolver: r.set_module_resolver,
         eval_json: r.eval_json,
+        call_global_str: r.call_global_str,
         install_measure: r.install_measure,
         install_host_function: r.install_host_function,
         drain_microtasks: r.drain_microtasks,
@@ -138,6 +140,18 @@ pub fn ManagedWindow::preload_eval_json(
   match self.preload_realm {
     Some(r) => (r.eval_json)(source, filename)
     None => None
+  }
+}
+
+///|
+pub fn ManagedWindow::preload_call_global_str(
+  self : ManagedWindow,
+  name : String,
+  args : Array[String],
+) -> Result[String?, String] {
+  match self.preload_realm {
+    Some(r) => (r.call_global_str)(name, args)
+    None => Err("preload realm disposed")
   }
 }
 
@@ -254,6 +268,18 @@ pub fn ManagedWindow::renderer_eval_json(
   match self.renderer_realm {
     Some(r) => (r.eval_json)(source, filename)
     None => None
+  }
+}
+
+///|
+pub fn ManagedWindow::renderer_call_global_str(
+  self : ManagedWindow,
+  name : String,
+  args : Array[String],
+) -> Result[String?, String] {
+  match self.renderer_realm {
+    Some(r) => (r.call_global_str)(name, args)
+    None => Err("renderer realm disposed")
   }
 }
 
@@ -429,6 +455,16 @@ fn preload_serialized_bridge_js() -> String {
   #|      return cbOutbox.splice(0, cbOutbox.length);
   #|    },
   #|  });
+  #|  globalThis.__emoonBridgeInvokeStr = (fnId, argsJson) =>
+  #|    JSON.stringify(globalThis.__emoonHemeBridge.invoke(fnId, argsJson));
+  #|  globalThis.__emoonBridgeTakeSettlementsStr = () => {
+  #|    if (settlements.length === 0) return '[]';
+  #|    return JSON.stringify(settlements.splice(0, settlements.length));
+  #|  };
+  #|  globalThis.__emoonBridgeTakeCallbacksStr = () => {
+  #|    if (cbOutbox.length === 0) return '[]';
+  #|    return JSON.stringify(cbOutbox.splice(0, cbOutbox.length));
+  #|  };
   #|  return true;
   #|})()
   s
@@ -584,6 +620,39 @@ fn renderer_serialized_bridge_factory_js() -> String {
     #|    enumerable: false,
     #|    configurable: false,
     #|  });
+    #|  Object.defineProperty(globalThis, '__emoonRendererBridgeSettleBatch', {
+    #|    value(tok, batchJson) {
+    #|      if (tok !== expectedToken) throw new TypeError('Forbidden');
+    #|      const items = JSON.parse(String(batchJson));
+    #|      for (const item of items) {
+    #|        const entry = pending.get(Number(item[0]));
+    #|        if (!entry) continue;
+    #|        pending.delete(Number(item[0]));
+    #|        if (item[1]) entry.resolve(hydrate(item[2]));
+    #|        else entry.reject(makeError(item[2]));
+    #|      }
+    #|      return '1';
+    #|    },
+    #|    writable: false,
+    #|    enumerable: false,
+    #|    configurable: false,
+    #|  });
+    #|  Object.defineProperty(globalThis, '__emoonRendererBridgeInvokeCbBatch', {
+    #|    value(tok, batchJson) {
+    #|      if (tok !== expectedToken) throw new TypeError('Forbidden');
+    #|      const items = JSON.parse(String(batchJson));
+    #|      for (const item of items) {
+    #|        const cb = callbacks.get(Number(item[0]));
+    #|        if (typeof cb !== 'function') continue;
+    #|        const args = Array.isArray(item[1]) ? item[1].map(hydrate) : [];
+    #|        cb(...args);
+    #|      }
+    #|      return '1';
+    #|    },
+    #|    writable: false,
+    #|    enumerable: false,
+    #|    configurable: false,
+    #|  });
     #|  return true;
     #|};
   body
@@ -621,14 +690,12 @@ fn ManagedWindow::ensure_serialized_bridge(
       }
       match parsed {
         Array([Number(fn_id, ..), String(args_json)]) => {
-          let call_script = "__emoonHemeBridge.invoke(" +
-            fn_id.to_int().to_string() +
-            "," +
-            Json::string(args_json).stringify() +
-            ")"
-          let resp = match self.preload_eval_json(call_script, "<bridge-invoke>") {
-            Some(s) => s
-            None => "{\"t\":\"err\",\"name\":\"Error\",\"message\":\"Preload bridge invoke failed\"}"
+          let resp = match self.preload_call_global_str(
+            "__emoonBridgeInvokeStr",
+            [fn_id.to_int().to_string(), args_json],
+          ) {
+            Ok(Some(s)) => s
+            _ => "{\"t\":\"err\",\"name\":\"Error\",\"message\":\"Preload bridge invoke failed\"}"
           }
           ignore(self.preload_drain_microtasks())
           resp
@@ -708,72 +775,31 @@ pub fn ManagedWindow::flush_bridge_settlements(self : ManagedWindow) -> Bool {
     bridge_dirty_windows.set(self.id, false)
   }
   self.flushing_bridge = true
-  let tok_lit = Json::string(self.bridge_token).stringify()
   let mut any_work = false
   let mut round = 0
   while round < 16 {
     round = round + 1
     let mut round_work = false
-    match self.preload_eval_json("__emoonHemeBridge.takeSettlements()", "<bridge-take-settle>") {
-      Some(json) if json != "[]" =>
-        match (try { @json.parse(json) } catch { _ => Json::null() }) {
-          Array(items) if !items.is_empty() => {
-            round_work = true
-            any_work = true
-            for item in items {
-              match item {
-                Array([Number(call_id, ..), True, payload]) => {
-                  let script = "__emoonHemeRendererBridge.settle(" +
-                    tok_lit +
-                    "," +
-                    call_id.to_int().to_string() +
-                    ",true," +
-                    payload.stringify() +
-                    ")"
-                  ignore((realm.eval_script)(script, "<bridge-settle>"))
-                }
-                Array([Number(call_id, ..), False, payload]) => {
-                  let script = "__emoonHemeRendererBridge.settle(" +
-                    tok_lit +
-                    "," +
-                    call_id.to_int().to_string() +
-                    ",false," +
-                    payload.stringify() +
-                    ")"
-                  ignore((realm.eval_script)(script, "<bridge-settle>"))
-                }
-                _ => ()
-              }
-            }
-          }
-          _ => ()
-        }
+    match self.preload_call_global_str("__emoonBridgeTakeSettlementsStr", []) {
+      Ok(Some(json)) if json != "[]" => {
+        round_work = true
+        any_work = true
+        ignore(self.renderer_call_global_str(
+          "__emoonRendererBridgeSettleBatch",
+          [self.bridge_token, json],
+        ))
+      }
       _ => ()
     }
-    match self.preload_eval_json("__emoonHemeBridge.takeCallbacks()", "<bridge-take-cb>") {
-      Some(json) if json != "[]" =>
-        match (try { @json.parse(json) } catch { _ => Json::null() }) {
-          Array(items) if !items.is_empty() => {
-            round_work = true
-            any_work = true
-            for item in items {
-              match item {
-                Array([Number(cb_id, ..), args]) => {
-                  let script = "__emoonHemeRendererBridge.invokeCallback(" +
-                    tok_lit +
-                    "," +
-                    cb_id.to_int().to_string() +
-                    "," +
-                    args.stringify() +
-                    ")"
-                  ignore((realm.eval_script)(script, "<bridge-cb>"))
-                }
-                _ => ()
-              }
-            }
-          }
-          _ => ()
-        }
+    match self.preload_call_global_str("__emoonBridgeTakeCallbacksStr", []) {
+      Ok(Some(json)) if json != "[]" => {
+        round_work = true
+        any_work = true
+        ignore(self.renderer_call_global_str(
+          "__emoonRendererBridgeInvokeCbBatch",
+          [self.bridge_token, json],
+        ))
+      }
       _ => ()
     }
     if !round_work {
