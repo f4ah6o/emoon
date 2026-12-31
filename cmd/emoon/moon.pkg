@@ -2,7 +2,8 @@ import {
   "mizchi/crater-dom/html",
   "f4ah6o/emoon/assets",
   "f4ah6o/emoon/display_list",
-  "f4ah6o/emoon/libnode_ffi",
+  "f4ah6o/emoon/host_ffi",
+  "f4ah6o/emoon/heme_renderer",
   "f4ah6o/emoon/electron_v2",
   "moonbitlang/core/env",
   "moonbitlang/core/encoding/utf8",
@@ -18,7 +19,7 @@ options(
   "native-stub": [ "distribution.c", "x11_window.c" ],
   link: {
     "native": {
-      "cc-link-flags": "-rdynamic -L./native/libnode_shim/build -lemoon_node_shim @./native/libnode_shim/build/libnode.rsp -lX11 -lxcb -lEGL -lGLESv2 -lxkbcommon -lpangoft2-1.0 -lpango-1.0 -lgobject-2.0 -lglib-2.0 -lfontconfig -lfreetype ./native/packed/build/libemoon_unpack.a -Wl,-Bstatic -lzstd -Wl,-Bdynamic -lcrypto -lstdc++ -lpthread -ldl -lm",
+      "cc-link-flags": "-rdynamic -lX11 -lxcb -lEGL -lGLESv2 -lxkbcommon -lpangoft2-1.0 -lpango-1.0 -lgobject-2.0 -lglib-2.0 -lfontconfig -lfreetype ./native/packed/build/libemoon_unpack.a -Wl,-Bstatic -lzstd -Wl,-Bdynamic -lcrypto -lstdc++ -lpthread -ldl -lm",
     },
   },
 )

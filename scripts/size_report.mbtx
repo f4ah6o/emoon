@@ -105,9 +105,10 @@ fn main {
     i = i + 1
   }
 
-  let libnode_smoke = measure_file("native/libnode_shim/build/emoon_node_smoke", true)
   let gpui_staticlib = measure_file("native/gpui_ffi/target/release/libemoon_gpui_ffi.a", false)
-  let emoon_path = if @fs.path_exists("../moon.work") {
+  let emoon_path = if @fs.path_exists("_build/native/release/build/f4ah6o/emoon/cmd/emoon/emoon.exe") {
+    "_build/native/release/build/f4ah6o/emoon/cmd/emoon/emoon.exe"
+  } else if @fs.path_exists("../_build/native/release/build/f4ah6o/emoon/cmd/emoon/emoon.exe") {
     "../_build/native/release/build/f4ah6o/emoon/cmd/emoon/emoon.exe"
   } else {
     "_build/native/release/build/cmd/emoon/emoon.exe"
@@ -134,9 +135,7 @@ fn main {
   }
 
   println(
-    "{\"layers\":{\"libnodeSmoke\":" +
-    layer_to_json(libnode_smoke) +
-    ",\"gpuiStaticlib\":" +
+    "{\"layers\":{\"gpuiStaticlib\":" +
     layer_to_json(gpui_staticlib) +
     ",\"emoonBinary\":" +
     layer_to_json(emoon_bin) +

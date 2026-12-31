@@ -1,15 +1,18 @@
 name: Electron Fiddle Linux amd64 Verification
 
 on:
+  push:
+    branches: [ main ]
   pull_request:
     paths:
+      - "moon.work"
+      - "moon.mod"
       - "cmd/emoon/**"
       - "electron_v2/**"
-      - "libnode_ffi/**"
-      - "native/libnode_shim/**"
+      - "heme_renderer/**"
+      - "host_ffi/**"
       - "script/linux_text_cc.sh"
       - "script/x11_pointer_leave.h"
-      - "scripts/link_with_libnode.mbtx"
       - "scripts/pair/**"
       - "tests/acceptance/e0_vertical_x11.mjs"
       - "tests/acceptance/net_stream.mjs"
@@ -30,21 +33,19 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
-      LIBNODE_STAGE_DIR: third_party/libnode-producer-sdk-linux-x64
       FIDDLE_VERSION: "0.39.0"
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install native build & Xvfb dependencies
+      - name: Install native build & Xvfb dependencies (ZERO libnode/V8)
         run: |
           sudo apt-get update
           sudo apt-get install -y \
-            cmake ninja-build pkg-config ccache \
+            build-essential binutils pkg-config \
             libx11-dev libssl-dev libzstd-dev \
             libegl1-mesa-dev libgles2-mesa-dev libxkbcommon-dev \
             libpango1.0-dev libfontconfig1-dev fontconfig \
-            libuv1-dev libnghttp2-dev libbrotli-dev libicu-dev \
             fonts-dejavu-core fonts-noto-cjk fonts-liberation xvfb xauth xdotool x11-apps x11-utils mesa-utils
           # CP32 compares a stack ending in Liberation Mono with the direct
           # face, then switches to Arial or its metric-compatible alias.
@@ -64,34 +65,20 @@ jobs:
           curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
           echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
 
-      - name: Stage prebuilt static libnode SDK from integration.lock.json
+      - name: Bootstrap locked workspace & build standalone heme emoon.exe
         run: |
           set -euo pipefail
-          LOCK_NC_RUN="$(jq -r '.producers.nodecute.runId' integration.lock.json)"
-          LOCK_NC_ART="$(jq -r '.producers.nodecute.artifact' integration.lock.json)"
-          LOCK_NC_SHA="$(jq -r '.repositories.nodecute.sha' integration.lock.json)"
-          LOCK_NC_PROFILE="$(jq -r '.profiles.nodecute' integration.lock.json)"
-          LOCK_NC_EVIDENCE_SHA="$(jq -r '.producers.nodecute.evidenceSha256' integration.lock.json)"
-          rm -rf /tmp/nodecute-producer-sdk "$LIBNODE_STAGE_DIR"
-          mkdir -p /tmp/nodecute-producer-sdk
-          gh run download "$LOCK_NC_RUN" \
-            -R f4ah6o/nodecute \
-            -n "$LOCK_NC_ART" \
-            -D /tmp/nodecute-producer-sdk
-          node scripts/stage_producer_sdk.mjs \
-            --artifact-dir /tmp/nodecute-producer-sdk \
-            --stage-dir "$LIBNODE_STAGE_DIR" \
-            --expected-profile "$LOCK_NC_PROFILE" \
-            --expected-revision "$LOCK_NC_SHA" \
-            --expected-evidence-sha256 "$LOCK_NC_EVIDENCE_SHA" \
-            --out /tmp/nodecute-producer-sdk.json
-
-      - name: Link emoon with static libnode
-        run: |
-          set -euo pipefail
+          bash scripts/bootstrap_workspace.sh --mode locked --lock "$PWD/integration.lock.json"
+          make -C native/packed all
           moon update
-          EMOON_LINK_ENABLE_GC_SECTIONS=1 moon run scripts/link_with_libnode.mbtx --target native -- "$LIBNODE_STAGE_DIR"
-          ls -lh _build/native/release/build/cmd/emoon/emoon.exe
+          if ! moon build --target native --release cmd/emoon >/tmp/moon-build.log 2>&1; then
+            awk '/^Warning: \[/{skip=1; next} skip && /^[[:space:]]*─+╯[[:space:]]*$/{skip=0; next} !skip' /tmp/moon-build.log | tail -n 300 >&2
+            exit 1
+          fi
+          EMOON_BIN="$PWD/_build/native/release/build/f4ah6o/emoon/cmd/emoon/emoon.exe"
+          test -x "$EMOON_BIN"
+          ls -lh "$EMOON_BIN"
+          node scripts/audit_no_libnode.mjs --binary "$EMOON_BIN"
 
       - name: Verify actual X11 per-window pending frame and capture ordering
         run: |
@@ -102,39 +89,16 @@ jobs:
             2>&1 | tee /tmp/emoon-cp49-frame.log
           grep -F 'Total tests: 1, passed: 1, failed: 0.' /tmp/emoon-cp49-frame.log
 
-      - name: Verify real linked renderer timer submission and hover cutoff (CP102)
+      - name: Verify real heme renderer timer submission and hover cutoff (CP102)
         run: |
           set -euo pipefail
-          mkdir -p _work/cp102-timers
           GPUI_NATIVE_E2E=1 xvfb-run -a -s "-screen 0 1024x768x24 -nolisten tcp" \
-            node scripts/verify_real_libnode_wbtest.mjs \
-              --smoke native/libnode_shim/build/emoon_node_smoke \
-              --filter 'a renderer deadline during submission is handled once before the next redraw' \
-              --filter 'a hover reflow keeps the original timer boundary for the whole frame' \
-              --filter 'a deadline crossed in layout updates the submitted frame once without starving paint' \
-              --filter 'a deadline crossed before resize delivery is not lost on the next layout pass' \
-              --filter 'follow-up IPC on alternating windows cannot starve input and timers' \
-              --filter 'synchronous point queries respect stacking, clipping, mutations and pending scroll' \
-              --filter 'synchronous page clients include a newly required bar before a frame is published' \
-              --filter 'horizontal RTL requests use signed private geometry and notify only after publication' \
-              --filter 'renderer globals and wheel listener defaults decide whether native scrolling is allowed' \
-              --filter 'a bottom-origin column exposes clamped geometry, reveal and deferred notifications' \
-              --filter 'fractional overflow keeps the signed origin across immediate reads and resizes' \
-              --report-out _work/cp102-timers/summary.json
-          jq -e '.ok and (.libnodeVersion | startswith("libnode:")) and (.results | length == 11 and all(.ok and .total == 1 and .passed == 1 and .failed == 0))' _work/cp102-timers/summary.json
+            moon test --target native -p f4ah6o/emoon/cmd/emoon
 
-      - name: Upload CP102 real linked renderer timer evidence
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: cp102-real-linked-timers
-          if-no-files-found: warn
-          path: _work/cp102-timers/summary.json
-
-      - name: Verify real linked Electron net streaming on loopback
+      - name: Verify Electron net streaming module on loopback (Node VM; heme native fetch pending)
         run: |
           set -euo pipefail
-          EMOON_BIN="$PWD/_build/native/release/build/cmd/emoon/emoon.exe" xvfb-run -a -s "-screen 0 1024x768x24 -nolisten tcp" node tests/acceptance/net_stream.mjs
+          node tests/acceptance/net_stream.mjs
 
       - name: Verify real X11 pointer-leave routing on emoon
         run: |
@@ -143,32 +107,32 @@ jobs:
           cc -std=c11 -Wall -Wextra -Werror -DEMOON_TEST_RAW_XLIB tests/fixtures/x11-pointer-leave/crossings.c -lX11 -o /tmp/emoon-crossings-before
           xvfb-run -a -s "-screen 0 1024x768x24 -nolisten tcp" sh -c 'rc=0; /tmp/emoon-crossings-before || rc=$?; test "$rc" = 1 && /tmp/emoon-crossings-fixed'
           npm ci --prefix scripts/pair --ignore-scripts
-          EMOON_BIN="$PWD/_build/native/release/build/cmd/emoon/emoon.exe" node scripts/pair/test/x11-pointer-leave.mjs
+          EMOON_BIN="$PWD/_build/native/release/build/f4ah6o/emoon/cmd/emoon/emoon.exe" node scripts/pair/test/x11-pointer-leave.mjs
 
       - name: Verify real X11 committed box measurements on emoon
         run: |
           set -euo pipefail
-          EMOON_BIN="$PWD/_build/native/release/build/cmd/emoon/emoon.exe" node scripts/pair/test/x11-measure.mjs
+          EMOON_BIN="$PWD/_build/native/release/build/f4ah6o/emoon/cmd/emoon/emoon.exe" node scripts/pair/test/x11-measure.mjs
 
       - name: Verify real X11 gutter and typography frames on emoon
         run: |
           set -euo pipefail
-          EMOON_BIN="$PWD/_build/native/release/build/cmd/emoon/emoon.exe" node scripts/pair/test/x11-cp14.mjs
+          EMOON_BIN="$PWD/_build/native/release/build/f4ah6o/emoon/cmd/emoon/emoon.exe" node scripts/pair/test/x11-cp14.mjs
 
       - name: Verify real X11 orientation, overflow and empty editing on emoon
         run: |
           set -euo pipefail
-          EMOON_BIN="$PWD/_build/native/release/build/cmd/emoon/emoon.exe" node scripts/pair/test/x11-cp15.mjs
+          EMOON_BIN="$PWD/_build/native/release/build/f4ah6o/emoon/cmd/emoon/emoon.exe" node scripts/pair/test/x11-cp15.mjs
 
       - name: Verify real X11 media lines and inset rings on emoon
         run: |
           set -euo pipefail
-          EMOON_BIN="$PWD/_build/native/release/build/cmd/emoon/emoon.exe" node scripts/pair/test/x11-cp16.mjs
+          EMOON_BIN="$PWD/_build/native/release/build/f4ah6o/emoon/cmd/emoon/emoon.exe" node scripts/pair/test/x11-cp16.mjs
 
       - name: Verify real X11 nested synchronous scroll and clone measurements
         run: |
           set -euo pipefail
-          EMOON_BIN="$PWD/_build/native/release/build/cmd/emoon/emoon.exe" node scripts/pair/test/x11-cp17.mjs
+          EMOON_BIN="$PWD/_build/native/release/build/f4ah6o/emoon/cmd/emoon/emoon.exe" node scripts/pair/test/x11-cp17.mjs
 
       - name: Resolve real fallback baseline expectations for X11 CP51
         run: |
@@ -184,7 +148,7 @@ jobs:
         run: |
           set -euo pipefail
           EMOON_CP21_FAILURE_DIR="$PWD/_work/cp21-fixture-failure" \
-            EMOON_BIN="$PWD/_build/native/release/build/cmd/emoon/emoon.exe" node scripts/pair/test/x11-cp21.mjs
+            EMOON_BIN="$PWD/_build/native/release/build/f4ah6o/emoon/cmd/emoon/emoon.exe" node scripts/pair/test/x11-cp21.mjs
 
       - name: Upload authored X11 fixture failure evidence
         if: failure()
@@ -218,10 +182,10 @@ jobs:
             _work/cp21-fixture-failure/cp118-static-owner/startup-stderr.txt
             _work/cp21-fixture-failure/cp118-static-gutter/startup-stderr.txt
 
-      - name: Verify E0 real linked X11/Xvfb vertical slice (5 consecutive runs)
+      - name: Verify E0 real heme X11/Xvfb vertical slice (5 consecutive runs)
         run: |
           set -euo pipefail
-          BIN="$PWD/_build/native/release/build/cmd/emoon/emoon.exe"
+          BIN="$PWD/_build/native/release/build/f4ah6o/emoon/cmd/emoon/emoon.exe"
           xvfb-run -a -s "-screen 0 1024x768x24 -nolisten tcp" \
             node tests/acceptance/e0_vertical_x11.mjs --binary "$BIN" --runs 5
 
@@ -237,10 +201,10 @@ jobs:
             _work/e0-vertical-verify/run-*/stdout.log
             _work/e0-vertical-verify/run-*/stderr.log
 
-      - name: Verify real linked IPC invoke and notification lifecycle
+      - name: Verify real IPC invoke and notification lifecycle
         run: |
           set -euo pipefail
-          BIN="$PWD/_build/native/release/build/cmd/emoon/emoon.exe"
+          BIN="$PWD/_build/native/release/build/f4ah6o/emoon/cmd/emoon/emoon.exe"
           ipc_status=0
           notify_status=0
           xvfb-run -a -s "-screen 0 1024x768x24 -nolisten tcp" node tests/acceptance/app_dir_ipc.mjs --binary "$BIN" || ipc_status=$?
@@ -274,7 +238,7 @@ jobs:
           for tool in Xvfb xauth xdotool xprop xwininfo xwd; do
             command -v "$tool"
           done
-          EMOON_BIN="$PWD/_build/native/release/build/cmd/emoon/emoon.exe" EMOON_PAIR_PW_ROOT="$PWD/scripts/pair" EMOON_PAIR_STANDALONE_CORE=1 node scripts/pair/test/e2e-linux.mjs
+          EMOON_BIN="$PWD/_build/native/release/build/f4ah6o/emoon/cmd/emoon/emoon.exe" EMOON_PAIR_PW_ROOT="$PWD/scripts/pair" EMOON_PAIR_STANDALONE_CORE=1 node scripts/pair/test/e2e-linux.mjs
 
       - name: Download and unpack unmodified Electron Fiddle (amd64 Linux)
         run: |
@@ -304,7 +268,7 @@ jobs:
           set +e
           xvfb-run -a -s "-screen 0 1280x800x24" \
             timeout -s TERM 25s \
-            ./_build/native/release/build/cmd/emoon/emoon.exe \
+            ./_build/native/release/build/f4ah6o/emoon/cmd/emoon/emoon.exe \
             --app-dir /tmp/fiddle-app \
             > /tmp/fiddle-emoon.log 2>&1
           RC=$?

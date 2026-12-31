@@ -15,7 +15,9 @@ import { join, resolve } from 'node:path'
 import { gzipSync } from 'node:zlib'
 
 const REPO_ROOT = resolve(import.meta.dirname, '../..')
-const DEFAULT_BIN = resolve(REPO_ROOT, '_build/native/release/build/cmd/emoon/emoon.exe')
+const DEFAULT_BIN = existsSync(resolve(REPO_ROOT, '_build/native/release/build/f4ah6o/emoon/cmd/emoon/emoon.exe'))
+  ? resolve(REPO_ROOT, '_build/native/release/build/f4ah6o/emoon/cmd/emoon/emoon.exe')
+  : resolve(REPO_ROOT, '_build/native/release/build/cmd/emoon/emoon.exe')
 const FIXTURE_MANIFEST = resolve(REPO_ROOT, 'tests/fixtures/minimal-electron-app-vfs.manifest.json')
 
 function checkForbiddenDeps(binaryPath) {
@@ -81,17 +83,16 @@ function main() {
   const maxMs = timingsMs[timingsMs.length - 1]
   const childPeakRssKb = measureChildPeakRssKb(binPath, ['--self-test'])
 
-  // B02: Verify ELECTRON_RUN_AS_NODE=1 invokes real emoon_run_as_node_cli (never falsely exits 0)
+  // B02: Verify ELECTRON_RUN_AS_NODE=1 executes on heme and preserves exit code
   const nodeExecRes = spawnSync(binPath, ['-e', 'process.exit(42)'], {
     env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
     encoding: 'utf8',
   })
   const nodeModeStatus = nodeExecRes.status
-  if (nodeModeStatus === 0) {
-    console.error('B02 VIOLATION: ELECTRON_RUN_AS_NODE=1 with process.exit(42) falsely returned exit code 0!')
+  if (nodeModeStatus !== 42) {
+    console.error(`B02 VIOLATION: ELECTRON_RUN_AS_NODE=1 with process.exit(42) returned exit code ${nodeModeStatus}!`)
     process.exit(1)
   }
-  const hasRealLibnode = nodeModeStatus === 42
 
   const summary = {
     binary: binPath,
@@ -103,7 +104,7 @@ function main() {
     firstFrameMaxMs: Number(maxMs.toFixed(2)),
     targetChildPeakRssKb: childPeakRssKb,
     runAsNodeExitCode: nodeModeStatus,
-    realLibnodeLinked: hasRealLibnode,
+    hemeRunAsNodePassed: nodeModeStatus === 42,
   }
 
   console.log('Acceptance & Benchmark Summary:', JSON.stringify(summary, null, 2))

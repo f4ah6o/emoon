@@ -1,24 +1,27 @@
 #!/usr/bin/env bash
-# Build the unbundled, native Apple Silicon runtime; Linux ELF packing is not used.
+# Build the native Apple Silicon (darwin/arm64) standalone Pure MoonBit `heme`
+# runtime with ZERO libnode, ZERO V8, ZERO QuickJS, and ZERO nodecute.
 set -euo pipefail
 umask 077
 cd "$(dirname "$0")/.."
+
 test "$(uname -s)" = Darwin && test "$(uname -m)" = arm64 || {
-  echo "This build needs a native Apple Silicon Mac." >&2; exit 2;
+  echo "This build needs a native Apple Silicon Mac (Darwin arm64)." >&2
+  exit 2
 }
-stage=${EMOON_LIBNODE_DIR:?set EMOON_LIBNODE_DIR to a staged Darwin arm64 static libnode}
-stage="$(cd "$stage" && pwd -P)"
-test -f "$stage/include/node/node_version.h" && test -f "$stage/lib/libnode.a" || {
-  echo "Expected include/node/node_version.h and lib/libnode.a in $stage" >&2; exit 2;
-}
-python3 scripts/verify_macos_archives.py "$stage"/lib/*.a
-out=${1:?provide a new build directory}
-mkdir -- "$out"
+
+if [ ! -f "../heme/moon.mod" ]; then
+  echo "Expected sibling ../heme checkout with moon.mod (run scripts/bootstrap_workspace.sh --mode locked --lock \"\$PWD/integration.lock.json\")" >&2
+  exit 2
+fi
+
+out="${1:?provide a new build output directory}"
+mkdir -p -- "$out"
 export EMOON_BUILD_ROOT="$(cd "$out" && pwd -P)"
-export EMOON_LIBNODE_DIR="$stage"
 export EMOON_SDKROOT="$(/usr/bin/xcrun --sdk macosx --show-sdk-path)"
 export EMOON_REAL_CC="$(/usr/bin/xcrun --sdk macosx --find clang)"
-mkdir "$EMOON_BUILD_ROOT/shim" "$EMOON_BUILD_ROOT/bin"
+mkdir -p "$EMOON_BUILD_ROOT/shim" "$EMOON_BUILD_ROOT/bin"
+
 gpui_dir="${EMOON_GPUI_DIR:-}"
 if [ -z "$gpui_dir" ]; then
   for candidate in "../gpui.mbt" ".mooncakes/f4ah6o/gpui"; do
@@ -32,6 +35,7 @@ if [ -z "$gpui_dir" ] || [ ! -f "$gpui_dir/platform/macos/native.m" ]; then
   echo "Expected gpui.mbt checkout with platform/macos/native.m (set EMOON_GPUI_DIR or run scripts/bootstrap_workspace.sh)" >&2
   exit 2
 fi
+
 /usr/bin/xcrun --sdk macosx clang -arch arm64 -O2 -fobjc-arc -Wall -Wextra \
   -c "$gpui_dir/platform/macos/native.m" -o "$EMOON_BUILD_ROOT/shim/gpui_macos_native.o"
 /usr/bin/xcrun --sdk macosx clang -arch arm64 -O2 -fobjc-arc -Wall -Wextra \
@@ -39,16 +43,14 @@ fi
 /usr/bin/ar rcs "$EMOON_BUILD_ROOT/shim/libgpui_macos_native.a" \
   "$EMOON_BUILD_ROOT/shim/gpui_macos_native.o" \
   "$EMOON_BUILD_ROOT/shim/gpui_macos_accessibility.o"
-/usr/bin/xcrun --sdk macosx clang++ -arch arm64 -std=c++20 -O2 -fno-rtti \
-  -DEMOON_HAS_LIBNODE=1 -Inative/libnode_shim/include -Inative/libnode_shim/src \
-  -I"$stage/include/node" -I"$stage/include" -c native/libnode_shim/src/emoon_node_shim.cpp \
-  -o "$EMOON_BUILD_ROOT/shim/emoon_node_shim.o"
-/usr/bin/ar rcs "$EMOON_BUILD_ROOT/shim/libemoon_node_shim.a" "$EMOON_BUILD_ROOT/shim/emoon_node_shim.o"
+
 cp scripts/macos_runtime_cc.sh "$EMOON_BUILD_ROOT/bin/cc"
 chmod +x "$EMOON_BUILD_ROOT/bin/cc"
-ln -s /usr/bin/ar "$EMOON_BUILD_ROOT/bin/ar"
-PATH="$EMOON_BUILD_ROOT/bin:$PATH" moon build --frozen --jobs 2 --target native --release \
-  --target-dir "$EMOON_BUILD_ROOT/moon" cmd/emoon
+ln -sf /usr/bin/ar "$EMOON_BUILD_ROOT/bin/ar"
+
+PATH="$EMOON_BUILD_ROOT/bin:$PATH" moon build --jobs 2 --target native --release \
+  --target-dir "$EMOON_BUILD_ROOT/moon" cmd/emoon >&2
+
 exe=""
 for candidate in \
   "$EMOON_BUILD_ROOT/moon/native/release/build/f4ah6o/emoon/cmd/emoon/emoon.exe" \
@@ -62,10 +64,16 @@ if [ -z "$exe" ]; then
   echo "No executable found below $EMOON_BUILD_ROOT/moon" >&2
   exit 1
 fi
+
 dialog_helper="$(dirname "$exe")/emoon-open-dialog"
 "$EMOON_REAL_CC" -isysroot "$EMOON_SDKROOT" -arch arm64 -O2 -fobjc-arc \
   -framework AppKit -framework UniformTypeIdentifiers native/macos_dialog/open_dialog.m -o "$dialog_helper"
-/usr/bin/lipo "$exe" -verify_arch arm64
-/usr/bin/lipo "$dialog_helper" -verify_arch arm64
-ELECTRON_RUN_AS_NODE=1 "$exe" -e 'require("node:assert/strict").equal(process.arch,"arm64")'
+
+/usr/bin/lipo "$exe" -verify_arch arm64 >&2
+/usr/bin/lipo "$dialog_helper" -verify_arch arm64 >&2
+/usr/bin/codesign --verify --strict "$exe" >&2
+/usr/bin/codesign --verify --strict "$dialog_helper" >&2
+ELECTRON_RUN_AS_NODE=1 "$exe" -e 'const a = require("node:assert/strict"); a.equal(process.platform, "darwin"); a.equal(process.arch, "arm64");' >&2
+
 printf '%s\n' "$exe"
+

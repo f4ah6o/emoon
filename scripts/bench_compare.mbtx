@@ -110,7 +110,13 @@ fn time_once_ms(cmd : String, tmp_us : String) -> Double {
 fn main {
   let args = @env.args()
   let mut runs = 10
-  let mut emoon_bin = "_build/native/release/build/cmd/emoon/emoon.exe"
+  let mut emoon_bin = if @fs.path_exists(
+    "_build/native/release/build/f4ah6o/emoon/cmd/emoon/emoon.exe",
+  ) {
+    "_build/native/release/build/f4ah6o/emoon/cmd/emoon/emoon.exe"
+  } else {
+    "_build/native/release/build/cmd/emoon/emoon.exe"
+  }
   let mut official_bin = ""
   let mut i = 1
   while i < args.length() {

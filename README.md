@@ -1,41 +1,18 @@
 # emoon
 
-`emoon` is an experimental hobby project that explores running unmodified Electron apps as a single executable on Linux and Apple Silicon Macs without bundling Chromium.
+`emoon` is an experimental hobby project that explores running unmodified Electron apps as a single executable on Linux and Apple Silicon Macs without bundling Chromium, Node.js, `libnode`, V8, or QuickJS.
 
 > **Disclaimer:** This is a personal hobby project, not a production-ready replacement for Electron.
-> Automated tests can launch and run basic conversation flows with DeepSeek Harness Desktop, but full day-to-day operation of DeepSeek Harness has not been verified.
 > Many Electron APIs, browser features, and interactive desktop workflows are still missing or untested.
-
-## Demo
-
-These recordings show DeepSeek Harness Desktop running on `emoon` without Chromium.
-
-### macOS (Apple Silicon)
-
-The experimental macOS renderer still clips some labels and overlaps controls.
-
-![Settings navigation on macOS](docs/assets/emoon-macos-dsh-settings-operation.gif)
-
-![Exploring plugins on macOS](docs/assets/emoon-macos-dsh-plugins-exploration.gif)
-
-### Linux (X11)
-
-#### Workspace & Settings Navigation
-
-![DeepSeek Harness Desktop workspace and settings operation on emoon](docs/assets/emoon-dsh-settings-operation.gif)
-
-#### Plugins View Exploration
-
-![DeepSeek Harness Desktop plugins view exploration on emoon](docs/assets/emoon-dsh-plugins-exploration.gif)
 
 ## Concept
 
-Electron makes cross-platform desktop apps easy to build, but shipping Chromium with every app adds significant distribution size and process overhead.
-OS WebViews are smaller, but faithfully reproducing Electron's execution model, including synchronous `contextBridge` behavior across isolated JavaScript contexts, is difficult with standard WebView APIs.
+Electron makes cross-platform desktop apps easy to build, but shipping Chromium and Node.js with every app adds significant distribution size and process overhead.
+OS WebViews are smaller, but faithfully reproducing Electron's execution model, including isolated `contextBridge` behavior across Main, Preload, and Renderer contexts, is difficult with standard WebView APIs.
 
 `emoon` explores a third approach.
 
-It replaces Chromium with a custom runtime written primarily in MoonBit, combining a trimmed static Node.js runtime, a lightweight HTML/CSS layout engine, and a native GPU window backend.
+It replaces Chromium and Node.js/V8 with a custom runtime written primarily in MoonBit, combining the Pure MoonBit JavaScript engine [`f4ah6o/heme`](https://github.com/f4ah6o/heme), a lightweight HTML/CSS layout engine (`mizchi/crater-renderer`), and a native GPU window backend ([`gpui.mbt`](https://github.com/gpui-mbt/gpui.mbt)).
 
 The goal is to take an unmodified Electron app and package it into a single self-extracting executable, while preserving compatibility with existing Electron application code.
 
@@ -48,44 +25,33 @@ flowchart TD
 
     app --> emoon
 
-    subgraph runtime["JavaScript Runtime"]
-        main["Main Process"]
-        preload["Preload"]
-        renderer["Renderer"]
-        v8["Embedded Node.js / V8"]
-        main --> v8
-        preload --> v8
-        renderer --> v8
+    subgraph runtime["Pure MoonBit JS Runtime (f4ah6o/heme)"]
+        main["Main Process (CJS + Token-Aware ESM)"]
+        preload["Preload (Isolated Context)"]
+        renderer["Renderer (Isolated Context)"]
+        heme["f4ah6o/heme (Zero libnode / Zero V8)"]
+        main --> heme
+        preload --> heme
+        renderer --> heme
     end
 
     emoon --> main
     emoon --> preload
     emoon --> renderer
 
-    nodecute["nodecute"] -.->|Build time| v8
-
     renderer --> dom["DOM / CSS / Layout (crater-renderer)"]
     dom --> gpui["gpui.mbt (Native GPU Rendering)"]
-    gpui --> x11["Linux X11 / EGL"]
-
-    main --> child["Node.js Child Processes"]
-    child --> default["Default: libnode"]
-    child --> optional["Selected entries: node.mbt"]
+    gpui --> x11["Linux X11 / EGL & macOS AppKit / Metal"]
 ```
 
 `emoon` turns an unmodified Electron app into a single binary through three layers.
 
-### 1. JavaScript Runtime and Electron Compatibility
+### 1. Pure MoonBit JavaScript Runtime (`f4ah6o/heme`) and Electron Compatibility
 
-A trimmed static Node.js library (`libnode`) built with [`nodecute`](https://github.com/f4ah6o/nodecute) provides the embedded Node.js/V8 runtime.
+[`f4ah6o/heme`](https://github.com/f4ah6o/heme) provides the embedded JavaScript engine for Main, Preload, Renderer, and `ELECTRON_RUN_AS_NODE=1` CLI execution—with zero runtime dependency on `libnode`, V8, QuickJS, or external `node`/`electron` binaries.
 
-The application's main process, preload scripts, and renderer JavaScript run in isolated execution environments.
-`emoon` supplies a compatibility layer for core Electron APIs, including IPC, `contextBridge`, and a virtual `electron` module, allowing existing application code to boot without source modifications.
-
-By default, Node.js child processes also use the embedded `libnode` runtime.
-
-An experimental MoonBit-based Node.js runtime ([`node.mbt`](https://github.com/f4ah6o/node.mbt)) can optionally run selected child processes, such as the DeepSeek Harness Desktop Host.
-The main process, preload scripts, and renderer continue to use the embedded Node.js/V8 runtime.
+The application's main process (supporting CommonJS and token-aware ESM), preload scripts, and renderer JavaScript run in isolated `heme` contexts.
+`emoon` supplies a compatibility layer for core Electron APIs, including IPC (`invoke`/`handle`, `send`/`on`, `sendSync`), serialized `contextBridge`, and a virtual `electron` module, allowing existing application code to boot without source modifications.
 
 ### 2. Lightweight CSS Layout and Native GPU Rendering
 
@@ -93,17 +59,17 @@ The main process, preload scripts, and renderer continue to use the embedded Nod
 
 - **DOM and layout:** `mizchi/crater-renderer` and related Crater packages handle DOM representation, CSS processing, and layout computation.
 - **Display list:** `emoon` converts layout and painting results into rendering commands.
-- **Native rendering:** `gpui.mbt` renders the UI into a native Linux X11 window using OpenGL ES / EGL and system fonts.
+- **Native rendering:** `gpui.mbt` renders the UI into a native Linux X11 window (OpenGL ES / EGL) or macOS Apple Silicon window (AppKit / Metal) using system fonts.
 
 This allows `emoon` to render application interfaces without embedding Chromium or relying on an OS WebView.
 
-### 3. Single-File Self-Extracting Executable
+### 3. Single-File Self-Extracting Executable & Built-in VFS
 
-The current Linux packaging pipeline compresses the unmodified Electron application files with zstd and appends them to the compiled `emoon` runtime binary.
+The Linux packaging pipeline (`emoon-pack`) compresses unmodified Electron application files with zstd and appends them to the compiled `emoon` runtime binary (on macOS, `scripts/pack_macos.sh` produces a signed arm64 single binary).
 
 ```mermaid
 flowchart LR
-    runtime["emoon Runtime"]
+    runtime["emoon Runtime (heme)"]
     app["Unmodified App Files"]
     payload["zstd-compressed Payload"]
     binary["Single Executable"]
@@ -116,55 +82,51 @@ flowchart LR
     binary -->|Subsequent launches| cache
 ```
 
-On first launch, the executable extracts the application payload into `$XDG_CACHE_HOME/emoon/packed-v1` or `~/.cache/emoon/packed-v1`.
-
-Subsequent launches verify the payload and cached files using SHA-256 integrity checks and reuse the existing cache without extracting everything again.
-
-The application can be distributed as a single executable, although additional disk space is required for the extracted files.
+On first launch, the executable extracts the application payload into `$XDG_CACHE_HOME/emoon/packed-v1` or `~/.cache/emoon/packed-v1`, verifies SHA-256 integrity, and forwards CLI arguments to the application. When launched unpacked without `--app-dir`, `emoon` mounts its built-in VFS (`/@emoon-vfs`).
 
 ## Ecosystem Repositories
 
 | Repository | Role |
 | --- | --- |
 | [`f4ah6o/emoon`](https://github.com/f4ah6o/emoon) | Electron compatibility layer, runtime integration, rendering pipeline, and single-binary packaging |
-| [`f4ah6o/heme`](https://github.com/f4ah6o/heme) | Pure MoonBit JavaScript engine used by the standalone zero-`libnode` runtime path (`scripts/build_emoon_heme.mjs`) |
+| [`f4ah6o/heme`](https://github.com/f4ah6o/heme) | Pure MoonBit JavaScript engine powering Main, Preload, Renderer, and `ELECTRON_RUN_AS_NODE=1` |
 | [`f4ah6o/bmoon`](https://github.com/f4ah6o/bmoon) | Underlying MoonBit JavaScript engine substrate used by `heme` |
-| [`f4ah6o/nodecute`](https://github.com/f4ah6o/nodecute) | Selective static `libnode` builder that removes unused Node.js subsystems |
-| [`f4ah6o/node.mbt`](https://github.com/f4ah6o/node.mbt) | Experimental MoonBit-based Node.js runtime for selected child processes |
-| [`f4ah6o/qute`](https://github.com/f4ah6o/qute) | Experimental QuickJS ahead-of-time compiler project for `node.mbt` (design stage) |
 | [`gpui-mbt/gpui.mbt`](https://github.com/gpui-mbt/gpui.mbt) | Native GPU windowing and text rendering backend |
 
-### Optional compiler development
-
-`qute` is the fifth ecosystem repository. It can be checked out alongside the four repositories managed by [the workspace bootstrap script](scripts/bootstrap_workspace.sh). From the workspace root, run
+## Building from Source
 
 ```sh
-git clone https://github.com/f4ah6o/qute.git
+# 1. Bootstrap sibling f4ah6o/heme and gpui.mbt checkouts pinned in integration.lock.json
+bash scripts/bootstrap_workspace.sh --mode locked --lock "$PWD/integration.lock.json"
+
+# 2. Build native packed unpacker & MoonBit runtime (Linux x86_64)
+make -C native/packed all
+moon update
+moon build --target native --release cmd/emoon
+
+# 3. Verify zero libnode/V8/QuickJS linkage
+node scripts/audit_no_libnode.mjs --binary _build/native/release/build/f4ah6o/emoon/cmd/emoon/emoon.exe
 ```
 
-The existing `moon.work` and [integration lock](integration.lock.json) stay unchanged. Config A and Config B both build without qute. The planned compiler targets functions executed by `node.mbt`. The main process, preload and renderer still run on V8.
+On Apple Silicon macOS:
+
+```sh
+bash scripts/bootstrap_workspace.sh --mode locked --lock "$PWD/integration.lock.json"
+bash scripts/build_macos_runtime.sh /tmp/emoon-macos
+```
 
 ## Prerequisites
 
 You do not need to install Node.js, Electron, MoonBit, or the application's source tree to run a packed executable.
 
-However, `emoon` is not a zero-dependency static binary.
-
 Running a packed executable currently requires:
 
-- Linux on x86_64.
-- An X11 display environment.
-- Standard Linux desktop shared libraries, including X11, EGL/GLESv2, xkbcommon, Pango, Fontconfig, OpenSSL, zstd, and glibc.
-- A writable user cache directory (`~/.cache` or `$XDG_CACHE_HOME`) with sufficient free space for the extracted application and permission to execute extracted binaries.
-
-A dedicated GPU is not required for the automated test environment.
-Software rendering through Mesa is also used during verification.
+- Linux on x86_64 (with an X11 display environment and standard desktop shared libraries: X11, EGL/GLESv2, xkbcommon, Pango, Fontconfig, OpenSSL, zstd, glibc) or macOS on Apple Silicon (`arm64`, system frameworks/dylibs only).
+- A writable user cache directory (`~/.cache` or `$XDG_CACHE_HOME`) with sufficient free space for the extracted application.
 
 ## Comparing desktop behavior on Linux
 
-[emoon Pair](scripts/pair/README.md) replays the same X11 input against an Electron app and its emoon build. It records paired screenshots, element bounds, movement and scroll offsets. Use the included nested-scroll example, the existing text-editing fixture, or a JSON scenario for your own app. The DeepSeek Harness example keeps its setup and selectors separate from the runner.
-
-The runner needs a real-libnode build of emoon. Its frame diagnostics are opt-in. Run the JavaScript tests with Node 22.18 or later.
+[emoon Pair](scripts/pair/README.md) replays the same X11 input against an Electron app and its emoon build. It records paired screenshots, element bounds, movement and scroll offsets. Run the JavaScript tests with Node 22 or later:
 
 ```sh
 cd scripts/pair
@@ -175,120 +137,24 @@ node cli.mjs check --scenario examples/scroll.json
 
 ## Current Status
 
-The primary compatibility target is [DeepSeek Harness Desktop](https://github.com/deepseek-ai/deepseek-harness).
-
-Automated verification has successfully packaged and exercised an unmodified version of DeepSeek Harness Desktop using two runtime configurations.
-
-| | Config A (Default) | Config B (Experimental) |
-| --- | --- | --- |
-| Main process | Embedded Node.js/V8 | Embedded Node.js/V8 |
-| Preload and renderer | V8 | V8 |
-| Standard Node.js child processes | `libnode` | `libnode` |
-| DeepSeek Harness Desktop Host | `libnode` | `node.mbt` |
-| Packed executable size | ~332 MiB | ~340 MiB |
-| Automated launch | Passed | Passed |
-| Automated multi-turn conversation | Passed | Passed |
-| Restart and child-process exit checks | Passed | Passed |
-
-These results are from a [pinned release candidate verification run](https://github.com/f4ah6o/emoon/actions/runs/51622193615) on Linux x86_64 using Xvfb.
-They describe the specific application and runtime revisions recorded in the [verification manifests](adoption/rc-main/README.md).
-
-The conversation tests use a controlled local mock API.
-They do not establish compatibility with live DeepSeek API sessions or guarantee normal day-to-day operation.
-
-The executable sizes include the application's own assets and dependencies.
-Actual distribution sizes vary by application and build configuration.
-
-### Standalone `f4ah6o/heme` Runtime (Partial Migration)
-
-`emoon` also includes a standalone pure-MoonBit JavaScript runtime built with [`f4ah6o/heme`](https://github.com/f4ah6o/heme) (`node scripts/build_emoon_heme.mjs`), running Main, Preload, and Renderer in three isolated `heme` contexts with zero runtime dependency on `libnode`, V8, QuickJS, `nodecute`, or external `node`/`electron` binaries.
-
-Verified in the [Heme Standalone Verification Workflow](https://github.com/f4ah6o/emoon/actions/workflows/e1-heme-renderer.yml) (run [`52802516483`](https://github.com/f4ah6o/emoon/actions/runs/52802516483)):
+`emoon` runs Main, Preload, Renderer, and `ELECTRON_RUN_AS_NODE=1` entirely on `f4ah6o/heme` with zero `libnode`, V8, or QuickJS linkage (and zero C++ runtime linkage in `host_ffi` and macOS arm64 builds):
 
 - **Targets verified on `heme` standalone**: `app-dir-e0-vertical` (5/5 runs), unmodified `electron/minimal-repro` (`3a4fa9365b6278a7a4165295b1e667ddf479b53a`, 5/5 runs + single-binary zstd packed), and unmodified Electron Fiddle `v0.39.0` (5/5 runs on Linux x86_64).
-- **Zero-dependency footprint**: Linux x86_64 standalone runtime `11.40 MiB` (16 OS shared libraries only; `0` prohibited `libnode`/V8/QuickJS findings vs `11` categories detected on the `libnode` positive control); macOS arm64 standalone runtime `9.75 MiB` and packed `e0-vertical` `9.92 MiB` (Apple system frameworks/dylibs only, `0` prohibited findings).
-- **Linux x86_64 ABBA & long-run checks**: vs `libnode` (`80.78 MiB` -> `11.40 MiB`, `-85.88%`), `launchToFirstFrameMs` p50 `318.31 ms` -> `213.17 ms` (`0.67x`), `peakRssKb` p50 `190,808 kB` -> `147,186 kB` (`0.77x`), 1,000x reload `40.45 kB/cycle` with bounded live context/handle/host-function/cache counters, and 3x no-op steady-state idle runs at `0 kB` drift.
-- **Why `libnode` remains active for DeepSeek Harness Desktop**: Unmodified DeepSeek Harness Desktop (`5cbf6b8d614020bb10f4c1343b0f26c61a40767f`) currently fails to boot on `heme` standalone (`SyntaxError: Unexpected identifier 'fs'` when loading its bundled ESM entry `resources/app/lib/main.js`) because `heme_main_host.mbt` does not yet support Main-process ESM (`import` / `"type": "module"`). Config A/B (`libnode`) therefore remains the default for DeepSeek Harness Desktop until Main-process ESM and remaining Node/Electron API gaps are closed.
+- **Zero-dependency audit**: `scripts/audit_no_libnode.mjs` enforces `0` prohibited `libnode`/V8/QuickJS findings on both Linux x86_64 and macOS arm64 standalone/packed binaries.
 
 ## Known Limitations
 
-### Everyday Usage
-
-Full interactive use of DeepSeek Harness Desktop has not been verified.
-
-Areas requiring further validation include:
-
-- Live API sessions.
-- Clipboard operations and copy/paste.
-- Settings persistence.
-- Keyboard shortcuts and focus management.
-- Complex user interactions.
-- Long-running stability and recovery.
-
-### Startup Performance
-
-Cold and warm startup performance remains an area of active optimization.
-Startup is still slow for an everyday desktop application.
-
-The self-extracting distribution also introduces extraction and integrity verification costs.
-
-A comprehensive, reproducible head-to-head benchmark against official Electron has not yet been established for the current DeepSeek Harness Desktop configuration.
-
-### Distribution Size and Native Dependencies
-
-Removing Chromium does not automatically guarantee a smaller application distribution.
-
-The runtime still statically links a trimmed Node.js library (`libnode`) and dynamically links standard Linux system libraries.
-Application assets, bundled dependencies, and optional runtime helpers also contribute to the final executable size.
-
-The extracted application requires additional disk space beyond the size of the distributed executable.
-
-### Browser and Electron Compatibility
-
-Because `emoon` uses a custom DOM/CSS rendering pipeline, compatibility with modern browser features remains incomplete.
-
-Examples of areas with limited support or insufficient verification include:
-
-- CSS Grid and Flexbox edge cases.
-- `contenteditable` and rich text editing.
-- Selection and Range APIs.
-- Canvas and WebGL.
-- Web Workers.
-- Accessibility.
-- Complex browser event handling.
-- Electron APIs beyond the currently tested subset.
-
-### Application Coverage
-
-Verification has focused primarily on DeepSeek Harness Desktop.
-
-Running arbitrary unmodified Electron applications without application-specific workarounds remains an open goal.
-
-### Node.js Compatibility
-
-The optional `node.mbt` runtime is experimental and does not provide complete upstream Node.js compatibility.
-
-The pinned verification baseline accepts a documented set of known behavioral differences.
-It is currently intended for selected child-process workloads.
-
-### Japanese IME
-
-Real desktop Japanese IME input has not yet been verified.
-
-Automated adapter, protocol, and direct text input tests under Xvfb do not establish compatibility with an actual OS input method.
-
-### Platform Support
-
-`libnode`-based single-binary packaging (including DeepSeek Harness Desktop) is currently supported on Linux x86_64 only.
-
-The standalone `f4ah6o/heme` runtime and single-binary packaging path are verified on both Linux x86_64 and Apple Silicon macOS (experimental).
+- **Browser and Electron compatibility**: Custom DOM/CSS rendering pipeline (`crater-renderer` + `gpui.mbt`) does not cover all CSS Grid/Flexbox edge cases, rich `contenteditable`, Selection/Range, Canvas/WebGL, Web Workers, or full Electron API surface.
+- **Japanese IME**: Real desktop OS input method integration has not yet been verified beyond automated adapter and Xvfb tests.
+- **Everyday usage**: Full interactive day-to-day operation of large production Electron apps remains an ongoing goal.
 
 ## Documentation and Verification
 
 - [Linux Build and Packaging Guide](docs/linux-packed-runtime.md) — Building the runtime, packaging applications, and understanding cache behavior.
-- [Release Candidate Verification Manifests](adoption/rc-main/README.md) — Pinned repository revisions, verification scope, and known compatibility differences.
-- [Delivery Verification Workflow](https://github.com/f4ah6o/emoon/actions/workflows/dsh-delivery-verify.yml) — Automated packaging and end-to-end verification.
-- [Heme Standalone Verification Workflow](https://github.com/f4ah6o/emoon/actions/workflows/e1-heme-renderer.yml) — Zero-`libnode` Linux x86_64 & macOS arm64 standalone/single-binary, ABBA, 1,000x reload, and Electron Fiddle verification.
+- [CI Workflow](https://github.com/f4ah6o/emoon/actions/workflows/ci.yml) — Native C11 checks, MoonBit check/test across all 13 packages, `emoon-pack` v2, zero-`libnode` audit, and ESM/single-binary acceptance tests.
+- [Heme Standalone Verification Workflow](https://github.com/f4ah6o/emoon/actions/workflows/e1-heme-renderer.yml) — Zero-`libnode` Linux x86_64 & macOS arm64 standalone/single-binary, X11/Xvfb integration, and Electron Fiddle verification.
+- [Electron Fiddle Linux Verification Workflow](https://github.com/f4ah6o/emoon/actions/workflows/fiddle-linux-verify.yml) — X11 layout/pair regression suite and Electron Fiddle boot verification.
 - [Target Application API Audit](docs/target-app-audit.md) — Electron API usage and compatibility analysis.
 - [Visual Comparison](docs/visual-comparison.md) — Rendering comparisons and visual verification.
 - [MoonBit Packaging Verification](docs/emoon-pack-linux-x64-verification.md) — The separately verified experimental MoonBit packaging implementation.
+

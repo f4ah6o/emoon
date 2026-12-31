@@ -1,78 +1,46 @@
 {
   "schemaVersion": 1,
   "status": "candidate",
-  "note": "Candidate integration lock for 4-repo MoonBit workspace pinned to merged main heads. emoon's own SHA is recorded by CI at runtime rather than pinned inside this file.",
+  "note": "Integration lock for MoonBit workspace (emoon, heme, gpui.mbt) pinned to merged main heads. emoon's own SHA is recorded by CI at runtime rather than pinned inside this file.",
   "workspaceMembers": [
     "./emoon",
-    "./gpui.mbt",
-    "./nodecute",
-    "./node.mbt"
+    "./heme",
+    "./gpui.mbt"
   ],
   "repositories": {
+    "heme": {
+      "name": "f4ah6o/heme",
+      "module": "f4ah6o/heme",
+      "dir": "heme",
+      "url": "https://github.com/f4ah6o/heme.git",
+      "sha": "3eb6d71c209ac5b61f1ae6e5dd8d6cf382ca66ec"
+    },
     "gpui": {
       "name": "gpui-mbt/gpui.mbt",
       "module": "f4ah6o/gpui",
       "dir": "gpui.mbt",
       "url": "https://github.com/gpui-mbt/gpui.mbt.git",
       "sha": "3c06956ffdc714300be562906684ab9f14138740"
-    },
-    "nodecute": {
-      "name": "f4ah6o/nodecute",
-      "module": "f4ah6o/nodecute",
-      "dir": "nodecute",
-      "url": "https://github.com/f4ah6o/nodecute.git",
-      "sha": "2f4c22cf46cb7caff76660d5b3e309029e86ddf9"
-    },
-    "nodeMbt": {
-      "name": "f4ah6o/node.mbt",
-      "module": "f4ah6o/node",
-      "dir": "node.mbt",
-      "url": "https://github.com/f4ah6o/node.mbt.git",
-      "sha": "f81a5bf3ec1430712d8c26d612d841a489df81ee"
     }
   },
   "upstream": {
-    "dsh": {
-      "url": "https://github.com/deepseek-ai/deepseek-harness.git",
-      "ref": "5cbf6b8d614020bb10f4c1343b0f26c61a40767f"
-    },
-    "nodejs": {
-      "tag": "v26.15.0",
-      "commit": "d818f1a89471e73fe9d139b743784b7a9d24224c"
+    "minimalRepro": {
+      "repository": "electron/minimal-repro",
+      "url": "https://github.com/electron/minimal-repro.git",
+      "ref": "3a4fa9365b6278a7a4165295b1e667ddf479b53a",
+      "license": "CC0-1.0"
     }
   },
   "toolchain": {
     "os": "linux",
     "arch": "x64",
-    "nodeMajor": "24"
+    "nodeMajor": "22"
   },
   "profiles": {
-    "emoonConfigA": "config-a",
-    "emoonConfigB": "config-b",
-    "nodecute": "cute-emoon-dsh",
-    "gpui": "x11-egl-xvfb-mesa-software",
-    "nodeMbt": "desktop-host-dsh-compat"
+    "gpui": "x11-egl-xvfb-mesa-software"
   },
   "gpuiPrebuild": {
     "source": "gpui.mbt/script/macos_text_prebuild.mbtx",
     "dest": "script/macos_text_prebuild.mbtx"
-  },
-  "producers": {
-    "nodeMbt": {
-      "runId": "51617491903",
-      "headSha": "f81a5bf3ec1430712d8c26d612d841a489df81ee",
-      "artifact": "node-mbt-binary",
-      "binarySha256": "e2d636071e5b32bb6189ad2b38cde0ca61a8e6d6564466957f20dc745bb7cf11",
-      "binaryBytes": 19461088
-    },
-    "nodecute": {
-      "runId": "51617262890",
-      "headSha": "2f4c22cf46cb7caff76660d5b3e309029e86ddf9",
-      "artifact": "moonbit-runtime-verify-cute-emoon-dsh",
-      "artifactZipSha256": "4542cf038e95b2241367b03024f761624c5a129cbbfb97184043c37f300dbc7b",
-      "artifactBytes": 56557410,
-      "evidence": "integration-evidence-cute-emoon-dsh.json",
-      "evidenceSha256": "a20e94102ac1ff17451c8f9ebe9b70682c0a576d3dd99493b81974aa736e3c50"
-    }
   }
 }

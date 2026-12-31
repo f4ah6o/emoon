@@ -1,25 +1,27 @@
-name: E1 Heme Renderer Verification (X11/Xvfb)
+name: Heme Standalone Verification (X11/Xvfb & macOS arm64)
 
 on:
+  push:
+    branches: [ main ]
   pull_request:
     paths:
-      - "electron_v2/renderer_realm*.mbt"
-      - "electron_v2/electron_api.mbt"
-      - "libnode_ffi/**"
+      - "moon.work"
+      - "moon.mod"
+      - "integration.lock.json"
+      - "host_ffi/**"
+      - "heme_renderer/**"
+      - "electron_v2/**"
       - "cmd/emoon/**"
-      - "heme_workspace/**"
-      - "scripts/build_emoon_heme.mjs"
-      - "scripts/build_macos_heme_runtime.sh"
-      - "scripts/macos_heme_cc.sh"
+      - "scripts/bootstrap_workspace.sh"
+      - "scripts/build_linux_runtime.sh"
+      - "scripts/build_macos_runtime.sh"
+      - "scripts/macos_runtime_cc.sh"
       - "scripts/audit_no_libnode.mjs"
-      - "scripts/e4_abba_eval.mjs"
       - "scripts/e45_single_binary_eval.mjs"
-      - "scripts/e5_startup_eval.mjs"
-      - "docs/heme-standalone-evaluation.md"
-      - "docs/heme-e5-startup-optimization.md"
       - "tests/acceptance/e0_vertical_x11.mjs"
       - "tests/acceptance/e2_heme_bridge_isolation_x11.mjs"
       - "tests/acceptance/e3_third_party_quick_start_x11.mjs"
+      - "tests/acceptance/heme_main_esm_and_single_binary.mjs"
       - "tests/acceptance/heme_run_as_node.mjs"
       - "tests/acceptance/heme_builtins_m2.mjs"
       - "tests/acceptance/node_mode_reentry.mjs"
@@ -37,148 +39,6 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  e1-heme-renderer-x11:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    env:
-      LIBNODE_STAGE_DIR: third_party/libnode-producer-sdk-linux-x64
-      GH_TOKEN: ${{ github.token }}
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Install native build & Xvfb dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            cmake ninja-build pkg-config \
-            libx11-dev libssl-dev libzstd-dev \
-            libegl1-mesa-dev libgles2-mesa-dev libxkbcommon-dev \
-            libpango1.0-dev libfontconfig1-dev fontconfig \
-            libuv1-dev libnghttp2-dev libbrotli-dev libicu-dev \
-            fonts-dejavu-core fonts-noto-cjk fonts-liberation xvfb xauth xdotool x11-apps x11-utils mesa-utils
-
-      - name: Setup Node.js 24
-        uses: actions/setup-node@v4
-        with:
-          node-version: "24"
-
-      - name: Install MoonBit CLI
-        run: |
-          curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
-          echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
-
-      - name: Stage prebuilt static libnode SDK from integration.lock.json
-        run: |
-          set -euo pipefail
-          LOCK_NC_RUN="$(jq -r '.producers.nodecute.runId' integration.lock.json)"
-          LOCK_NC_ART="$(jq -r '.producers.nodecute.artifact' integration.lock.json)"
-          LOCK_NC_SHA="$(jq -r '.repositories.nodecute.sha' integration.lock.json)"
-          LOCK_NC_PROFILE="$(jq -r '.profiles.nodecute' integration.lock.json)"
-          LOCK_NC_EVIDENCE_SHA="$(jq -r '.producers.nodecute.evidenceSha256' integration.lock.json)"
-          rm -rf /tmp/nodecute-producer-sdk "$LIBNODE_STAGE_DIR"
-          mkdir -p /tmp/nodecute-producer-sdk
-          gh run download "$LOCK_NC_RUN" \
-            -R f4ah6o/nodecute \
-            -n "$LOCK_NC_ART" \
-            -D /tmp/nodecute-producer-sdk
-          node scripts/stage_producer_sdk.mjs \
-            --artifact-dir /tmp/nodecute-producer-sdk \
-            --stage-dir "$LIBNODE_STAGE_DIR" \
-            --expected-profile "$LOCK_NC_PROFILE" \
-            --expected-revision "$LOCK_NC_SHA" \
-            --expected-evidence-sha256 "$LOCK_NC_EVIDENCE_SHA" \
-            --out /tmp/nodecute-producer-sdk.json
-
-      - name: Build native shims (libnode_shim + packed)
-        run: |
-          set -euo pipefail
-          moon update
-          EMOON_LINK_ENABLE_GC_SECTIONS=1 moon run scripts/link_with_libnode.mbtx --target native -- "$LIBNODE_STAGE_DIR"
-
-      - name: Checkout pinned f4ah6o/heme (no upstream blood-browser fetch or regen)
-        run: |
-          set -euo pipefail
-          HEME_REPO="$(jq -r '.repository' heme_workspace/heme.lock.json)"
-          HEME_SHA="$(jq -r '.pinned_commit' heme_workspace/heme.lock.json)"
-          rm -rf /tmp/heme
-          git init /tmp/heme
-          git -C /tmp/heme remote add origin "https://github.com/${HEME_REPO}.git"
-          git -C /tmp/heme fetch --depth 1 origin "$HEME_SHA"
-          git -C /tmp/heme checkout --detach FETCH_HEAD
-          test "$(git -C /tmp/heme rev-parse HEAD)" = "$HEME_SHA"
-
-      - name: Build emoon with Pure MoonBit heme Renderer backend
-        run: |
-          set -euo pipefail
-          node scripts/build_emoon_heme.mjs --heme-dir /tmp/heme --out-dir /tmp/emoon-heme-build
-          ls -lhL /tmp/emoon-heme-build/emoon-heme.exe
-
-      - name: Verify E2 heme Preload+Renderer on real X11/Xvfb (5 consecutive runs + 0 V8 window contexts)
-        run: |
-          set -euo pipefail
-          xvfb-run -a -s "-screen 0 1024x768x24 -nolisten tcp" \
-            node tests/acceptance/e0_vertical_x11.mjs \
-            --binary /tmp/emoon-heme-build/emoon-heme.exe \
-            --runs 5 \
-            --expect-renderer-backend heme \
-            --expect-preload-backend heme \
-            --out _work/e1-heme-renderer-verify
-
-      - name: Verify E2 explicit-only contextBridge negative control & send/on/removeListener on X11/Xvfb
-        run: |
-          set -euo pipefail
-          xvfb-run -a -s "-screen 0 1024x768x24 -nolisten tcp" \
-            node tests/acceptance/e2_heme_bridge_isolation_x11.mjs \
-            --binary /tmp/emoon-heme-build/emoon-heme.exe \
-            --expect-backend heme \
-            --out _work/e2-isolation-verify
-
-      - name: Verify E2 2-window concurrent/out-of-order/reject/reload/destroy IPC on heme (X11/Xvfb)
-        run: |
-          set -euo pipefail
-          xvfb-run -a -s "-screen 0 1024x768x24 -nolisten tcp" \
-            node tests/acceptance/app_dir_ipc.mjs \
-            --binary /tmp/emoon-heme-build/emoon-heme.exe \
-            --out _work/e2-ipc-verify
-
-      - name: Verify E2 2-window notifications (on/once/off/removeListener/destroy/reload) on heme (X11/Xvfb)
-        run: |
-          set -euo pipefail
-          xvfb-run -a -s "-screen 0 1024x768x24 -nolisten tcp" \
-            node tests/acceptance/app_dir_notify.mjs \
-            --binary /tmp/emoon-heme-build/emoon-heme.exe \
-            --out _work/e2-notify-verify
-
-      - name: Positive-control prohibited-dependency audit on libnode emoon-heme.exe
-        run: |
-          set -euo pipefail
-          node scripts/audit_no_libnode.mjs \
-            --binary /tmp/emoon-heme-build/emoon-heme.exe \
-            --expect-prohibited \
-            --out _work/e1-heme-renderer-verify/audit-positive-control.json
-
-      - name: Upload E1/E2 heme Preload+Renderer X11 evidence
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: e1-heme-renderer-x11-evidence
-          if-no-files-found: warn
-          path: |
-            _work/e1-heme-renderer-verify/summary.json
-            _work/e1-heme-renderer-verify/audit-positive-control.json
-            _work/e1-heme-renderer-verify/run-*/*.png
-            _work/e1-heme-renderer-verify/run-*/stdout.log
-            _work/e1-heme-renderer-verify/run-*/stderr.log
-            _work/e2-isolation-verify/summary.json
-            _work/e2-isolation-verify/stdout.log
-            _work/e2-isolation-verify/stderr.log
-            _work/e2-ipc-verify/run-1/summary.json
-            _work/e2-ipc-verify/run-1/stdout.log
-            _work/e2-ipc-verify/run-1/stderr.log
-            _work/e2-notify-verify/run-1/summary.json
-            _work/e2-notify-verify/run-1/stdout.log
-            _work/e2-notify-verify/run-1/stderr.log
-
   e3-heme-standalone-x11:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -205,89 +65,80 @@ jobs:
           curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
           echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
 
-      - name: Build native packed unpack library only (ZERO libnode download or build)
+      - name: Bootstrap locked workspace & build standalone emoon.exe (ZERO libnode/V8)
         run: |
           set -euo pipefail
-          moon update
+          bash scripts/bootstrap_workspace.sh --mode locked --lock "$PWD/integration.lock.json"
           make -C native/packed
+          moon update
+          if ! moon build --target native --release cmd/emoon >/tmp/moon-build.log 2>&1; then
+            awk '/^Warning: \[/{skip=1; next} skip && /^[[:space:]]*─+╯[[:space:]]*$/{skip=0; next} !skip' /tmp/moon-build.log | tail -n 300 >&2
+            exit 1
+          fi
+          ls -lhL _build/native/release/build/f4ah6o/emoon/cmd/emoon/emoon.exe
 
-      - name: Checkout pinned f4ah6o/heme (no upstream blood-browser fetch or regen)
-        run: |
-          set -euo pipefail
-          HEME_REPO="$(jq -r '.repository' heme_workspace/heme.lock.json)"
-          HEME_SHA="$(jq -r '.pinned_commit' heme_workspace/heme.lock.json)"
-          rm -rf /tmp/heme
-          git init /tmp/heme
-          git -C /tmp/heme remote add origin "https://github.com/${HEME_REPO}.git"
-          git -C /tmp/heme fetch --depth 1 origin "$HEME_SHA"
-          git -C /tmp/heme checkout --detach FETCH_HEAD
-          test "$(git -C /tmp/heme rev-parse HEAD)" = "$HEME_SHA"
-
-      - name: Build standalone emoon-heme-standalone.exe (Main+Preload+Renderer on heme, ZERO libnode)
-        run: |
-          set -euo pipefail
-          node scripts/build_emoon_heme.mjs --standalone --heme-dir /tmp/heme --out-dir /tmp/emoon-heme-standalone
-          ls -lhL /tmp/emoon-heme-standalone/emoon-heme-standalone.exe
-
-      - name: Audit emoon-heme-standalone.exe for zero libnode/V8/QuickJS dependencies
+      - name: Audit emoon.exe for zero libnode/V8/QuickJS dependencies
         run: |
           set -euo pipefail
           node scripts/audit_no_libnode.mjs \
-            --binary /tmp/emoon-heme-standalone/emoon-heme-standalone.exe \
+            --binary _build/native/release/build/f4ah6o/emoon/cmd/emoon/emoon.exe \
             --out _work/e3-standalone/audit-standalone.json
 
-      - name: Verify ELECTRON_RUN_AS_NODE=1 reentry & M2 Node builtins on heme standalone (empty PATH)
+      - name: Verify ELECTRON_RUN_AS_NODE=1, ESM, sendSync & M2 Node builtins on heme standalone
         run: |
           set -euo pipefail
-          node tests/acceptance/node_mode_reentry.mjs /tmp/emoon-heme-standalone/emoon-heme-standalone.exe
-          node tests/acceptance/heme_run_as_node.mjs --binary /tmp/emoon-heme-standalone/emoon-heme-standalone.exe
-          node tests/acceptance/heme_builtins_m2.mjs --binary /tmp/emoon-heme-standalone/emoon-heme-standalone.exe
+          BIN="$PWD/_build/native/release/build/f4ah6o/emoon/cmd/emoon/emoon.exe"
+          node tests/acceptance/node_mode_reentry.mjs "$BIN"
+          node tests/acceptance/heme_run_as_node.mjs --binary "$BIN"
+          node tests/acceptance/heme_builtins_m2.mjs --binary "$BIN"
+          node tests/acceptance/heme_main_esm_and_single_binary.mjs --binary "$BIN"
 
-      - name: Verify E3 standalone vertical slice on real X11/Xvfb (5 consecutive runs, 0 V8/libnode)
+      - name: Verify E0/E3 vertical slice on real X11/Xvfb (5 consecutive runs, 0 V8/libnode)
         run: |
           set -euo pipefail
+          BIN="$PWD/_build/native/release/build/f4ah6o/emoon/cmd/emoon/emoon.exe"
           xvfb-run -a -s "-screen 0 1024x768x24 -nolisten tcp" \
             node tests/acceptance/e0_vertical_x11.mjs \
-            --binary /tmp/emoon-heme-standalone/emoon-heme-standalone.exe \
+            --binary "$BIN" \
             --runs 5 \
-            --expect-main-backend heme \
-            --expect-preload-backend heme \
-            --expect-renderer-backend heme \
             --out _work/e3-standalone/e0-vertical
 
-      - name: Verify E3 standalone bridge isolation on X11/Xvfb
+      - name: Verify E2 bridge isolation on X11/Xvfb
         run: |
           set -euo pipefail
+          BIN="$PWD/_build/native/release/build/f4ah6o/emoon/cmd/emoon/emoon.exe"
           xvfb-run -a -s "-screen 0 1024x768x24 -nolisten tcp" \
             node tests/acceptance/e2_heme_bridge_isolation_x11.mjs \
-            --binary /tmp/emoon-heme-standalone/emoon-heme-standalone.exe \
+            --binary "$BIN" \
             --expect-backend heme \
             --out _work/e3-standalone/e2-isolation
 
-      - name: Verify E3 standalone 2-window concurrent IPC on X11/Xvfb
+      - name: Verify 2-window concurrent IPC on X11/Xvfb
         run: |
           set -euo pipefail
+          BIN="$PWD/_build/native/release/build/f4ah6o/emoon/cmd/emoon/emoon.exe"
           xvfb-run -a -s "-screen 0 1024x768x24 -nolisten tcp" \
             node tests/acceptance/app_dir_ipc.mjs \
-            --binary /tmp/emoon-heme-standalone/emoon-heme-standalone.exe \
+            --binary "$BIN" \
             --out _work/e3-standalone/e2-ipc
 
-      - name: Verify E3 standalone 2-window notifications on X11/Xvfb
+      - name: Verify 2-window notifications on X11/Xvfb
         run: |
           set -euo pipefail
+          BIN="$PWD/_build/native/release/build/f4ah6o/emoon/cmd/emoon/emoon.exe"
           xvfb-run -a -s "-screen 0 1024x768x24 -nolisten tcp" \
             node tests/acceptance/app_dir_notify.mjs \
-            --binary /tmp/emoon-heme-standalone/emoon-heme-standalone.exe \
+            --binary "$BIN" \
             --out _work/e3-standalone/e2-notify
 
       - name: Checkout pinned unmodified third-party Electron app (electron/minimal-repro)
         run: |
           set -euo pipefail
-          APP_REPO="$(jq -r '.repository' heme_workspace/third_party_app.lock.json)"
-          APP_SHA="$(jq -r '.pinned_commit' heme_workspace/third_party_app.lock.json)"
+          APP_URL="$(jq -r '.upstream.minimalRepro.url' integration.lock.json)"
+          APP_SHA="$(jq -r '.upstream.minimalRepro.ref' integration.lock.json)"
           rm -rf /tmp/third-party-minimal-repro
           git init /tmp/third-party-minimal-repro
-          git -C /tmp/third-party-minimal-repro remote add origin "https://github.com/${APP_REPO}.git"
+          git -C /tmp/third-party-minimal-repro remote add origin "$APP_URL"
           git -C /tmp/third-party-minimal-repro fetch --depth 1 origin "$APP_SHA"
           git -C /tmp/third-party-minimal-repro checkout --detach FETCH_HEAD
           test "$(git -C /tmp/third-party-minimal-repro rev-parse HEAD)" = "$APP_SHA"
@@ -295,10 +146,11 @@ jobs:
       - name: Verify pinned unmodified electron/minimal-repro on real X11/Xvfb (5 consecutive runs)
         run: |
           set -euo pipefail
-          APP_SHA="$(jq -r '.pinned_commit' heme_workspace/third_party_app.lock.json)"
+          BIN="$PWD/_build/native/release/build/f4ah6o/emoon/cmd/emoon/emoon.exe"
+          APP_SHA="$(jq -r '.upstream.minimalRepro.ref' integration.lock.json)"
           xvfb-run -a -s "-screen 0 1024x768x24 -nolisten tcp" \
             node tests/acceptance/e3_third_party_quick_start_x11.mjs \
-            --binary /tmp/emoon-heme-standalone/emoon-heme-standalone.exe \
+            --binary "$BIN" \
             --app-dir /tmp/third-party-minimal-repro \
             --expected-commit "$APP_SHA" \
             --runs 5 \
@@ -330,233 +182,6 @@ jobs:
             _work/e3-standalone/third-party-minimal-repro/run-*/stdout.log
             _work/e3-standalone/third-party-minimal-repro/run-*/stderr.log
 
-  e4-abba-eval-x11:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    env:
-      LIBNODE_STAGE_DIR: third_party/libnode-producer-sdk-linux-x64
-      GH_TOKEN: ${{ github.token }}
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Install native build, Xvfb & audit dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            build-essential binutils cmake ninja-build pkg-config \
-            libx11-dev libssl-dev libzstd-dev \
-            libegl1-mesa-dev libgles2-mesa-dev libxkbcommon-dev \
-            libpango1.0-dev libfontconfig1-dev fontconfig \
-            libuv1-dev libnghttp2-dev libbrotli-dev libicu-dev \
-            fonts-dejavu-core fonts-noto-cjk fonts-liberation xvfb xauth xdotool x11-apps x11-utils mesa-utils
-
-      - name: Setup Node.js 24
-        uses: actions/setup-node@v4
-        with:
-          node-version: "24"
-
-      - name: Install MoonBit CLI
-        run: |
-          curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
-          echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
-
-      - name: Stage prebuilt static libnode SDK from integration.lock.json
-        run: |
-          set -euo pipefail
-          LOCK_NC_RUN="$(jq -r '.producers.nodecute.runId' integration.lock.json)"
-          LOCK_NC_ART="$(jq -r '.producers.nodecute.artifact' integration.lock.json)"
-          LOCK_NC_SHA="$(jq -r '.repositories.nodecute.sha' integration.lock.json)"
-          LOCK_NC_PROFILE="$(jq -r '.profiles.nodecute' integration.lock.json)"
-          LOCK_NC_EVIDENCE_SHA="$(jq -r '.producers.nodecute.evidenceSha256' integration.lock.json)"
-          rm -rf /tmp/nodecute-producer-sdk "$LIBNODE_STAGE_DIR"
-          mkdir -p /tmp/nodecute-producer-sdk
-          gh run download "$LOCK_NC_RUN" \
-            -R f4ah6o/nodecute \
-            -n "$LOCK_NC_ART" \
-            -D /tmp/nodecute-producer-sdk
-          node scripts/stage_producer_sdk.mjs \
-            --artifact-dir /tmp/nodecute-producer-sdk \
-            --stage-dir "$LIBNODE_STAGE_DIR" \
-            --expected-profile "$LOCK_NC_PROFILE" \
-            --expected-revision "$LOCK_NC_SHA" \
-            --expected-evidence-sha256 "$LOCK_NC_EVIDENCE_SHA" \
-            --out /tmp/nodecute-producer-sdk.json
-
-      - name: Build default libnode emoon.exe (Backend A)
-        run: |
-          set -euo pipefail
-          moon update
-          EMOON_LINK_ENABLE_GC_SECTIONS=1 moon run scripts/link_with_libnode.mbtx --target native -- "$LIBNODE_STAGE_DIR"
-          ls -lhL _build/native/release/build/cmd/emoon/emoon.exe
-
-      - name: Checkout pinned f4ah6o/heme & unmodified electron/minimal-repro
-        run: |
-          set -euo pipefail
-          HEME_REPO="$(jq -r '.repository' heme_workspace/heme.lock.json)"
-          HEME_SHA="$(jq -r '.pinned_commit' heme_workspace/heme.lock.json)"
-          rm -rf /tmp/heme
-          git init /tmp/heme
-          git -C /tmp/heme remote add origin "https://github.com/${HEME_REPO}.git"
-          git -C /tmp/heme fetch --depth 1 origin "$HEME_SHA"
-          git -C /tmp/heme checkout --detach FETCH_HEAD
-          test "$(git -C /tmp/heme rev-parse HEAD)" = "$HEME_SHA"
-
-          APP_REPO="$(jq -r '.repository' heme_workspace/third_party_app.lock.json)"
-          APP_SHA="$(jq -r '.pinned_commit' heme_workspace/third_party_app.lock.json)"
-          rm -rf /tmp/third-party-minimal-repro
-          git init /tmp/third-party-minimal-repro
-          git -C /tmp/third-party-minimal-repro remote add origin "https://github.com/${APP_REPO}.git"
-          git -C /tmp/third-party-minimal-repro fetch --depth 1 origin "$APP_SHA"
-          git -C /tmp/third-party-minimal-repro checkout --detach FETCH_HEAD
-          test "$(git -C /tmp/third-party-minimal-repro rev-parse HEAD)" = "$APP_SHA"
-
-      - name: Build standalone emoon-heme-standalone.exe (Backend B, ZERO libnode)
-        run: |
-          set -euo pipefail
-          node scripts/build_emoon_heme.mjs --standalone --heme-dir /tmp/heme --out-dir /tmp/emoon-heme-standalone
-          ls -lhL /tmp/emoon-heme-standalone/emoon-heme-standalone.exe
-
-      - name: Audit Backend B (zero libnode/V8) and Backend A (positive control)
-        run: |
-          set -euo pipefail
-          mkdir -p _work/e4-audit
-          node scripts/audit_no_libnode.mjs \
-            --binary /tmp/emoon-heme-standalone/emoon-heme-standalone.exe \
-            --out _work/e4-audit/audit-standalone.json
-          node scripts/audit_no_libnode.mjs \
-            --binary _build/native/release/build/cmd/emoon/emoon.exe \
-            --expect-prohibited \
-            --out _work/e4-audit/audit-libnode-control.json
-
-      - name: Run paired ABBA benchmark (20 samples/backend), 5x functional, and 100x leak check on X11/Xvfb
-        run: |
-          set -euo pipefail
-          APP_SHA="$(jq -r '.pinned_commit' heme_workspace/third_party_app.lock.json)"
-          xvfb-run -a -s "-screen 0 1024x768x24 -nolisten tcp" \
-            node scripts/e4_abba_eval.mjs \
-            --libnode-bin _build/native/release/build/cmd/emoon/emoon.exe \
-            --heme-bin /tmp/emoon-heme-standalone/emoon-heme-standalone.exe \
-            --smoke native/libnode_shim/build/emoon_node_smoke \
-            --third-party-dir /tmp/third-party-minimal-repro \
-            --expected-third-party-commit "$APP_SHA" \
-            --abba-blocks 10 \
-            --functional-runs 5 \
-            --leak-cycles 100 \
-            --out _work/e4-abba-eval
-
-      - name: Upload E4 ABBA evaluation evidence
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: e4-abba-eval-evidence
-          if-no-files-found: warn
-          path: |
-            _work/e4-abba-eval/summary.json
-            _work/e4-audit/audit-standalone.json
-            _work/e4-audit/audit-libnode-control.json
-            _work/e4-abba-eval/leak/libnode/stdout.log
-            _work/e4-abba-eval/leak/libnode/stderr.log
-            _work/e4-abba-eval/leak/heme/stdout.log
-            _work/e4-abba-eval/leak/heme/stderr.log
-
-  e5-startup-eval-x11:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-
-      - name: Install native X11/graphics & audit dependencies (NO libnode/V8/QuickJS)
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            build-essential binutils pkg-config \
-            libx11-dev libssl-dev libzstd-dev \
-            libegl1-mesa-dev libgles2-mesa-dev libxkbcommon-dev \
-            libpango1.0-dev libfontconfig1-dev fontconfig \
-            fonts-dejavu-core fonts-noto-cjk fonts-liberation xvfb xauth xdotool x11-apps x11-utils mesa-utils
-
-      - name: Setup Node.js 24 (test runner only)
-        uses: actions/setup-node@v4
-        with:
-          node-version: "24"
-
-      - name: Install MoonBit CLI
-        run: |
-          curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
-          echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
-
-      - name: Build native packed unpack library
-        run: |
-          set -euo pipefail
-          moon update
-          make -C native/packed
-
-      - name: Build baseline heme standalone (emoon@c96f1fee + heme@5bed16c4) on same runner
-        run: |
-          set -euo pipefail
-          BASE_EMOON_SHA="c96f1fee2ae21a08c231c17e1c91d717e6e834a1"
-          BASE_HEME_SHA="5bed16c43abb0d9487ae904b0018135990bb03a7"
-          rm -rf /tmp/emoon-base-src /tmp/heme-base /tmp/emoon-e5-baseline
-          git worktree add --detach /tmp/emoon-base-src "$BASE_EMOON_SHA"
-          make -C /tmp/emoon-base-src/native/packed
-          git init /tmp/heme-base
-          git -C /tmp/heme-base remote add origin "https://github.com/f4ah6o/heme.git"
-          git -C /tmp/heme-base fetch --depth 1 origin "$BASE_HEME_SHA"
-          git -C /tmp/heme-base checkout --detach FETCH_HEAD
-          (cd /tmp/emoon-base-src && node scripts/build_emoon_heme.mjs --standalone --heme-dir /tmp/heme-base --out-dir /tmp/emoon-e5-baseline)
-          ls -lhL /tmp/emoon-e5-baseline/emoon-heme-standalone.exe
-          git worktree remove --force /tmp/emoon-base-src
-
-      - name: Build optimized heme standalone (PR HEAD + pinned heme) on same runner
-        run: |
-          set -euo pipefail
-          HEME_REPO="$(jq -r '.repository' heme_workspace/heme.lock.json)"
-          HEME_SHA="$(jq -r '.pinned_commit' heme_workspace/heme.lock.json)"
-          rm -rf /tmp/heme-opt /tmp/emoon-e5-optimized
-          git init /tmp/heme-opt
-          git -C /tmp/heme-opt remote add origin "https://github.com/${HEME_REPO}.git"
-          git -C /tmp/heme-opt fetch --depth 1 origin "$HEME_SHA"
-          git -C /tmp/heme-opt checkout --detach FETCH_HEAD
-          test "$(git -C /tmp/heme-opt rev-parse HEAD)" = "$HEME_SHA"
-          node scripts/build_emoon_heme.mjs --standalone --heme-dir /tmp/heme-opt --out-dir /tmp/emoon-e5-optimized
-          ls -lhL /tmp/emoon-e5-optimized/emoon-heme-standalone.exe
-
-      - name: Audit optimized standalone binary for zero libnode/V8/QuickJS
-        run: |
-          set -euo pipefail
-          mkdir -p _work/e5-startup-eval
-          node scripts/audit_no_libnode.mjs \
-            --binary /tmp/emoon-e5-optimized/emoon-heme-standalone.exe \
-            --out _work/e5-startup-eval/audit-optimized.json
-
-      - name: Run Phase E5 decomposed profile, same-runner before/after ABBA (20/variant), and 1,000x reload convergence on X11/Xvfb
-        run: |
-          set -euo pipefail
-          xvfb-run -a -s "-screen 0 1024x768x24 -nolisten tcp" \
-            node scripts/e5_startup_eval.mjs \
-            --baseline-heme-bin /tmp/emoon-e5-baseline/emoon-heme-standalone.exe \
-            --optimized-heme-bin /tmp/emoon-e5-optimized/emoon-heme-standalone.exe \
-            --abba-blocks 10 \
-            --profile-runs 5 \
-            --reload-cycles 1000 \
-            --out _work/e5-startup-eval
-
-      - name: Upload Phase E5 startup evaluation evidence
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: e5-startup-eval-evidence
-          if-no-files-found: warn
-          path: |
-            _work/e5-startup-eval/summary.json
-            _work/e5-startup-eval/audit-optimized.json
-            _work/e5-startup-eval/profile/run-1/stdout.log
-            _work/e5-startup-eval/profile/run-1/stderr.log
-            _work/e5-startup-eval/reload1000/stdout.log
-            _work/e5-startup-eval/reload1000/stderr.log
-
   e45-heme-single-binary-x11:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -583,56 +208,38 @@ jobs:
           curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
           echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
 
-      - name: Build native packed packer & unpack library (ZERO libnode)
+      - name: Bootstrap locked workspace, build runtime & native packer (ZERO libnode)
         run: |
           set -euo pipefail
-          moon update
+          bash scripts/bootstrap_workspace.sh --mode locked --lock "$PWD/integration.lock.json"
           make -C native/packed
+          moon update
+          if ! moon build --target native --release cmd/emoon >/tmp/moon-build.log 2>&1; then
+            awk '/^Warning: \[/{skip=1; next} skip && /^[[:space:]]*─+╯[[:space:]]*$/{skip=0; next} !skip' /tmp/moon-build.log | tail -n 300 >&2
+            exit 1
+          fi
+          ls -lhL _build/native/release/build/f4ah6o/emoon/cmd/emoon/emoon.exe
 
-      - name: Checkout pinned f4ah6o/heme & unmodified electron/minimal-repro
+      - name: Checkout pinned unmodified electron/minimal-repro
         run: |
           set -euo pipefail
-          HEME_REPO="$(jq -r '.repository' heme_workspace/heme.lock.json)"
-          HEME_SHA="$(jq -r '.pinned_commit' heme_workspace/heme.lock.json)"
-          rm -rf /tmp/heme
-          git init /tmp/heme
-          git -C /tmp/heme remote add origin "https://github.com/${HEME_REPO}.git"
-          git -C /tmp/heme fetch --depth 1 origin "$HEME_SHA"
-          git -C /tmp/heme checkout --detach FETCH_HEAD
-          test "$(git -C /tmp/heme rev-parse HEAD)" = "$HEME_SHA"
-
-          APP_REPO="$(jq -r '.repository' heme_workspace/third_party_app.lock.json)"
-          APP_SHA="$(jq -r '.pinned_commit' heme_workspace/third_party_app.lock.json)"
+          APP_URL="$(jq -r '.upstream.minimalRepro.url' integration.lock.json)"
+          APP_SHA="$(jq -r '.upstream.minimalRepro.ref' integration.lock.json)"
           rm -rf /tmp/third-party-minimal-repro
           git init /tmp/third-party-minimal-repro
-          git -C /tmp/third-party-minimal-repro remote add origin "https://github.com/${APP_REPO}.git"
+          git -C /tmp/third-party-minimal-repro remote add origin "$APP_URL"
           git -C /tmp/third-party-minimal-repro fetch --depth 1 origin "$APP_SHA"
           git -C /tmp/third-party-minimal-repro checkout --detach FETCH_HEAD
           test "$(git -C /tmp/third-party-minimal-repro rev-parse HEAD)" = "$APP_SHA"
 
-      - name: Build standalone heme runtime & pack minimal IPC vertical app single binary
-        run: |
-          set -euo pipefail
-          rm -rf /tmp/e45-vertical-src /tmp/emoon-e45-standalone
-          cp -a tests/fixtures/app-dir-e0-vertical /tmp/e45-vertical-src
-          node scripts/build_emoon_heme.mjs \
-            --standalone \
-            --heme-dir /tmp/heme \
-            --out-dir /tmp/emoon-e45-standalone \
-            --pack-app /tmp/e45-vertical-src \
-            --pack-out /tmp/emoon-e45-standalone/e0-vertical-single
-          rm -rf /tmp/e45-vertical-src
-          test ! -e /tmp/e45-vertical-src
-          ls -lhL /tmp/emoon-e45-standalone/emoon-heme-standalone.exe /tmp/emoon-e45-standalone/e0-vertical-single
-
       - name: Verify Phase E4.5 isolated single-binary execution, audits, and negative controls (X11/Xvfb)
         run: |
           set -euo pipefail
-          APP_SHA="$(jq -r '.pinned_commit' heme_workspace/third_party_app.lock.json)"
+          BIN="$PWD/_build/native/release/build/f4ah6o/emoon/cmd/emoon/emoon.exe"
+          APP_SHA="$(jq -r '.upstream.minimalRepro.ref' integration.lock.json)"
           xvfb-run -a -s "-screen 0 1024x768x24 -nolisten tcp" \
             node scripts/e45_single_binary_eval.mjs \
-            --runtime /tmp/emoon-e45-standalone/emoon-heme-standalone.exe \
-            --vertical-packed /tmp/emoon-e45-standalone/e0-vertical-single \
+            --runtime "$BIN" \
             --packer native/packed/build/emoon-pack \
             --third-party-dir /tmp/third-party-minimal-repro \
             --expected-third-party-commit "$APP_SHA" \
@@ -677,24 +284,16 @@ jobs:
           echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
           echo "MOON_HOME=$HOME/.moon" >> "$GITHUB_ENV"
 
-      - name: Prepare locked workspace & checkout pinned f4ah6o/heme
+      - name: Prepare locked workspace (f4ah6o/heme + gpui.mbt)
         run: |
           set -euo pipefail
           bash scripts/bootstrap_workspace.sh --mode locked --lock "$PWD/integration.lock.json"
           moon update
-          HEME_REPO="$(jq -r '.repository' heme_workspace/heme.lock.json)"
-          HEME_SHA="$(jq -r '.pinned_commit' heme_workspace/heme.lock.json)"
-          rm -rf /tmp/heme
-          git init /tmp/heme
-          git -C /tmp/heme remote add origin "https://github.com/${HEME_REPO}.git"
-          git -C /tmp/heme fetch --depth 1 origin "$HEME_SHA"
-          git -C /tmp/heme checkout --detach FETCH_HEAD
-          test "$(git -C /tmp/heme rev-parse HEAD)" = "$HEME_SHA"
 
       - name: Build Apple Silicon macOS standalone heme runtime (ZERO libnode)
         run: |
           set -euo pipefail
-          bash scripts/build_macos_heme_runtime.sh --heme-dir /tmp/heme "$RUNNER_TEMP/heme-macos" | tee "$RUNNER_TEMP/build.log"
+          bash scripts/build_macos_runtime.sh "$RUNNER_TEMP/heme-macos" | tee "$RUNNER_TEMP/build.log"
           exe="$(tail -n 1 "$RUNNER_TEMP/build.log")"
           mkdir -p "$RUNNER_TEMP/dist"
           cp "$exe" "$RUNNER_TEMP/dist/emoon"
@@ -703,7 +302,7 @@ jobs:
           shasum -a 256 "$RUNNER_TEMP/dist/emoon"
           otool -L "$RUNNER_TEMP/dist/emoon"
 
-      - name: Audit macOS arm64 binary for zero libnode/V8/QuickJS & verify CLI/builtins
+      - name: Audit macOS arm64 binary for zero libnode/V8/QuickJS & verify CLI/ESM/builtins
         run: |
           set -euo pipefail
           mkdir -p _work/macos-heme-standalone
@@ -713,6 +312,7 @@ jobs:
           node tests/acceptance/node_mode_reentry.mjs "$RUNNER_TEMP/dist/emoon"
           node tests/acceptance/heme_run_as_node.mjs --binary "$RUNNER_TEMP/dist/emoon"
           node tests/acceptance/heme_builtins_m2.mjs --binary "$RUNNER_TEMP/dist/emoon"
+          node tests/acceptance/heme_main_esm_and_single_binary.mjs --binary "$RUNNER_TEMP/dist/emoon"
 
       - name: Pack macOS arm64 single-binary app & verify isolated execution
         run: |
@@ -771,23 +371,19 @@ jobs:
           curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
           echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
 
-      - name: Build native packed unpack library & standalone heme emoon (ZERO libnode)
+      - name: Bootstrap locked workspace & build standalone heme emoon (ZERO libnode)
         run: |
           set -euo pipefail
-          moon update
+          bash scripts/bootstrap_workspace.sh --mode locked --lock "$PWD/integration.lock.json"
           make -C native/packed
-          HEME_REPO="$(jq -r '.repository' heme_workspace/heme.lock.json)"
-          HEME_SHA="$(jq -r '.pinned_commit' heme_workspace/heme.lock.json)"
-          rm -rf /tmp/heme
-          git init /tmp/heme
-          git -C /tmp/heme remote add origin "https://github.com/${HEME_REPO}.git"
-          git -C /tmp/heme fetch --depth 1 origin "$HEME_SHA"
-          git -C /tmp/heme checkout --detach FETCH_HEAD
-          test "$(git -C /tmp/heme rev-parse HEAD)" = "$HEME_SHA"
-          node scripts/build_emoon_heme.mjs --standalone --heme-dir /tmp/heme --out-dir /tmp/emoon-heme-standalone
+          moon update
+          if ! moon build --target native --release cmd/emoon >/tmp/moon-build.log 2>&1; then
+            awk '/^Warning: \[/{skip=1; next} skip && /^[[:space:]]*─+╯[[:space:]]*$/{skip=0; next} !skip' /tmp/moon-build.log | tail -n 300 >&2
+            exit 1
+          fi
           mkdir -p _work/m2-fiddle-heme
           node scripts/audit_no_libnode.mjs \
-            --binary /tmp/emoon-heme-standalone/emoon-heme-standalone.exe \
+            --binary _build/native/release/build/f4ah6o/emoon/cmd/emoon/emoon.exe \
             --out _work/m2-fiddle-heme/audit-standalone.json
 
       - name: Download and unpack unmodified Electron Fiddle v0.39.0 (amd64 Linux)
@@ -810,6 +406,7 @@ jobs:
           rm -rf /tmp/fiddle-userdata _work/m2-fiddle-heme/run-*
           mkdir -p /tmp/fiddle-userdata _work/m2-fiddle-heme
           test -f _work/m2-fiddle-heme/audit-standalone.json
+          export EMOON_BIN="$PWD/_build/native/release/build/f4ah6o/emoon/cmd/emoon/emoon.exe"
           export EMOON_USER_DATA_DIR=/tmp/fiddle-userdata
           export EMOON_STARTUP_PROFILE=1
           export EMOON_RENDERER_DIAGNOSTICS=1
@@ -822,7 +419,7 @@ jobs:
             xvfb-run -a -s "-screen 0 1280x800x24 -nolisten tcp" bash -c '
               set +e
               RUN_DIR="$1"
-              PATH="/usr/bin:/bin" stdbuf -oL -eL /tmp/emoon-heme-standalone/emoon-heme-standalone.exe \
+              PATH="/usr/bin:/bin" stdbuf -oL -eL "$EMOON_BIN" \
                 --app-dir /tmp/fiddle-app \
                 > "$RUN_DIR/fiddle.log" 2>&1 &
               APP_PID=$!
@@ -896,6 +493,7 @@ jobs:
             _work/m2-fiddle-heme/run-*/status.txt
             _work/m2-fiddle-heme/run-*/xwininfo.txt
             _work/m2-fiddle-heme/run-*/fiddle.log
+
 
 
 

@@ -276,7 +276,7 @@ fn run_preload(
     #|      if (!isPublicIpcChannel(channel)) throw Error('IPC denied');
     #|      const argsJson = serializeIpcArguments(args);
     #|      if (!sendSyncNative) return undefined;
-    #|      const raw = sendSyncNative(channel, argsJson);
+    #|      const raw = sendSyncNative(JSON.stringify([channel, argsJson]));
     #|      if (raw === undefined || raw === 'undefined') return undefined;
     #|      return JSON.parse(String(raw));
     #|    },
@@ -320,28 +320,30 @@ fn run_preload(
   // Compile CommonJS separately in the isolated preload document realm.
   // Share the exact static DOM+WebPrimitives+SVG bootstrap string with Renderer
   // so CompiledScript AST caching eliminates repeated parsing.
-  let t_dom0 = if profile { @libnode_ffi.now_ms() } else { 0UL }
+  let t_dom0 = if profile { @host_ffi.now_ms() } else { 0UL }
   guard win.preload_eval_script(
     renderer_dom_bootstrap() + ";" + @electron_v2.web_primitives_js() +
     ";\n" + @electron_v2.svg_parser_js(),
     "<dom-bootstrap>",
   ) is Ok(_) else { return -5 }
   if profile {
-    println("EMOON_PROFILE preload.dom_bootstrap ms=" + (@libnode_ffi.now_ms() - t_dom0).to_string())
+    println("EMOON_PROFILE preload.dom_bootstrap ms=" + (@host_ffi.now_ms() - t_dom0).to_string())
   }
-  ignore(win.preload_install_send_sync(id.to_int()))
+  ignore(win.preload_install_send_sync(fn(req_json) {
+    host_send_sync(id.to_int(), req_json)
+  }))
   preload_ipc_dirty.set(id, false)
   ignore(win.preload_install_host_function("__emoonIpcOutboxDirty", fn(_unused) {
     preload_ipc_dirty.set(id, true)
     ""
   }))
-  let t_setup0 = if profile { @libnode_ffi.now_ms() } else { 0UL }
+  let t_setup0 = if profile { @host_ffi.now_ms() } else { 0UL }
   guard win.preload_eval_script(preload_vars, "<preload-vars>") is Ok(_) else { return -5 }
   guard win.preload_eval_script(setup, path) is Ok(_) else { return -5 }
   if profile {
-    println("EMOON_PROFILE preload.setup_eval ms=" + (@libnode_ffi.now_ms() - t_setup0).to_string())
+    println("EMOON_PROFILE preload.setup_eval ms=" + (@host_ffi.now_ms() - t_setup0).to_string())
   }
-  let t_user0 = if profile { @libnode_ffi.now_ms() } else { 0UL }
+  let t_user0 = if profile { @host_ffi.now_ms() } else { 0UL }
   for source in scripts {
     let run_code = "Function('require', " +
       Json::Json(source).stringify() +
@@ -358,9 +360,9 @@ fn run_preload(
   }
   ignore(win.perform_microtask_checkpoint())
   if profile {
-    println("EMOON_PROFILE preload.user_eval ms=" + (@libnode_ffi.now_ms() - t_user0).to_string())
+    println("EMOON_PROFILE preload.user_eval ms=" + (@host_ffi.now_ms() - t_user0).to_string())
   }
-  let t_bridge0 = if profile { @libnode_ffi.now_ms() } else { 0UL }
+  let t_bridge0 = if profile { @host_ffi.now_ms() } else { 0UL }
   guard win.preload_eval_json("__emoonPreload.names()", path) is Some(json) else { return -5 }
   let keys = @json.parse(json) catch { _ => return -5 }
   guard keys is Array(names) else { return -5 }
@@ -370,7 +372,7 @@ fn run_preload(
     guard rt.expose_in_main_world(id, key, expr) is Ok(_) else { return -5 }
   }
   if profile {
-    println("EMOON_PROFILE preload.bridge_expose ms=" + (@libnode_ffi.now_ms() - t_bridge0).to_string())
+    println("EMOON_PROFILE preload.bridge_expose ms=" + (@host_ffi.now_ms() - t_bridge0).to_string())
   }
   if win.has_custom_preload_realm() ||
     @env.get_env_var("EMOON_RENDERER_DIAGNOSTICS") == Some("1") {

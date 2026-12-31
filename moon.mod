@@ -10,7 +10,7 @@ license = "MIT"
 
 preferred_target = "native"
 
-description = "Lightweight single-binary Electron-compatible runtime built on crater, gpui.mbt, and embedded libnode."
+description = "Lightweight single-binary Electron-compatible runtime built on crater, gpui.mbt, and f4ah6o/heme."
 
 import {
   "mizchi/crater-core@0.19.3",
@@ -21,6 +21,7 @@ import {
   "mizchi/svg@0.2.3",
   "mizchi/css@0.8.2",
   "f4ah6o/gpui@0.10.11",
+  "f4ah6o/heme@0.1.0",
   "moonbitlang/x@0.5.9",
   "moonbit-community/normalization@0.5.0",
 }

@@ -1,6 +1,7 @@
 import {
   "f4ah6o/emoon/assets",
-  "f4ah6o/emoon/libnode_ffi",
+  "f4ah6o/emoon/host_ffi",
+  "f4ah6o/emoon/heme_renderer",
   "f4ah6o/emoon/display_list",
   "f4ah6o/emoon/display_list_gpui",
   "f4ah6o/gpui/diagnostics",
@@ -22,7 +23,7 @@ pkgtype(kind: "library")
 options(
   link: {
     "native": {
-      "cc-link-flags": "-L./native/libnode_shim/build -lemoon_node_shim @./native/libnode_shim/build/libnode.rsp -lX11 -lEGL -lGLESv2 -lxkbcommon -lpangoft2-1.0 -lpango-1.0 -lgobject-2.0 -lglib-2.0 -lfontconfig -lfreetype -lstdc++ -lpthread -ldl -lm",
+      "cc-link-flags": "-lX11 -lEGL -lGLESv2 -lxkbcommon -lpangoft2-1.0 -lpango-1.0 -lgobject-2.0 -lglib-2.0 -lfontconfig -lfreetype -lpthread -ldl -lm",
     },
   },
 )

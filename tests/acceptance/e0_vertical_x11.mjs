@@ -16,34 +16,22 @@ function opt(name, fallback) {
   return i >= 0 && i + 1 < args.length ? args[i + 1] : fallback
 }
 
-const binary = resolve(opt('--binary', join(ROOT, '_build/native/release/build/cmd/emoon/emoon.exe')))
-const smokeBin = resolve(opt('--smoke', join(ROOT, 'native/libnode_shim/build/emoon_node_smoke')))
+const defaultBin = existsSync(join(ROOT, '_build/native/release/build/f4ah6o/emoon/cmd/emoon/emoon.exe'))
+  ? join(ROOT, '_build/native/release/build/f4ah6o/emoon/cmd/emoon/emoon.exe')
+  : join(ROOT, '_build/native/release/build/cmd/emoon/emoon.exe')
+const binary = resolve(opt('--binary', defaultBin))
 const fixture = resolve(opt('--fixture', join(ROOT, 'tests/fixtures/app-dir-e0-vertical')))
 const outDir = resolve(opt('--out', join(ROOT, '_work/e0-vertical-verify')))
 const runs = Number(opt('--runs', '5'))
-const expectRendererBackend = opt('--expect-renderer-backend', '')
-const expectPreloadBackend = opt('--expect-preload-backend', '')
-const expectMainBackend = opt('--expect-main-backend', '')
-const isStandaloneHeme = expectMainBackend === 'heme'
+const expectRendererBackend = opt('--expect-renderer-backend', 'heme')
+const expectPreloadBackend = opt('--expect-preload-backend', 'heme')
+const expectMainBackend = opt('--expect-main-backend', 'heme')
 
 assert.ok(Number.isInteger(runs) && runs >= 1, `invalid --runs: ${runs}`)
 assert.ok(existsSync(binary), `emoon binary not found: ${binary}`)
-if (!isStandaloneHeme) {
-  assert.ok(existsSync(smokeBin), `emoon_node_smoke not found (stub build rejected): ${smokeBin}`)
-}
 assert.ok(existsSync(join(fixture, 'package.json')), `fixture missing: ${fixture}`)
 if (process.platform !== 'linux' || !process.env.DISPLAY) {
   throw Error('requires Linux X11 DISPLAY')
-}
-
-// Pre-flight linked-libnode identity gate (rejects stub builds; skipped on E3 standalone heme).
-let smokeText = 'none (standalone heme)'
-if (!isStandaloneHeme) {
-  const smokeOut = spawnSync(smokeBin, [], { encoding: 'utf8' })
-  assert.equal(smokeOut.status, 0, `emoon_node_smoke failed: ${smokeOut.stderr}`)
-  smokeText = `${smokeOut.stdout}\n${smokeOut.stderr}`
-  assert.match(smokeText, /version=libnode:/, `refusing stub shim: ${smokeText}`)
-  assert.doesNotMatch(smokeText, /shim-stub:/, `stub shim detected: ${smokeText}`)
 }
 
 const lddOut = spawnSync('ldd', [binary], { encoding: 'utf8' })
@@ -252,17 +240,16 @@ for (let i = 1; i <= runs; i++) {
 }
 
 const summary = {
-  phase: expectMainBackend ? 'E3' : expectPreloadBackend ? 'E2' : expectRendererBackend ? 'E1' : 'E0',
-  mainBackend: expectMainBackend || 'libnode',
-  libnode: !isStandaloneHeme,
-  v8MainContexts: expectMainBackend ? 0 : undefined,
-  preloadBackend: expectPreloadBackend || 'v8',
-  v8PreloadContexts: expectPreloadBackend ? 0 : undefined,
-  rendererBackend: expectRendererBackend || 'v8',
-  v8RendererContexts: expectRendererBackend ? 0 : undefined,
+  phase: 'E3-heme-standalone',
+  mainBackend: expectMainBackend,
+  libnode: false,
+  v8MainContexts: 0,
+  preloadBackend: expectPreloadBackend,
+  v8PreloadContexts: 0,
+  rendererBackend: expectRendererBackend,
+  v8RendererContexts: 0,
   binary,
   binarySha256,
-  smokeVersion: smokeText.trim(),
   fixture,
   runs,
   passed: results.length,

@@ -15,6 +15,7 @@ test "register_renderer_backend skips V8 renderer context creation and invokes d
         },
         eval_module: fn(_src, _spec) { Ok(()) },
         register_module: fn(_p, _s, _u, _src) { Ok(()) },
+        set_module_resolver: fn(_r) { () },
         eval_json: fn(_src, _file) { Some("true") },
         install_measure: fn(_h) { true },
         install_host_function: fn(_name, _h) { true },
@@ -23,7 +24,7 @@ test "register_renderer_backend skips V8 renderer context creation and invokes d
       })
     },
   }
-  assert_eq(active_renderer_backend_name(), "v8")
+  assert_eq(active_renderer_backend_name(), "heme")
   register_renderer_backend(Some(backend))
   defer register_renderer_backend(None)
   assert_eq(active_renderer_backend_name(), "test-custom-renderer")
@@ -73,6 +74,7 @@ test "register_preload_backend and register_renderer_backend skip all V8 window 
         eval_script: fn(_src, _file) { Ok(()) },
         eval_module: fn(_src, _spec) { Ok(()) },
         register_module: fn(_p, _s, _u, _src) { Ok(()) },
+        set_module_resolver: fn(_r) { () },
         eval_json: fn(_src, _file) { Some("true") },
         install_measure: fn(_h) { true },
         install_host_function: fn(_name, _h) { true },
@@ -81,7 +83,7 @@ test "register_preload_backend and register_renderer_backend skip all V8 window 
       })
     },
   }
-  assert_eq(active_preload_backend_name(), "v8")
+  assert_eq(active_preload_backend_name(), "heme")
   register_preload_backend(Some(backend))
   register_renderer_backend(Some(backend))
   defer {
@@ -125,30 +127,23 @@ test "register_preload_backend and register_renderer_backend skip all V8 window 
 }
 
 ///|
-test "custom preload without custom renderer is rejected cleanly" {
-  let backend : RendererBackend = {
-    name: "test-preload-only",
-    create_realm: fn() {
-      Ok({
-        backend_name: "test-preload-only",
-        eval_script: fn(_src, _file) { Ok(()) },
-        eval_module: fn(_src, _spec) { Ok(()) },
-        register_module: fn(_p, _s, _u, _src) { Ok(()) },
-        eval_json: fn(_src, _file) { Some("true") },
-        install_measure: fn(_h) { true },
-        install_host_function: fn(_name, _h) { true },
-        drain_microtasks: fn() { Ok(()) },
-        dispose: fn() { () },
-      })
-    },
-  }
-  register_preload_backend(Some(backend))
+test "default document uses heme for both preload and renderer with zero V8 contexts" {
+  register_preload_backend(None)
   register_renderer_backend(None)
-  defer {
-    register_preload_backend(None)
-    register_renderer_backend(None)
+  assert_eq(active_preload_backend_name(), "heme")
+  assert_eq(active_renderer_backend_name(), "heme")
+  let (preload, renderer) = match new_document() {
+    Ok(pair) => pair
+    Err(e) => fail(e)
   }
-  assert_true(new_document() is Err(_))
+  defer {
+    (preload.dispose)()
+    (renderer.dispose)()
+  }
+  assert_eq(preload.backend_name, "heme")
+  assert_eq(renderer.backend_name, "heme")
+  assert_eq(v8_preload_contexts_created_total(), 0)
+  assert_eq(v8_renderer_contexts_created_total(), 0)
 }
 
 ///|

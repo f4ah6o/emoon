@@ -146,14 +146,11 @@ fn parent_directory(path : String) -> String {
 /// 4. Does NOT double-link legacy `dowdiness/js_engine` or `f4ah6o/gpui`.
 fn main {
   let args = @env.args()
-  if @libnode_ffi.should_run_as_node() {
+  if @host_ffi.should_run_as_node() {
     perf_trace("main.start", "run_as_node")
     maybe_handoff_child_runtime(args)
-    if run_build_node_cli(args) is Some(heme_code) {
-      c_exit(heme_code)
-    }
-    perf_trace("main.run_as_node_cli", "libnode")
-    let code = @libnode_ffi.run_as_node_cli(args)
+    perf_trace("main.run_as_node_cli", "heme")
+    let code = run_heme_node_cli(args)
     c_exit(code)
   }
   perf_trace("main.start", "desktop")
@@ -213,6 +210,8 @@ fn main {
     } else if args[i] == "--app-dir" && i + 1 < args.length() {
       app_dir = args[i + 1]
       i = i + 1
+    } else {
+      app_args.push(args[i])
     }
     i = i + 1
   }
@@ -230,7 +229,8 @@ fn main {
     println("emoon: --test-driver requires a connected local FD3")
     c_exit(1)
   }
-  if args.length() == 1 {
+  if app_dir == "" && !self_test && dump_rgba_path == "" &&
+    verify_manifest_path == "" && test_driver == "" {
     perf_trace("main.unpack.start", "")
     let root = distribution_root()
     perf_trace("main.unpack.done", "root_len=" + root.length().to_string())
@@ -252,7 +252,7 @@ fn main {
     }
   }
   let app_dir = if app_dir != "" {
-    match @libnode_ffi.real_path(app_dir) {
+    match @host_ffi.real_path(app_dir) {
       Some(p) => p
       None => app_dir
     }
@@ -315,7 +315,6 @@ fn main {
   let native_window = !self_test &&
     dump_rgba_path == "" &&
     @env.get_env_var("EMOON_DISABLE_WINDOW_HOST") != Some("1")
-  register_build_renderer_backend()
   perf_trace("main.runtime.start", "native_window=" + native_window.to_string())
   let rt = match
     @electron_v2.ElectronV2Runtime::start(
@@ -502,9 +501,9 @@ fn main {
     return
   }
 
-  // B01: Normal application launch — execute resolved package.json.main in embedded libnode
+  // B01: Normal application launch — execute resolved package.json.main in Pure MoonBit heme
   let raw_exec_path = if args.length() > 0 { args[0] } else { "emoon" }
-  let exec_path = match @libnode_ffi.real_path(raw_exec_path) {
+  let exec_path = match @host_ffi.real_path(raw_exec_path) {
     Some(p) => p
     None => raw_exec_path
   }
@@ -512,91 +511,16 @@ fn main {
     Some(d) => if d != "" { d } else { default_user_data_dir(app_manifest.name) }
     None => default_user_data_dir(app_manifest.name)
   }
-  if app_dir == "" && !app_manifest.is_esm {
-    println("emoon: only embedded ESM entries are supported")
-    let _ = rt.shutdown()
-    c_exit(1)
-  }
-  if run_build_main_backend(
-      rt,
-      app_dir,
-      app_manifest,
-      user_data_dir,
-      exec_path,
-      packaged,
-      app_args,
-      test_driver,
-    ) is Some(heme_status) {
-    let shutdown = rt.shutdown()
-    if heme_status != 0 || shutdown is Err(_) {
-      println("emoon: app execution or teardown failed")
-      c_exit(1)
-    }
-    println("emoon: app '" + app_manifest.name + "' exited cleanly")
-    return
-  }
-
-  let bootstrap = if app_dir != "" {
-    main_bootstrap_dir(
-      app_dir,
-      app_manifest,
-      user_data_dir,
-      parent_directory(app_dir),
-      packaged,
-      app_args,
-      test_driver,
-    )
-  } else {
-    main_bootstrap(vfs, app_manifest, user_data_dir)
-  }
-  perf_trace("main.node_env.start", app_manifest.main_entry)
-  let node_env = match @libnode_ffi.node_env_start(
-    exec_path, app_manifest.main_entry, user_data_dir, bootstrap,
-  ) {
-    Ok(env) => env
-    Err(e) => {
-      println("emoon: failed to launch app entry '" + app_manifest.main_entry + "': " + e)
-      let _ = rt.shutdown()
-      c_exit(1)
-      abort("unreachable")
-    }
-  }
-  perf_trace("main.node_env.done", "")
-  let status = if @env.get_env_var("EMOON_DISABLE_WINDOW_HOST") == Some("1") {
-    node_env.wait()
-  } else {
-    let layouts = IpcLayouts::new(
-      fn(id, document) {
-        if rt.windows.get(id) is Some(win) && win.ipc_document_token() == document {
-          ignore(sync_renderer_dom(rt, id))
-        }
-      },
-      stage=fn(id, document) { ipc_stage_document(rt, id, document) },
-      service=fn() {
-        pump_ui(rt)
-        ipc_pump(rt)
-      },
-    )
-    let result = node_env.wait_dispatch_notify(
-      request => {
-        // Navigation, synchronous queries and input must see prior work.
-        layouts.flush()
-        dispatch_window(rt, request, testing=test_driver != "")
-      },
-      reply => layouts.deliver(reply.window, reply.document, fn() {
-        ipc_handle_reply(rt, reply)
-      }),
-      notification => layouts.deliver(notification.window, notification.document, fn() {
-        ipc_handle_notification(rt, notification)
-      }),
-      _ => {
-        layouts.pump()
-        0
-      },
-    )
-    layouts.flush()
-    result
-  }
+  let status = run_heme_main_backend(
+    rt,
+    app_dir,
+    app_manifest,
+    user_data_dir,
+    exec_path,
+    packaged,
+    app_args,
+    test_driver,
+  )
   let shutdown = rt.shutdown()
   if status != 0 || shutdown is Err(_) {
     println("emoon: app execution or teardown failed")

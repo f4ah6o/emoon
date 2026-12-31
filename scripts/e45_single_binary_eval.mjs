@@ -37,7 +37,10 @@ function opt(name, fallback = '') {
 }
 const hasFlag = (name) => args.includes(name)
 
-const runtimeArg = opt('--runtime', '/tmp/emoon-e45-standalone/emoon-heme-standalone.exe')
+const defaultRuntime = existsSync(join(ROOT, '_build/native/release/build/f4ah6o/emoon/cmd/emoon/emoon.exe'))
+  ? join(ROOT, '_build/native/release/build/f4ah6o/emoon/cmd/emoon/emoon.exe')
+  : join(ROOT, '_build/native/release/build/cmd/emoon/emoon.exe')
+const runtimeArg = opt('--runtime', defaultRuntime)
 const runtimeBin = realpathSync(resolve(runtimeArg))
 const packerBin = resolve(opt('--packer', join(ROOT, 'native/packed/build/emoon-pack')))
 const verticalPackedArg = opt('--vertical-packed', '')

@@ -15,7 +15,7 @@ jobs:
       - name: Install native build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y cmake ninja-build pkg-config libx11-dev libzstd-dev libssl-dev libegl1-mesa-dev libgles2-mesa-dev libxkbcommon-dev libpango1.0-dev libfontconfig1-dev fontconfig fonts-dejavu-core fonts-noto-cjk fonts-liberation
+          sudo apt-get install -y build-essential binutils pkg-config libx11-dev libzstd-dev libssl-dev libegl1-mesa-dev libgles2-mesa-dev libxkbcommon-dev libpango1.0-dev libfontconfig1-dev fontconfig fonts-dejavu-core fonts-noto-cjk fonts-liberation
 
       - name: Verify real Noto CJK mixed-kana metrics and raster
         run: |
@@ -48,13 +48,17 @@ jobs:
           npm ci --ignore-scripts
           npm test
 
-      - name: Test concurrent native layout diagnostics
-        run: node --test scripts/vrt/layout-diagnostics.test.mjs
+      - name: Test concurrent native layout diagnostics & bootstrap script
+        run: |
+          node --test scripts/vrt/layout-diagnostics.test.mjs
+          node --test scripts/bootstrap_workspace.test.mjs
 
-      - name: Test native X11 pointer-leave carrier
+      - name: Test native X11 pointer-leave carrier & e2e-driver-fd
         run: |
           cc -std=c11 -Wall -Wextra -Werror tests/fixtures/x11-pointer-leave/encoding.c -lX11 -o /tmp/emoon-leave-encoding
           /tmp/emoon-leave-encoding
+          cc -std=c11 -Wall -Wextra -Werror tests/fixtures/e2e-driver-fd.c -o /tmp/emoon-driver-fd
+          /tmp/emoon-driver-fd
           node --test scripts/vrt/dom-shim.test.mjs
 
       - name: Install MoonBit CLI
@@ -62,33 +66,35 @@ jobs:
           curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
           echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
 
-      - name: Build native C++ libnode_shim & smoke test
+      - name: Bootstrap locked workspace (f4ah6o/heme + gpui.mbt)
         run: |
-          cmake -S native/libnode_shim -B native/libnode_shim/build -G Ninja
-          cmake --build native/libnode_shim/build
-          ./native/libnode_shim/build/emoon_node_smoke
-          cmake --build native/libnode_shim/build --target emoon_local_modules_test
-          ./native/libnode_shim/build/emoon_local_modules_test
-          cc -std=c11 -Wall -Wextra -Werror tests/fixtures/e2e-driver-fd.c -o /tmp/emoon-driver-fd
-          /tmp/emoon-driver-fd
+          set -euo pipefail
+          bash scripts/bootstrap_workspace.sh --mode locked --lock "$PWD/integration.lock.json"
 
-      - name: Build native C++ packed unpacker (libemoon_unpack.a)
+      - name: Build native packed unpacker (libemoon_unpack.a) & test
         run: |
           make -C native/packed all test
 
-      - name: MoonBit check & unit tests (all 13 packages incl. cmd/emoon whitebox)
+      - name: MoonBit check & unit tests (all 13 packages incl. host_ffi, heme_renderer, cmd/emoon whitebox)
         run: |
           moon update
-          moon check --target native
-          moon test --target native \
+          run_moon() {
+            local log="/tmp/moon-cmd.log"
+            if ! "$@" >"$log" 2>&1; then
+              awk '/^Warning: \[/{skip=1; next} skip && /^[[:space:]]*─+╯[[:space:]]*$/{skip=0; next} !skip' "$log" | tail -n 300 >&2
+              return 1
+            fi
+          }
+          run_moon moon check --target native
+          run_moon moon test --target native \
             -p f4ah6o/emoon/assets \
             -p f4ah6o/emoon/css_prepare \
             -p f4ah6o/emoon/paint_bridge \
-            -p f4ah6o/emoon/libnode_ffi \
+            -p f4ah6o/emoon/host_ffi \
+            -p f4ah6o/emoon/heme_renderer \
             -p f4ah6o/emoon/display_list \
             -p f4ah6o/emoon/display_list_gpui \
             -p f4ah6o/emoon/electron_v2 \
-            -p f4ah6o/emoon/nodecute_libnode \
             -p f4ah6o/emoon/packed/format \
             -p f4ah6o/emoon/packed/compression \
             -p f4ah6o/emoon/packed/builder \
@@ -98,48 +104,47 @@ jobs:
       - name: Build & verify Pure MoonBit emoon-pack v2
         run: |
           moon build --target native --release cmd/emoon_pack
-          node tests/acceptance/emoon_pack_v2.mjs _build/native/release/build/cmd/emoon_pack/emoon_pack.exe
+          PACK_BIN="_build/native/release/build/f4ah6o/emoon/cmd/emoon_pack/emoon_pack.exe"
+          test -x "$PACK_BIN"
+          node tests/acceptance/emoon_pack_v2.mjs "$PACK_BIN"
 
-      - name: Build release cmd/emoon & run acceptance/isolation suites
+      - name: Build release cmd/emoon (heme standalone) & run zero-libnode audit + acceptance suites
         run: |
+          set -euo pipefail
           moon build --target native --release cmd/emoon
-          _build/native/release/build/cmd/emoon/emoon.exe --dump-rgba /tmp/emoon-ci.rgba
+          EMOON_BIN="_build/native/release/build/f4ah6o/emoon/cmd/emoon/emoon.exe"
+          test -x "$EMOON_BIN"
+          node scripts/audit_no_libnode.mjs --binary "$EMOON_BIN"
+          "$EMOON_BIN" --dump-rgba /tmp/emoon-ci.rgba
           node scripts/rgba_to_png.mjs --in /tmp/emoon-ci.rgba --width 200 --height 100 --out /tmp/emoon-ci.png
-          node tests/acceptance/run_suite.mjs
-          node tests/acceptance/preload_sandbox_isolation.mjs
+          node tests/acceptance/run_suite.mjs "$EMOON_BIN"
+          node tests/acceptance/heme_main_esm_and_single_binary.mjs --binary "$EMOON_BIN"
+          node tests/acceptance/heme_run_as_node.mjs --binary "$EMOON_BIN"
+          node tests/acceptance/heme_builtins_m2.mjs --binary "$EMOON_BIN"
+          node tests/acceptance/node_mode_reentry.mjs "$EMOON_BIN"
           node tests/acceptance/preload_document.mjs
           node tests/acceptance/electron_virtual_module.mjs
           node tests/acceptance/web_request.mjs
           node tests/acceptance/net_stream.mjs
-          node tests/acceptance/react19_v8_vertical_slice.mjs
-          node tests/acceptance/v8_crater_gpui_e2e.mjs
           node tests/acceptance/host_crash_recovery.mjs
           node tests/acceptance/ime_bridge.mjs
-          node targets/deepseek-harness/gate2_host_ipc.mjs --oracle-node
           node targets/deepseek-harness/audit_api_coverage.mjs
-          node targets/deepseek-harness/delivery.mjs --mode check-baseline
-          ! node targets/deepseek-harness/delivery.mjs --mode verify-packed
-          ! node targets/deepseek-harness/delivery.mjs --mode verify-packed --binary /bin/true
           moon run scripts/vlmkit_diff.mbtx --target native -- --self-test
-          node scripts/vlmkit_verify_dsh.mjs --self-test
           moon run scripts/size_report.mbtx --target native
           moon run scripts/bench_compare.mbtx --target native -- --runs 3
 
       - name: Verify emoon-pack v2 with real Linux runtime
-        run: node tests/acceptance/emoon_pack_v2_linux.mjs _build/native/release/build/cmd/emoon_pack/emoon_pack.exe native/packed/build/emoon-pack _build/native/release/build/cmd/emoon/emoon.exe tests/fixtures/app-dir-minimal
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '26.15.0'
-      - name: Verify main loader authority and IPC boundaries
         run: |
-          node tests/acceptance/main_loader_authority.mjs
-          node tests/acceptance/main_loader_ipc.mjs
-      - name: Compare known PNGs and verify native layout diagnostics
+          node tests/acceptance/emoon_pack_v2_linux.mjs \
+            _build/native/release/build/f4ah6o/emoon/cmd/emoon_pack/emoon_pack.exe \
+            native/packed/build/emoon-pack \
+            _build/native/release/build/f4ah6o/emoon/cmd/emoon/emoon.exe \
+            tests/fixtures/app-dir-minimal
+
+      - name: Compare known PNGs and verify native layout diagnostics & bench tests
         run: |
           npm ci --prefix scripts/vrt --ignore-scripts
-          node --test scripts/replay_adoption.test.mjs scripts/resolve_delivery_plan.test.mjs
-          node --test scripts/vrt/compare.test.mjs scripts/vrt/static.test.mjs scripts/vrt/d05.test.mjs env/dsh-sandbox/dummy-proxy.test.mjs targets/deepseek-harness/stage_runtime.test.mjs scripts/integration_evidence.test.mjs scripts/adoption_artifact_bindings.test.mjs scripts/select_producer_evidence.test.mjs scripts/stage_producer_sdk.test.mjs scripts/stage_producer_node_mbt.test.mjs scripts/unpacked_parity.test.mjs scripts/emoon_sdk_manifest.test.mjs scripts/verify_real_libnode_wbtest.test.mjs
+          node --test scripts/vrt/compare.test.mjs scripts/vrt/static.test.mjs scripts/vrt/d05.test.mjs scripts/bench/bench.test.mjs tests/bundle_app_probe.test.mjs
 
   macos-appkit:
     runs-on: macos-15
@@ -149,7 +154,7 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: '26.15.0'
+          node-version: "24"
 
       - name: Verify macOS open-dialog helper
         run: |
@@ -165,7 +170,7 @@ jobs:
             exit 1
           fi
 
-      - name: Verify concurrent scalar archives and Electron APIs
+      - name: Verify Electron virtual module APIs
         run: |
-          bash tests/acceptance/macos_scalar_link_wrapper.sh
           node tests/acceptance/electron_virtual_module.mjs
+
