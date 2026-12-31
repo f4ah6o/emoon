@@ -76,8 +76,22 @@ async function until(label, check, timeoutMs = 90000) {
   throw new Error(`Timed out waiting for: ${label}`);
 }
 
+function isWindowViewable(run, winId) {
+  try {
+    return run('xwininfo', '-id', winId).toString().includes('Map State: IsViewable');
+  } catch {
+    return false;
+  }
+}
+
 function captureXwdRgb(run, winId) {
-  const data = run('xwd', '-silent', '-id', winId);
+  let data;
+  try {
+    data = run('xwd', '-silent', '-id', winId);
+  } catch {
+    return null;
+  }
+  if (!data || data.length < 100) return null;
   const u32 = (off) => data.readUInt32BE(off);
   const headerSize = u32(0);
   const width = u32(16);
@@ -279,7 +293,7 @@ async function runRecorder({ binary, outDir, lang }) {
           const tree = run('xwininfo', '-root', '-tree').toString();
           for (const line of tree.split('\n')) {
             const m = /^\s*(0x[0-9a-fA-F]+)\s+.*?\s(\d+)x(\d+)\+/.exec(line);
-            if (m && Number(m[2]) === w && Number(m[3]) === h) {
+            if (m && Number(m[2]) === w && Number(m[3]) === h && isWindowViewable(run, m[1])) {
               return m[1];
             }
           }
@@ -295,7 +309,7 @@ async function runRecorder({ binary, outDir, lang }) {
 
     const findFirstWindow = (timeoutMs = 120000) =>
       until(
-        'emoon window (600x700 or 1280x820)',
+        'emoon viewable window (600x700 or 1280x820)',
         () => {
           if (proc.exitCode !== null || proc.signalCode) {
             throw new Error(`emoon exited early (${proc.exitCode ?? proc.signalCode})`);
@@ -306,8 +320,8 @@ async function runRecorder({ binary, outDir, lang }) {
             if (m) {
               const ww = Number(m[2]);
               const hh = Number(m[3]);
-              if (ww === 600 && hh === 700) return { id: m[1], kind: 'welcome' };
-              if (ww === 1280 && hh === 820) return { id: m[1], kind: 'workspace' };
+              if (ww === 600 && hh === 700 && isWindowViewable(run, m[1])) return { id: m[1], kind: 'welcome' };
+              if (ww === 1280 && hh === 820 && isWindowViewable(run, m[1])) return { id: m[1], kind: 'workspace' };
             }
           }
           return null;
@@ -327,7 +341,17 @@ async function runRecorder({ binary, outDir, lang }) {
     };
 
     const firstWin = await findFirstWindow(120000);
-    await until('Renderer ready', () => proc.stdoutText.includes('backend=heme'), 30000);
+    await until(
+      'Renderer ready',
+      () => {
+        if (proc.exitCode !== null || proc.signalCode) {
+          throw new Error(`emoon exited early (${proc.exitCode ?? proc.signalCode})`);
+        }
+        const combined = proc.stdoutText + proc.stderrText;
+        return combined.includes('renderer_backend') || combined.includes('submitted document');
+      },
+      60000,
+    );
 
     let mainId;
     if (firstWin.kind === 'welcome') {
@@ -361,7 +385,7 @@ async function runRecorder({ binary, outDir, lang }) {
       mainId = firstWin.id;
     }
 
-    const wsInitial = await until('Workspace initial paint', () => captureXwdRgb(run, mainId), 30000);
+    const wsInitial = await until('Workspace initial paint', () => captureXwdRgb(run, mainId), 60000);
     recordFrame(settingsDir, settingsFrames, wsInitial, 'workspace-initial', 1.2);
 
     const visible = (b) => b.width > 0 && b.height > 0 && b.x < 1280 && b.y < 820 && b.x + b.width > 0 && b.y + b.height > 0;
