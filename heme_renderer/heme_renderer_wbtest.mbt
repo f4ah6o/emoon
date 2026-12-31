@@ -400,7 +400,7 @@ test "heme renderer ESM transformer handles ASI regex after import/reexport, reg
     #|/don't/.test("don't")
     #|export * as "ns\u{41}\x42" from "./ns.js"
     #|/won't/.test("won't")
-    #|class RegexParam { import(x = /)/.source) { return x; } }
+    #|class RegexParam { import(x = /[)]/.source) { return x; } }
     #|export const rp = new RegexParam().import();
     #|globalThis.__p1Out = { side: globalThis.__p1Side, rp };
   match (realm.eval_module)(entry, "file:///app/p1.js") {
@@ -413,6 +413,6 @@ test "heme renderer ESM transformer handles ASI regex after import/reexport, reg
   )
   assert_eq(
     (realm.eval_json)("globalThis.__p1Out.rp", "<check>"),
-    Some("\")\""),
+    Some("\"[)]\""),
   )
 }
