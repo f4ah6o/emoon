@@ -2,9 +2,6 @@
 let renderer_timers_active : Map[UInt64, Bool] = {}
 
 ///|
-let window_first_frame_presented : Map[UInt64, Bool] = {}
-
-///|
 let renderer_web_primitives_cache : Ref[String?] = { val: None }
 
 ///|
@@ -296,7 +293,6 @@ fn dispatch_window(rt : @electron_v2.ElectronV2Runtime, request : String, testin
           match rt.destroy_window(id) {
             Ok(_) => {
               renderer_timers_active.remove(id)
-              window_first_frame_presented.remove(id)
               preload_ipc_dirty.remove(id)
               renderer_res_dirty.remove(id)
               @electron_v2.clear_bridge_dirty(id)
@@ -684,7 +680,6 @@ fn begin_document_load(rt : @electron_v2.ElectronV2Runtime, id : UInt64) -> Bool
   guard rt.windows.get(id) is Some(win) else { return false }
   guard win.begin_document() is Ok(_) else { return false }
   renderer_timers_active.remove(id)
-  window_first_frame_presented.remove(id)
   preload_ipc_dirty.remove(id)
   renderer_res_dirty.remove(id)
   @electron_v2.clear_bridge_dirty(id)
@@ -701,7 +696,6 @@ fn finish_document_load(
 ) -> Int {
   if result != id.to_int() {
     renderer_timers_active.remove(id)
-    window_first_frame_presented.remove(id)
     preload_ipc_dirty.remove(id)
     renderer_res_dirty.remove(id)
     @electron_v2.clear_bridge_dirty(id)
@@ -1845,29 +1839,16 @@ fn sync_renderer_dom(
       rt, id, pointer_pending=false, check_timers~, timer_frame~,
     )
   }
-  if !layout_dirty &&
-    !changed &&
-    !moved &&
-    !win.redraw_pending &&
-    pass == 0 &&
-    window_first_frame_presented.get(id) == Some(true) {
-    if run_frame_timers(win, eligible) {
-      return sync_renderer_dom(rt, id, check_timers=false)
-    }
-    return true
-  }
   match rt.window_render_to_gpui(id) {
     // Scene conversion and submission can also cross a deadline. Queue
     // the updated layout before a pending expose can redraw the old one.
     // Both checks use the same cutoff and at most one batch can run.
-    Ok(_) => {
-      window_first_frame_presented.set(id, true)
+    Ok(_) =>
       if run_frame_timers(win, eligible) {
         sync_renderer_dom(rt, id, check_timers=false)
       } else {
         true
       }
-    }
     Err(e) => {
       println("emoon: sync_renderer_dom id=\{id} failed: render_to_gpui: \{e}")
       false

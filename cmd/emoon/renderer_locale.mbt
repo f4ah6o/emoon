@@ -42,6 +42,11 @@ fn preload_dom_bootstrap() -> String {
         #|      this.target = null;
         #|      this.currentTarget = null;
         #|      this.timeStamp = Date.now();
+        #|      if (init && typeof init === 'object') {
+        #|        for (const k of Object.keys(init)) {
+        #|          if (!(k in this)) this[k] = init[k];
+        #|        }
+        #|      }
         #|    }
         #|    preventDefault() { if (this.cancelable) this.defaultPrevented = true; }
         #|    stopPropagation() {}
@@ -101,9 +106,39 @@ fn preload_dom_bootstrap() -> String {
         #|  doc.URL = 'about:blank';
         #|  doc.documentURI = 'about:blank';
         #|  doc.baseURI = 'about:blank';
-        #|  doc.documentElement = new EventTarget();
-        #|  doc.head = new EventTarget();
-        #|  doc.body = new EventTarget();
+        #|  class PreloadElement extends EventTarget {
+        #|    constructor() {
+        #|      super();
+        #|      const attrs = new Map();
+        #|      this._attrs = attrs;
+        #|      const toAttr = (k) => 'data-' + String(k).replace(/[A-Z]/g, (m) => '-' + m.toLowerCase());
+        #|      this.dataset = new Proxy({}, {
+        #|        get(_t, prop) {
+        #|          if (typeof prop !== 'string') return undefined;
+        #|          const v = attrs.get(toAttr(prop));
+        #|          return v === undefined ? undefined : v;
+        #|        },
+        #|        set(_t, prop, value) {
+        #|          if (typeof prop === 'string') attrs.set(toAttr(prop), String(value));
+        #|          return true;
+        #|        },
+        #|        deleteProperty(_t, prop) {
+        #|          if (typeof prop === 'string') attrs.delete(toAttr(prop));
+        #|          return true;
+        #|        },
+        #|      });
+        #|    }
+        #|    getAttribute(name) {
+        #|      const k = String(name).toLowerCase();
+        #|      return this._attrs.has(k) ? this._attrs.get(k) : null;
+        #|    }
+        #|    setAttribute(name, value) { this._attrs.set(String(name).toLowerCase(), String(value)); }
+        #|    removeAttribute(name) { this._attrs.delete(String(name).toLowerCase()); }
+        #|    hasAttribute(name) { return this._attrs.has(String(name).toLowerCase()); }
+        #|  }
+        #|  doc.documentElement = new PreloadElement();
+        #|  doc.head = new PreloadElement();
+        #|  doc.body = new PreloadElement();
         #|  doc.getElementById = () => null;
         #|  doc.querySelector = () => null;
         #|  doc.querySelectorAll = () => [];
