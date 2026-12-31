@@ -19,8 +19,8 @@ test "prepare_electron_factory_js strips eager WS bundle and is deterministic" {
   let js = prepare_electron_factory_js(raw)
   let bytes = @utf8.encode(js)
   // Pre-PR3 uncompacted eager factory was 137516 bytes; lazy WS owner/wire
-  // loading + compaction must reduce eager payload substantially.
-  assert_true(bytes.length() > 25000 && bytes.length() < 95000)
+  // and navigation/webRequest loading + compaction must reduce eager payload substantially.
+  assert_true(bytes.length() > 10000 && bytes.length() < 45000)
   assert_eq(js, prepare_electron_factory_js(raw))
 }
 
@@ -45,6 +45,9 @@ test "split heme_main bootstrap and electron factory execute cleanly in heme rea
   }))
   ignore((realm.install_host_function)("__emoonGetWsOwnerJs", fn(_unused) {
     heme_ws_owner_bundle_js()
+  }))
+  ignore((realm.install_host_function)("__emoonGetElectronNetNavJs", fn(_unused) {
+    heme_electron_net_nav_js()
   }))
   install_heme_os_host_functions(realm, exit_code, true)
 

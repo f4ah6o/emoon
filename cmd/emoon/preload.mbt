@@ -2,6 +2,9 @@
 let preload_ipc_dirty : Map[UInt64, Bool] = {}
 
 ///|
+let preload_setup_js_cache : Ref[String?] = { val: None }
+
+///|
 fn default_preload_location_json() -> String {
   Json::object(
     Map([
@@ -346,7 +349,15 @@ fn run_preload(
   perf_trace("preload.setup_eval.start", "")
   let t_setup0 = if profile { @host_ffi.now_ms() } else { 0UL }
   guard win.preload_eval_script(preload_vars, "<preload-vars>") is Ok(_) else { return -5 }
-  guard win.preload_eval_script(setup, path) is Ok(_) else { return -5 }
+  let setup_src = match preload_setup_js_cache.val {
+    Some(cached) => cached
+    None => {
+      let compacted = @heme_renderer.compact_js_source(setup)
+      preload_setup_js_cache.val = Some(compacted)
+      compacted
+    }
+  }
+  guard win.preload_eval_script(setup_src, path) is Ok(_) else { return -5 }
   perf_trace("preload.setup_eval.done", "")
   if profile {
     println("EMOON_PROFILE preload.setup_eval ms=" + (@host_ffi.now_ms() - t_setup0).to_string())

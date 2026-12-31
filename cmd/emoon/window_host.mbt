@@ -5,6 +5,26 @@ let renderer_timers_active : Map[UInt64, Bool] = {}
 let renderer_web_primitives_cache : Ref[String?] = { val: None }
 
 ///|
+let renderer_post_dom_hooks_cache : Ref[String?] = { val: None }
+
+///|
+fn renderer_post_dom_hooks_js() -> String {
+  match renderer_post_dom_hooks_cache.val {
+    Some(cached) => cached
+    None => {
+      let combined = renderer_lazy_web_primitives_hook_js() +
+        ";\n" +
+        renderer_lazy_dom_parser_hook_js() +
+        ";\ndocument.readyState = 'loading';\n" +
+        renderer_timer_wake_hook_js()
+      let compacted = @heme_renderer.compact_js_source(combined)
+      renderer_post_dom_hooks_cache.val = Some(compacted)
+      compacted
+    }
+  }
+}
+
+///|
 fn renderer_web_primitives_js() -> String {
   match renderer_web_primitives_cache.val {
     Some(cached) => cached
@@ -1568,17 +1588,24 @@ fn run_renderer(
     }
   }
   if win.has_custom_renderer_realm() {
+    renderer_timers_active.set(id, false)
+    ignore(win.renderer_install_host_function("__emoonRendererNowMs", fn(_unused) {
+      @host_ffi.now_ms().to_string()
+    }))
+    ignore(win.renderer_install_host_function("__emoonRendererTimerWake", fn(flag) {
+      renderer_timers_active.set(id, flag == "1")
+      ""
+    }))
     match win.renderer_eval_script(
-      renderer_lazy_web_primitives_hook_js(),
-      "<lazy-web-primitives>",
+      renderer_post_dom_hooks_js(),
+      "<renderer-post-dom-hooks>",
     ) {
       Ok(_) => ()
       Err(e) => {
-        if diag { println("emoon: renderer lazy web_primitives error: " + e) }
+        if diag { println("emoon: renderer post-dom hooks error: " + e) }
         return -7
       }
     }
-    ignore(win.renderer_eval_script(renderer_lazy_dom_parser_hook_js(), "<lazy-dom-parser>"))
   } else {
     match win.renderer_eval_script(
       renderer_web_primitives_js(),
@@ -1591,24 +1618,13 @@ fn run_renderer(
       }
     }
     ignore(win.renderer_eval_script(@electron_v2.svg_parser_js(), "<svg-parser>"))
-  }
-  match win.renderer_eval_script("document.readyState = 'loading';", "<renderer-ready-state>") {
-    Ok(_) => ()
-    Err(e) => {
-      if diag { println("emoon: renderer readyState error: " + e) }
-      return -7
+    match win.renderer_eval_script("document.readyState = 'loading';", "<renderer-ready-state>") {
+      Ok(_) => ()
+      Err(e) => {
+        if diag { println("emoon: renderer readyState error: " + e) }
+        return -7
+      }
     }
-  }
-  if win.has_custom_renderer_realm() {
-    renderer_timers_active.set(id, false)
-    ignore(win.renderer_install_host_function("__emoonRendererNowMs", fn(_unused) {
-      @host_ffi.now_ms().to_string()
-    }))
-    ignore(win.renderer_install_host_function("__emoonRendererTimerWake", fn(flag) {
-      renderer_timers_active.set(id, flag == "1")
-      ""
-    }))
-    ignore(win.renderer_eval_script(renderer_timer_wake_hook_js(), "<renderer-timer-wake>"))
   }
   perf_trace("renderer.dom_bootstrap.done", "")
   if profile {

@@ -194,6 +194,9 @@ fn run_heme_main_backend(
   ignore((main_realm.install_host_function)("__emoonGetWsOwnerJs", fn(_unused) {
     heme_ws_owner_bundle_js()
   }))
+  ignore((main_realm.install_host_function)("__emoonGetElectronNetNavJs", fn(_unused) {
+    heme_electron_net_nav_js()
+  }))
   perf_trace("main.host_register.done", "")
   if profile {
     let dt = @heme_renderer.startup_profile_now_ms() - t_host0

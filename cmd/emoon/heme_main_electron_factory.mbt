@@ -6,6 +6,35 @@ let prepared_electron_factory_cache : Ref[(String, String)?] = { val: None }
 let ws_owner_bundle_cache : Ref[String?] = { val: None }
 
 ///|
+let electron_net_nav_cache : Ref[String?] = { val: None }
+
+///|
+let nav_webrequest_start_marker : String = "/* emoon-nav-webrequest-start */"
+
+///|
+let nav_webrequest_end_marker : String = "/* emoon-nav-webrequest-end */"
+
+///|
+fn heme_electron_net_nav_js() -> String {
+  match electron_net_nav_cache.val {
+    Some(cached) => cached
+    None => {
+      let raw = @electron_v2.electron_virtual_module_js()
+      let extracted = match
+        (raw.find(nav_webrequest_start_marker), raw.find(nav_webrequest_end_marker)) {
+        (Some(start_idx), Some(end_idx)) if end_idx >
+          start_idx + nav_webrequest_start_marker.length() =>
+          raw[start_idx + nav_webrequest_start_marker.length():end_idx].to_owned()
+        _ => ""
+      }
+      let compacted = @heme_renderer.compact_js_source(extracted)
+      electron_net_nav_cache.val = Some(compacted)
+      compacted
+    }
+  }
+}
+
+///|
 fn heme_ws_owner_bundle_js() -> String {
   match ws_owner_bundle_cache.val {
     Some(cached) => cached
@@ -50,7 +79,42 @@ fn prepare_electron_factory_js(raw : String) -> String {
   } else {
     raw
   }
-  let core_raw = without_wire.replace_all(old=ws_owner, new=lazy_ws_stub)
+  let core_without_ws = without_wire.replace_all(old=ws_owner, new=lazy_ws_stub)
+  let lazy_nav_stub =
+    #|  let __emoonNavWebReq = null;
+    #|  function __emoonLoadNavWebReq() {
+    #|    if (__emoonNavWebReq) return __emoonNavWebReq;
+    #|    const loader = globalThis.__emoonGetElectronNetNavJs;
+    #|    if (typeof loader !== 'function') throw Error('Electron navigation/webRequest helper unavailable');
+    #|    __emoonNavWebReq = new Function(
+    #|      'protocolHandlers', 'ipcDiagnostics', 'navigationError', 'emoonSocketCommand',
+    #|      loader('') + '\nreturn { handleRendererResourceRequest, collectNavigationBundle, registerBeforeSendHeaders, emoonBeforeSendHeaders };'
+    #|    )(protocolHandlers, ipcDiagnostics, navigationError, emoonSocketCommand);
+    #|    return __emoonNavWebReq;
+    #|  }
+    #|  function handleRendererResourceRequest(input, job, windowId, wcId) {
+    #|    return __emoonLoadNavWebReq().handleRendererResourceRequest(input, job, windowId, wcId);
+    #|  }
+    #|  function collectNavigationBundle(target) {
+    #|    return __emoonLoadNavWebReq().collectNavigationBundle(target);
+    #|  }
+    #|  function registerBeforeSendHeaders(filter, listener) {
+    #|    return __emoonLoadNavWebReq().registerBeforeSendHeaders(filter, listener);
+    #|  }
+    #|  function emoonBeforeSendHeaders(details) {
+    #|    return __emoonLoadNavWebReq().emoonBeforeSendHeaders(details);
+    #|  }
+  let core_raw = match
+    (
+      core_without_ws.find(nav_webrequest_start_marker),
+      core_without_ws.find(nav_webrequest_end_marker),
+    ) {
+    (Some(start_idx), Some(end_idx)) if end_idx > start_idx =>
+      core_without_ws[:start_idx].to_owned() +
+      lazy_nav_stub +
+      core_without_ws[end_idx + nav_webrequest_end_marker.length():].to_owned()
+    _ => core_without_ws
+  }
   let buf = StringBuilder::new(size_hint=core_raw.length() + 256)
   buf.write_string(
     "globalThis.__emoonCreateElectronModule = function(http, crypto, execFile, EventEmitter, Readable, homedir, tmpdir, dirname, isAbsolute, join, resolve, fileURLToPath, pathToFileURL) {\n",
