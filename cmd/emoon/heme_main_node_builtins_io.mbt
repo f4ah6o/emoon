@@ -1652,21 +1652,26 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|    for (const c of chunks) { out.set(c, off); off += c.length; }
         #|    return out;
         #|  }
-        #|  function makeWebReadableBody(rawBody, onConsume) {
+        #|  function makeWebReadableBody(rawBody, bodyState) {
         #|    if (rawBody === undefined || rawBody === null) return null;
         #|    const resolveRaw = () => (typeof rawBody === 'function' ? rawBody() : rawBody);
+        #|    let locked = false;
         #|    return {
+        #|      get locked() { return locked; },
         #|      getReader() {
+        #|        if (locked) throw new TypeError('ReadableStream is locked');
+        #|        locked = true;
         #|        let done = false;
         #|        return {
         #|          async read() {
         #|            if (done) return { done: true, value: undefined };
+        #|            if (bodyState && bodyState.used) throw new TypeError('Body has already been consumed');
         #|            done = true;
-        #|            if (typeof onConsume === 'function') onConsume();
+        #|            if (bodyState) bodyState.used = true;
         #|            const value = await fetchBodyToBytes(resolveRaw());
         #|            return value.length > 0 ? { done: false, value } : { done: true, value: undefined };
         #|          },
-        #|          releaseLock() {},
+        #|          releaseLock() { locked = false; },
         #|          async cancel() { done = true; },
         #|        };
         #|      },
@@ -1676,8 +1681,9 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|        return {
         #|          async next() {
         #|            if (done) return { done: true, value: undefined };
+        #|            if (bodyState && bodyState.used) throw new TypeError('Body has already been consumed');
         #|            done = true;
-        #|            if (typeof onConsume === 'function') onConsume();
+        #|            if (bodyState) bodyState.used = true;
         #|            const value = await fetchBodyToBytes(resolveRaw());
         #|            return value.length > 0 ? { done: false, value } : { done: true, value: undefined };
         #|          },
@@ -1783,6 +1789,10 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|        this._body = null;
         #|        this._bodyB64 = body._emoonBodyB64;
         #|        this._bodyByteLength = body._emoonByteLength;
+        #|      } else if (body && typeof body === 'object' && body._emoonRawBody !== undefined) {
+        #|        this._body = body._emoonRawBody;
+        #|        this._bodyB64 = null;
+        #|        this._bodyByteLength = 0;
         #|      } else {
         #|        this._body = body === undefined ? null : body;
         #|        this._bodyB64 = null;
@@ -1794,14 +1804,13 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|    _markBodyUsed() { this._bodyState.used = true; }
         #|    get ok() { return this.status >= 200 && this.status < 300; }
         #|    get body() {
-        #|      const markUsed = () => { this._bodyState.used = true; };
         #|      if (this._bodyB64 !== null) {
         #|        const b64 = this._bodyB64;
         #|        const byteLen = this._bodyByteLength;
         #|        const stream = makeWebReadableBody(() => {
         #|          const buf = BufferImpl.from(b64, 'base64');
         #|          return new Uint8Array(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength));
-        #|        }, markUsed);
+        #|        }, this._bodyState);
         #|        if (stream) {
         #|          stream._emoonBodyB64 = b64;
         #|          stream._emoonByteLength = byteLen;
@@ -1809,8 +1818,11 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|        }
         #|        return stream;
         #|      }
-        #|      const stream = makeWebReadableBody(this._body, markUsed);
-        #|      if (stream) stream._emoonBodyState = this._bodyState;
+        #|      const stream = makeWebReadableBody(this._body, this._bodyState);
+        #|      if (stream) {
+        #|        stream._emoonRawBody = this._body;
+        #|        stream._emoonBodyState = this._bodyState;
+        #|      }
         #|      return stream;
         #|    }
         #|    async bytes() {
@@ -1835,6 +1847,7 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|    clone() {
         #|      if (this.bodyUsed) throw new TypeError('Body has already been consumed');
         #|      const copy = new ResponseImpl(this._body, { status: this.status, statusText: this.statusText, headers: new HeadersImpl(this.headers) });
+        #|      copy._bodyState = { used: false };
         #|      copy._bodyB64 = this._bodyB64;
         #|      copy._bodyByteLength = this._bodyByteLength;
         #|      return copy;

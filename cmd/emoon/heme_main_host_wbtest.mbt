@@ -268,10 +268,21 @@ test "split heme_main bootstrap and electron factory execute cleanly in heme rea
     #|        if (Buffer.from(bigB64, 'base64').toString('utf8') !== big) {
     #|          throw new Error('chunked base64/UTF-8 round-trip mismatch');
     #|        }
-    #|        const invalidUtf8 = new globalThis.TextDecoder().decode(new Uint8Array([0xc0, 0xaf, 0xed, 0xa0, 0x80, 0x41]));
+    #|        const invalidUtf8 = new globalThis.TextDecoder().decode(new Uint8Array([0xc0, 0xaf, 0xed, 0xa0, 0x80, 0xf4, 0x90, 0x80, 0x80, 0x41]));
     #|        if (!invalidUtf8.includes('\ufffd') || !invalidUtf8.endsWith('A')) {
     #|          throw new Error('expected replacement char for invalid UTF-8');
     #|        }
+    #|        const rPlain = new globalThis.Response('hello');
+    #|        const rWrap = new globalThis.Response(rPlain.body);
+    #|        const rClone = rWrap.clone();
+    #|        if ((await rClone.text()) !== 'hello') throw new Error('stream clone text mismatch');
+    #|        if (!rClone.bodyUsed || rWrap.bodyUsed || rPlain.bodyUsed) throw new Error('stream clone must not consume parent');
+    #|        if ((await rWrap.text()) !== 'hello') throw new Error('stream wrap text mismatch');
+    #|        if (!rWrap.bodyUsed || !rPlain.bodyUsed) throw new Error('stream wrap must mark parent consumed');
+    #|        const rStream = new globalThis.Response('stream-ok');
+    #|        const rd = rStream.body.getReader();
+    #|        const rdChunk = await rd.read();
+    #|        if (rdChunk.done || !rStream.bodyUsed) throw new Error('getReader().read() must mark bodyUsed');
     #|      }),
     #|      globalThis.fetch('file://' + binPath).then(async (r) => {
     #|        if (!r.ok || r.headers.get('content-type') !== 'image/png') {

@@ -729,6 +729,8 @@ pub fn electron_virtual_module_js() -> String {
     #|      const v2 = c2 === 61 ? 0 : (c2 < 128 ? B64_DECODE_LUT[c2] : -1);
     #|      const v3 = c3 === 61 ? 0 : (c3 < 128 ? B64_DECODE_LUT[c3] : -1);
     #|      if (v0 < 0 || v1 < 0 || (c2 !== 61 && v2 < 0) || (c3 !== 61 && v3 < 0)) return -1;
+    #|      if (c2 === 61 && (v1 & 0x0f) !== 0) return -1;
+    #|      if (c3 === 61 && (v2 & 0x03) !== 0) return -1;
     #|      decodedLen += 1 + (c2 !== 61 ? 1 : 0) + (c3 !== 61 ? 1 : 0);
     #|    }
     #|    return decodedLen;
