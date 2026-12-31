@@ -354,14 +354,14 @@ fn heme_main_module_loader_js() -> String {
   #|          const importAsync = (_parentUrl, spec) => Promise.resolve().then(() => importSync(_parentUrl, spec));
   #|          let fn;
   #|          try {
-  #|            fn = new Function('__exports', '__emoonImport', '__emoonDynImport', 'exports', 'require', 'module', '__filename', '__dirname', code);
+  #|            fn = new Function('__exports', '__emoonImport', '__emoonDynImport', code);
   #|          } catch (compileErr) {
   #|            rawStderr(`emoon: heme esm compile error file=${absPath} bytes=${code.length}: ${compileErr && compileErr.message ? compileErr.message : compileErr}\n`);
   #|            throw compileErr;
   #|          }
   #|          const t2 = trace ? nowMs() : 0;
   #|          if (trace && (traceThis || src.length > 65536)) rawStderr(`EMOON_PROFILE module.compile file=${absPath} ms=${Math.round(t2 - t1)}\n`);
-  #|          fn(mod.exports, importSync, importAsync, mod.exports, localReq, mod, absPath, dir);
+  #|          fn(mod.exports, importSync, importAsync);
   #|          const t3 = trace ? nowMs() : 0;
   #|          if (trace && (traceThis || src.length > 65536)) rawStderr(`EMOON_PROFILE module.exec file=${absPath} ms=${Math.round(t3 - t2)}\n`);
   #|        } else {
