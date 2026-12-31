@@ -78,8 +78,15 @@ jobs:
       - name: MoonBit check & unit tests (all 13 packages incl. host_ffi, heme_renderer, cmd/emoon whitebox)
         run: |
           moon update
-          moon check --target native
-          moon test --target native \
+          run_moon() {
+            local log="/tmp/moon-cmd.log"
+            if ! "$@" >"$log" 2>&1; then
+              awk '/^Warning: \[/{skip=1; next} skip && /^[[:space:]]*─+╯[[:space:]]*$/{skip=0; next} !skip' "$log" | tail -n 300 >&2
+              return 1
+            fi
+          }
+          run_moon moon check --target native
+          run_moon moon test --target native \
             -p f4ah6o/emoon/assets \
             -p f4ah6o/emoon/css_prepare \
             -p f4ah6o/emoon/paint_bridge \

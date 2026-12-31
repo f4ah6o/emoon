@@ -71,7 +71,10 @@ jobs:
           bash scripts/bootstrap_workspace.sh --mode locked --lock "$PWD/integration.lock.json"
           make -C native/packed
           moon update
-          moon build --target native --release cmd/emoon
+          if ! moon build --target native --release cmd/emoon >/tmp/moon-build.log 2>&1; then
+            awk '/^Warning: \[/{skip=1; next} skip && /^[[:space:]]*─+╯[[:space:]]*$/{skip=0; next} !skip' /tmp/moon-build.log | tail -n 300 >&2
+            exit 1
+          fi
           ls -lhL _build/native/release/build/f4ah6o/emoon/cmd/emoon/emoon.exe
 
       - name: Audit emoon.exe for zero libnode/V8/QuickJS dependencies
@@ -131,8 +134,8 @@ jobs:
       - name: Checkout pinned unmodified third-party Electron app (electron/minimal-repro)
         run: |
           set -euo pipefail
-          APP_URL="$(jq -r '.repositories.minimalRepro.url' integration.lock.json)"
-          APP_SHA="$(jq -r '.repositories.minimalRepro.sha' integration.lock.json)"
+          APP_URL="$(jq -r '.upstream.minimalRepro.url' integration.lock.json)"
+          APP_SHA="$(jq -r '.upstream.minimalRepro.ref' integration.lock.json)"
           rm -rf /tmp/third-party-minimal-repro
           git init /tmp/third-party-minimal-repro
           git -C /tmp/third-party-minimal-repro remote add origin "$APP_URL"
@@ -144,7 +147,7 @@ jobs:
         run: |
           set -euo pipefail
           BIN="$PWD/_build/native/release/build/f4ah6o/emoon/cmd/emoon/emoon.exe"
-          APP_SHA="$(jq -r '.repositories.minimalRepro.sha' integration.lock.json)"
+          APP_SHA="$(jq -r '.upstream.minimalRepro.ref' integration.lock.json)"
           xvfb-run -a -s "-screen 0 1024x768x24 -nolisten tcp" \
             node tests/acceptance/e3_third_party_quick_start_x11.mjs \
             --binary "$BIN" \
@@ -211,14 +214,17 @@ jobs:
           bash scripts/bootstrap_workspace.sh --mode locked --lock "$PWD/integration.lock.json"
           make -C native/packed
           moon update
-          moon build --target native --release cmd/emoon
+          if ! moon build --target native --release cmd/emoon >/tmp/moon-build.log 2>&1; then
+            awk '/^Warning: \[/{skip=1; next} skip && /^[[:space:]]*─+╯[[:space:]]*$/{skip=0; next} !skip' /tmp/moon-build.log | tail -n 300 >&2
+            exit 1
+          fi
           ls -lhL _build/native/release/build/f4ah6o/emoon/cmd/emoon/emoon.exe
 
       - name: Checkout pinned unmodified electron/minimal-repro
         run: |
           set -euo pipefail
-          APP_URL="$(jq -r '.repositories.minimalRepro.url' integration.lock.json)"
-          APP_SHA="$(jq -r '.repositories.minimalRepro.sha' integration.lock.json)"
+          APP_URL="$(jq -r '.upstream.minimalRepro.url' integration.lock.json)"
+          APP_SHA="$(jq -r '.upstream.minimalRepro.ref' integration.lock.json)"
           rm -rf /tmp/third-party-minimal-repro
           git init /tmp/third-party-minimal-repro
           git -C /tmp/third-party-minimal-repro remote add origin "$APP_URL"
@@ -230,7 +236,7 @@ jobs:
         run: |
           set -euo pipefail
           BIN="$PWD/_build/native/release/build/f4ah6o/emoon/cmd/emoon/emoon.exe"
-          APP_SHA="$(jq -r '.repositories.minimalRepro.sha' integration.lock.json)"
+          APP_SHA="$(jq -r '.upstream.minimalRepro.ref' integration.lock.json)"
           xvfb-run -a -s "-screen 0 1024x768x24 -nolisten tcp" \
             node scripts/e45_single_binary_eval.mjs \
             --runtime "$BIN" \
@@ -371,7 +377,10 @@ jobs:
           bash scripts/bootstrap_workspace.sh --mode locked --lock "$PWD/integration.lock.json"
           make -C native/packed
           moon update
-          moon build --target native --release cmd/emoon
+          if ! moon build --target native --release cmd/emoon >/tmp/moon-build.log 2>&1; then
+            awk '/^Warning: \[/{skip=1; next} skip && /^[[:space:]]*─+╯[[:space:]]*$/{skip=0; next} !skip' /tmp/moon-build.log | tail -n 300 >&2
+            exit 1
+          fi
           mkdir -p _work/m2-fiddle-heme
           node scripts/audit_no_libnode.mjs \
             --binary _build/native/release/build/f4ah6o/emoon/cmd/emoon/emoon.exe \

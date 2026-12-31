@@ -71,7 +71,10 @@ jobs:
           bash scripts/bootstrap_workspace.sh --mode locked --lock "$PWD/integration.lock.json"
           make -C native/packed all
           moon update
-          moon build --target native --release cmd/emoon
+          if ! moon build --target native --release cmd/emoon >/tmp/moon-build.log 2>&1; then
+            awk '/^Warning: \[/{skip=1; next} skip && /^[[:space:]]*─+╯[[:space:]]*$/{skip=0; next} !skip' /tmp/moon-build.log | tail -n 300 >&2
+            exit 1
+          fi
           EMOON_BIN="$PWD/_build/native/release/build/f4ah6o/emoon/cmd/emoon/emoon.exe"
           test -x "$EMOON_BIN"
           ls -lh "$EMOON_BIN"

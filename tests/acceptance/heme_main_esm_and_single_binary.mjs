@@ -88,7 +88,7 @@ try {
         "import { app, ipcMain } from 'electron'",
         "import { LITERAL, double as dbl } from './util.js'",
         'ipcMain.on("sync:double", (event, n) => { event.returnValue = dbl(n) })',
-        'const syncRes = ipcMain._sendSync("sync:double", [21])',
+        'const syncRes = ipcMain._sendSync(1, "sync:double", JSON.stringify([21]))',
         'console.log("MAIN_ESM_SYNC=" + syncRes + " LITERAL=" + LITERAL + " ARGS=" + JSON.stringify(process.argv.slice(1)))',
         'app.quit()',
       ].join('\n') + '\n',
