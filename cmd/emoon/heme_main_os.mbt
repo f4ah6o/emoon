@@ -302,6 +302,35 @@ fn install_heme_os_host_functions(
   ignore((realm.install_host_function)("__emoonMainFdClose", fn(fd_str) {
     if @host_ffi.fd_close(parse_int_decimal(fd_str)) { "true" } else { "false" }
   }))
+  ignore((realm.install_host_function)("__emoonMainFdReadB64", fn(fd_str) {
+    @host_ffi.fd_read_nonblock_b64(parse_int_decimal(fd_str))
+  }))
+  ignore((realm.install_host_function)("__emoonMainFdWriteB64", fn(req_json) {
+    match (try { @json.parse(req_json) } catch { _ => Json::null() }) {
+      Array([Number(fd_n, ..), String(b64)]) =>
+        if @host_ffi.fd_write_all_b64(fd_n.to_int(), b64) { "true" } else { "false" }
+      _ => "false"
+    }
+  }))
+  ignore((realm.install_host_function)("__emoonMainFsReadB64", fn(path) {
+    match @host_ffi.read_file_b64(path) {
+      Some(b64) => "1" + b64
+      None => "0"
+    }
+  }))
+  ignore((realm.install_host_function)("__emoonMainTcpConnect", fn(req_json) {
+    match (try { @json.parse(req_json) } catch { _ => Json::null() }) {
+      Array([String(host), Number(port_n, ..), Number(timeout_n, ..)]) =>
+        @host_ffi.tcp_connect_json(
+          host,
+          port_n.to_int(),
+          timeout_ms=timeout_n.to_int(),
+        )
+      Array([String(host), Number(port_n, ..)]) =>
+        @host_ffi.tcp_connect_json(host, port_n.to_int())
+      _ => "{\"ok\":false,\"error\":\"invalid tcpConnect request\"}"
+    }
+  }))
   ignore((realm.install_host_function)("__emoonMainNowMs", fn(_unused) {
     @host_ffi.now_ms().to_string()
   }))

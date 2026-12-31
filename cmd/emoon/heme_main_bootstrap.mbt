@@ -39,6 +39,10 @@ fn heme_main_bootstrap_prologue_js() -> String {
   #|  const rawFdRead = globalThis.__emoonMainFdRead;
   #|  const rawFdWrite = globalThis.__emoonMainFdWrite;
   #|  const rawFdClose = globalThis.__emoonMainFdClose;
+  #|  const rawFdReadB64 = globalThis.__emoonMainFdReadB64;
+  #|  const rawFdWriteB64 = globalThis.__emoonMainFdWriteB64;
+  #|  const rawFsReadB64 = globalThis.__emoonMainFsReadB64;
+  #|  const rawTcpConnect = globalThis.__emoonMainTcpConnect;
   #|  const rawUtf8ByteLength = globalThis.__emoonMainUtf8ByteLength;
   #|  const rawGetEsmTransformJs = globalThis.__emoonGetEsmTransformJs;
   #|  const rawGetNodeExtraBuiltinsJs = globalThis.__emoonGetNodeExtraBuiltinsJs;
@@ -74,6 +78,10 @@ fn heme_main_bootstrap_prologue_js() -> String {
   #|  delete globalThis.__emoonMainFdRead;
   #|  delete globalThis.__emoonMainFdWrite;
   #|  delete globalThis.__emoonMainFdClose;
+  #|  delete globalThis.__emoonMainFdReadB64;
+  #|  delete globalThis.__emoonMainFdWriteB64;
+  #|  delete globalThis.__emoonMainFsReadB64;
+  #|  delete globalThis.__emoonMainTcpConnect;
   #|  delete globalThis.__emoonMainUtf8ByteLength;
   #|  delete globalThis.__emoonGetEsmTransformJs;
   #|  delete globalThis.__emoonGetNodeExtraBuiltinsJs;
