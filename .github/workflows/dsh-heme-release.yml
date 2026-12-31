@@ -42,7 +42,7 @@ on:
         default: false
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -52,6 +52,8 @@ jobs:
   build-verify-and-release-dsh:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    permissions:
+      contents: write
     env:
       GH_TOKEN: ${{ github.token }}
       DSH_REF: ${{ github.event.inputs.dsh_ref || '5cbf6b8d614020bb10f4c1343b0f26c61a40767f' }}
@@ -64,7 +66,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event_name == 'pull_request' && github.head_ref || github.ref }}
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.ref }}
 
       - name: Verify release tag does not already exist (when publishing)
         if: env.PUBLISH_RELEASE == 'true'
@@ -277,6 +279,8 @@ jobs:
           github.event.pull_request.head.repo.full_name == github.repository &&
           startsWith(github.head_ref, 'gemini/') &&
           env.RECORD_GIFS == 'true'
+        env:
+          HEAD_REF: ${{ github.head_ref }}
         run: |
           set -euo pipefail
           cp "$GIF_DIR/emoon-dsh-settings-operation.gif" docs/assets/emoon-dsh-settings-operation.gif
@@ -286,7 +290,7 @@ jobs:
           if ! git diff --quiet -- docs/assets/emoon-dsh-settings-operation.gif docs/assets/emoon-dsh-plugins-exploration.gif; then
             git add docs/assets/emoon-dsh-settings-operation.gif docs/assets/emoon-dsh-plugins-exploration.gif
             git commit -m "docs(assets): record Linux x86_64 heme standalone DSH operation GIFs"
-            git push origin "HEAD:${{ github.head_ref }}"
+            git push origin "HEAD:${HEAD_REF}"
           fi
 
       - name: Prepare Release assets (licenses, Third-Party Notices, standalone tarball, SHA256SUMS.txt)
