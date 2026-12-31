@@ -210,8 +210,9 @@ jobs:
             local t0 t1 mapped=0 extracted=0 early_exit=0 early_rc=0 pid win_id=""
             t0="$(date +%s%3N)"
             DISPLAY="$display" HOME="$SMOKE_HOME" XDG_CACHE_HOME="$SMOKE_HOME/.cache" \
+              EMOON_IPC_DIAGNOSTICS=1 EMOON_RENDERER_DIAGNOSTICS=1 \
               LIBGL_ALWAYS_SOFTWARE=1 MESA_GL_VERSION_OVERRIDE=3.3 \
-              "$DSH_BIN" > "$REPORT_DIR/smoke-${phase}.log" 2>&1 &
+              stdbuf -oL -eL "$DSH_BIN" > "$REPORT_DIR/smoke-${phase}.log" 2>&1 &
             pid=$!
 
             local cache="$SMOKE_HOME/.cache/emoon/packed-v1"
@@ -234,14 +235,18 @@ jobs:
                 done
                 if (( ! extracted )); then sleep 0.1; continue; fi
               fi
-              win_id="$(DISPLAY="$display" xdotool search --onlyvisible --pid "$pid" 2>/dev/null | head -n 1 || true)"
+              win_id="$(DISPLAY="$display" xwininfo -root -tree 2>/dev/null | awk '/"gpui\.mbt"|emoon|DeepSeek/ {print $1; exit}' || true)"
+              if [ -z "$win_id" ]; then
+                win_id="$(DISPLAY="$display" xdotool search --onlyvisible --name ".*" 2>/dev/null | head -n 1 || true)"
+              fi
               if [ -n "$win_id" ] && kill -0 "$pid" 2>/dev/null; then
                 mapped=1
                 break
               fi
-              sleep 0.1
+              sleep 0.2
             done
             t1="$(date +%s%3N)"
+            DISPLAY="$display" xwininfo -root -tree > "$REPORT_DIR/smoke-${phase}-xwininfo.txt" 2>&1 || true
 
             if [ "$early_exit" -eq 0 ]; then
               kill -TERM "$pid" 2>/dev/null || true

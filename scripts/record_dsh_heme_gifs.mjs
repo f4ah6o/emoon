@@ -275,7 +275,14 @@ async function runRecorder({ binary, outDir, lang }) {
           if (proc.exitCode !== null || proc.signalCode) {
             throw new Error(`emoon exited early (${proc.exitCode ?? proc.signalCode})`);
           }
-          const ids = run('xdotool', 'search', '--onlyvisible', '--pid', String(proc.pid))
+          const tree = run('xwininfo', '-root', '-tree').toString();
+          for (const line of tree.split('\n')) {
+            const m = /^\s*(0x[0-9a-fA-F]+)\s+.*?\s(\d+)x(\d+)\+/.exec(line);
+            if (m && Number(m[2]) === w && Number(m[3]) === h) {
+              return m[1];
+            }
+          }
+          const ids = run('xdotool', 'search', '--onlyvisible', '--name', '.*')
             .toString()
             .trim()
             .split('\n')
