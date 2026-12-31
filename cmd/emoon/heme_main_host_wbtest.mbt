@@ -4,25 +4,24 @@
 /// execution in a real `f4ah6o/heme` realm.
 
 ///|
-test "heme_main_bootstrap_js preserves exact byte length and SHA-256" {
+test "heme_main_bootstrap_js is compacted and deterministically cached" {
   let js = heme_main_bootstrap_js()
   let bytes = @utf8.encode(js)
-  assert_eq(bytes.length(), 115955)
-  assert_eq(
-    @host_ffi.sha256_hex(bytes),
-    "1fcb29bc99fc252d0049e2352f9e5c3d4bbb6bc57280dfd24fb0822b3f89120f",
-  )
+  // Pre-PR3 uncompacted eager bootstrap was 115955 bytes; compaction + lazy
+  // ESM/extra-builtin loading must shrink cold bootstrap payload substantially.
+  assert_true(bytes.length() > 15000 && bytes.length() < 80000)
+  assert_eq(js, heme_main_bootstrap_js())
 }
 
 ///|
-test "prepare_electron_factory_js preserves exact pre-split byte length and SHA-256" {
-  let js = prepare_electron_factory_js(@electron_v2.electron_virtual_module_js())
+test "prepare_electron_factory_js strips eager WS bundle and is deterministic" {
+  let raw = @electron_v2.electron_virtual_module_js()
+  let js = prepare_electron_factory_js(raw)
   let bytes = @utf8.encode(js)
-  assert_eq(bytes.length(), 137516)
-  assert_eq(
-    @host_ffi.sha256_hex(bytes),
-    "c15228244cc184aeefee64582931c95eb0cb0cd026171a98d49415cc71d7a66a",
-  )
+  // Pre-PR3 uncompacted eager factory was 137516 bytes; lazy WS owner/wire
+  // and navigation/webRequest loading + compaction must reduce eager payload substantially.
+  assert_true(bytes.length() > 10000 && bytes.length() < 65000)
+  assert_eq(js, prepare_electron_factory_js(raw))
 }
 
 ///|
@@ -38,6 +37,18 @@ test "split heme_main bootstrap and electron factory execute cleanly in heme rea
     "{\"rc\":-1,\"doc\":\"0\"}"
   }))
   ignore((realm.install_host_function)("__emoonMainTimerWake", fn(_due) { "" }))
+  ignore((realm.install_host_function)("__emoonGetEsmTransformJs", fn(_unused) {
+    @heme_renderer.esm_transform_js()
+  }))
+  ignore((realm.install_host_function)("__emoonGetNodeExtraBuiltinsJs", fn(_unused) {
+    heme_main_node_builtins_extra_js()
+  }))
+  ignore((realm.install_host_function)("__emoonGetWsOwnerJs", fn(_unused) {
+    heme_ws_owner_bundle_js()
+  }))
+  ignore((realm.install_host_function)("__emoonGetElectronNetNavJs", fn(_unused) {
+    heme_electron_net_nav_js()
+  }))
   install_heme_os_host_functions(realm, exit_code, true)
 
   match (realm.eval_script)(heme_main_bootstrap_js(), "<wbtest-bootstrap>") {
@@ -68,7 +79,7 @@ test "split heme_main bootstrap and electron factory execute cleanly in heme rea
   )
   assert_eq(
     (realm.eval_json)(
-      "globalThis.__emoonNodeCliRun(JSON.stringify({ cwd: '/tmp', execPath: 'emoon', args: ['-e', 'const p = require(\"path\"); if (p.join(\"/a\", \"b\") !== \"/a/b\") throw new Error(\"bad path\");'] })) === 0",
+      "globalThis.__emoonNodeCliRun(JSON.stringify({ cwd: '/tmp', execPath: 'emoon', args: ['-e', 'const p = require(\"path\"); const n = require(\"net\"); const h = require(\"node:http\"); const u = require(\"util\"); const q = require(\"querystring\"); const s = require(\"stream\"); if (p.join(\"/a\", \"b\") !== \"/a/b\" || !n.isIPv4(\"127.0.0.1\") || !Array.isArray(h.METHODS) || u.format(\"a\", 1) !== \"a 1\" || q.parse(\"x=1\").x !== \"1\" || typeof s.Writable !== \"function\") throw new Error(\"bad builtins\");'] })) === 0",
       "<wbtest-cli-run>",
     ),
     Some("true"),

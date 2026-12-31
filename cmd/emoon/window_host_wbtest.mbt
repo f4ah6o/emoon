@@ -952,6 +952,7 @@ test "frame timer cutoff uses custom renderer realm and its microtask checkpoint
           evaluations.push((src, file))
           if file == "<frame-timers>" && fired.val { Some("true") } else { Some("false") }
         },
+        call_global_str: fn(_name, _args) { Ok(None) },
         install_measure: fn(_h) { true },
         install_host_function: fn(_name, _h) { true },
         drain_microtasks: fn() {
@@ -1014,6 +1015,7 @@ test "frame timer cutoff drains dual custom preload and renderer realms once" {
               Some("false")
             }
           },
+          call_global_str: fn(_name, _args) { Ok(None) },
           install_measure: fn(_h) { true },
           install_host_function: fn(_name, _h) { true },
           drain_microtasks: fn() {

@@ -35,6 +35,12 @@ pub(all) struct HemeRealm {
 let startup_profile_flag : Ref[Bool?] = { val: None }
 
 ///|
+let use_cold_ctx_flag : Ref[Bool?] = { val: None }
+
+///|
+let disable_compiled_cache_flag : Ref[Bool?] = { val: None }
+
+///|
 let resource_counters_flag : Ref[Bool?] = { val: None }
 
 ///|
@@ -77,12 +83,127 @@ let eval_json_cache_max_entries : Int = 32
 let eval_json_cache_max_bytes : Int = 128
 
 ///|
+/// Strip leading indentation, blank lines, and whole-line `//` comments from
+/// static embedded JS bootstraps to reduce `heme` lex/parse overhead on cold
+/// startup. Preserves multi-line template literals verbatim.
+pub fn compact_js_source(src : String) -> String {
+  let n = src.length()
+  let buf = StringBuilder::new(size_hint=n)
+  let mut i = 0
+  let mut in_template = false
+  while i < n {
+    let mut line_end = i
+    while line_end < n && src.code_unit_at(line_end).to_int() != 10 {
+      line_end += 1
+    }
+    if in_template {
+      buf.write_string(src[i:line_end].to_owned())
+      if line_end < n {
+        buf.write_char('\n')
+      }
+      let mut k = i
+      while k < line_end {
+        let cu = src.code_unit_at(k).to_int()
+        if cu == 92 {
+          k += 2
+          continue
+        }
+        if cu == 96 {
+          in_template = !in_template
+        }
+        k += 1
+      }
+    } else {
+      let mut j = i
+      while j < line_end {
+        let cu = src.code_unit_at(j).to_int()
+        if cu == 32 || cu == 9 {
+          j += 1
+        } else {
+          break
+        }
+      }
+      let is_empty = j == line_end
+      let is_comment = j + 1 < line_end &&
+        src.code_unit_at(j).to_int() == 47 &&
+        src.code_unit_at(j + 1).to_int() == 47
+      if !is_empty && !is_comment {
+        buf.write_string(src[j:line_end].to_owned())
+        if line_end < n {
+          buf.write_char('\n')
+        }
+        let mut k = j
+        let mut in_sq = false
+        let mut in_dq = false
+        while k < line_end {
+          let cu = src.code_unit_at(k).to_int()
+          if in_sq {
+            if cu == 92 {
+              k += 2
+              continue
+            }
+            if cu == 39 {
+              in_sq = false
+            }
+          } else if in_dq {
+            if cu == 92 {
+              k += 2
+              continue
+            }
+            if cu == 34 {
+              in_dq = false
+            }
+          } else if cu == 47 &&
+            k + 1 < line_end &&
+            src.code_unit_at(k + 1).to_int() == 47 {
+            break
+          } else if cu == 39 {
+            in_sq = true
+          } else if cu == 34 {
+            in_dq = true
+          } else if cu == 96 {
+            in_template = !in_template
+          }
+          k += 1
+        }
+      }
+    }
+    i = if line_end < n { line_end + 1 } else { n }
+  }
+  buf.to_string()
+}
+
+///|
 pub fn startup_profile_enabled() -> Bool {
   match startup_profile_flag.val {
     Some(v) => v
     None => {
       let enabled = @env.get_env_var("EMOON_STARTUP_PROFILE") == Some("1")
       startup_profile_flag.val = Some(enabled)
+      enabled
+    }
+  }
+}
+
+///|
+fn use_cold_ctx_enabled() -> Bool {
+  match use_cold_ctx_flag.val {
+    Some(v) => v
+    None => {
+      let enabled = @env.get_env_var("EMOON_HEME_USE_COLD_CTX") == Some("1")
+      use_cold_ctx_flag.val = Some(enabled)
+      enabled
+    }
+  }
+}
+
+///|
+fn disable_compiled_cache_enabled() -> Bool {
+  match disable_compiled_cache_flag.val {
+    Some(v) => v
+    None => {
+      let enabled = @env.get_env_var("EMOON_HEME_DISABLE_COMPILED_CACHE") == Some("1")
+      disable_compiled_cache_flag.val = Some(enabled)
       enabled
     }
   }
@@ -197,7 +318,8 @@ fn eval_with_compiled_cache(
 ) -> Result[Unit, String] {
   let profile = startup_profile_enabled()
   let src_len = source.length()
-  let eligible = src_len >= compiled_script_cache_min_bytes &&
+  let eligible = !disable_compiled_cache_enabled() &&
+    src_len >= compiled_script_cache_min_bytes &&
     src_len <= compiled_script_cache_max_bytes
   if eligible {
     match compiled_script_cache.get(source) {
@@ -840,9 +962,10 @@ fn esm_runner_bootstrap_js() -> String {
 ///|
 pub fn create_heme_renderer_realm() -> Result[HemeRealm, String] {
   let profile = startup_profile_enabled()
+  let use_cold = use_cold_ctx_enabled()
   let mut warm_ms = 0UL
-  let was_cold = !bootstrap_template_warmed.val
-  if was_cold {
+  let was_cold = use_cold || !bootstrap_template_warmed.val
+  if !use_cold && !bootstrap_template_warmed.val {
     let t_warm0 = if profile { startup_profile_now_ms() } else { 0UL }
     @engine.warm_bootstrap_template()
     bootstrap_template_warmed.val = true
@@ -851,7 +974,11 @@ pub fn create_heme_renderer_realm() -> Result[HemeRealm, String] {
     }
   }
   let t_clone0 = if profile { startup_profile_now_ms() } else { 0UL }
-  let ctx = @engine.Context::new()
+  let ctx = if use_cold {
+    @engine.Context::new_cold()
+  } else {
+    @engine.Context::new()
+  }
   live_contexts.val += 1
   total_contexts_created.val += 1
   emit_resource_counters("create")
@@ -1032,7 +1159,8 @@ pub fn create_heme_renderer_realm() -> Result[HemeRealm, String] {
         None => return None
       }
       try {
-        let v = if source.length() <= eval_json_cache_max_bytes {
+        let v = if !disable_compiled_cache_enabled() &&
+          source.length() <= eval_json_cache_max_bytes {
           let cache_key = filename + "\u0000" + source
           match eval_json_compiled_cache.get(cache_key) {
             Some(compiled) => ctx.eval_compiled(compiled, filename~)

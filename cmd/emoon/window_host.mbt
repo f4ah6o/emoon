@@ -2,6 +2,115 @@
 let renderer_timers_active : Map[UInt64, Bool] = {}
 
 ///|
+let renderer_web_primitives_cache : Ref[String?] = { val: None }
+
+///|
+let renderer_post_dom_hooks_cache : Ref[String?] = { val: None }
+
+///|
+fn renderer_post_dom_hooks_js() -> String {
+  match renderer_post_dom_hooks_cache.val {
+    Some(cached) => cached
+    None => {
+      let combined = renderer_lazy_web_primitives_hook_js() +
+        ";\n" +
+        renderer_lazy_dom_parser_hook_js() +
+        ";\ndocument.readyState = 'loading';\n" +
+        renderer_timer_wake_hook_js()
+      let compacted = @heme_renderer.compact_js_source(combined)
+      renderer_post_dom_hooks_cache.val = Some(compacted)
+      compacted
+    }
+  }
+}
+
+///|
+fn renderer_web_primitives_js() -> String {
+  match renderer_web_primitives_cache.val {
+    Some(cached) => cached
+    None => {
+      let compacted = @heme_renderer.compact_js_source(@electron_v2.web_primitives_js())
+      renderer_web_primitives_cache.val = Some(compacted)
+      compacted
+    }
+  }
+}
+
+///|
+fn renderer_lazy_web_primitives_hook_js() -> String {
+  let s =
+    #|(() => {
+    #|  const g = globalThis;
+    #|  const loadWp = g.__emoonGetWebPrimitivesJs;
+    #|  delete g.__emoonGetWebPrimitivesJs;
+    #|  if (typeof loadWp !== 'function') return;
+    #|  let loaded = false;
+    #|  const keys = ['DOMException', 'AbortController', 'AbortSignal', 'TextEncoder', 'TextDecoder', '__emoonRunAbortTimeouts'];
+    #|  function ensureWp() {
+    #|    if (loaded) return;
+    #|    loaded = true;
+    #|    for (const k of keys) {
+    #|      const d = Object.getOwnPropertyDescriptor(g, k);
+    #|      if (d && d.get && d.get.__emoonWpLazy) delete g[k];
+    #|    }
+    #|    if (g.crypto) {
+    #|      const cd = Object.getOwnPropertyDescriptor(g.crypto, 'subtle');
+    #|      if (cd && cd.get && cd.get.__emoonWpLazy) delete g.crypto.subtle;
+    #|    }
+    #|    (0, eval)(loadWp(''));
+    #|  }
+    #|  for (const k of keys) {
+    #|    if (typeof g[k] === 'function') continue;
+    #|    const getter = function() { ensureWp(); return g[k]; };
+    #|    getter.__emoonWpLazy = true;
+    #|    Object.defineProperty(g, k, {
+    #|      configurable: true,
+    #|      enumerable: false,
+    #|      get: getter,
+    #|      set(v) {
+    #|        Object.defineProperty(g, k, { value: v, writable: true, enumerable: true, configurable: true });
+    #|      },
+    #|    });
+    #|  }
+    #|  if (g.crypto && typeof g.crypto.__emoonDigest === 'function' && !('subtle' in g.crypto)) {
+    #|    const subtleGetter = function() { ensureWp(); return g.crypto.subtle; };
+    #|    subtleGetter.__emoonWpLazy = true;
+    #|    Object.defineProperty(g.crypto, 'subtle', {
+    #|      configurable: true,
+    #|      enumerable: true,
+    #|      get: subtleGetter,
+    #|    });
+    #|  }
+    #|})();
+  s
+}
+
+///|
+fn renderer_lazy_dom_parser_hook_js() -> String {
+  let s =
+    #|(() => {
+    #|  const loadSvg = globalThis.__emoonGetSvgParserJs;
+    #|  delete globalThis.__emoonGetSvgParserJs;
+    #|  if (typeof loadSvg !== 'function' || typeof globalThis.DOMParser === 'function') return;
+    #|  Object.defineProperty(globalThis, 'DOMParser', {
+    #|    configurable: true,
+    #|    enumerable: false,
+    #|    get() {
+    #|      delete globalThis.DOMParser;
+    #|      (0, eval)(loadSvg(''));
+    #|      return globalThis.DOMParser;
+    #|    },
+    #|    set(v) {
+    #|      Object.defineProperty(globalThis, 'DOMParser', {
+    #|        value: v, writable: true, enumerable: true, configurable: true,
+    #|      });
+    #|    },
+    #|  });
+    #|})();
+  s
+}
+
+///|
 fn hex_nibble(code : Int) -> Int {
   if code >= 48 && code <= 57 {
     code - 48
@@ -336,6 +445,7 @@ fn dispatch_create_window(
     return -1
   }
   let profile = @env.get_env_var("EMOON_STARTUP_PROFILE") == Some("1")
+  perf_trace("window.create.start", "")
   let t_win0 = if profile { @host_ffi.now_ms() } else { 0UL }
   match rt.create_window(title, w, h, visible~) {
     Err(_) => -1
@@ -343,6 +453,7 @@ fn dispatch_create_window(
       if rt.gpui_backend_name() is Ok("gpui-x11") {
         ignore(x11_window_action(id.to_int(), 0))
       }
+      perf_trace("window.create.done", "id=" + id.to_string())
       if profile {
         println("EMOON_PROFILE window.create id=" + id.to_string() + " ms=" + (@host_ffi.now_ms() - t_win0).to_string())
       }
@@ -791,6 +902,7 @@ fn load_document(
     ipc_stage_outbox(rt, id, true)
   }
   let profile = @env.get_env_var("EMOON_STARTUP_PROFILE") == Some("1")
+  perf_trace("document.html_css_init.start", input.page)
   let t_html0 = if profile { @host_ffi.now_ms() } else { 0UL }
   let parsed_root = @html.parse_document_v2(input.html)
   let sheet_slots = []
@@ -802,15 +914,14 @@ fn load_document(
   // Browser UA default: the HTML hidden attribute removes an element from layout.
   css.push("[hidden]{display:none !important}")
   guard rt.window_set_html(id, input.html, css~) is Ok(_) else { return -1 }
+  perf_trace("document.html_css_init.done", input.page)
   if profile {
     println("EMOON_PROFILE document.html_css_init ms=" + (@host_ffi.now_ms() - t_html0).to_string())
   }
-  let t_pre0 = if profile { @host_ffi.now_ms() } else { 0UL }
-  guard rt.window_render_to_gpui(id) is Ok(commands) else { return -3 }
-  if profile {
-    println("EMOON_PROFILE document.pre_script_render ms=" + (@host_ffi.now_ms() - t_pre0).to_string())
-  }
-  println("emoon: submitted document id=\{id} commands=\{commands}")
+  // Defer initial Crater layout until first_frame_sync (or on-demand if a
+  // renderer script queries live geometry before first frame).
+  perf_trace("document.pre_script_layout.start", "")
+  perf_trace("document.pre_script_layout.done", "deferred=true")
   let rendered = run_renderer(
     rt, id, input, path is Some(_), sheet_slots, parsed_root=Some(parsed_root),
   )
@@ -1375,6 +1486,9 @@ fn run_renderer(
   guard win.renderer_install_measure(fn(request) {
     let snapshot = try { @json.parse(request) } catch { _ => return "" }
     if snapshot is { "uid": Number(uid,..), .. } {
+      if live.dirty {
+        ignore(live.ensure_layout())
+      }
       guard live.committed_geometry(uid.to_int()) is Some(m) else {
         // A known live UID without a committed box is not a legacy host.
         return "[0,0,0,0,0,0,0,0,0,0]"
@@ -1389,6 +1503,9 @@ fn run_renderer(
       if snapshot is { "scratchRevision": Number(epoch, ..), .. } {
         guard epoch >= 0.0 && epoch == scratch_revision else { return "" }
         return point_targets(scratch, snapshot)
+      }
+      if live.dirty {
+        ignore(live.ensure_layout())
       }
       return point_targets(live, snapshot)
     }
@@ -1433,6 +1550,7 @@ fn run_renderer(
   // Advertise the extended page tuple only on a bridge that supplies it.
   // Keep the static DOM+WebPrimitives+SVG bootstrap identical to Preload so
   // CompiledScript AST caching eliminates repeated parsing across realms.
+  perf_trace("renderer.dom_bootstrap.start", "")
   let t_rdom0 = if profile { @host_ffi.now_ms() } else { 0UL }
   if win.has_custom_renderer_realm() {
     ignore(win.renderer_install_host_function("__emoonRendererSha256Hex", fn(hex) {
@@ -1440,6 +1558,12 @@ fn run_renderer(
         Some(bytes) => @host_ffi.sha256_hex(bytes)
         None => ""
       }
+    }))
+    ignore(win.renderer_install_host_function("__emoonGetSvgParserJs", fn(_unused) {
+      @electron_v2.svg_parser_js()
+    }))
+    ignore(win.renderer_install_host_function("__emoonGetWebPrimitivesJs", fn(_unused) {
+      renderer_web_primitives_js()
     }))
   }
   match win.renderer_eval_script(
@@ -1454,20 +1578,12 @@ fn run_renderer(
     }
   }
   match win.renderer_eval_script(
-    renderer_dom_bootstrap() + ";" + @electron_v2.web_primitives_js() +
-    ";\n" + @electron_v2.svg_parser_js(),
+    renderer_dom_bootstrap(),
     "<dom-bootstrap>",
   ) {
     Ok(_) => ()
     Err(e) => {
       if diag { println("emoon: renderer setup error: " + e) }
-      return -7
-    }
-  }
-  match win.renderer_eval_script("document.readyState = 'loading';", "<renderer-ready-state>") {
-    Ok(_) => ()
-    Err(e) => {
-      if diag { println("emoon: renderer readyState error: " + e) }
       return -7
     }
   }
@@ -1480,11 +1596,41 @@ fn run_renderer(
       renderer_timers_active.set(id, flag == "1")
       ""
     }))
-    ignore(win.renderer_eval_script(renderer_timer_wake_hook_js(), "<renderer-timer-wake>"))
+    match win.renderer_eval_script(
+      renderer_post_dom_hooks_js(),
+      "<renderer-post-dom-hooks>",
+    ) {
+      Ok(_) => ()
+      Err(e) => {
+        if diag { println("emoon: renderer post-dom hooks error: " + e) }
+        return -7
+      }
+    }
+  } else {
+    match win.renderer_eval_script(
+      renderer_web_primitives_js(),
+      "<web-primitives>",
+    ) {
+      Ok(_) => ()
+      Err(e) => {
+        if diag { println("emoon: renderer web_primitives error: " + e) }
+        return -7
+      }
+    }
+    ignore(win.renderer_eval_script(@electron_v2.svg_parser_js(), "<svg-parser>"))
+    match win.renderer_eval_script("document.readyState = 'loading';", "<renderer-ready-state>") {
+      Ok(_) => ()
+      Err(e) => {
+        if diag { println("emoon: renderer readyState error: " + e) }
+        return -7
+      }
+    }
   }
+  perf_trace("renderer.dom_bootstrap.done", "")
   if profile {
     println("EMOON_PROFILE renderer.dom_bootstrap ms=" + (@host_ffi.now_ms() - t_rdom0).to_string())
   }
+  perf_trace("renderer.dom_init.start", "")
   let t_rinit0 = if profile { @host_ffi.now_ms() } else { 0UL }
   match win.renderer_eval_script(renderer_location_script(input), page) {
     Ok(_) => ()
@@ -1506,6 +1652,7 @@ fn run_renderer(
   }
   install_renderer_resources(win)
   guard win.perform_microtask_checkpoint() is Ok(_) else { return -7 }
+  perf_trace("renderer.dom_init.done", "")
   if profile {
     println("EMOON_PROFILE renderer.dom_init ms=" + (@host_ffi.now_ms() - t_rinit0).to_string())
   }
@@ -1514,6 +1661,7 @@ fn run_renderer(
       "emoon: renderer_backend id=\{id} backend=\{win.renderer_backend_name()} v8_renderer_contexts=\{rt.v8_renderer_contexts_created()}",
     )
   }
+  perf_trace("renderer.user_scripts.start", "")
   let t_rscripts0 = if profile { @host_ffi.now_ms() } else { 0UL }
   let mut renderer_log_path = page
   let mut found_renderer_path = false
@@ -1593,12 +1741,17 @@ fn run_renderer(
     }
     guard win.perform_microtask_checkpoint() is Ok(_) else { return -7 }
   }
+  perf_trace("renderer.user_scripts.done", "")
   if profile {
     println("EMOON_PROFILE renderer.user_scripts ms=" + (@host_ffi.now_ms() - t_rscripts0).to_string())
   }
   ipc_stage_outbox(rt, id, true)
+  perf_trace("renderer.first_frame_sync.start", "")
   let t_sync0 = if profile { @host_ffi.now_ms() } else { 0UL }
   guard sync_renderer_dom(rt, id) else { return -3 }
+  let submitted_cmds = win.layout.ensure_layout().cmds.length()
+  println("emoon: submitted document id=\{id} commands=\{submitted_cmds}")
+  perf_trace("renderer.first_frame_sync.done", "")
   if profile {
     println("EMOON_PROFILE renderer.first_frame_sync ms=" + (@host_ffi.now_ms() - t_sync0).to_string())
   }
@@ -1698,7 +1851,8 @@ fn sync_renderer_dom(
   }
   win.layout.set_document(html, css~)
   apply_scroll_requests(win.layout, snapshot)
-  if win.layout.dirty && @env.get_env_var("EMOON_TEST_LAYOUT") == Some("1") {
+  let layout_dirty = win.layout.dirty
+  if layout_dirty && @env.get_env_var("EMOON_TEST_LAYOUT") == Some("1") {
     println("emoon: sheets initial=\{win.css.length()} live=\{styles.length()}")
     let suffixes = @env.get_env_var("EMOON_TEST_CLASS_SUFFIXES").unwrap_or("").split(",").filter(fn(s) { !s.is_empty() }).map(fn(s) { s.to_owned() }).to_array()
     write_layout_line(@utf8.encode("emoon: layout \{win.layout.prepare_diagnostic_layout(live=true, suffixes~, class_text=@env.get_env_var("EMOON_TEST_CLASS_TEXT") == Some("1"))}"))

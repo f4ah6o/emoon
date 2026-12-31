@@ -13,13 +13,11 @@ fn ipc_diagnostic(line : String) -> Unit {
 }
 
 ///|
-fn ipc_embedded_json_array(json : String?) -> Array[Json]? {
-  guard json is Some(text) else { return None }
-  let inner = match (try { @json.parse(text) } catch { _ => return None }) {
-    String(value) => value
-    _ => return None
+fn ipc_parse_json_array(json : String) -> Array[Json]? {
+  if json == "[]" || json == "" {
+    return None
   }
-  match (try { @json.parse(inner) } catch { _ => return None }) {
+  match (try { @json.parse(json) } catch { _ => return None }) {
     Array(items) => Some(items)
     _ => None
   }
@@ -153,28 +151,23 @@ fn ipc_settle_preload(
   channel : String,
 ) -> Unit {
   guard rt.windows.get(id) is Some(win) else { return }
-  let success_literal = if success { "true" } else { "false" }
-  let code = "__emoonSettleIpc(" +
-    js_id.to_string() +
-    ", " +
-    success_literal +
-    ", " +
-    Json::string(payload).stringify() +
-    ")"
-  let evaluated = match win.preload_eval_script(code, "<ipc-settle>") {
+  let evaluated = match win.preload_call_global_str(
+    "__emoonSettleIpc",
+    [js_id.to_string(), if success { "1" } else { "0" }, payload],
+  ) {
     Ok(_) => true
     Err(_) => false
   }
   // Drain the heme microtask queue recursively in one checkpoint.
   ignore(win.perform_microtask_checkpoint())
-  match win.preload_eval_json("__emoonTakeIpcOutcomes()", "<ipc-outcome>") {
-    Some(outcomes_json) =>
-      match ipc_embedded_json_array(Some(outcomes_json)) {
-        Some(outcomes) => {
-          for outcome in outcomes {
-            match outcome {
-              [Number(js_num, ..), String(outcome_channel), ok, String(type_name)] => {
-                if ipc_diagnostics_enabled() {
+  if ipc_diagnostics_enabled() {
+    match win.preload_call_global_str("__emoonTakeIpcOutcomes", []) {
+      Ok(Some(outcomes_json)) =>
+        match ipc_parse_json_array(outcomes_json) {
+          Some(outcomes) => {
+            for outcome in outcomes {
+              match outcome {
+                [Number(js_num, ..), String(outcome_channel), ok, String(type_name)] => {
                   let outcome_id = json_u64(js_num)
                   let known_id = outcome_id == Some(js_id)
                   let outcome_request = if known_id { request } else { 0UL }
@@ -191,19 +184,19 @@ fn ipc_settle_preload(
                     "emoon: ipc preload-settled window=\{id} document=\{document} request=\{outcome_request} js_id=\{outcome_id_text} channel=\{Json::string(outcome_channel).stringify()} ok=\{ok_text} type=\{type_name}",
                   )
                 }
+                _ => ()
               }
-              _ => ()
             }
           }
+          None => ()
         }
-        None => ()
-      }
-    None => ()
-  }
-  if ipc_diagnostics_enabled() && !evaluated {
-    ipc_diagnostic(
-      "emoon: ipc drop window=\{id} document=\{document} request=\{request} channel=\{Json::string(channel).stringify()} reason=preload-unavailable",
-    )
+      _ => ()
+    }
+    if !evaluated {
+      ipc_diagnostic(
+        "emoon: ipc drop window=\{id} document=\{document} request=\{request} channel=\{Json::string(channel).stringify()} reason=preload-unavailable",
+      )
+    }
   }
 }
 
@@ -232,9 +225,9 @@ fn ipc_stage_outbox(
     win.ipc_document_token() != current_doc {
     win.set_ipc_document(current_doc)
   }
-  match win.preload_eval_json("__emoonTakeIpcOutbox()", "<ipc-outbox>") {
-    Some(outbox_json) =>
-      match ipc_embedded_json_array(Some(outbox_json)) {
+  match win.preload_call_global_str("__emoonTakeIpcOutbox", []) {
+    Ok(Some(outbox_json)) =>
+      match ipc_parse_json_array(outbox_json) {
         Some(items) => {
           for item in items {
             match item {
@@ -298,7 +291,7 @@ fn ipc_stage_outbox(
         }
         None => ()
       }
-    None => ()
+    _ => ()
   }
 }
 
@@ -407,16 +400,10 @@ fn ipc_handle_notification(
     }
     return false
   }
-  let code = "__emoonDeliverIpc(" +
-    Json::string(notification.channel).stringify() +
-    ", " +
-    Json::string(notification.args).stringify() +
-    ", " +
-    id.to_string() +
-    ", " +
-    notification.send_id.to_string() +
-    ")"
-  let evaluated = match win.preload_eval_script(code, "<ipc-notify>") {
+  let evaluated = match win.preload_call_global_str(
+    "__emoonDeliverIpc",
+    [notification.channel, notification.args, id.to_string(), notification.send_id.to_string()],
+  ) {
     Ok(_) => true
     Err(_) => false
   }
@@ -430,22 +417,19 @@ fn ipc_handle_notification(
   }
   // Drain the heme microtask queue recursively in one checkpoint.
   ignore(win.perform_microtask_checkpoint())
-  match win.preload_eval_json(
-    "__emoonTakeIpcNotifyOutcomes()",
-    "<ipc-notify-outcome>",
-  ) {
-    Some(outcomes_json) =>
-      match ipc_embedded_json_array(Some(outcomes_json)) {
-        Some(outcomes) => {
-          for outcome in outcomes {
-            match outcome {
-              [
-                Number(send_num, ..),
-                String(outcome_channel),
-                Number(listeners_num, ..),
-                Number(errors_num, ..),
-              ] => {
-                if ipc_diagnostics_enabled() {
+  if ipc_diagnostics_enabled() {
+    match win.preload_call_global_str("__emoonTakeIpcNotifyOutcomes", []) {
+      Ok(Some(outcomes_json)) =>
+        match ipc_parse_json_array(outcomes_json) {
+          Some(outcomes) => {
+            for outcome in outcomes {
+              match outcome {
+                [
+                  Number(send_num, ..),
+                  String(outcome_channel),
+                  Number(listeners_num, ..),
+                  Number(errors_num, ..),
+                ] => {
                   let outcome_send = json_u64(send_num)
                   let send_text = match outcome_send {
                     Some(value) => value.to_string()
@@ -463,14 +447,14 @@ fn ipc_handle_notification(
                     "emoon: ipc notify-delivered window=\{id} document=\{notification.document} send_id=\{send_text} channel=\{Json::string(outcome_channel).stringify()} listeners=\{listeners_text} errors=\{errors_text}",
                   )
                 }
+                _ => ()
               }
-              _ => ()
             }
           }
+          None => ()
         }
-        None => ()
-      }
-    None => ()
+      _ => ()
+    }
   }
   true
 }
