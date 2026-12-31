@@ -322,6 +322,9 @@ fn heme_main_module_loader_js() -> String {
   #|      return req;
   #|    }
   #|    let loadTraceCount = 0;
+  #|    const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+  #|    let pendingEsmCount = 0;
+  #|    globalThis.__emoonMainHasPendingEsm = () => pendingEsmCount > 0;
   #|    function loadModule(absPath) {
   #|      if (Object.prototype.hasOwnProperty.call(moduleCache, absPath)) return moduleCache[absPath].exports;
   #|      const trace = envObj.EMOON_STARTUP_PROFILE === '1';
@@ -353,15 +356,38 @@ fn heme_main_module_loader_js() -> String {
   #|          const importSync = (_parentUrl, spec) => wrapEsmNamespace(localReq._import(spec));
   #|          const importAsync = (_parentUrl, spec) => Promise.resolve().then(() => importSync(_parentUrl, spec));
   #|          let fn;
+  #|          let isAsyncEsm = false;
   #|          try {
   #|            fn = new Function('__exports', '__emoonImport', '__emoonDynImport', code);
   #|          } catch (compileErr) {
-  #|            rawStderr(`emoon: heme esm compile error file=${absPath} bytes=${code.length}: ${compileErr && compileErr.message ? compileErr.message : compileErr}\n`);
-  #|            throw compileErr;
+  #|            if (compileErr && compileErr.name === 'SyntaxError' && /\bawait\b/.test(code)) {
+  #|              try {
+  #|                fn = new AsyncFunction('__exports', '__emoonImport', '__emoonDynImport', code);
+  #|                isAsyncEsm = true;
+  #|              } catch (asyncErr) {
+  #|                rawStderr(`emoon: heme esm compile error file=${absPath} bytes=${code.length}: ${asyncErr && asyncErr.message ? asyncErr.message : asyncErr}\n`);
+  #|                throw asyncErr;
+  #|              }
+  #|            } else {
+  #|              rawStderr(`emoon: heme esm compile error file=${absPath} bytes=${code.length}: ${compileErr && compileErr.message ? compileErr.message : compileErr}\n`);
+  #|              throw compileErr;
+  #|            }
   #|          }
   #|          const t2 = trace ? nowMs() : 0;
   #|          if (trace && (traceThis || src.length > 65536)) rawStderr(`EMOON_PROFILE module.compile file=${absPath} ms=${Math.round(t2 - t1)}\n`);
-  #|          fn(mod.exports, importSync, importAsync);
+  #|          if (isAsyncEsm) {
+  #|            pendingEsmCount++;
+  #|            Promise.resolve(fn(mod.exports, importSync, importAsync)).then(
+  #|              () => { pendingEsmCount--; },
+  #|              (err) => {
+  #|                pendingEsmCount--;
+  #|                rawStderr(`emoon: unhandled top-level await error in ${absPath}: ${err && err.stack ? err.stack : err}\n`);
+  #|                if (globalThis.process && !globalThis.process.exitCode) globalThis.process.exitCode = 1;
+  #|              },
+  #|            );
+  #|          } else {
+  #|            fn(mod.exports, importSync, importAsync);
+  #|          }
   #|          const t3 = trace ? nowMs() : 0;
   #|          if (trace && (traceThis || src.length > 65536)) rawStderr(`EMOON_PROFILE module.exec file=${absPath} ms=${Math.round(t3 - t2)}\n`);
   #|        } else {

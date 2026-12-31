@@ -274,6 +274,7 @@ fn heme_main_ipc_bridge_js() -> String {
   #|    if (immediates.length > 0 || replyOutbox.length > 0 || notifyOutbox.length > 0) return true;
   #|    if (typeof globalThis.__emoonMainHasActiveFds === 'function' && globalThis.__emoonMainHasActiveFds()) return true;
   #|    if (typeof globalThis.__emoonMainHasAsyncWork === 'function' && globalThis.__emoonMainHasAsyncWork()) return true;
+  #|    if (typeof globalThis.__emoonMainHasPendingEsm === 'function' && globalThis.__emoonMainHasPendingEsm()) return true;
   #|    for (const entry of timers.values()) {
   #|      if (entry.keepAlive) return true;
   #|    }
