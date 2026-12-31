@@ -222,6 +222,12 @@ test "split heme_main bootstrap and electron factory execute cleanly in heme rea
     ),
     Some("true"),
   )
+  let bin_path = "/tmp/emoon-fetch-bin-" + @host_ffi.now_ms().to_string() + ".png"
+  @fs.write_bytes_to_file(
+    bin_path,
+    Bytes::from_array([b'\x89', b'\x50', b'\x4e', b'\x47', b'\x00', b'\xff']),
+  )
+  defer (try { @fs.remove_file(bin_path) } catch { _ => () })
   let file_fetch_test_js =
     #|(() => {
     #|  if (typeof globalThis.fetch !== 'function') throw new Error('globalThis.fetch missing');
@@ -229,16 +235,14 @@ test "split heme_main bootstrap and electron factory execute cleanly in heme rea
     #|    const fs = require('fs');
     #|    const os = require('os');
     #|    const path = require('path');
-    #|    const cp = require('child_process');
     #|    const net = require('net');
     #|    const http = require('http');
     #|    if (typeof net.connect !== 'function' || typeof http.request !== 'function') {
     #|      throw new Error('net.connect or http.request missing');
     #|    }
     #|    const htmlPath = path.join(os.tmpdir(), 'emoon-fetch-test-' + Date.now() + '.html');
-    #|    const binPath = path.join(os.tmpdir(), 'emoon-fetch-bin-' + Date.now() + '.png');
+    #|    const binPath = __BIN_PATH__;
     #|    fs.writeFileSync(htmlPath, '<h1>ok</h1>');
-    #|    cp.execFileSync('/bin/sh', ['-c', 'printf "\\211PNG\\000\\377" > "$1"', '--', binPath]);
     #|    let done = false;
     #|    let err = null;
     #|    Promise.all([
@@ -260,15 +264,18 @@ test "split heme_main bootstrap and electron factory execute cleanly in heme rea
     #|      }),
     #|    ]).then(() => { done = true; }, (e) => { err = String(e); done = true; }).finally(() => {
     #|      try { fs.unlinkSync(htmlPath); } catch {}
-    #|      try { fs.unlinkSync(binPath); } catch {}
     #|    });
     #|    globalThis.__wbFileFetchState = () => ({ done, err });
     #|  `;
     #|  return globalThis.__emoonNodeCliRun(JSON.stringify({ cwd: '/tmp', execPath: 'emoon', args: ['-e', code] }));
     #|})()
+  let file_fetch_script = file_fetch_test_js.replace(
+    old="__BIN_PATH__",
+    new=Json::string(bin_path).stringify(),
+  )
   match
     (realm.eval_script)(
-      "if (" + file_fetch_test_js + " !== 0) throw new Error('nonzero');",
+      "if (" + file_fetch_script + " !== 0) throw new Error('nonzero');",
       "<wbtest-file-fetch>",
     ) {
     Ok(_) => ()

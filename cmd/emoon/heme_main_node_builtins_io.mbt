@@ -1174,7 +1174,8 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|      }
         #|      if (!hdrs['host']) {
         #|        const defPort = this.protocol === 'https:' ? 443 : 80;
-        #|        hdrs['host'] = this.port === defPort ? this.host : `${this.host}:${this.port}`;
+        #|        const hostFmt = (this.host.includes(':') && !this.host.startsWith('[')) ? `[${this.host}]` : this.host;
+        #|        hdrs['host'] = this.port === defPort ? hostFmt : `${hostFmt}:${this.port}`;
         #|        names['host'] = 'Host';
         #|      }
         #|      if (!hdrs['connection']) {
@@ -1185,13 +1186,33 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|        hdrs['content-length'] = String(bodyBuf.length);
         #|        names['content-length'] = 'Content-Length';
         #|      }
+        #|      const hasCtl = (s) => /[\r\n\0]/.test(String(s));
+        #|      if (hasCtl(this.method) || hasCtl(this.path)) {
+        #|        this.destroy(new TypeError('Invalid characters in HTTP request line'));
+        #|        return;
+        #|      }
         #|      let head = `${this.method} ${this.path} HTTP/1.1\r\n`;
         #|      for (const k of Object.keys(hdrs)) {
+        #|        const hName = names[k];
+        #|        if (hasCtl(hName)) {
+        #|          this.destroy(new TypeError('Invalid characters in HTTP header name'));
+        #|          return;
+        #|        }
         #|        const v = hdrs[k];
         #|        if (Array.isArray(v)) {
-        #|          for (const item of v) head += `${names[k]}: ${String(item)}\r\n`;
+        #|          for (const item of v) {
+        #|            if (hasCtl(item)) {
+        #|              this.destroy(new TypeError('Invalid characters in HTTP header value'));
+        #|              return;
+        #|            }
+        #|            head += `${hName}: ${String(item)}\r\n`;
+        #|          }
         #|        } else {
-        #|          head += `${names[k]}: ${String(v)}\r\n`;
+        #|          if (hasCtl(v)) {
+        #|            this.destroy(new TypeError('Invalid characters in HTTP header value'));
+        #|            return;
+        #|          }
+        #|          head += `${hName}: ${String(v)}\r\n`;
         #|        }
         #|      }
         #|      head += '\r\n';
@@ -1223,8 +1244,12 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|          const crlf = findCrlf(chunkBuf, 0);
         #|          if (crlf < 0) break;
         #|          const sizeLine = chunkBuf.slice(0, crlf).toString('utf8').split(';')[0].trim();
+        #|          if (!/^[0-9a-fA-F]+$/.test(sizeLine)) {
+        #|            this.destroy(new Error('Invalid HTTP chunk size'));
+        #|            return;
+        #|          }
         #|          const chunkSize = parseInt(sizeLine, 16);
-        #|          if (!Number.isFinite(chunkSize) || chunkSize < 0) {
+        #|          if (!Number.isSafeInteger(chunkSize) || chunkSize < 0) {
         #|            this.destroy(new Error('Invalid HTTP chunk size'));
         #|            return;
         #|          }
@@ -1234,6 +1259,10 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|          }
         #|          const need = crlf + 2 + chunkSize + 2;
         #|          if (chunkBuf.length < need) break;
+        #|          if (chunkBuf[crlf + 2 + chunkSize] !== 13 || chunkBuf[crlf + 2 + chunkSize + 1] !== 10) {
+        #|            this.destroy(new Error('Invalid HTTP chunk terminator'));
+        #|            return;
+        #|          }
         #|          const piece = chunkBuf.slice(crlf + 2, crlf + 2 + chunkSize);
         #|          chunkBuf = chunkBuf.slice(need);
         #|          if (piece.length > 0) res.push(piece);
@@ -1264,66 +1293,73 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|        const buf = BufferImpl.isBuffer(chunk) ? chunk : BufferImpl.from(chunk);
         #|        if (!headersParsed) {
         #|          rawBuf = rawBuf.length > 0 ? BufferImpl.concat([rawBuf, buf]) : buf;
-        #|          const endIdx = findHeaderEnd(rawBuf);
-        #|          if (endIdx < 0) return;
-        #|          headersParsed = true;
-        #|          const headStr = rawBuf.slice(0, endIdx).toString('utf8');
-        #|          const rest = rawBuf.slice(endIdx + 4);
-        #|          rawBuf = BufferImpl.alloc(0);
-        #|          const lines = headStr.split('\r\n');
-        #|          const statusLine = lines[0] || '';
-        #|          const m = /^HTTP\/(\d+\.\d+)\s+(\d+)(?:\s+(.*))?$/.exec(statusLine);
-        #|          const httpVersion = m ? m[1] : '1.1';
-        #|          const statusCode = m ? Number(m[2]) : 200;
-        #|          const statusMessage = m && m[3] ? m[3] : '';
-        #|          const resHeaders = Object.create(null);
-        #|          const rawHeaders = [];
-        #|          for (let i = 1; i < lines.length; i++) {
-        #|            const line = lines[i];
-        #|            const colon = line.indexOf(':');
-        #|            if (colon <= 0) continue;
-        #|            const kRaw = line.slice(0, colon).trim();
-        #|            const vRaw = line.slice(colon + 1).trim();
-        #|            rawHeaders.push(kRaw, vRaw);
-        #|            const kLow = kRaw.toLowerCase();
-        #|            if (kLow === 'set-cookie') {
-        #|              if (Array.isArray(resHeaders[kLow])) resHeaders[kLow].push(vRaw);
-        #|              else resHeaders[kLow] = [vRaw];
-        #|            } else if (resHeaders[kLow] !== undefined) {
-        #|              resHeaders[kLow] = resHeaders[kLow] + ', ' + vRaw;
-        #|            } else {
-        #|              resHeaders[kLow] = vRaw;
+        #|          while (!headersParsed) {
+        #|            const endIdx = findHeaderEnd(rawBuf);
+        #|            if (endIdx < 0) return;
+        #|            const headStr = rawBuf.slice(0, endIdx).toString('utf8');
+        #|            const rest = rawBuf.slice(endIdx + 4);
+        #|            const lines = headStr.split('\r\n');
+        #|            const statusLine = lines[0] || '';
+        #|            const m = /^HTTP\/(\d+\.\d+)\s+(\d+)(?:\s+(.*))?$/.exec(statusLine);
+        #|            const httpVersion = m ? m[1] : '1.1';
+        #|            const statusCode = m ? Number(m[2]) : 200;
+        #|            const statusMessage = m && m[3] ? m[3] : '';
+        #|            if (statusCode >= 100 && statusCode < 200 && statusCode !== 101) {
+        #|              rawBuf = rest;
+        #|              continue;
         #|            }
+        #|            headersParsed = true;
+        #|            rawBuf = BufferImpl.alloc(0);
+        #|            const resHeaders = Object.create(null);
+        #|            const rawHeaders = [];
+        #|            for (let i = 1; i < lines.length; i++) {
+        #|              const line = lines[i];
+        #|              const colon = line.indexOf(':');
+        #|              if (colon <= 0) continue;
+        #|              const kRaw = line.slice(0, colon).trim();
+        #|              const vRaw = line.slice(colon + 1).trim();
+        #|              rawHeaders.push(kRaw, vRaw);
+        #|              const kLow = kRaw.toLowerCase();
+        #|              if (kLow === 'set-cookie') {
+        #|                if (Array.isArray(resHeaders[kLow])) resHeaders[kLow].push(vRaw);
+        #|                else resHeaders[kLow] = [vRaw];
+        #|              } else if (resHeaders[kLow] !== undefined) {
+        #|                resHeaders[kLow] = resHeaders[kLow] + ', ' + vRaw;
+        #|              } else {
+        #|                resHeaders[kLow] = vRaw;
+        #|              }
+        #|            }
+        #|            res = new Readable();
+        #|            res.httpVersion = httpVersion;
+        #|            res.statusCode = statusCode;
+        #|            res.statusMessage = statusMessage;
+        #|            res.headers = resHeaders;
+        #|            res.rawHeaders = rawHeaders;
+        #|            res.socket = sock;
+        #|            res.complete = false;
+        #|            if (statusCode === 101 && this.listenerCount('upgrade') > 0) {
+        #|              this._clearTimeout();
+        #|              sock.off('data', onSockData);
+        #|              sock.off('end', onSockEnd);
+        #|              sock.off('error', onSockErr);
+        #|              sock.off('close', onSockClose);
+        #|              this.emit('upgrade', res, sock, rest);
+        #|              return;
+        #|            }
+        #|            const te = String(resHeaders['transfer-encoding'] || '').toLowerCase();
+        #|            isChunked = te.includes('chunked');
+        #|            const rawCl = resHeaders['content-length'] !== undefined ? String(resHeaders['content-length']).trim() : '';
+        #|            if (!isChunked && rawCl !== '') {
+        #|              const cl = Number(rawCl);
+        #|              if (Number.isFinite(cl) && cl >= 0) contentLength = cl;
+        #|            }
+        #|            this.emit('response', res);
+        #|            if (this.method === 'HEAD' || statusCode === 204 || statusCode === 304 || contentLength === 0) {
+        #|              finishResponse();
+        #|              return;
+        #|            }
+        #|            if (rest.length > 0) feedBody(rest);
         #|          }
-        #|          res = new Readable();
-        #|          res.httpVersion = httpVersion;
-        #|          res.statusCode = statusCode;
-        #|          res.statusMessage = statusMessage;
-        #|          res.headers = resHeaders;
-        #|          res.rawHeaders = rawHeaders;
-        #|          res.socket = sock;
-        #|          res.complete = false;
-        #|          if (statusCode === 101 && this.listenerCount('upgrade') > 0) {
-        #|            this._clearTimeout();
-        #|            sock.off('data', onSockData);
-        #|            sock.off('end', onSockEnd);
-        #|            sock.off('error', onSockErr);
-        #|            sock.off('close', onSockClose);
-        #|            this.emit('upgrade', res, sock, rest);
-        #|            return;
-        #|          }
-        #|          const te = String(resHeaders['transfer-encoding'] || '').toLowerCase();
-        #|          isChunked = te.includes('chunked');
-        #|          if (!isChunked && resHeaders['content-length'] !== undefined) {
-        #|            const cl = Number(resHeaders['content-length']);
-        #|            if (Number.isFinite(cl) && cl >= 0) contentLength = cl;
-        #|          }
-        #|          this.emit('response', res);
-        #|          if (this.method === 'HEAD' || statusCode === 204 || statusCode === 304 || contentLength === 0) {
-        #|            finishResponse();
-        #|            return;
-        #|          }
-        #|          if (rest.length > 0) feedBody(rest);
         #|        } else {
         #|          feedBody(buf);
         #|        }
@@ -1810,6 +1846,7 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|    if (req._body !== null && req._body !== undefined && currentMethod !== 'GET' && currentMethod !== 'HEAD') {
         #|      bodyBytes = await fetchBodyToBytes(req._body);
         #|    }
+        #|    const curHeaders = new HeadersImpl(req.headers);
         #|    for (let hop = 0; hop <= 5; hop++) {
         #|      const u = new globalThis.URL(currentUrl);
         #|      if (u.protocol === 'file:') {
@@ -1843,7 +1880,7 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|      }
         #|      if (u.protocol === 'http:') {
         #|        const hdrObj = Object.create(null);
-        #|        for (const [k, v] of req.headers.entries()) hdrObj[k] = v;
+        #|        for (const [k, v] of curHeaders.entries()) hdrObj[k] = v;
         #|        const resData = await new Promise((resolve, reject) => {
         #|          const hreq = httpRequest({
         #|            protocol: 'http:',
@@ -1871,10 +1908,27 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|          hreq.end();
         #|        });
         #|        const loc = resData.headers && resData.headers.location;
-        #|        if (redirectMode === 'follow' && loc && (resData.status === 301 || resData.status === 302 || resData.status === 303 || resData.status === 307 || resData.status === 308)) {
-        #|          currentUrl = new globalThis.URL(String(loc), currentUrl).href;
-        #|          if (resData.status === 303) { currentMethod = 'GET'; bodyBytes = null; }
-        #|          continue;
+        #|        const isRedirect = loc && (resData.status === 301 || resData.status === 302 || resData.status === 303 || resData.status === 307 || resData.status === 308);
+        #|        if (isRedirect) {
+        #|          if (redirectMode === 'error') {
+        #|            throw new TypeError(`Unexpected redirect (${resData.status}) for ${currentUrl}`);
+        #|          }
+        #|          if (redirectMode === 'follow') {
+        #|            const nextU = new globalThis.URL(String(loc), currentUrl);
+        #|            if (nextU.origin !== u.origin) {
+        #|              curHeaders.delete('authorization');
+        #|              curHeaders.delete('cookie');
+        #|              curHeaders.delete('proxy-authorization');
+        #|            }
+        #|            currentUrl = nextU.href;
+        #|            if (resData.status === 303 || ((resData.status === 301 || resData.status === 302) && currentMethod === 'POST')) {
+        #|              currentMethod = 'GET';
+        #|              bodyBytes = null;
+        #|              curHeaders.delete('content-length');
+        #|              curHeaders.delete('content-type');
+        #|            }
+        #|            continue;
+        #|          }
         #|        }
         #|        const respHeaders = new HeadersImpl();
         #|        for (const [k, v] of Object.entries(resData.headers || {})) {

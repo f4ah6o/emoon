@@ -1019,6 +1019,7 @@ int32_t emoon_ffi_fd_write_b64(int32_t fd, moonbit_bytes_t b64, int32_t len) {
   }
   size_t off = 0;
   int rc = 0;
+  uint64_t deadline = monotonic_ms() + 5000ULL;
   while (off < out_len) {
     ssize_t w = write(fd, raw + off, out_len - off);
     if (w > 0) {
@@ -1026,11 +1027,19 @@ int32_t emoon_ffi_fd_write_b64(int32_t fd, moonbit_bytes_t b64, int32_t len) {
     } else if (w < 0 && errno == EINTR) {
       continue;
     } else if (w < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+      uint64_t now = monotonic_ms();
+      if (now >= deadline) {
+        rc = -1;
+        break;
+      }
+      int wait_ms = (int)(deadline - now);
+      if (wait_ms > 200) wait_ms = 200;
       struct pollfd pfd;
       pfd.fd = fd;
       pfd.events = POLLOUT;
       pfd.revents = 0;
-      if (poll(&pfd, 1, 200) < 0 && errno != EINTR) {
+      int pr = poll(&pfd, 1, wait_ms);
+      if (pr < 0 && errno != EINTR) {
         rc = -1;
         break;
       }
@@ -1126,6 +1135,12 @@ moonbit_bytes_t emoon_ffi_tcp_connect(
     memcpy(out, err_j, sizeof(err_j) - 1);
     return out;
   }
+  const char* lookup_host = host_s;
+  size_t hlen = strlen(host_s);
+  if (hlen >= 2 && host_s[0] == '[' && host_s[hlen - 1] == ']') {
+    host_s[hlen - 1] = '\0';
+    lookup_host = host_s + 1;
+  }
   char port_s[16];
   snprintf(port_s, sizeof(port_s), "%d", (int)port);
   struct addrinfo hints;
@@ -1133,7 +1148,7 @@ moonbit_bytes_t emoon_ffi_tcp_connect(
   hints.ai_family = AF_UNSPEC;
   hints.ai_socktype = SOCK_STREAM;
   struct addrinfo* res = NULL;
-  int gai = getaddrinfo(host_s, port_s, &hints, &res);
+  int gai = getaddrinfo(lookup_host, port_s, &hints, &res);
   free(host_s);
   if (gai != 0 || res == NULL) {
     static const char err_j[] = "{\"ok\":false,\"error\":\"getaddrinfo failed\"}";
