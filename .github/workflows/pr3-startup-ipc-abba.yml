@@ -1,0 +1,121 @@
+name: PR 3 Startup & IPC ABBA Verification
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - "heme_renderer/**"
+      - "electron_v2/**"
+      - "cmd/emoon/**"
+      - "tests/fixtures/app-dir-pr3-ipc-bench/**"
+      - "scripts/verify_pr3_startup_ipc_abba.mjs"
+      - ".github/workflows/pr3-startup-ipc-abba.yml"
+  pull_request:
+    paths:
+      - "heme_renderer/**"
+      - "electron_v2/**"
+      - "cmd/emoon/**"
+      - "tests/fixtures/app-dir-pr3-ipc-bench/**"
+      - "scripts/verify_pr3_startup_ipc_abba.mjs"
+      - ".github/workflows/pr3-startup-ipc-abba.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pr3-startup-ipc-abba-linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install native X11/graphics dependencies (NO libnode/V8/QuickJS)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential binutils pkg-config \
+            libx11-dev libssl-dev libzstd-dev \
+            libegl1-mesa-dev libgles2-mesa-dev libxkbcommon-dev \
+            libpango1.0-dev libfontconfig1-dev fontconfig \
+            fonts-dejavu-core fonts-noto-cjk fonts-liberation xvfb xauth x11-utils mesa-utils
+
+      - name: Setup Node.js 24 (out-of-process harness only)
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Install MoonBit CLI
+        run: |
+          curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
+          echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
+
+      - name: Build candidate emoon.exe and v1 emoon-pack
+        run: |
+          set -euo pipefail
+          bash scripts/bootstrap_workspace.sh --mode locked --lock "$PWD/integration.lock.json"
+          make -C native/packed
+          moon update
+          if ! moon build --target native --release cmd/emoon >/tmp/moon-build-cand.log 2>&1; then
+            awk '/^Warning: \[/{skip=1; next} skip && /^[[:space:]]*─+╯[[:space:]]*$/{skip=0; next} !skip' /tmp/moon-build-cand.log | tail -n 300 >&2
+            exit 1
+          fi
+          cp -L _build/native/release/build/f4ah6o/emoon/cmd/emoon/emoon.exe /tmp/emoon-candidate.exe
+          ls -lh /tmp/emoon-candidate.exe
+
+      - name: Build baseline emoon.exe on the exact same runner
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || '' }}
+        run: |
+          set -euo pipefail
+          if [ -z "$BASE_SHA" ]; then
+            BASE_SHA="$(git rev-parse HEAD~1)"
+          fi
+          echo "Building baseline from $BASE_SHA"
+          git worktree add --detach /tmp/emoon-baseline "$BASE_SHA"
+          (
+            cd /tmp/emoon-baseline
+            bash scripts/bootstrap_workspace.sh --mode locked --lock "$PWD/integration.lock.json"
+            make -C native/packed
+            moon update
+            if ! moon build --target native --release cmd/emoon >/tmp/moon-build-base.log 2>&1; then
+              awk '/^Warning: \[/{skip=1; next} skip && /^[[:space:]]*─+╯[[:space:]]*$/{skip=0; next} !skip' /tmp/moon-build-base.log | tail -n 300 >&2
+              exit 1
+            fi
+            cp -L _build/native/release/build/f4ah6o/emoon/cmd/emoon/emoon.exe /tmp/emoon-baseline.exe
+          )
+          git worktree remove --force /tmp/emoon-baseline
+          ls -lh /tmp/emoon-baseline.exe
+
+      - name: Run same-runner ABBA startup (>=30) & IPC (4 channels x 10,000) + differential tests
+        run: |
+          set -euo pipefail
+          xvfb-run -a -s "-screen 0 1024x768x24 -nolisten tcp" \
+            node scripts/verify_pr3_startup_ipc_abba.mjs \
+              --baseline /tmp/emoon-baseline.exe \
+              --candidate /tmp/emoon-candidate.exe \
+              --v1-packer "$PWD/native/packed/build/emoon-pack" \
+              --app-dir "$PWD/tests/fixtures/app-dir-pr3-ipc-bench" \
+              --startup-runs 30 \
+              --ipc-iters 10000 \
+              --ipc-warmup 500 \
+              --ipc-blocks 4 \
+              --factor-runs 10 \
+              --packed-runs 12 \
+              --out _work/pr3-startup-ipc-abba
+
+      - name: Upload PR 3 ABBA startup & IPC evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pr3-startup-ipc-abba-evidence
+          if-no-files-found: warn
+          path: |
+            _work/pr3-startup-ipc-abba/summary.json
+            _work/pr3-startup-ipc-abba/startup_abba.csv
+            _work/pr3-startup-ipc-abba/startup_phases.json
+            _work/pr3-startup-ipc-abba/ipc_abba.csv
+            _work/pr3-startup-ipc-abba/ipc_diff.json
