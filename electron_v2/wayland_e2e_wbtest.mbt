@@ -74,6 +74,24 @@ fn wayland_drain_events(rt : ElectronV2Runtime, max_polls : Int) -> Unit {
 }
 
 ///|
+fn wayland_wait_scale(
+  rt : ElectronV2Runtime,
+  window_id : UInt64,
+  expect_scale : Double,
+  max_polls : Int,
+) -> Double {
+  let mut scale = rt.window_scale_factor(window_id)
+  for _i = 0; _i < max_polls; _i = _i + 1 {
+    if scale == expect_scale {
+      break
+    }
+    ignore(rt.poll_event_with_timeout(50))
+    scale = rt.window_scale_factor(window_id)
+  }
+  scale
+}
+
+///|
 /// Real native Wayland E2E test executed under headless Weston in Linux CI
 /// with `DISPLAY` unset, XWayland disabled, `EMOON_DISPLAY_BACKEND=wayland`,
 /// and `EMOON_WAYLAND_E2E=1` (tested at both scale=1 and scale=2).
@@ -121,6 +139,14 @@ test "Wayland E2E 2-window hide/show/focus/close, scale 1/2, IME, and repeated o
     )
     is Ok(_),
   )
+  // Commit initial frames so Weston maps both surfaces onto the headless output
+  // and dispatches wl_surface.enter / ScaleChanged (1.0 or 2.0) before capture.
+  assert_true(rt.window_render_to_gpui(w1) is Ok(_))
+  assert_true(rt.window_render_to_gpui(w2) is Ok(_))
+  let s1 = wayland_wait_scale(rt, w1, expect_scale, 40)
+  let s2 = wayland_wait_scale(rt, w2, expect_scale, 40)
+  assert_eq(s1, expect_scale)
+  assert_eq(s2, expect_scale)
   let (c1w, c1h, px1) = match rt.window_capture_frame(w1, 160, 120) {
     Ok(frame) => frame
     Err(e) => fail("capture w1 failed: " + e)
@@ -129,11 +155,6 @@ test "Wayland E2E 2-window hide/show/focus/close, scale 1/2, IME, and repeated o
     Ok(frame) => frame
     Err(e) => fail("capture w2 failed: " + e)
   }
-  // Verify expected Weston output scale (1.0 or 2.0)
-  let s1 = rt.window_scale_factor(w1)
-  let s2 = rt.window_scale_factor(w2)
-  assert_eq(s1, expect_scale)
-  assert_eq(s2, expect_scale)
   assert_eq(c1w, (160.0 * expect_scale).to_int())
   assert_eq(c1h, (120.0 * expect_scale).to_int())
   assert_eq(c2w, (200.0 * expect_scale).to_int())
@@ -181,7 +202,9 @@ test "Wayland E2E 2-window hide/show/focus/close, scale 1/2, IME, and repeated o
   }
   assert_eq(committed, "日本")
 
-  // Re-capture w1 after show
+  // Re-capture w1 after show (re-settle output scale if surface was remapped)
+  assert_true(rt.window_render_to_gpui(w1) is Ok(_))
+  assert_eq(wayland_wait_scale(rt, w1, expect_scale, 40), expect_scale)
   let (c1w2, c1h2, px1_after) = match rt.window_capture_frame(w1, 160, 120) {
     Ok(frame) => frame
     Err(e) => fail("capture w1 after show failed: " + e)
