@@ -89,13 +89,27 @@ fn heme_main_esm_helpers_js() -> String {
   #|      cur = parent;
   #|    }
   #|  }
+  #|  const ESM_NAMESPACE_TAG = Symbol('emoon.esmNamespace');
   #|  function wrapEsmNamespace(m) {
-  #|    if (m && typeof m === 'object' && m.__esModule) return m;
+  #|    if (m && typeof m === 'object' && m[ESM_NAMESPACE_TAG]) return m;
   #|    const ns = Object.create(null);
   #|    if (m && (typeof m === 'object' || typeof m === 'function')) {
-  #|      for (const k of Object.keys(m)) ns[k] = m[k];
+  #|      for (const k of Object.keys(m)) {
+  #|        if (k === 'default') continue;
+  #|        const desc = Object.getOwnPropertyDescriptor(m, k);
+  #|        if (desc && (typeof desc.get === 'function' || typeof desc.set === 'function')) {
+  #|          Object.defineProperty(ns, k, {
+  #|            enumerable: true,
+  #|            configurable: true,
+  #|            get: desc.get ? () => m[k] : undefined,
+  #|            set: desc.set ? (v) => { m[k] = v; } : undefined,
+  #|          });
+  #|        } else {
+  #|          ns[k] = m[k];
+  #|        }
+  #|      }
   #|    }
-  #|    if (!('default' in ns)) ns.default = m;
+  #|    ns.default = m;
   #|    return ns;
   #|  }
 }
@@ -335,6 +349,7 @@ fn heme_main_module_loader_js() -> String {
   #|          const modUrl = pathToFileURL(absPath).href;
   #|          const code = transformEsm(src, modUrl);
   #|          Object.defineProperty(mod.exports, '__esModule', { value: true });
+  #|          Object.defineProperty(mod.exports, ESM_NAMESPACE_TAG, { value: true });
   #|          const importSync = (_parentUrl, spec) => wrapEsmNamespace(localReq._import(spec));
   #|          const importAsync = (_parentUrl, spec) => Promise.resolve().then(() => importSync(_parentUrl, spec));
   #|          let fn;
