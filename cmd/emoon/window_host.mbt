@@ -5,6 +5,16 @@ let renderer_timers_active : Map[UInt64, Bool] = {}
 fn renderer_timer_wake_hook_js() -> String {
   let s =
     #|(() => {
+    #|  const hostNowMs = globalThis.__emoonRendererNowMs;
+    #|  delete globalThis.__emoonRendererNowMs;
+    #|  if (typeof hostNowMs === 'function') {
+    #|    const wallNow = () => Number(hostNowMs('')) || 0;
+    #|    Date.now = wallNow;
+    #|    if (globalThis.performance && typeof globalThis.performance === 'object') {
+    #|      const origin = wallNow();
+    #|      globalThis.performance.now = () => Math.max(0, wallNow() - origin);
+    #|    }
+    #|  }
     #|  const wake = globalThis.__emoonRendererTimerWake;
     #|  delete globalThis.__emoonRendererTimerWake;
     #|  if (typeof wake !== 'function') return true;
@@ -1341,6 +1351,9 @@ fn run_renderer(
   }
   if win.has_custom_renderer_realm() {
     renderer_timers_active.set(id, false)
+    ignore(win.renderer_install_host_function("__emoonRendererNowMs", fn(_unused) {
+      @host_ffi.now_ms().to_string()
+    }))
     ignore(win.renderer_install_host_function("__emoonRendererTimerWake", fn(flag) {
       renderer_timers_active.set(id, flag == "1")
       ""
