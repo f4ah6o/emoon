@@ -1551,15 +1551,17 @@ pub fn ElectronV2Runtime::poll_event(self : ElectronV2Runtime) -> NativeEvent? {
               }
               None => ()
             }
-          ScaleFactorChanged(scale_factor) =>
+          ScaleChanged =>
             match self.windows.get(win_id) {
-              Some(win) =>
+              Some(win) => {
+                let scale_factor = ev.scale()
                 if !scale_factor.is_nan() &&
                   !scale_factor.is_inf() &&
                   scale_factor > 0.0 {
                   win.scale_factor = scale_factor
                   self.redraw_window(win)
                 }
+              }
               None => ()
             }
           _ => ()
