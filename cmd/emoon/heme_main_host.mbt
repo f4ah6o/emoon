@@ -64,6 +64,9 @@ fn heme_main_bootstrap_js() -> String {
     #|  const rawPushReply = globalThis.__emoonMainPushReply;
     #|  const rawPushNotify = globalThis.__emoonMainPushNotify;
     #|  const rawTimerWake = globalThis.__emoonMainTimerWake;
+    #|  const rawFdRead = globalThis.__emoonMainFdRead;
+    #|  const rawFdWrite = globalThis.__emoonMainFdWrite;
+    #|  const rawFdClose = globalThis.__emoonMainFdClose;
     #|  delete globalThis.__emoonMainWindowCall;
     #|  delete globalThis.__emoonMainFsRead;
     #|  delete globalThis.__emoonMainFsExists;
@@ -90,11 +93,17 @@ fn heme_main_bootstrap_js() -> String {
     #|  delete globalThis.__emoonMainPushReply;
     #|  delete globalThis.__emoonMainPushNotify;
     #|  delete globalThis.__emoonMainTimerWake;
+    #|  delete globalThis.__emoonMainFdRead;
+    #|  delete globalThis.__emoonMainFdWrite;
+    #|  delete globalThis.__emoonMainFdClose;
     #|
     #|  const hostPlatform = (typeof rawPlatform === 'function' && rawPlatform('')) || 'linux';
     #|  const hostArch = (typeof rawArch === 'function' && rawArch('')) || 'x64';
     #|
     #|  const nowMs = () => Number(rawNowMs(''));
+    #|  const bootWallMs = Date.now() || 1700000000000;
+    #|  const bootMonoMs = nowMs();
+    #|  Date.now = () => bootWallMs + (nowMs() - bootMonoMs);
     #|
     #|  function formatArg(v) {
     #|    if (typeof v === 'string') return v;
@@ -1578,14 +1587,42 @@ fn heme_main_bootstrap_js() -> String {
     #|    err.code = 'EMOON_UNIMPLEMENTED_API';
     #|    return err;
     #|  }
+    #|  const activeFdSockets = new Set();
     #|  class NetSocket extends Duplex {
     #|    constructor(opts = {}) {
     #|      super(opts);
     #|      this._handle = null;
+    #|      this._fd = null;
+    #|      this.destroyed = false;
     #|      this.remoteAddress = undefined;
     #|      this.remotePort = undefined;
     #|      this.localAddress = undefined;
     #|      this.localPort = undefined;
+    #|      if (opts && Number.isSafeInteger(opts.fd) && opts.fd >= 3 && typeof rawFdRead === 'function') {
+    #|        this._fd = opts.fd;
+    #|        activeFdSockets.add(this);
+    #|      }
+    #|    }
+    #|    _write(chunk, enc, cb) {
+    #|      if (this._fd === null || this.destroyed || typeof rawFdWrite !== 'function') {
+    #|        cb(new Error('Socket is not writable'));
+    #|        return;
+    #|      }
+    #|      const text = BufferImpl.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk);
+    #|      const ok = rawFdWrite(JSON.stringify([this._fd, text])) === 'true';
+    #|      cb(ok ? undefined : new Error('EPIPE: socket write failed'));
+    #|    }
+    #|    destroy(err) {
+    #|      if (this.destroyed) return this;
+    #|      this.destroyed = true;
+    #|      activeFdSockets.delete(this);
+    #|      if (this._fd !== null && typeof rawFdClose === 'function') {
+    #|        rawFdClose(String(this._fd));
+    #|        this._fd = null;
+    #|      }
+    #|      if (err) this.emit('error', err);
+    #|      this.emit('close');
+    #|      return this;
     #|    }
     #|    setTimeout() { return this; }
     #|    setNoDelay() { return this; }
@@ -1594,6 +1631,34 @@ fn heme_main_bootstrap_js() -> String {
     #|    unref() { return this; }
     #|    address() { return {}; }
     #|  }
+    #|  globalThis.__emoonMainPollFds = () => {
+    #|    if (activeFdSockets.size === 0 || typeof rawFdRead !== 'function') return false;
+    #|    let did = false;
+    #|    for (const sock of [...activeFdSockets]) {
+    #|      if (sock.destroyed || sock._fd === null) {
+    #|        activeFdSockets.delete(sock);
+    #|        continue;
+    #|      }
+    #|      for (let round = 0; round < 16; round++) {
+    #|        const res = rawFdRead(String(sock._fd));
+    #|        if (!res || res[0] === 'A') break;
+    #|        did = true;
+    #|        if (res[0] === 'D') {
+    #|          const chunk = res.slice(1);
+    #|          const payload = sock._encoding ? chunk : BufferImpl.from(chunk, 'utf8');
+    #|          sock.emit('data', payload);
+    #|        } else if (res[0] === 'E') {
+    #|          sock.emit('end');
+    #|          sock.destroy();
+    #|          break;
+    #|        } else {
+    #|          sock.destroy(new Error('EIO: socket read failed'));
+    #|          break;
+    #|        }
+    #|      }
+    #|    }
+    #|    return did;
+    #|  };
     #|  class JSStreamSocket extends NetSocket {
     #|    constructor(stream) {
     #|      super();
@@ -1677,7 +1742,7 @@ fn heme_main_bootstrap_js() -> String {
     #|    createGzip: () => { throw unimplementedErr('node:zlib.createGzip'); },
     #|  };
     #|  const vmMod = {
-    #|    runInThisContext: (code) => (new Function(String(code)))(),
+    #|    runInThisContext: (code) => (0, eval)(String(code)),
     #|    runInNewContext: (code, sandbox = {}) => {
     #|      const keys = Object.keys(sandbox || {});
     #|      const vals = keys.map((k) => sandbox[k]);
@@ -2318,6 +2383,22 @@ fn heme_main_bootstrap_js() -> String {
     #|    builtins['electron/common'] = electronApi;
     #|    const { loadModule } = createModuleLoader(builtins, appRoot);
     #|
+    #|    if (cfg.testDriver) {
+    #|      const evalJson = (windowId, source) => {
+    #|        const resp = JSON.parse(rawWindowCall(JSON.stringify(['test-eval', windowId, String(source)])));
+    #|        if (resp.rc !== 0) throw Error(`test-eval failed (${resp.rc})`);
+    #|        return JSON.parse(resp.reply);
+    #|      };
+    #|      const hitTest = (windowId, x, y) => {
+    #|        const resp = JSON.parse(rawWindowCall(JSON.stringify(['test-hit', windowId, x, y])));
+    #|        if (resp.rc !== 0) throw Error(`test-hit failed (${resp.rc})`);
+    #|        return JSON.parse(resp.reply);
+    #|      };
+    #|      const initDriver = loadModule(cfg.testDriver);
+    #|      if (typeof initDriver !== 'function') throw Error('Invalid test driver export');
+    #|      initDriver(electronApi, evalJson, hitTest);
+    #|    }
+    #|
     #|    const entryPath = pathMod.resolve(appRoot, cfg.entry);
     #|    loadModule(entryPath);
     #|    return true;
@@ -2957,6 +3038,13 @@ fn run_heme_main_backend(
       0UL
     }
     let rc = dispatch_window(rt, req_json, testing=test_driver != "")
+    let reply = if test_driver != "" {
+      let r = last_test_reply.val
+      last_test_reply.val = ""
+      r
+    } else {
+      ""
+    }
     if is_load {
       current_doc_token.val = 0UL
       current_load_window.val = 0
@@ -2965,11 +3053,28 @@ fn run_heme_main_backend(
       Map([
         ("rc", Json::number(rc.to_double())),
         ("doc", Json::string(doc.to_string())),
+        ("reply", Json::string(reply)),
       ]),
     ).stringify()
   }))
 
   install_heme_os_host_functions(main_realm, exit_code, false, vfs=vfs_mount)
+  if test_driver != "" {
+    ignore(@host_ffi.fd_set_nonblock(3))
+    ignore((main_realm.install_host_function)("__emoonMainFdRead", fn(fd_str) {
+      @host_ffi.fd_read_nonblock(parse_int_decimal(fd_str))
+    }))
+    ignore((main_realm.install_host_function)("__emoonMainFdWrite", fn(req_json) {
+      match (try { @json.parse(req_json) } catch { _ => Json::null() }) {
+        Array([Number(fd_n, ..), String(text)]) =>
+          if @host_ffi.fd_write_all(fd_n.to_int(), text) { "true" } else { "false" }
+        _ => "false"
+      }
+    }))
+    ignore((main_realm.install_host_function)("__emoonMainFdClose", fn(fd_str) {
+      if @host_ffi.fd_close(parse_int_decimal(fd_str)) { "true" } else { "false" }
+    }))
+  }
   ignore((main_realm.install_host_function)("__emoonMainPushReply", fn(entry_json) {
     pending_replies.push(entry_json)
     ""
@@ -3031,6 +3136,7 @@ fn run_heme_main_backend(
       ("execPath", Json::string(exec_path)),
       ("isPackaged", Json::boolean(packaged)),
       ("appArgs", Json::array(app_args.map(fn(a) { Json::string(a) }))),
+      ("testDriver", Json::string(test_driver)),
     ]),
   ).stringify()
 
@@ -3051,6 +3157,12 @@ fn run_heme_main_backend(
 
   while exit_code.val is None {
     let mut did_work = false
+
+    if test_driver != "" &&
+      (main_realm.eval_json)("__emoonMainPollFds()", "<main-fds>") == Some("true") {
+      did_work = true
+      ignore((main_realm.drain_microtasks)())
+    }
 
     let main_timer_due = match main_next_timer_due.val {
       Some(due) => due == 0UL || @host_ffi.now_ms() >= due

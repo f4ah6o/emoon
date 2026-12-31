@@ -1090,6 +1090,28 @@ fn collect_scripts_from_root(
 }
 
 ///|
+fn app_module_url(rt : @electron_v2.ElectronV2Runtime, rel_path : String) -> String {
+  if rel_path.contains("://") {
+    rel_path
+  } else {
+    match rt.app_dir {
+      Some(root) =>
+        if root.has_suffix("/") {
+          "file://" + root + rel_path
+        } else {
+          "file://" + root + "/" + rel_path
+        }
+      None =>
+        if rel_path.has_prefix("/") {
+          "file://" + rel_path
+        } else {
+          "file:///" + rel_path
+        }
+    }
+  }
+}
+
+///|
 fn register_navigation_modules(
   rt : @electron_v2.ElectronV2Runtime,
   win : @electron_v2.ManagedWindow,
@@ -1097,15 +1119,29 @@ fn register_navigation_modules(
 ) -> Int {
   match resources {
     AppResources => {
+      let root_prefix = match rt.app_dir {
+        Some(root) =>
+          if root.has_suffix("/") {
+            "file://" + root
+          } else {
+            "file://" + root + "/"
+          }
+        None => ""
+      }
       win.renderer_set_module_resolver(Some(fn(parent, spec) {
-        let base = if parent.has_prefix("file:///") {
+        let base = if root_prefix != "" && parent.has_prefix(root_prefix) {
+          parent[root_prefix.length():].to_owned()
+        } else if parent.has_prefix("file:///") {
           parent[8:].to_owned()
         } else if parent.has_prefix("/") {
           parent[1:].to_owned()
         } else {
           parent
         }
-        resolve_document_resource(rt, AppResources, base, spec)
+        match resolve_document_resource(rt, AppResources, base, spec) {
+          Some((rel, src)) => Some((app_module_url(rt, rel), src))
+          None => None
+        }
       }))
       0
     }
@@ -1431,7 +1467,13 @@ fn run_renderer(
         ignore(win.renderer_eval_script("document.currentScript = null;", "<script-exit>"))
         res
       }
-      Module => win.renderer_eval_module(code, filename)
+      Module => {
+        let mod_url = match input.resources {
+          AppResources => app_module_url(rt, filename)
+          UrlResources(_) => filename
+        }
+        win.renderer_eval_module(code, mod_url)
+      }
     }
     match result {
       Ok(_) => ()

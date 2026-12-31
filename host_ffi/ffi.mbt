@@ -245,6 +245,47 @@ pub fn spawn_sync_json(
 }
 
 ///|
+extern "C" fn c_fd_set_nonblock(fd : Int) -> Int = "emoon_ffi_fd_set_nonblock"
+
+///|
+extern "C" fn c_fd_read(fd : Int, max_bytes : Int) -> Bytes = "emoon_ffi_fd_read"
+
+///|
+#borrow(data)
+extern "C" fn c_fd_write(fd : Int, data : Bytes, len : Int) -> Int = "emoon_ffi_fd_write"
+
+///|
+extern "C" fn c_fd_close(fd : Int) -> Int = "emoon_ffi_fd_close"
+
+///|
+pub fn fd_set_nonblock(fd : Int) -> Bool {
+  c_fd_set_nonblock(fd) == 0
+}
+
+///|
+/// Non-blocking read from a local FD >= 3.
+/// Returns `"D" + data` on read, `"A"` on EAGAIN, `"E"` on EOF, `"X"` on error.
+pub fn fd_read_nonblock(fd : Int, max_bytes? : Int = 65536) -> String {
+  let b = c_fd_read(fd, max_bytes)
+  if b.length() == 0 {
+    "X"
+  } else {
+    @utf8.decode_lossy(b[:])
+  }
+}
+
+///|
+pub fn fd_write_all(fd : Int, text : String) -> Bool {
+  let b = @utf8.encode(text)
+  c_fd_write(fd, b, b.length()) == 0
+}
+
+///|
+pub fn fd_close(fd : Int) -> Bool {
+  c_fd_close(fd) == 0
+}
+
+///|
 /// Owned snapshot of a one-way Main notification delivered to the owner.
 pub(all) struct IpcNotification {
   window : Int

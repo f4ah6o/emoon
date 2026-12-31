@@ -666,3 +666,70 @@ moonbit_bytes_t emoon_ffi_spawn_sync(
   free(env_backing);
   return res;
 }
+
+int32_t emoon_ffi_fd_set_nonblock(int32_t fd) {
+  if (fd < 3) return -1;
+  int flags = fcntl(fd, F_GETFL, 0);
+  if (flags < 0) return -1;
+  return fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0 ? 0 : -1;
+}
+
+moonbit_bytes_t emoon_ffi_fd_read(int32_t fd, int32_t max_bytes) {
+  if (fd < 3 || max_bytes <= 0) {
+    moonbit_bytes_t out = moonbit_make_bytes(1, 0);
+    out[0] = (uint8_t)'X';
+    return out;
+  }
+  if (max_bytes > 262144) max_bytes = 262144;
+  uint8_t* buf = (uint8_t*)malloc((size_t)max_bytes);
+  if (!buf) {
+    moonbit_bytes_t out = moonbit_make_bytes(1, 0);
+    out[0] = (uint8_t)'X';
+    return out;
+  }
+  ssize_t r = read(fd, buf, (size_t)max_bytes);
+  if (r > 0) {
+    moonbit_bytes_t out = moonbit_make_bytes((int32_t)r + 1, 0);
+    out[0] = (uint8_t)'D';
+    memcpy(out + 1, buf, (size_t)r);
+    free(buf);
+    return out;
+  }
+  free(buf);
+  moonbit_bytes_t out = moonbit_make_bytes(1, 0);
+  if (r == 0) {
+    out[0] = (uint8_t)'E';
+  } else if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) {
+    out[0] = (uint8_t)'A';
+  } else {
+    out[0] = (uint8_t)'X';
+  }
+  return out;
+}
+
+int32_t emoon_ffi_fd_write(int32_t fd, moonbit_bytes_t data, int32_t len) {
+  if (fd < 3 || data == NULL || len < 0) return -1;
+  size_t off = 0;
+  while (off < (size_t)len) {
+    ssize_t w = write(fd, (const uint8_t*)data + off, (size_t)len - off);
+    if (w > 0) {
+      off += (size_t)w;
+    } else if (w < 0 && errno == EINTR) {
+      continue;
+    } else if (w < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+      struct pollfd pfd;
+      pfd.fd = fd;
+      pfd.events = POLLOUT;
+      pfd.revents = 0;
+      if (poll(&pfd, 1, 200) < 0 && errno != EINTR) return -1;
+    } else {
+      return -1;
+    }
+  }
+  return 0;
+}
+
+int32_t emoon_ffi_fd_close(int32_t fd) {
+  if (fd < 3) return -1;
+  return close(fd) == 0 ? 0 : -1;
+}
