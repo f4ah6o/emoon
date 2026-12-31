@@ -2,6 +2,75 @@
 let renderer_timers_active : Map[UInt64, Bool] = {}
 
 ///|
+fn hex_nibble(code : Int) -> Int {
+  if code >= 48 && code <= 57 {
+    code - 48
+  } else if code >= 97 && code <= 102 {
+    code - 87
+  } else if code >= 65 && code <= 70 {
+    code - 55
+  } else {
+    -1
+  }
+}
+
+///|
+fn decode_hex_bytes(hex : String) -> Bytes? {
+  if hex.length() % 2 != 0 {
+    return None
+  }
+  let out : Array[Byte] = []
+  let mut i = 0
+  while i < hex.length() {
+    guard hex.get_char(i) is Some(c0) && hex.get_char(i + 1) is Some(c1) else {
+      return None
+    }
+    let hi = hex_nibble(c0.to_int())
+    let lo = hex_nibble(c1.to_int())
+    if hi < 0 || lo < 0 {
+      return None
+    }
+    out.push(((hi << 4) | lo).to_byte())
+    i = i + 2
+  }
+  Some(Bytes::from_array(out))
+}
+
+///|
+fn renderer_crypto_digest_hook_js() -> String {
+  let s =
+    #|(() => {
+    #|  const hostSha256 = globalThis.__emoonRendererSha256Hex;
+    #|  delete globalThis.__emoonRendererSha256Hex;
+    #|  if (typeof hostSha256 !== 'function') return;
+    #|  if (!globalThis.crypto || typeof globalThis.crypto !== 'object') globalThis.crypto = {};
+    #|  globalThis.crypto.__emoonDigest = (name, data) => {
+    #|    if (name !== 'SHA-256') throw new Error('Unsupported digest algorithm: ' + name);
+    #|    let view;
+    #|    if (ArrayBuffer.isView(data)) {
+    #|      view = new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+    #|    } else if (data instanceof ArrayBuffer) {
+    #|      view = new Uint8Array(data);
+    #|    } else {
+    #|      throw new TypeError('The provided value is not a BufferSource');
+    #|    }
+    #|    let hex = '';
+    #|    for (let i = 0; i < view.length; i++) {
+    #|      const h = view[i].toString(16);
+    #|      hex += h.length === 1 ? '0' + h : h;
+    #|    }
+    #|    const digestHex = String(hostSha256(hex) || '');
+    #|    const out = new Uint8Array(digestHex.length / 2);
+    #|    for (let i = 0; i < out.length; i++) {
+    #|      out[i] = parseInt(digestHex.slice(i * 2, i * 2 + 2), 16) & 0xff;
+    #|    }
+    #|    return out.buffer;
+    #|  };
+    #|})();
+  s
+}
+
+///|
 fn renderer_timer_wake_hook_js() -> String {
   let s =
     #|(() => {
@@ -1357,8 +1426,17 @@ fn run_renderer(
   // Keep the static DOM+WebPrimitives+SVG bootstrap identical to Preload so
   // CompiledScript AST caching eliminates repeated parsing across realms.
   let t_rdom0 = if profile { @host_ffi.now_ms() } else { 0UL }
+  if win.has_custom_renderer_realm() {
+    ignore(win.renderer_install_host_function("__emoonRendererSha256Hex", fn(hex) {
+      match decode_hex_bytes(hex) {
+        Some(bytes) => @host_ffi.sha256_hex(bytes)
+        None => ""
+      }
+    }))
+  }
   match win.renderer_eval_script(
-    input_diag_flag + "globalThis.__emoonMeasureSnapshot.viewport=true;",
+    input_diag_flag + "globalThis.__emoonMeasureSnapshot.viewport=true;" +
+    renderer_crypto_digest_hook_js(),
     "<renderer-flags>",
   ) {
     Ok(_) => ()
