@@ -27,18 +27,16 @@ test "Main bootstrap onLoadFile evicts superseded document keys from activeDocs"
   defer (realm.dispose)()
 
   let vfs = @assets.Vfs::new()
-  vfs.insert(
-    "main.js",
-    @utf8.encode(
+    .add_utf8(
+      "main.js",
       "const { app, BrowserWindow, ipcMain } = require('electron');\n" +
       "ipcMain.handle('ping', () => 'pong');\n" +
-      "app.whenReady().then(() => {\n" +
+      "app.whenReady().then(async () => {\n" +
       "  const win = new BrowserWindow({ width: 320, height: 240, show: false });\n" +
-      "  for (let i = 0; i < 25; i++) { win.loadFile('index.html'); }\n" +
+      "  for (let i = 0; i < 25; i++) { await win.loadFile('index.html'); }\n" +
       "});\n",
-    ),
-  )
-  vfs.insert("index.html", @utf8.encode("<!doctype html><html><body>ok</body></html>"))
+    )
+    .add_utf8("index.html", "<!doctype html><html><body>ok</body></html>")
 
   let exit_code : Ref[Int?] = { val: None }
   let doc_seq : Ref[Int] = { val: 0 }
