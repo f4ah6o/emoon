@@ -7,7 +7,7 @@ for arg; do
   case "$arg" in
     -c|-E|-S) is_compile=1 ;;
     -o) has_output=1 ;;
-    -lX11|-lxcb|-lwayland-client|-lwayland-cursor|-lwayland-egl|-lEGL|-lGLESv2|-lxkbcommon|-lpangoft2-1.0|-lpango-1.0|-lgobject-2.0|-lglib-2.0|-lfontconfig|-lfreetype|-rdynamic|-ldl|./native/packed/build/libemoon_unpack.a|-Wl,-Bstatic|-Wl,-Bdynamic|-lzstd|-lcrypto) continue ;;
+    -lX11|-lxcb|-lwayland-client|-lwayland-cursor|-lwayland-egl|-lEGL|-lGLESv2|-lxkbcommon|-lpangoft2-1.0|-lpango-1.0|-lgobject-2.0|-lglib-2.0|-lfontconfig|-lfreetype|-rdynamic|-ldl|./native/packed/build/libemoon_unpack.a|-Wl,-Bstatic|-Wl,-Bdynamic|-lzstd|-lssl|-lcrypto) continue ;;
   esac
   args+=("$arg")
 done

@@ -350,6 +350,251 @@ pub fn kill_pid(pid : Int, sig : Int) -> Bool {
 }
 
 ///|
+#borrow(alg, data)
+extern "C" fn c_hash_hex(
+  alg : Bytes,
+  alg_len : Int,
+  data : Bytes,
+  data_len : Int,
+) -> Bytes = "emoon_ffi_hash_hex"
+
+///|
+#borrow(alg, key, data)
+extern "C" fn c_hmac_hex(
+  alg : Bytes,
+  alg_len : Int,
+  key : Bytes,
+  key_len : Int,
+  data : Bytes,
+  data_len : Int,
+) -> Bytes = "emoon_ffi_hmac_hex"
+
+///|
+#borrow(alg, pass, salt)
+extern "C" fn c_pbkdf2_hex(
+  alg : Bytes,
+  alg_len : Int,
+  pass : Bytes,
+  pass_len : Int,
+  salt : Bytes,
+  salt_len : Int,
+  iterations : Int,
+  keylen : Int,
+) -> Bytes = "emoon_ffi_pbkdf2_hex"
+
+///|
+#borrow(key, iv, aad, input, tag_in)
+extern "C" fn c_aes_gcm(
+  encrypt : Int,
+  key : Bytes,
+  key_len : Int,
+  iv : Bytes,
+  iv_len : Int,
+  aad : Bytes,
+  aad_len : Int,
+  input : Bytes,
+  input_len : Int,
+  tag_in : Bytes,
+  tag_len : Int,
+) -> Bytes = "emoon_ffi_aes_gcm"
+
+///|
+#borrow(key, iv, input)
+extern "C" fn c_aes_cbc(
+  encrypt : Int,
+  key : Bytes,
+  key_len : Int,
+  iv : Bytes,
+  iv_len : Int,
+  input : Bytes,
+  input_len : Int,
+) -> Bytes = "emoon_ffi_aes_cbc"
+
+///|
+#borrow(app_name)
+extern "C" fn c_safe_storage_status(
+  app_name : Bytes,
+  app_name_len : Int,
+) -> Bytes = "emoon_ffi_safe_storage_status"
+
+///|
+#borrow(app_name, plain)
+extern "C" fn c_safe_storage_encrypt(
+  app_name : Bytes,
+  app_name_len : Int,
+  plain : Bytes,
+  plain_len : Int,
+) -> Bytes = "emoon_ffi_safe_storage_encrypt"
+
+///|
+#borrow(app_name, cipher)
+extern "C" fn c_safe_storage_decrypt(
+  app_name : Bytes,
+  app_name_len : Int,
+  cipher : Bytes,
+  cipher_len : Int,
+) -> Bytes = "emoon_ffi_safe_storage_decrypt"
+
+///|
+#borrow(method_b, url_b, headers_b, body_b)
+extern "C" fn c_http_start(
+  method_b : Bytes,
+  method_len : Int,
+  url_b : Bytes,
+  url_len : Int,
+  headers_b : Bytes,
+  headers_len : Int,
+  body_b : Bytes,
+  body_len : Int,
+  timeout_ms : Int,
+  follow_redirects : Int,
+) -> Int = "emoon_ffi_http_start"
+
+///|
+extern "C" fn c_http_poll(req_id : Int) -> Bytes = "emoon_ffi_http_poll"
+
+///|
+extern "C" fn c_http_abort(req_id : Int) -> Int = "emoon_ffi_http_abort"
+
+///|
+pub fn hash_hex(alg : String, data : Bytes) -> String {
+  let a = @utf8.encode(alg)
+  let b = c_hash_hex(a, a.length(), data, data.length())
+  @utf8.decode_lossy(b[:])
+}
+
+///|
+pub fn hmac_hex(alg : String, key : Bytes, data : Bytes) -> String {
+  let a = @utf8.encode(alg)
+  let b = c_hmac_hex(a, a.length(), key, key.length(), data, data.length())
+  @utf8.decode_lossy(b[:])
+}
+
+///|
+pub fn pbkdf2_hex(
+  alg : String,
+  pass : Bytes,
+  salt : Bytes,
+  iterations : Int,
+  keylen : Int,
+) -> String {
+  let a = @utf8.encode(alg)
+  let b = c_pbkdf2_hex(
+    a,
+    a.length(),
+    pass,
+    pass.length(),
+    salt,
+    salt.length(),
+    iterations,
+    keylen,
+  )
+  @utf8.decode_lossy(b[:])
+}
+
+///|
+pub fn aes_gcm_json(
+  encrypt : Bool,
+  key : Bytes,
+  iv : Bytes,
+  aad : Bytes,
+  input : Bytes,
+  tag : Bytes,
+) -> String {
+  let b = c_aes_gcm(
+    if encrypt { 1 } else { 0 },
+    key,
+    key.length(),
+    iv,
+    iv.length(),
+    aad,
+    aad.length(),
+    input,
+    input.length(),
+    tag,
+    tag.length(),
+  )
+  @utf8.decode_lossy(b[:])
+}
+
+///|
+pub fn aes_cbc_json(
+  encrypt : Bool,
+  key : Bytes,
+  iv : Bytes,
+  input : Bytes,
+) -> String {
+  let b = c_aes_cbc(
+    if encrypt { 1 } else { 0 },
+    key,
+    key.length(),
+    iv,
+    iv.length(),
+    input,
+    input.length(),
+  )
+  @utf8.decode_lossy(b[:])
+}
+
+///|
+pub fn safe_storage_status_json(app_name : String) -> String {
+  let a = @utf8.encode(app_name)
+  let b = c_safe_storage_status(a, a.length())
+  @utf8.decode_lossy(b[:])
+}
+
+///|
+pub fn safe_storage_encrypt_json(app_name : String, plain : Bytes) -> String {
+  let a = @utf8.encode(app_name)
+  let b = c_safe_storage_encrypt(a, a.length(), plain, plain.length())
+  @utf8.decode_lossy(b[:])
+}
+
+///|
+pub fn safe_storage_decrypt_json(app_name : String, cipher : Bytes) -> String {
+  let a = @utf8.encode(app_name)
+  let b = c_safe_storage_decrypt(a, a.length(), cipher, cipher.length())
+  @utf8.decode_lossy(b[:])
+}
+
+///|
+pub fn http_start(
+  method_ : String,
+  url : String,
+  headers_json : String,
+  body : Bytes,
+  timeout_ms : Int,
+  follow_redirects : Bool,
+) -> Int {
+  let m = @utf8.encode(method_)
+  let u = @utf8.encode(url)
+  let h = @utf8.encode(headers_json)
+  c_http_start(
+    m,
+    m.length(),
+    u,
+    u.length(),
+    h,
+    h.length(),
+    body,
+    body.length(),
+    timeout_ms,
+    if follow_redirects { 1 } else { 0 },
+  )
+}
+
+///|
+pub fn http_poll_json(req_id : Int) -> String {
+  let b = c_http_poll(req_id)
+  @utf8.decode_lossy(b[:])
+}
+
+///|
+pub fn http_abort(req_id : Int) -> Bool {
+  c_http_abort(req_id) == 0
+}
+
+///|
 /// Owned snapshot of a one-way Main notification delivered to the owner.
 pub(all) struct IpcNotification {
   window : Int

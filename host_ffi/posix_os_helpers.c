@@ -735,6 +735,25 @@ int32_t emoon_ffi_fd_close(int32_t fd) {
   return close(fd) == 0 ? 0 : -1;
 }
 
+static const char* spawn_errno_code(int e) {
+  switch (e) {
+    case ENOENT: return "ENOENT";
+    case EACCES: return "EACCES";
+    case EPERM: return "EPERM";
+    case EISDIR: return "EISDIR";
+    case ENOTDIR: return "ENOTDIR";
+    case ENOMEM: return "ENOMEM";
+    case E2BIG: return "E2BIG";
+    default: return "EIO";
+  }
+}
+
+static void set_cloexec_only(int fd) {
+  if (fd < 0) return;
+  int fdfl = fcntl(fd, F_GETFD, 0);
+  if (fdfl >= 0) fcntl(fd, F_SETFD, fdfl | FD_CLOEXEC);
+}
+
 static void set_nonblock_cloexec(int fd) {
   if (fd < 0) return;
   int fl = fcntl(fd, F_GETFL, 0);
@@ -763,11 +782,16 @@ moonbit_bytes_t emoon_ffi_spawn_async(
   int out_pipe[2] = {-1, -1};
   int err_pipe[2] = {-1, -1};
   int ipc_pair[2] = {-1, -1};
+  int exec_pipe[2] = {-1, -1};
   char** child_envp = NULL;
   char ipc_fd_env[64];
   static char ipc_ser_env[] = "NODE_CHANNEL_SERIALIZATION_MODE=json";
 
-  int setup_ok = (exe_s != NULL && argv != NULL && pipe(out_pipe) == 0 && pipe(err_pipe) == 0);
+  int setup_ok = (exe_s != NULL && argv != NULL && pipe(out_pipe) == 0 && pipe(err_pipe) == 0 && pipe(exec_pipe) == 0);
+  if (setup_ok) {
+    set_cloexec_only(exec_pipe[0]);
+    set_cloexec_only(exec_pipe[1]);
+  }
   if (setup_ok && use_stdin_pipe) {
     setup_ok = (pipe(in_pipe) == 0);
   }
@@ -815,6 +839,8 @@ moonbit_bytes_t emoon_ffi_spawn_async(
     if (err_pipe[1] >= 0) close(err_pipe[1]);
     if (ipc_pair[0] >= 0) close(ipc_pair[0]);
     if (ipc_pair[1] >= 0) close(ipc_pair[1]);
+    if (exec_pipe[0] >= 0) close(exec_pipe[0]);
+    if (exec_pipe[1] >= 0) close(exec_pipe[1]);
     free(child_envp);
     free(exe_s); free(cwd_s); free(argv); free(argv_backing); free(envp); free(env_backing);
     static const char err_json[] = "{\"ok\":false,\"error\":\"pipe or alloc failed\"}";
@@ -831,6 +857,7 @@ moonbit_bytes_t emoon_ffi_spawn_async(
     close(err_pipe[0]); close(err_pipe[1]);
     if (ipc_pair[0] >= 0) close(ipc_pair[0]);
     if (ipc_pair[1] >= 0) close(ipc_pair[1]);
+    close(exec_pipe[0]); close(exec_pipe[1]);
     free(child_envp);
     free(exe_s); free(cwd_s); free(argv); free(argv_backing); free(envp); free(env_backing);
     static const char err_json[] = "{\"ok\":false,\"error\":\"fork failed\"}";
@@ -840,6 +867,7 @@ moonbit_bytes_t emoon_ffi_spawn_async(
   }
 
   if (pid == 0) {
+    close(exec_pipe[0]);
     close(out_pipe[0]);
     close(err_pipe[0]);
     dup2(out_pipe[1], STDOUT_FILENO);
@@ -861,7 +889,12 @@ moonbit_bytes_t emoon_ffi_spawn_async(
       close(ipc_pair[0]);
       fcntl(ipc_pair[1], F_SETFD, 0);
     }
-    if (cwd_s && chdir(cwd_s) != 0) _exit(127);
+    if (cwd_s && chdir(cwd_s) != 0) {
+      int e = errno;
+      ssize_t w = write(exec_pipe[1], &e, sizeof(e));
+      (void)w;
+      _exit(127);
+    }
     char** exec_env = child_envp ? child_envp : envp;
     if (exec_env) {
 #ifdef __APPLE__
@@ -876,21 +909,49 @@ moonbit_bytes_t emoon_ffi_spawn_async(
     } else {
       execvp(exe_s, argv);
     }
+    int e = errno;
+    ssize_t w = write(exec_pipe[1], &e, sizeof(e));
+    (void)w;
     _exit(127);
   }
 
+  close(exec_pipe[1]);
   close(out_pipe[1]);
   close(err_pipe[1]);
   if (in_pipe[0] >= 0) close(in_pipe[0]);
   if (ipc_pair[1] >= 0) close(ipc_pair[1]);
 
+  free(child_envp);
+  free(exe_s); free(cwd_s); free(argv); free(argv_backing); free(envp); free(env_backing);
+
+  int exec_err = 0;
+  ssize_t er = read(exec_pipe[0], &exec_err, sizeof(exec_err));
+  close(exec_pipe[0]);
+  if (er > 0) {
+    close(out_pipe[0]);
+    close(err_pipe[0]);
+    if (in_pipe[1] >= 0) close(in_pipe[1]);
+    if (ipc_pair[0] >= 0) close(ipc_pair[0]);
+    int wst = 0;
+    while (waitpid(pid, &wst, 0) < 0 && errno == EINTR) {}
+    DynBuf b = {NULL, 0, 0};
+    const char* es = strerror(exec_err);
+    const char* cs = spawn_errno_code(exec_err);
+    db_append_cstr(&b, "{\"ok\":false,\"error\":");
+    db_append_json_str(&b, es ? es : "exec failed", es ? strlen(es) : 11);
+    db_append_cstr(&b, ",\"code\":");
+    db_append_json_str(&b, cs, strlen(cs));
+    db_append_cstr(&b, "}");
+    moonbit_bytes_t res = moonbit_make_bytes((int32_t)b.len, 0);
+    if (b.len > 0) memcpy(res, b.data, b.len);
+    free(b.data);
+    return res;
+  }
+
   set_nonblock_cloexec(out_pipe[0]);
   set_nonblock_cloexec(err_pipe[0]);
   if (in_pipe[1] >= 0) set_nonblock_cloexec(in_pipe[1]);
   if (ipc_pair[0] >= 0) set_nonblock_cloexec(ipc_pair[0]);
-
-  free(child_envp);
-  free(exe_s); free(cwd_s); free(argv); free(argv_backing); free(envp); free(env_backing);
 
   char buf[160];
   int n = snprintf(
