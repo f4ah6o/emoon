@@ -198,25 +198,26 @@ fn heme_main_ipc_bridge_js() -> String {
   #|    else replyOutbox.push(entry);
   #|  }
   #|  globalThis.__emoonMainDeliverInvoke = (winId, docStr, reqIdStr, channel, argsJson) => {
-  #|    const key = `${winId}:${docStr}`;
+  #|    const numWinId = Number(winId);
+  #|    const key = `${numWinId}:${docStr}`;
   #|    const enqueue = activeDocs.get(key);
   #|    if (typeof enqueue !== 'function') {
-  #|      pushReply([winId, docStr, reqIdStr, false, '']);
+  #|      pushReply([numWinId, docStr, reqIdStr, false, '']);
   #|      return false;
   #|    }
   #|    let p;
   #|    try {
   #|      p = enqueue(channel, argsJson, BigInt(docStr), BigInt(reqIdStr));
   #|    } catch {
-  #|      pushReply([winId, docStr, reqIdStr, false, '']);
+  #|      pushReply([numWinId, docStr, reqIdStr, false, '']);
   #|      return false;
   #|    }
   #|    Promise.resolve(p).then(
   #|      (replyJson) => {
-  #|        pushReply([winId, docStr, reqIdStr, true, String(replyJson)]);
+  #|        pushReply([numWinId, docStr, reqIdStr, true, String(replyJson)]);
   #|      },
   #|      () => {
-  #|        pushReply([winId, docStr, reqIdStr, false, '']);
+  #|        pushReply([numWinId, docStr, reqIdStr, false, '']);
   #|      },
   #|    );
   #|    return true;
@@ -236,6 +237,14 @@ fn heme_main_ipc_bridge_js() -> String {
   #|    }
   #|    return false;
   #|  };
+  #|  globalThis.__emoonMainResourceCounts = () => ({
+  #|    activeDocs: activeDocs.size,
+  #|    latestDocByWindow: latestDocByWindow.size,
+  #|    timers: timers.size,
+  #|    immediates: immediates.length,
+  #|    replyOutbox: replyOutbox.length,
+  #|    notifyOutbox: notifyOutbox.length,
+  #|  });
   #|
 }
 
@@ -377,6 +386,15 @@ fn heme_main_boot_entry_js() -> String {
   #|      const sources = frames.map(file => fsMod.readFileSync(file, 'utf8'));
   #|      return [script, sources];
   #|    }
+  #|    function recordActiveDoc(id, doc, enqueue) {
+  #|      const nextDoc = String(doc);
+  #|      const prevDoc = latestDocByWindow.get(id);
+  #|      if (prevDoc !== undefined && prevDoc !== nextDoc) {
+  #|        activeDocs.delete(`${id}:${prevDoc}`);
+  #|      }
+  #|      activeDocs.set(`${id}:${nextDoc}`, enqueue);
+  #|      latestDocByWindow.set(id, nextDoc);
+  #|    }
   #|    const electronApi = createElectronModule({
   #|      appName: cfg.appName,
   #|      appVersion: cfg.appVersion,
@@ -437,8 +455,7 @@ fn heme_main_boot_entry_js() -> String {
   #|        if (!current()) throw Error('Document revoked');
   #|        const resp = JSON.parse(rawWindowCall(request));
   #|        if (resp.rc === id && id > 0) {
-  #|          activeDocs.set(`${id}:${resp.doc}`, enqueue);
-  #|          latestDocByWindow.set(id, String(resp.doc));
+  #|          recordActiveDoc(id, resp.doc, enqueue);
   #|          return;
   #|        }
   #|        throw Error(`loadFile failed (${resp.rc})`);
@@ -453,8 +470,7 @@ fn heme_main_boot_entry_js() -> String {
   #|        if (!current()) throw Error('Document revoked');
   #|        const resp = JSON.parse(rawWindowCall(request));
   #|        if (resp.rc === id && id > 0) {
-  #|          activeDocs.set(`${id}:${resp.doc}`, enqueue);
-  #|          latestDocByWindow.set(id, String(resp.doc));
+  #|          recordActiveDoc(id, resp.doc, enqueue);
   #|          return;
   #|        }
   #|        throw Error(`loadURL failed (${resp.rc})`);
@@ -465,14 +481,16 @@ fn heme_main_boot_entry_js() -> String {
   #|      if (!electronApi || !electronApi.ipcMain || typeof electronApi.ipcMain._sendSync !== 'function') {
   #|        return 'undefined';
   #|      }
-  #|      return electronApi.ipcMain._sendSync(winId, channel, argsJson);
+  #|      return electronApi.ipcMain._sendSync(Number(winId), channel, argsJson);
   #|    };
   #|    globalThis.__emoonCloseWindow = (id) => {
-  #|      const win = electronApi.BrowserWindow.getAllWindows().find(w => w.id === id);
+  #|      const numId = Number(id);
+  #|      const win = electronApi.BrowserWindow.getAllWindows().find(w => w.id === numId);
   #|      if (win && !win.isDestroyed()) win.close();
   #|    };
   #|    globalThis.__emoonMenuQuit = (id) => {
-  #|      if (!electronApi.BrowserWindow.getAllWindows().some(w => w.id === id && !w.isDestroyed())) return;
+  #|      const numId = Number(id);
+  #|      if (!electronApi.BrowserWindow.getAllWindows().some(w => w.id === numId && !w.isDestroyed())) return;
   #|      electronApi.app.quit();
   #|    };
   #|

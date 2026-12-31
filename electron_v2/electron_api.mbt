@@ -709,6 +709,10 @@ pub fn ManagedWindow::discard_document(self : ManagedWindow) -> Result[Unit, Str
   self.bridge_installed = false
   self.bridge_token = ""
   self.flushing_bridge = false
+  self.css = []
+  self.last_capture_w = 0
+  self.last_capture_h = 0
+  self.last_capture_rgba = None
   match self.preload_realm {
     Some(realm) => {
       (realm.dispose)()

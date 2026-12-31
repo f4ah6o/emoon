@@ -1,0 +1,109 @@
+name: PR 2 1,000 Reload Convergence Verification
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - "heme_renderer/**"
+      - "electron_v2/**"
+      - "cmd/emoon/**"
+      - "tests/fixtures/app-dir-e4-leak/**"
+      - "scripts/verify_pr2_reload_convergence.mjs"
+      - ".github/workflows/pr2-reload-convergence.yml"
+  pull_request:
+    paths:
+      - "heme_renderer/**"
+      - "electron_v2/**"
+      - "cmd/emoon/**"
+      - "tests/fixtures/app-dir-e4-leak/**"
+      - "scripts/verify_pr2_reload_convergence.mjs"
+      - ".github/workflows/pr2-reload-convergence.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pr2-reload-convergence-linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install native X11/graphics dependencies (NO libnode/V8/QuickJS)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential binutils pkg-config \
+            libx11-dev libssl-dev libzstd-dev \
+            libegl1-mesa-dev libgles2-mesa-dev libxkbcommon-dev \
+            libpango1.0-dev libfontconfig1-dev fontconfig \
+            fonts-dejavu-core fonts-noto-cjk fonts-liberation xvfb xauth x11-utils mesa-utils
+
+      - name: Setup Node.js 24 (out-of-process harness only)
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Install MoonBit CLI
+        run: |
+          curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
+          echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
+
+      - name: Bootstrap locked workspace & build Linux release emoon.exe
+        run: |
+          set -euo pipefail
+          bash scripts/bootstrap_workspace.sh --mode locked --lock "$PWD/integration.lock.json"
+          make -C native/packed
+          moon update
+          if ! moon build --target native --release cmd/emoon >/tmp/moon-build.log 2>&1; then
+            awk '/^Warning: \[/{skip=1; next} skip && /^[[:space:]]*─+╯[[:space:]]*$/{skip=0; next} !skip' /tmp/moon-build.log | tail -n 300 >&2
+            exit 1
+          fi
+          ls -lhL _build/native/release/build/f4ah6o/emoon/cmd/emoon/emoon.exe
+
+      - name: Run Layer 1 & Layer 2 reload convergence unit tests
+        run: |
+          set -euo pipefail
+          moon test --target native heme_renderer electron_v2 cmd/emoon
+
+      - name: Run Layer 3 headless 1,000 real reloads diagnostic (isolate render backend vs runtime)
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          BIN="$PWD/_build/native/release/build/f4ah6o/emoon/cmd/emoon/emoon.exe"
+          EMOON_DISPLAY_BACKEND=headless \
+            node scripts/verify_pr2_reload_convergence.mjs \
+              --binary "$BIN" \
+              --app-dir "$PWD/tests/fixtures/app-dir-e4-leak" \
+              --cycles 1000 \
+              --iterations 1 \
+              --extend-cycles 1000 \
+              --out _work/pr2-reload-convergence/headless-diag
+
+      - name: Run Layer 3 & Layer 4 1,000 real reloads x 3 fresh processes (Xvfb, out-of-process /proc)
+        run: |
+          set -euo pipefail
+          BIN="$PWD/_build/native/release/build/f4ah6o/emoon/cmd/emoon/emoon.exe"
+          xvfb-run -a -s "-screen 0 1024x768x24 -nolisten tcp" \
+            node scripts/verify_pr2_reload_convergence.mjs \
+              --binary "$BIN" \
+              --app-dir "$PWD/tests/fixtures/app-dir-e4-leak" \
+              --cycles 1000 \
+              --iterations 3 \
+              --extend-cycles 3000 \
+              --out _work/pr2-reload-convergence
+
+      - name: Upload PR 2 1,000-reload raw CSV/JSON/log evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pr2-reload-convergence-evidence
+          if-no-files-found: warn
+          path: |
+            _work/pr2-reload-convergence/summary.json
+            _work/pr2-reload-convergence/*.csv
+            _work/pr2-reload-convergence/*.log
+            _work/pr2-reload-convergence/headless-diag/summary.json
+            _work/pr2-reload-convergence/headless-diag/*.csv
