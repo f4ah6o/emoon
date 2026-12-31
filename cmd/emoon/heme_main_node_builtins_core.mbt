@@ -541,7 +541,18 @@ fn heme_main_node_builtins_core_js() -> String {
   #|    toJSON() { return { type: 'Buffer', data: Array.from(this) }; }
   #|  }
   #|  globalThis.Buffer = BufferImpl;
-  #|  const bufferMod = { Buffer: BufferImpl, SlowBuffer: BufferImpl };
+  #|  const bufferConstants = {
+  #|    MAX_LENGTH: 0x7fffffff,
+  #|    MAX_STRING_LENGTH: 0x1fffffe8,
+  #|  };
+  #|  const bufferMod = {
+  #|    Buffer: BufferImpl,
+  #|    SlowBuffer: BufferImpl,
+  #|    constants: bufferConstants,
+  #|    INSPECT_MAX_BYTES: 50,
+  #|    kMaxLength: bufferConstants.MAX_LENGTH,
+  #|    kStringMaxLength: bufferConstants.MAX_STRING_LENGTH,
+  #|  };
   #|
   #|  const envObj = (() => {
   #|    try {
@@ -759,68 +770,14 @@ fn heme_main_node_builtins_core_js() -> String {
   #|  };
   #|  fsMod.promises = fsPromisesMod;
   #|
-  #|  const cryptoMod = {
-  #|    randomBytes(size) {
-  #|      const n = Number(size) || 0;
-  #|      if (n <= 0) return BufferImpl.alloc(0);
-  #|      const hex = rawRandomHex(String(n));
-  #|      if (!hex || hex.length !== n * 2) throw new Error('emoon: OS CSPRNG failed');
-  #|      return BufferImpl.from(hex, 'hex');
-  #|    },
-  #|    getRandomValues(typedArray) {
-  #|      if (!typedArray || !ArrayBuffer.isView(typedArray)) {
-  #|        throw new TypeError('The "typedArray" argument must be an instance of TypedArray');
-  #|      }
-  #|      if (typedArray instanceof DataView || typedArray instanceof Float32Array || typedArray instanceof Float64Array) {
-  #|        throw new TypeError('The "typedArray" argument must be an integer TypedArray');
-  #|      }
-  #|      const byteLen = typedArray.byteLength;
-  #|      if (byteLen > 65536) {
-  #|        throw new RangeError('The ArrayBufferView byte length exceeds 65536');
-  #|      }
-  #|      if (byteLen > 0) {
-  #|        const bytes = cryptoMod.randomBytes(byteLen);
-  #|        new Uint8Array(typedArray.buffer, typedArray.byteOffset, byteLen).set(bytes);
-  #|      }
-  #|      return typedArray;
-  #|    },
-  #|    randomUUID() {
-  #|      const b = cryptoMod.randomBytes(16);
-  #|      b[6] = (b[6] & 0x0f) | 0x40;
-  #|      b[8] = (b[8] & 0x3f) | 0x80;
-  #|      const h = b.toString('hex');
-  #|      return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20, 32)}`;
-  #|    },
-  #|    createHash(alg) {
-  #|      const a = String(alg || '').toLowerCase();
-  #|      if (a !== 'sha256' && a !== 'sha-256') {
-  #|        const err = new Error(`emoon: unsupported hash algorithm '${alg}'`);
-  #|        err.code = 'EMOON_UNSUPPORTED_HASH';
-  #|        throw err;
-  #|      }
-  #|      const chunks = [];
-  #|      return {
-  #|        update(data, enc) {
-  #|          if (typeof data === 'string') chunks.push(BufferImpl.from(data, enc || 'utf8').toString('utf8'));
-  #|          else if (data instanceof Uint8Array) chunks.push(BufferImpl.from(data).toString('utf8'));
-  #|          else chunks.push(String(data));
-  #|          return this;
-  #|        },
-  #|        digest(enc) {
-  #|          const hex = rawSha256Hex(chunks.join(''));
-  #|          if (enc === 'hex') return hex;
-  #|          if (enc === 'base64') return BufferImpl.from(hex, 'hex').toString('base64');
-  #|          return BufferImpl.from(hex, 'hex');
-  #|        },
-  #|      };
-  #|    },
-  #|  };
-  #|  cryptoMod.webcrypto = {
-  #|    getRandomValues: (arr) => cryptoMod.getRandomValues(arr),
-  #|    randomUUID: () => cryptoMod.randomUUID(),
-  #|  };
+  #|  const cryptoMod = new Proxy({}, {
+  #|    get(_target, prop) { return loadExtraBuiltins().crypto[prop]; },
+  #|  });
   #|  if (typeof globalThis.crypto !== 'object' || globalThis.crypto === null) {
-  #|    globalThis.crypto = cryptoMod.webcrypto;
+  #|    globalThis.crypto = {
+  #|      getRandomValues: (arr) => loadExtraBuiltins().crypto.getRandomValues(arr),
+  #|      randomUUID: () => loadExtraBuiltins().crypto.randomUUID(),
+  #|    };
   #|  }
 }
 

@@ -1,0 +1,173 @@
+name: PR 7 Unmodified 3-App Verification (draw.io / Gitify / Fiddle)
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    paths:
+      - "cmd/emoon/**"
+      - "electron_v2/**"
+      - "heme_renderer/**"
+      - "host_ffi/**"
+      - "tests/acceptance/pr7_async_io_http_crypto_safestorage.mjs"
+      - ".github/workflows/pr7-three-apps-verify.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify-three-apps-linux-amd64:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+      DRAWIO_VERSION: "33.0.9"
+      GITIFY_VERSION: "8.3.0"
+      FIDDLE_VERSION: "0.39.0"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install native build & Xvfb dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential binutils pkg-config \
+            libx11-dev libwayland-dev libssl-dev libzstd-dev \
+            libegl1-mesa-dev libgles2-mesa-dev libxkbcommon-dev \
+            libpango1.0-dev libfontconfig1-dev fontconfig \
+            fonts-dejavu-core fonts-noto-cjk fonts-liberation xvfb xauth x11-utils
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Install MoonBit CLI
+        run: |
+          curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
+          echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
+
+      - name: Bootstrap locked workspace & build standalone heme emoon.exe
+        run: |
+          set -euo pipefail
+          bash scripts/bootstrap_workspace.sh --mode locked --lock "$PWD/integration.lock.json"
+          make -C native/packed unpack CXX=/nonexistent/c++
+          moon update
+          if ! moon build --target native --release cmd/emoon >/tmp/moon-build.log 2>&1; then
+            awk '/^Warning: \[/{skip=1; next} skip && /^[[:space:]]*─+╯[[:space:]]*$/{skip=0; next} !skip' /tmp/moon-build.log | tail -n 300 >&2
+            exit 1
+          fi
+          EMOON_BIN="$PWD/_build/native/release/build/f4ah6o/emoon/cmd/emoon/emoon.exe"
+          test -x "$EMOON_BIN"
+          node scripts/audit_no_libnode.mjs --binary "$EMOON_BIN"
+          node scripts/audit_no_cpp_runtime.mjs --binary "$EMOON_BIN" --out _work/pr7-traces/audit-standalone.json
+
+      - name: Download & extract unmodified draw.io Desktop v33.0.9, Gitify v8.3.0, Electron Fiddle v0.39.0
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/apps/drawio-deb /tmp/apps/drawio \
+                   /tmp/apps/gitify-deb /tmp/apps/gitify \
+                   /tmp/apps/fiddle-deb /tmp/apps/fiddle
+
+          extract_deb_asar() {
+            local deb_url="$1"
+            local deb_file="$2"
+            local deb_dir="$3"
+            local out_dir="$4"
+            echo "Downloading $deb_url"
+            curl -fsSL -H "Authorization: Bearer ${GH_TOKEN}" "$deb_url" -o "$deb_file"
+            dpkg-deb -x "$deb_file" "$deb_dir"
+            local asar
+            asar="$(find "$deb_dir" -name 'app.asar' -type f | head -n 1)"
+            test -n "$asar" && test -f "$asar"
+            npx --yes @electron/asar extract "$asar" "$out_dir"
+            if [ -d "${asar}.unpacked" ]; then
+              cp -a "${asar}.unpacked/." "$out_dir/"
+            fi
+            ls -la "$out_dir"
+          }
+
+          DRAWIO_URL="https://github.com/jgraph/drawio-desktop/releases/download/v${DRAWIO_VERSION}/drawio-amd64-${DRAWIO_VERSION}.deb"
+          GITIFY_URL="$(gh release view "v${GITIFY_VERSION}" --repo gitify-app/gitify --json assets --jq '.assets[] | select(.name | test("amd64\\.deb$")) | .url' | head -n 1)"
+          FIDDLE_URL="https://github.com/electron/fiddle/releases/download/v${FIDDLE_VERSION}/electron-fiddle_${FIDDLE_VERSION}_amd64.deb"
+
+          extract_deb_asar "$DRAWIO_URL" /tmp/apps/drawio.deb /tmp/apps/drawio-deb /tmp/apps/drawio
+          extract_deb_asar "$GITIFY_URL" /tmp/apps/gitify.deb /tmp/apps/gitify-deb /tmp/apps/gitify
+          extract_deb_asar "$FIDDLE_URL" /tmp/apps/fiddle.deb /tmp/apps/fiddle-deb /tmp/apps/fiddle
+
+      - name: Run 5 independent reachability & stability runs per unmodified app (Xvfb)
+        run: |
+          set -euo pipefail
+          EMOON_BIN="$PWD/_build/native/release/build/f4ah6o/emoon/cmd/emoon/emoon.exe"
+          mkdir -p _work/pr7-traces
+          node - <<'EOF'
+          import { spawnSync } from 'node:child_process';
+          import { mkdirSync, writeFileSync } from 'node:fs';
+
+          const bin = process.env.PWD + '/_build/native/release/build/f4ah6o/emoon/cmd/emoon/emoon.exe';
+          const apps = [
+            { name: 'drawio-desktop-v33.0.9', dir: '/tmp/apps/drawio' },
+            { name: 'gitify-v8.3.0', dir: '/tmp/apps/gitify' },
+            { name: 'electron-fiddle-v0.39.0', dir: '/tmp/apps/fiddle' },
+          ];
+          const RUNS = 5;
+          const summary = {};
+          let failed = false;
+
+          for (const app of apps) {
+            const runs = [];
+            for (let i = 1; i <= RUNS; i++) {
+              const userData = `/tmp/pr7-ud-${app.name}-r${i}`;
+              mkdirSync(userData, { recursive: true });
+              const t0 = Date.now();
+              const res = spawnSync(
+                'xvfb-run',
+                ['-a', '-s', '-screen 0 1280x800x24 -nolisten tcp', 'timeout', '-s', 'TERM', '15s', bin, '--app-dir', app.dir],
+                {
+                  encoding: 'utf8',
+                  timeout: 30000,
+                  env: {
+                    ...process.env,
+                    EMOON_USER_DATA_DIR: userData,
+                    EMOON_RENDERER_DIAGNOSTICS: '1',
+                    LIBGL_ALWAYS_SOFTWARE: '1',
+                    MESA_GL_VERSION_OVERRIDE: '3.3',
+                  },
+                },
+              );
+              const elapsedMs = Date.now() - t0;
+              const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+              writeFileSync(`_work/pr7-traces/${app.name}-run${i}.log`, combined);
+              const rc = res.status;
+              const crashed = rc !== 0 && rc !== 124 && rc !== 143;
+              const fatalStartup = /manifest resolve error|failed to launch app entry|startup error/.test(combined);
+              const hemeMainEntryErr = combined.match(/emoon: heme main entry error:[^\n]*/)?.[0] || null;
+              const unimplApis = [...new Set([...combined.matchAll(/EMOON_UNIMPLEMENTED_API[^\n]*/g)].map((m) => m[0]))];
+              const ok = !crashed && !fatalStartup && !hemeMainEntryErr;
+              if (!ok) failed = true;
+              runs.push({ run: i, rc, elapsedMs, ok, crashed, fatalStartup, hemeMainEntryErr, unimplApis });
+              console.log(`[${app.name} run ${i}/${RUNS}] rc=${rc} elapsed=${elapsedMs}ms ok=${ok} mainErr=${hemeMainEntryErr || 'none'}`);
+            }
+            summary[app.name] = {
+              passed: runs.filter((r) => r.ok).length,
+              total: RUNS,
+              runs,
+            };
+          }
+          writeFileSync('_work/pr7-traces/summary.json', JSON.stringify(summary, null, 2));
+          console.log(JSON.stringify(summary, null, 2));
+          if (failed) {
+            console.error('One or more unmodified app runs failed reachability/stability checks.');
+            process.exit(1);
+          }
+          EOF
+
+      - name: Upload PR 7 3-app reachability traces & logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pr7-three-apps-traces
+          if-no-files-found: warn
+          path: _work/pr7-traces/*
