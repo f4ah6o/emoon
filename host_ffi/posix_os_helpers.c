@@ -12,6 +12,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/wait.h>
@@ -732,4 +733,205 @@ int32_t emoon_ffi_fd_write(int32_t fd, moonbit_bytes_t data, int32_t len) {
 int32_t emoon_ffi_fd_close(int32_t fd) {
   if (fd < 3) return -1;
   return close(fd) == 0 ? 0 : -1;
+}
+
+static void set_nonblock_cloexec(int fd) {
+  if (fd < 0) return;
+  int fl = fcntl(fd, F_GETFL, 0);
+  if (fl >= 0) fcntl(fd, F_SETFL, fl | O_NONBLOCK);
+  int fdfl = fcntl(fd, F_GETFD, 0);
+  if (fdfl >= 0) fcntl(fd, F_SETFD, fdfl | FD_CLOEXEC);
+}
+
+moonbit_bytes_t emoon_ffi_spawn_async(
+    moonbit_bytes_t exe, int32_t exe_len,
+    moonbit_bytes_t packed_argv, int32_t argv_len, int32_t argc,
+    moonbit_bytes_t cwd, int32_t cwd_len,
+    moonbit_bytes_t packed_env, int32_t env_len, int32_t envc,
+    int32_t use_stdin_pipe, int32_t use_ipc) {
+  signal(SIGPIPE, SIG_IGN);
+  char* exe_s = copy_cstr(exe, exe_len);
+  char* cwd_s = (cwd != NULL && cwd_len > 0) ? copy_cstr(cwd, cwd_len) : NULL;
+  char* argv_backing = NULL;
+  char* env_backing = NULL;
+  char** argv = unpack_nul_array((const uint8_t*)packed_argv, argv_len, argc, &argv_backing);
+  char** envp = envc > 0
+      ? unpack_nul_array((const uint8_t*)packed_env, env_len, envc, &env_backing)
+      : NULL;
+
+  int in_pipe[2] = {-1, -1};
+  int out_pipe[2] = {-1, -1};
+  int err_pipe[2] = {-1, -1};
+  int ipc_pair[2] = {-1, -1};
+  char** child_envp = NULL;
+  char ipc_fd_env[64];
+  static char ipc_ser_env[] = "NODE_CHANNEL_SERIALIZATION_MODE=json";
+
+  int setup_ok = (exe_s != NULL && argv != NULL && pipe(out_pipe) == 0 && pipe(err_pipe) == 0);
+  if (setup_ok && use_stdin_pipe) {
+    setup_ok = (pipe(in_pipe) == 0);
+  }
+  if (setup_ok && use_ipc) {
+    setup_ok = (socketpair(AF_UNIX, SOCK_STREAM, 0, ipc_pair) == 0 && ipc_pair[1] >= 3);
+  }
+
+  if (setup_ok && use_ipc) {
+    snprintf(ipc_fd_env, sizeof(ipc_fd_env), "NODE_CHANNEL_FD=%d", ipc_pair[1]);
+#ifdef __APPLE__
+    char** src_env = envp ? envp : *_NSGetEnviron();
+#else
+    char** src_env = envp ? envp : environ;
+#endif
+    size_t count = 0;
+    if (src_env) {
+      while (src_env[count] != NULL) count++;
+    }
+    child_envp = (char**)calloc(count + 3, sizeof(char*));
+    if (!child_envp) {
+      setup_ok = 0;
+    } else {
+      size_t dst = 0;
+      if (src_env) {
+        for (size_t i = 0; i < count; i++) {
+          if (strncmp(src_env[i], "NODE_CHANNEL_FD=", 16) == 0 ||
+              strncmp(src_env[i], "NODE_CHANNEL_SERIALIZATION_MODE=", 32) == 0) {
+            continue;
+          }
+          child_envp[dst++] = src_env[i];
+        }
+      }
+      child_envp[dst++] = ipc_fd_env;
+      child_envp[dst++] = ipc_ser_env;
+      child_envp[dst] = NULL;
+    }
+  }
+
+  if (!setup_ok) {
+    if (in_pipe[0] >= 0) close(in_pipe[0]);
+    if (in_pipe[1] >= 0) close(in_pipe[1]);
+    if (out_pipe[0] >= 0) close(out_pipe[0]);
+    if (out_pipe[1] >= 0) close(out_pipe[1]);
+    if (err_pipe[0] >= 0) close(err_pipe[0]);
+    if (err_pipe[1] >= 0) close(err_pipe[1]);
+    if (ipc_pair[0] >= 0) close(ipc_pair[0]);
+    if (ipc_pair[1] >= 0) close(ipc_pair[1]);
+    free(child_envp);
+    free(exe_s); free(cwd_s); free(argv); free(argv_backing); free(envp); free(env_backing);
+    static const char err_json[] = "{\"ok\":false,\"error\":\"pipe or alloc failed\"}";
+    moonbit_bytes_t res = moonbit_make_bytes((int32_t)(sizeof(err_json) - 1), 0);
+    memcpy(res, err_json, sizeof(err_json) - 1);
+    return res;
+  }
+
+  pid_t pid = fork();
+  if (pid < 0) {
+    if (in_pipe[0] >= 0) close(in_pipe[0]);
+    if (in_pipe[1] >= 0) close(in_pipe[1]);
+    close(out_pipe[0]); close(out_pipe[1]);
+    close(err_pipe[0]); close(err_pipe[1]);
+    if (ipc_pair[0] >= 0) close(ipc_pair[0]);
+    if (ipc_pair[1] >= 0) close(ipc_pair[1]);
+    free(child_envp);
+    free(exe_s); free(cwd_s); free(argv); free(argv_backing); free(envp); free(env_backing);
+    static const char err_json[] = "{\"ok\":false,\"error\":\"fork failed\"}";
+    moonbit_bytes_t res = moonbit_make_bytes((int32_t)(sizeof(err_json) - 1), 0);
+    memcpy(res, err_json, sizeof(err_json) - 1);
+    return res;
+  }
+
+  if (pid == 0) {
+    close(out_pipe[0]);
+    close(err_pipe[0]);
+    dup2(out_pipe[1], STDOUT_FILENO);
+    dup2(err_pipe[1], STDERR_FILENO);
+    close(out_pipe[1]);
+    close(err_pipe[1]);
+    if (use_stdin_pipe && in_pipe[0] >= 0) {
+      close(in_pipe[1]);
+      dup2(in_pipe[0], STDIN_FILENO);
+      close(in_pipe[0]);
+    } else {
+      int devnull = open("/dev/null", O_RDONLY);
+      if (devnull >= 0) {
+        dup2(devnull, STDIN_FILENO);
+        close(devnull);
+      }
+    }
+    if (use_ipc && ipc_pair[1] >= 0) {
+      close(ipc_pair[0]);
+      fcntl(ipc_pair[1], F_SETFD, 0);
+    }
+    if (cwd_s && chdir(cwd_s) != 0) _exit(127);
+    char** exec_env = child_envp ? child_envp : envp;
+    if (exec_env) {
+#ifdef __APPLE__
+      *_NSGetEnviron() = exec_env;
+#else
+      environ = exec_env;
+#endif
+    }
+    if (strchr(exe_s, '/') != NULL) {
+      if (exec_env) execve(exe_s, argv, exec_env);
+      else execv(exe_s, argv);
+    } else {
+      execvp(exe_s, argv);
+    }
+    _exit(127);
+  }
+
+  close(out_pipe[1]);
+  close(err_pipe[1]);
+  if (in_pipe[0] >= 0) close(in_pipe[0]);
+  if (ipc_pair[1] >= 0) close(ipc_pair[1]);
+
+  set_nonblock_cloexec(out_pipe[0]);
+  set_nonblock_cloexec(err_pipe[0]);
+  if (in_pipe[1] >= 0) set_nonblock_cloexec(in_pipe[1]);
+  if (ipc_pair[0] >= 0) set_nonblock_cloexec(ipc_pair[0]);
+
+  free(child_envp);
+  free(exe_s); free(cwd_s); free(argv); free(argv_backing); free(envp); free(env_backing);
+
+  char buf[160];
+  int n = snprintf(
+      buf, sizeof(buf),
+      "{\"ok\":true,\"pid\":%d,\"stdinFd\":%d,\"stdoutFd\":%d,\"stderrFd\":%d,\"ipcFd\":%d}",
+      (int)pid, in_pipe[1], out_pipe[0], err_pipe[0], ipc_pair[0]);
+  if (n < 0 || (size_t)n >= sizeof(buf)) return moonbit_make_bytes(0, 0);
+  moonbit_bytes_t res = moonbit_make_bytes(n, 0);
+  memcpy(res, buf, (size_t)n);
+  return res;
+}
+
+moonbit_bytes_t emoon_ffi_waitpid_nonblock(int32_t pid) {
+  if (pid <= 0) {
+    static const char err_j[] = "{\"running\":false,\"status\":-1,\"signal\":0,\"error\":true}";
+    moonbit_bytes_t out = moonbit_make_bytes((int32_t)(sizeof(err_j) - 1), 0);
+    memcpy(out, err_j, sizeof(err_j) - 1);
+    return out;
+  }
+  int wstatus = 0;
+  pid_t r = waitpid((pid_t)pid, &wstatus, WNOHANG);
+  char buf[128];
+  int n;
+  if (r == 0) {
+    n = snprintf(buf, sizeof(buf), "{\"running\":true}");
+  } else if (r == (pid_t)pid) {
+    int exit_code = -1;
+    int term_sig = 0;
+    if (WIFEXITED(wstatus)) exit_code = WEXITSTATUS(wstatus);
+    else if (WIFSIGNALED(wstatus)) term_sig = WTERMSIG(wstatus);
+    n = snprintf(buf, sizeof(buf), "{\"running\":false,\"status\":%d,\"signal\":%d}", exit_code, term_sig);
+  } else {
+    n = snprintf(buf, sizeof(buf), "{\"running\":false,\"status\":-1,\"signal\":0,\"error\":true}");
+  }
+  if (n < 0 || (size_t)n >= sizeof(buf)) return moonbit_make_bytes(0, 0);
+  moonbit_bytes_t out = moonbit_make_bytes(n, 0);
+  memcpy(out, buf, (size_t)n);
+  return out;
+}
+
+int32_t emoon_ffi_kill_pid(int32_t pid, int32_t sig) {
+  if (pid <= 0 || sig < 0) return -1;
+  return kill((pid_t)pid, sig) == 0 ? 0 : -1;
 }

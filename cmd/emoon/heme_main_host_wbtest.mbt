@@ -130,4 +130,49 @@ test "split heme_main bootstrap and electron factory execute cleanly in heme rea
     Ok(_) => ()
     Err(e) => fail("cjs-esm interop test failed: " + e)
   }
+  let crypto_spawn_test_js =
+    #|(() => {
+    #|  const arr = new Uint8Array(16);
+    #|  const ret = globalThis.crypto.getRandomValues(arr);
+    #|  if (ret !== arr) throw new Error('getRandomValues did not return target array');
+    #|  const uuid = globalThis.crypto.randomUUID();
+    #|  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(uuid)) {
+    #|    throw new Error('invalid uuid: ' + uuid);
+    #|  }
+    #|  const code = `
+    #|    const cp = require('node:child_process');
+    #|    const child = cp.spawn('/bin/sh', ['-c', 'printf hello; printf err >&2']);
+    #|    if (typeof child.stdout.resume !== 'function') throw new Error('stdout.resume missing');
+    #|    if (typeof child.stderr.resume !== 'function') throw new Error('stderr.resume missing');
+    #|    let out = '';
+    #|    let err = '';
+    #|    let closed = null;
+    #|    child.stdout.on('data', (c) => { out += c.toString('utf8'); });
+    #|    child.stderr.on('data', (c) => { err += c.toString('utf8'); });
+    #|    child.on('close', (code) => { closed = code; });
+    #|    globalThis.__wbSpawnState = () => ({ out, err, closed });
+    #|  `;
+    #|  const rc = globalThis.__emoonNodeCliRun(JSON.stringify({ cwd: '/tmp', execPath: 'emoon', args: ['-e', code] }));
+    #|  if (rc !== 0) throw new Error('cli run rc=' + rc);
+    #|  const deadline = Date.now() + 5000;
+    #|  while (Date.now() < deadline) {
+    #|    globalThis.__emoonMainPollFds();
+    #|    const st = globalThis.__wbSpawnState();
+    #|    if (st.closed !== null) {
+    #|      if (st.closed !== 0 || st.out !== 'hello' || st.err !== 'err') {
+    #|        throw new Error('unexpected spawn state: ' + JSON.stringify(st));
+    #|      }
+    #|      return 0;
+    #|    }
+    #|  }
+    #|  throw new Error('spawn did not close in poll loop');
+    #|})()
+  match
+    (realm.eval_script)(
+      "if (" + crypto_spawn_test_js + " !== 0) throw new Error('nonzero');",
+      "<wbtest-crypto-and-spawn>",
+    ) {
+    Ok(_) => ()
+    Err(e) => fail("crypto & spawn test failed: " + e)
+  }
 }

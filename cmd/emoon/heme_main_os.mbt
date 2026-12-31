@@ -235,6 +235,73 @@ fn install_heme_os_host_functions(
       _ => "{\"status\":-1,\"error\":\"invalid spawnSync request\",\"stdoutB64\":\"\",\"stderrB64\":\"\"}"
     }
   }))
+  ignore((realm.install_host_function)("__emoonMainSpawnAsync", fn(req_json) {
+    match (try { @json.parse(req_json) } catch { _ => Json::null() }) {
+      Object(obj) => {
+        let exe = match obj.get("exe") {
+          Some(String(s)) => s
+          _ => ""
+        }
+        let argv : Array[String] = [exe]
+        match obj.get("args") {
+          Some(Array(items)) =>
+            for item in items {
+              if item is String(s) {
+                argv.push(s)
+              }
+            }
+          _ => ()
+        }
+        let cwd = match obj.get("cwd") {
+          Some(String(s)) => s
+          _ => ""
+        }
+        let env_pairs : Array[String] = []
+        match obj.get("env") {
+          Some(Array(items)) =>
+            for item in items {
+              if item is String(s) {
+                env_pairs.push(s)
+              }
+            }
+          _ => ()
+        }
+        let use_stdin = match obj.get("useStdinPipe") {
+          Some(True) => true
+          _ => false
+        }
+        let use_ipc = match obj.get("useIpc") {
+          Some(True) => true
+          _ => false
+        }
+        @host_ffi.spawn_async_json(exe, argv, cwd, env_pairs, use_stdin, use_ipc)
+      }
+      _ => "{\"ok\":false,\"error\":\"invalid spawn request\"}"
+    }
+  }))
+  ignore((realm.install_host_function)("__emoonMainWaitpid", fn(pid_str) {
+    @host_ffi.waitpid_nonblock_json(parse_int_decimal(pid_str))
+  }))
+  ignore((realm.install_host_function)("__emoonMainKill", fn(req_json) {
+    match (try { @json.parse(req_json) } catch { _ => Json::null() }) {
+      Array([Number(pid_n, ..), Number(sig_n, ..)]) =>
+        if @host_ffi.kill_pid(pid_n.to_int(), sig_n.to_int()) { "true" } else { "false" }
+      _ => "false"
+    }
+  }))
+  ignore((realm.install_host_function)("__emoonMainFdRead", fn(fd_str) {
+    @host_ffi.fd_read_nonblock(parse_int_decimal(fd_str))
+  }))
+  ignore((realm.install_host_function)("__emoonMainFdWrite", fn(req_json) {
+    match (try { @json.parse(req_json) } catch { _ => Json::null() }) {
+      Array([Number(fd_n, ..), String(text)]) =>
+        if @host_ffi.fd_write_all(fd_n.to_int(), text) { "true" } else { "false" }
+      _ => "false"
+    }
+  }))
+  ignore((realm.install_host_function)("__emoonMainFdClose", fn(fd_str) {
+    if @host_ffi.fd_close(parse_int_decimal(fd_str)) { "true" } else { "false" }
+  }))
   ignore((realm.install_host_function)("__emoonMainNowMs", fn(_unused) {
     @host_ffi.now_ms().to_string()
   }))

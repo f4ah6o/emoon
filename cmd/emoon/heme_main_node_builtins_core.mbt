@@ -767,6 +767,23 @@ fn heme_main_node_builtins_core_js() -> String {
   #|      if (!hex || hex.length !== n * 2) throw new Error('emoon: OS CSPRNG failed');
   #|      return BufferImpl.from(hex, 'hex');
   #|    },
+  #|    getRandomValues(typedArray) {
+  #|      if (!typedArray || !ArrayBuffer.isView(typedArray)) {
+  #|        throw new TypeError('The "typedArray" argument must be an instance of TypedArray');
+  #|      }
+  #|      if (typedArray instanceof DataView || typedArray instanceof Float32Array || typedArray instanceof Float64Array) {
+  #|        throw new TypeError('The "typedArray" argument must be an integer TypedArray');
+  #|      }
+  #|      const byteLen = typedArray.byteLength;
+  #|      if (byteLen > 65536) {
+  #|        throw new RangeError('The ArrayBufferView byte length exceeds 65536');
+  #|      }
+  #|      if (byteLen > 0) {
+  #|        const bytes = cryptoMod.randomBytes(byteLen);
+  #|        new Uint8Array(typedArray.buffer, typedArray.byteOffset, byteLen).set(bytes);
+  #|      }
+  #|      return typedArray;
+  #|    },
   #|    randomUUID() {
   #|      const b = cryptoMod.randomBytes(16);
   #|      b[6] = (b[6] & 0x0f) | 0x40;
@@ -798,6 +815,13 @@ fn heme_main_node_builtins_core_js() -> String {
   #|      };
   #|    },
   #|  };
+  #|  cryptoMod.webcrypto = {
+  #|    getRandomValues: (arr) => cryptoMod.getRandomValues(arr),
+  #|    randomUUID: () => cryptoMod.randomUUID(),
+  #|  };
+  #|  if (typeof globalThis.crypto !== 'object' || globalThis.crypto === null) {
+  #|    globalThis.crypto = cryptoMod.webcrypto;
+  #|  }
 }
 
 ///|

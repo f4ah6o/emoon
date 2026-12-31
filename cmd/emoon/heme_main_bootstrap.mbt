@@ -27,6 +27,9 @@ fn heme_main_bootstrap_prologue_js() -> String {
   #|  const rawRandomHex = globalThis.__emoonMainRandomHex;
   #|  const rawSha256Hex = globalThis.__emoonMainSha256Hex;
   #|  const rawSpawnSync = globalThis.__emoonMainSpawnSync;
+  #|  const rawSpawnAsync = globalThis.__emoonMainSpawnAsync;
+  #|  const rawWaitpid = globalThis.__emoonMainWaitpid;
+  #|  const rawKill = globalThis.__emoonMainKill;
   #|  const rawNowMs = globalThis.__emoonMainNowMs;
   #|  const rawLog = globalThis.__emoonMainLog;
   #|  const rawExit = globalThis.__emoonMainExit;
@@ -59,6 +62,9 @@ fn heme_main_bootstrap_prologue_js() -> String {
   #|  delete globalThis.__emoonMainRandomHex;
   #|  delete globalThis.__emoonMainSha256Hex;
   #|  delete globalThis.__emoonMainSpawnSync;
+  #|  delete globalThis.__emoonMainSpawnAsync;
+  #|  delete globalThis.__emoonMainWaitpid;
+  #|  delete globalThis.__emoonMainKill;
   #|  delete globalThis.__emoonMainNowMs;
   #|  delete globalThis.__emoonMainLog;
   #|  delete globalThis.__emoonMainExit;
@@ -244,6 +250,7 @@ fn heme_main_ipc_bridge_js() -> String {
   #|  };
   #|  globalThis.__emoonMainHasWork = () => {
   #|    if (immediates.length > 0 || replyOutbox.length > 0 || notifyOutbox.length > 0) return true;
+  #|    if (typeof globalThis.__emoonMainHasActiveFds === 'function' && globalThis.__emoonMainHasActiveFds()) return true;
   #|    for (const entry of timers.values()) {
   #|      if (entry.keepAlive) return true;
   #|    }
