@@ -319,7 +319,8 @@ fn heme_main_bootstrap_js() -> String {
     #|        }
     #|      }
     #|      toString() {
-    #|        return this._entries.map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`).join('&');
+    #|        const enc = (s) => encodeURIComponent(s).replace(/%20/g, '+');
+    #|        return this._entries.map(([k, v]) => `${enc(k)}=${enc(v)}`).join('&');
     #|      }
     #|    };
     #|  }
