@@ -84,11 +84,50 @@ test "split heme_main bootstrap and electron factory execute cleanly in heme rea
     ),
     Some("true"),
   )
-  assert_eq(
-    (realm.eval_json)(
-      "globalThis.__emoonNodeCliRun(JSON.stringify({ cwd: '/tmp', execPath: 'emoon', args: ['-e', 'const fs = require(\"fs\"); const os = require(\"os\"); const path = require(\"path\"); const dir = path.join(os.tmpdir(), \"emoon-cjs-esm-interop-\" + Date.now() + \"-\" + Math.random().toString(16).slice(2)); fs.mkdirSync(dir, { recursive: true }); const cjsPath = path.join(dir, \"cjs.cjs\"); const esmPath = path.join(dir, \"esm.mjs\"); const entryPath = path.join(dir, \"entry.mjs\"); fs.writeFileSync(cjsPath, \"Object.defineProperty(exports, \\'__esModule\\', { value: true }); let lazyHits = 0; Object.defineProperty(exports, \\'autoUpdater\\', { enumerable: true, get() { return { ok: true }; } }); Object.defineProperty(exports, \\'neverTouch\\', { enumerable: true, get() { lazyHits++; throw new Error(\\'eager getter invoked\\'); } }); exports.getHits = () => lazyHits;\\n\"); fs.writeFileSync(esmPath, \"export default 42; export const named = \\'ok\\';\\n\"); fs.writeFileSync(entryPath, \"import cjsPkg, { autoUpdater } from \\'./cjs.cjs\\'; import esmDef, { named } from \\'./esm.mjs\\'; const { autoUpdater: fromDef } = cjsPkg; if (!fromDef || !fromDef.ok || !autoUpdater || !autoUpdater.ok || cjsPkg.getHits() !== 0 || esmDef !== 42 || named !== \\'ok\\') throw new Error(\\'interop mismatch\\');\\n\"); try { require(entryPath); } finally { try { fs.unlinkSync(cjsPath); } catch {} try { fs.unlinkSync(esmPath); } catch {} try { fs.unlinkSync(entryPath); } catch {} }'] })) === 0",
+  let interop_test_js =
+    #|(() => {
+    #|  const code = `
+    #|    const fs = require('fs');
+    #|    const os = require('os');
+    #|    const path = require('path');
+    #|    const dir = path.join(os.tmpdir(), 'emoon-cjs-esm-interop-' + Date.now() + '-' + Math.random().toString(16).slice(2));
+    #|    fs.mkdirSync(dir, { recursive: true });
+    #|    const cjsPath = path.join(dir, 'cjs.cjs');
+    #|    const esmPath = path.join(dir, 'esm.mjs');
+    #|    const entryPath = path.join(dir, 'entry.mjs');
+    #|    fs.writeFileSync(cjsPath, [
+    #|      "Object.defineProperty(exports, '__esModule', { value: true });",
+    #|      "let lazyHits = 0;",
+    #|      "Object.defineProperty(exports, 'autoUpdater', { enumerable: true, get() { return { ok: true }; } });",
+    #|      "Object.defineProperty(exports, 'neverTouch', { enumerable: true, get() { lazyHits++; throw new Error('eager getter invoked'); } });",
+    #|      "exports.getHits = () => lazyHits;",
+    #|    ].join('\\n'));
+    #|    fs.writeFileSync(esmPath, "export default 42; export const named = 'ok';");
+    #|    fs.writeFileSync(entryPath, [
+    #|      "import cjsPkg, { autoUpdater } from './cjs.cjs';",
+    #|      "import esmDef, { named } from './esm.mjs';",
+    #|      "const { autoUpdater: fromDef } = cjsPkg;",
+    #|      "if (!fromDef || !fromDef.ok) throw new Error('missing default destructure');",
+    #|      "if (!autoUpdater || !autoUpdater.ok) throw new Error('missing named getter');",
+    #|      "if (cjsPkg.getHits() !== 0) throw new Error('eager getter hit');",
+    #|      "if (esmDef !== 42 || named !== 'ok') throw new Error('esm interop mismatch');",
+    #|    ].join('\\n'));
+    #|    try {
+    #|      require(entryPath);
+    #|    } finally {
+    #|      try { fs.unlinkSync(cjsPath); } catch {}
+    #|      try { fs.unlinkSync(esmPath); } catch {}
+    #|      try { fs.unlinkSync(entryPath); } catch {}
+    #|    }
+    #|  `;
+    #|  return globalThis.__emoonNodeCliRun(JSON.stringify({ cwd: '/tmp', execPath: 'emoon', args: ['-e', code] }));
+    #|})()
+  match
+    (realm.eval_script)(
+      "if (" + interop_test_js + " !== 0) throw new Error('nonzero');",
       "<wbtest-cjs-esm-interop>",
-    ),
-    Some("true"),
-  )
+    ) {
+    Ok(_) => ()
+    Err(e) => fail("cjs-esm interop test failed: " + e)
+  }
 }
