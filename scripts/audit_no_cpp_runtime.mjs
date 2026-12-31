@@ -81,30 +81,46 @@ if (targetKind === 'archive') {
 
 const prohibitedNeeded = neededLibs.filter((lib) => PROHIBITED_LIB_RE.test(lib))
 
+function extractSymbolName(line) {
+  const trimmed = line.trim()
+  if (!trimmed || trimmed.endsWith(':')) return ''
+  const parts = trimmed.split(/\s+/)
+  return parts[parts.length - 1] || ''
+}
+
 const PROHIBITED_SYMBOL_PATTERNS = [
-  { id: 'gxx_personality_v0', re: /__gxx_personality_v0/ },
-  { id: 'cxa_throw', re: /__cxa_throw\b/ },
-  { id: 'cxa_begin_catch', re: /__cxa_begin_catch\b/ },
-  { id: 'cxa_allocate_exception', re: /__cxa_allocate_exception\b/ },
-  { id: 'std_mangled', re: /\b_ZSt[0-9A-Za-z_]+/ },
-  { id: 'cxx_operator_new_delete', re: /\b_Zn[wa][mj]\b|\b_ZdlPv\b|\b_ZdaPv\b/ },
-  { id: 'emoon_packed_cpp_ns', re: /_ZN5emoon6packed|emoon::packed::/ },
+  { id: 'gxx_personality_v0', re: /^_?__gxx_personality_v0(?:@|$)/ },
+  { id: 'cxa_throw', re: /^_?__cxa_throw(?:@|$)/ },
+  { id: 'cxa_begin_catch', re: /^_?__cxa_begin_catch(?:@|$)/ },
+  { id: 'cxa_allocate_exception', re: /^_?__cxa_allocate_exception(?:@|$)/ },
+  { id: 'std_mangled', re: /^_?_ZSt[0-9A-Za-z_]+/ },
+  { id: 'cxx_operator_new_delete', re: /^_?_Zn[wa][mj](?:@|$)|^_?_ZdlPv(?:@|$)|^_?_ZdaPv(?:@|$)/ },
+  { id: 'emoon_packed_cpp_ns', re: /^_?_ZN5emoon6packed/ },
 ]
 if (targetKind === 'archive') {
   PROHIBITED_SYMBOL_PATTERNS.push({
     id: 'itanium_cpp_mangled',
-    re: /\b_Z[A-Z0-9_]+/,
+    re: /^_?_Z[A-Z0-9_]+/,
   })
 }
 
 const symbolFindings = {}
+const symbolSamples = {}
 const symLines = symText.split('\n')
 for (const { id, re } of PROHIBITED_SYMBOL_PATTERNS) {
   let hits = 0
+  const samples = []
   for (const line of symLines) {
-    if (re.test(line)) hits++
+    const sym = extractSymbolName(line)
+    if (sym && re.test(sym)) {
+      hits++
+      if (samples.length < 10) samples.push(sym)
+    }
   }
-  if (hits > 0) symbolFindings[id] = hits
+  if (hits > 0) {
+    symbolFindings[id] = hits
+    symbolSamples[id] = samples
+  }
 }
 
 const totalFindings = prohibitedNeeded.length + Object.keys(symbolFindings).length
@@ -119,6 +135,7 @@ const report = {
   neededLibs,
   prohibitedNeeded,
   symbolFindings,
+  symbolSamples,
   totalFindingCategories: totalFindings,
   passed: expectCpp ? totalFindings > 0 : totalFindings === 0,
 }
