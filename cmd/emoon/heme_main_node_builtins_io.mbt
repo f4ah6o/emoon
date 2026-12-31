@@ -114,6 +114,9 @@ fn heme_main_node_builtins_io_js() -> String {
   #|    );
   #|    return _extraBuiltinsCache;
   #|  }
+  #|  const lazyHttpMod = new Proxy({}, {
+  #|    get(_target, prop) { return loadExtraBuiltins().http[prop]; },
+  #|  });
   #|  for (const fk of ['Headers', 'Request', 'Response', 'fetch']) {
   #|    if (typeof globalThis[fk] !== 'function') {
   #|      Object.defineProperty(globalThis, fk, {
