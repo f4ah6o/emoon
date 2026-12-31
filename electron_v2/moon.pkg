@@ -6,6 +6,7 @@ import {
   "f4ah6o/emoon/display_list_gpui",
   "f4ah6o/gpui/diagnostics",
   "f4ah6o/gpui/headless_egl",
+  "f4ah6o/gpui/ubuntu",
   "f4ah6o/gpui/x11",
   "f4ah6o/gpui/platform",
   "f4ah6o/gpui/platform/macos",
@@ -23,7 +24,7 @@ pkgtype(kind: "library")
 options(
   link: {
     "native": {
-      "cc-link-flags": "-lX11 -lEGL -lGLESv2 -lxkbcommon -lpangoft2-1.0 -lpango-1.0 -lgobject-2.0 -lglib-2.0 -lfontconfig -lfreetype -lpthread -ldl -lm",
+      "cc-link-flags": "-lX11 -lwayland-client -lwayland-cursor -lwayland-egl -lEGL -lGLESv2 -lxkbcommon -lpangoft2-1.0 -lpango-1.0 -lgobject-2.0 -lglib-2.0 -lfontconfig -lfreetype -lpthread -ldl -lm",
     },
   },
 )

@@ -14,6 +14,7 @@ pub(all) struct NativeEvent {
 enum GpuiBackendHost {
   Headless(@headless_egl.Host)
   X11(@x11.Host)
+  Wayland(@ubuntu.Host)
   Macos(@macos.Host, Bool)
 }
 
@@ -25,7 +26,24 @@ fn GpuiBackendHost::backend_name(self : GpuiBackendHost) -> String {
   match self {
     Headless(_) => "gpui-headless-egl"
     X11(_) => "gpui-x11"
+    Wayland(_) => "gpui-wayland"
     Macos(_, _) => "gpui-macos"
+  }
+}
+
+///|
+fn GpuiBackendHost::window_scale(
+  self : GpuiBackendHost,
+  wid : @platform.WindowId,
+) -> Double {
+  match self {
+    Wayland(h) =>
+      match h.window_metrics(wid) {
+        Ok((_, _, scale)) if !scale.is_nan() && !scale.is_inf() && scale > 0.0 =>
+          scale
+        _ => 1.0
+      }
+    _ => 1.0
   }
 }
 
@@ -47,6 +65,11 @@ fn GpuiBackendHost::create_window(
       match h.create_window(width, height, title, visible~) {
         Ok(id) => Ok(id)
         Err(_) => Err("gpui x11 create_window failed")
+      }
+    Wayland(h) =>
+      match h.create_window(width, height, title, visible~) {
+        Ok(id) => Ok(id)
+        Err(_) => Err("gpui wayland create_window failed")
       }
     Macos(h, is_bg) =>
       match h.create_window(title, width.to_double(), height.to_double()) {
@@ -78,6 +101,11 @@ fn GpuiBackendHost::set_visible(
         Ok(_) => Ok(())
         Err(_) => Err("gpui x11 set_visible failed")
       }
+    Wayland(h) =>
+      match h.set_visible(wid, visible) {
+        Ok(_) => Ok(())
+        Err(_) => Err("gpui wayland set_visible failed")
+      }
     Macos(h, is_bg) => {
       if is_bg && visible {
         let _ = h.show_window_unfocused(wid)
@@ -104,6 +132,11 @@ fn GpuiBackendHost::set_title(
         Ok(_) => Ok(())
         Err(_) => Err("gpui x11 set_title failed")
       }
+    Wayland(h) =>
+      match h.set_title(wid, title) {
+        Ok(_) => Ok(())
+        Err(_) => Err("gpui wayland set_title failed")
+      }
     Macos(h, _) =>
       match h.set_title(wid, title) {
         Ok(_) => Ok(())
@@ -127,6 +160,11 @@ fn GpuiBackendHost::destroy_window(
       match h.destroy_window(wid) {
         Ok(_) => Ok(())
         Err(_) => Err("gpui x11 destroy_window failed")
+      }
+    Wayland(h) =>
+      match h.destroy_window(wid) {
+        Ok(_) => Ok(())
+        Err(_) => Err("gpui wayland destroy_window failed")
       }
     Macos(h, _) =>
       match h.destroy_window(wid) {
@@ -153,6 +191,11 @@ fn GpuiBackendHost::set_size(
       match h.set_size(wid, width, height) {
         Ok(_) => Ok(())
         Err(_) => Err("gpui x11 set_size failed")
+      }
+    Wayland(h) =>
+      match h.set_size(wid, width, height) {
+        Ok(_) => Ok(())
+        Err(_) => Err("gpui wayland set_size failed")
       }
     Macos(h, _) =>
       match h.set_size(wid, width.to_double(), height.to_double()) {
@@ -181,6 +224,11 @@ fn GpuiBackendHost::upload_image(
       match h.upload_image(resource_id, frame_index, width, height, rgba) {
         Ok(_) => Ok(())
         Err(_) => Err("gpui x11 upload_image failed")
+      }
+    Wayland(h) =>
+      match h.upload_image(resource_id, frame_index, width, height, rgba) {
+        Ok(_) => Ok(())
+        Err(_) => Err("gpui wayland upload_image failed")
       }
     Macos(h, _) =>
       match h.upload_image(resource_id, frame_index, width, height, rgba) {
@@ -227,6 +275,18 @@ fn GpuiBackendHost::present(
           }
         }
       }
+    Wayland(h) =>
+      match h.present(wid, snapshot) {
+        Err(err) if err.code() is @diagnostics.Busy => Ok(Deferred)
+        Ok(_) => Ok(Presented)
+        Err(err) => {
+          let code = err.code().label()
+          match err.message() {
+            Some(msg) => Err("gpui wayland present failed: \{code} (\{msg})")
+            None => Err("gpui wayland present failed: \{code}")
+          }
+        }
+      }
     Macos(h, _) =>
       match h.present(wid, snapshot) {
         Err(err) if err.code() is @diagnostics.Busy => Ok(Deferred)
@@ -252,17 +312,28 @@ fn GpuiBackendHost::present_and_capture(
     Headless(h) =>
       match h.present_and_capture(wid, snapshot) {
         Ok(frame) => Ok(frame)
-        Err(_) => Err("gpui headless_egl present_and_capture failed")
+        Err(err) =>
+          Err(
+            "gpui headless_egl present_and_capture failed: \{err.code().label()}",
+          )
       }
     X11(h) =>
       match h.present_and_capture(wid, snapshot) {
         Ok(frame) => Ok(frame)
-        Err(_) => Err("gpui x11 present_and_capture failed")
+        Err(err) =>
+          Err("gpui x11 present_and_capture failed: \{err.code().label()}")
+      }
+    Wayland(h) =>
+      match h.present_and_capture(wid, snapshot) {
+        Ok(frame) => Ok(frame)
+        Err(err) =>
+          Err("gpui wayland present_and_capture failed: \{err.code().label()}")
       }
     Macos(h, _) =>
       match h.present_and_capture(wid, snapshot) {
         Ok(frame) => Ok(frame)
-        Err(_) => Err("gpui macos present_and_capture failed")
+        Err(err) =>
+          Err("gpui macos present_and_capture failed: \{err.code().label()}")
       }
   }
 }
@@ -279,6 +350,11 @@ fn GpuiBackendHost::set_candidate_rect(
       match h.set_candidate_rect(wid, rect) {
         Ok(_) => Ok(())
         Err(_) => Err("gpui x11 set_candidate_rect failed")
+      }
+    Wayland(h) =>
+      match h.set_candidate_rect(wid, rect) {
+        Ok(_) => Ok(())
+        Err(_) => Err("gpui wayland set_candidate_rect failed")
       }
     Macos(h, _) =>
       match h.set_text_composition_caret(wid, rect) {
@@ -299,6 +375,11 @@ fn GpuiBackendHost::write_clipboard(
       match h.write_clipboard(text) {
         Ok(_) => Ok(())
         Err(_) => Err("gpui x11 write_clipboard failed")
+      }
+    Wayland(h) =>
+      match h.write_clipboard(text) {
+        Ok(_) => Ok(())
+        Err(_) => Err("gpui wayland write_clipboard failed")
       }
     Macos(h, _) =>
       match h.write_clipboard(text) {
@@ -324,6 +405,11 @@ fn GpuiBackendHost::next_event(
         Ok(ev) => Ok(ev)
         Err(_) => Err("gpui x11 next_event failed")
       }
+    Wayland(h) =>
+      match h.next_event(timeout_ms~) {
+        Ok(ev) => Ok(ev)
+        Err(_) => Err("gpui wayland next_event failed")
+      }
     Macos(h, _) =>
       match h.next_event(timeout_ms~) {
         Ok(ev) => Ok(ev)
@@ -345,6 +431,11 @@ fn GpuiBackendHost::wake(self : GpuiBackendHost) -> Result[Unit, String] {
         Ok(_) => Ok(())
         Err(_) => Err("gpui x11 wake failed")
       }
+    Wayland(h) =>
+      match h.wake() {
+        Ok(_) => Ok(())
+        Err(_) => Err("gpui wayland wake failed")
+      }
     Macos(h, _) =>
       match h.wake() {
         Ok(_) => Ok(())
@@ -365,6 +456,11 @@ fn GpuiBackendHost::stop(self : GpuiBackendHost) -> Result[Unit, String] {
       match h.stop() {
         Ok(_) => Ok(())
         Err(_) => Err("gpui x11 stop failed")
+      }
+    Wayland(h) =>
+      match h.stop() {
+        Ok(_) => Ok(())
+        Err(_) => Err("gpui wayland stop failed")
       }
     Macos(h, _) =>
       match h.stop() {
@@ -442,6 +538,9 @@ pub struct ManagedWindow {
   mut current_url : String
   mut closed : Bool
   mut visible : Bool
+  mut focused : Bool
+  mut scale_factor : Double
+  mut surface_generation : UInt64
   mut redraw_pending : Bool
   // A native submission belongs to the window, even across navigation.
   priv mut x11_frame_pending : Bool
@@ -514,9 +613,12 @@ pub struct ElectronV2Runtime {
   gpui_host : GpuiBackendHost
   windows : Map[UInt64, ManagedWindow]
   gpui_to_window_id : Map[Int64, UInt64]
+  destroyed_gpui_windows : Map[Int64, UInt64]
   registered_schemes : Array[String]
   mut next_window_id : UInt64
   mut next_image_id : UInt
+  mut focused_window_id : UInt64?
+  mut stale_events_dropped : Int
   mut shutting_down : Bool
   mut session_auth : ScopedSessionAuth?
 }
@@ -544,9 +646,25 @@ fn start_linux_gpui_host(
   let mut last_error = "no Linux GPUI backend candidates available"
   for candidate in plan.attempts {
     match candidate {
+      Wayland =>
+        match @ubuntu.Host::start() {
+          Ok(h) => return Ok(Wayland(h))
+          Err(err) => {
+            let code = err.code().label()
+            last_error = match err.message() {
+              Some(msg) => "gpui wayland Host::start failed: \{code} (\{msg})"
+              None => "gpui wayland Host::start failed: \{code}"
+            }
+          }
+        }
       X11 =>
         match @x11.Host::start() {
-          Ok(h) => return Ok(X11(h))
+          Ok(h) => {
+            if linux_fallback_diagnostic(plan, X11) is Some(msg) {
+              println("emoon: " + msg)
+            }
+            return Ok(X11(h))
+          }
           Err(_) => last_error = "gpui x11 Host::start failed"
         }
       Headless =>
@@ -613,9 +731,12 @@ pub fn ElectronV2Runtime::start(
     gpui_host,
     windows: Map([]),
     gpui_to_window_id: Map([]),
+    destroyed_gpui_windows: Map([]),
     registered_schemes: [],
     next_window_id: 1UL,
     next_image_id: 1U,
+    focused_window_id: None,
+    stale_events_dropped: 0,
     shutting_down: false,
     session_auth: None,
   })
@@ -782,6 +903,7 @@ pub fn ElectronV2Runtime::create_window(
       return Err(e)
     }
   }
+  let initial_scale = self.gpui_host.window_scale(gpui_window)
   let id = self.next_window_id
   self.next_window_id = id + 1UL
   self.gpui_to_window_id.set(gpui_window.value(), id)
@@ -811,12 +933,16 @@ pub fn ElectronV2Runtime::create_window(
     layout_resync_pending: false,
     frame_trace: FrameTrace::from_env(),
     visible,
+    focused: false,
+    scale_factor: initial_scale,
+    surface_generation: 1UL,
   })
   Ok(id)
 }
 
 ///|
-/// Show or hide a BrowserWindow's native visibility state.
+/// Show or hide a BrowserWindow's native visibility state without destroying
+/// its surface, realms, or window identity.
 pub fn ElectronV2Runtime::window_set_visible(
   self : ElectronV2Runtime,
   window_id : UInt64,
@@ -824,15 +950,91 @@ pub fn ElectronV2Runtime::window_set_visible(
 ) -> Result[Unit, String] {
   match self.windows.get(window_id) {
     None => Err("unknown BrowserWindow id")
-    Some(win) =>
+    Some(win) => {
+      if win.closed {
+        return Err("cannot change visibility of closed BrowserWindow")
+      }
       match self.gpui_host.set_visible(win.gpui_window, visible) {
         Ok(_) => {
+          win.surface_generation = win.surface_generation + 1UL
           win.visible = visible
+          if !visible {
+            win.focused = false
+            win.x11_frame_pending = false
+            if self.focused_window_id == Some(window_id) {
+              self.focused_window_id = None
+            }
+          }
           Ok(())
         }
         Err(e) => Err(e)
       }
+    }
   }
+}
+
+///|
+pub fn ElectronV2Runtime::window_is_visible(
+  self : ElectronV2Runtime,
+  window_id : UInt64,
+) -> Bool {
+  match self.windows.get(window_id) {
+    Some(win) => !win.closed && win.visible
+    None => false
+  }
+}
+
+///|
+pub fn ElectronV2Runtime::window_is_focused(
+  self : ElectronV2Runtime,
+  window_id : UInt64,
+) -> Bool {
+  match self.windows.get(window_id) {
+    Some(win) => !win.closed && win.visible && win.focused
+    None => false
+  }
+}
+
+///|
+pub fn ElectronV2Runtime::window_surface_generation(
+  self : ElectronV2Runtime,
+  window_id : UInt64,
+) -> UInt64 {
+  match self.windows.get(window_id) {
+    Some(win) => win.surface_generation
+    None => 0UL
+  }
+}
+
+///|
+pub fn ElectronV2Runtime::window_scale_factor(
+  self : ElectronV2Runtime,
+  window_id : UInt64,
+) -> Double {
+  match self.windows.get(window_id) {
+    Some(win) => {
+      let s = self.gpui_host.window_scale(win.gpui_window)
+      if s > 0.0 && !s.is_nan() && !s.is_inf() {
+        win.scale_factor = s
+      }
+      win.scale_factor
+    }
+    None => 1.0
+  }
+}
+
+///|
+pub fn ElectronV2Runtime::focused_window_id(
+  self : ElectronV2Runtime,
+) -> UInt64? {
+  self.focused_window_id
+}
+
+///|
+pub fn ElectronV2Runtime::stale_events_dropped(
+  self : ElectronV2Runtime,
+) -> Int {
+  self.stale_events_dropped
 }
 
 ///|
@@ -929,12 +1131,17 @@ fn ElectronV2Runtime::render_window_scene(
   }
   // Registered images share the Linux upload budget with transient
   // scene resources. Keep the standard text path if any are registered.
-  let linux = self.gpui_host is (Headless(_) | X11(_))
+  let linux = self.gpui_host is (Headless(_) | X11(_) | Wayland(_))
+  let scale = self.gpui_host.window_scale(win.gpui_window)
+  if scale > 0.0 && !scale.is_nan() && !scale.is_inf() {
+    win.scale_factor = scale
+  }
   let converted = match
     @display_list_gpui.display_list_to_scene(
       dl,
       target_w.to_double(),
       target_h.to_double(),
+      scale=win.scale_factor,
       // Electron's default BrowserWindow canvas is opaque white. Composite
       // transparent document and page colors over it, including on resize.
       background=0xffffffffU,
@@ -955,6 +1162,7 @@ fn ElectronV2Runtime::render_window_scene(
       match self.gpui_host {
         Headless(h) => ignore(h.release_image(img.resource_id))
         X11(h) => ignore(h.release_image(img.resource_id))
+        Wayland(h) => ignore(h.release_image(img.resource_id))
         Macos(_, _) => ()
       }
     }
@@ -975,7 +1183,7 @@ fn ElectronV2Runtime::render_window_scene(
   if capture {
     match self.gpui_host.present_and_capture(win.gpui_window, converted.snapshot) {
       Ok((cw, ch, rgba)) => {
-        win.x11_frame_pending = self.gpui_host is X11(_)
+        win.x11_frame_pending = self.gpui_host is (X11(_) | Wayland(_))
         win.last_capture_w = cw
         win.last_capture_h = ch
         win.last_capture_rgba = Some(rgba)
@@ -986,10 +1194,11 @@ fn ElectronV2Runtime::render_window_scene(
   } else {
     match self.gpui_host.present(win.gpui_window, converted.snapshot) {
       Ok(status) => {
-        // X11 releases its frame fence only when the UI pump consumes
-        // FrameCompleted. Retrying synchronously would block that same pump.
+        // X11 and Wayland release their frame fence only when the UI pump
+        // consumes FrameCompleted. Retrying synchronously would block it.
         win.redraw_pending = status is Deferred
-        win.x11_frame_pending = status is Presented && self.gpui_host is X11(_)
+        win.x11_frame_pending = status is Presented &&
+          self.gpui_host is (X11(_) | Wayland(_))
         if status is Presented && win.frame_trace is Some(trace) {
           if trace.submitted(win.id, win.layout) is Some(line) {
             println(line)
@@ -1105,18 +1314,113 @@ fn x11_leave_coordinate(x : Double) -> Double? {
   }
 }
 
+fn ElectronV2Runtime::wait_frame_ready(
+  self : ElectronV2Runtime,
+  win : ManagedWindow,
+) -> Unit {
+  if !(self.gpui_host is Wayland(_)) {
+    return
+  }
+  let mut attempts = 0
+  while win.x11_frame_pending && !win.closed && attempts < 40 {
+    attempts = attempts + 1
+    ignore(self.poll_event_with_timeout(50))
+  }
+}
+
+///|
+/// Capture the window's rendered RGBA8 framebuffer along with its physical
+/// pixel dimensions (accounting for HiDPI scale=2 on Wayland).
+pub fn ElectronV2Runtime::window_capture_frame(
+  self : ElectronV2Runtime,
+  window_id : UInt64,
+  width : Int,
+  height : Int,
+) -> Result[(Int, Int, FixedArray[Byte]), String] {
+  if width <= 0 || height <= 0 {
+    return Err("invalid capture dimensions")
+  }
+  match self.windows.get(window_id) {
+    None => Err("unknown BrowserWindow id")
+    Some(win) => {
+      self.wait_frame_ready(win)
+      match self.render_window_scene(win, width, height, true) {
+        Err(e) => Err(e)
+        Ok(_) =>
+          match win.last_capture_rgba {
+            Some(buf) if win.last_capture_w > 0 && win.last_capture_h > 0 =>
+              Ok((win.last_capture_w, win.last_capture_h, buf))
+            _ => Err("gpui capture produced empty frame")
+          }
+      }
+    }
+  }
+}
+
+///|
+/// Pure stale-event filter: blocks delayed native events for destroyed,
+/// unknown, or closed windows, and blocks delayed input/focus-in events for
+/// hidden windows while preserving show/resize/scale/frame completion events.
+fn is_stale_window_event(
+  win : ManagedWindow?,
+  gpui_destroyed : Bool,
+  kind : @platform.EventKind,
+) -> Bool {
+  if kind is ExitRequested {
+    return false
+  }
+  if gpui_destroyed {
+    return true
+  }
+  match win {
+    None => true
+    Some(w) => {
+      if w.closed {
+        return true
+      }
+      if !w.visible {
+        match kind {
+          Input(_) | FocusChanged(true) => return true
+          _ => ()
+        }
+      }
+      false
+    }
+  }
+}
+
 ///|
 /// Non-blocking poll for the next actionable native window/input event.
 pub fn ElectronV2Runtime::poll_event(self : ElectronV2Runtime) -> NativeEvent? {
+  self.poll_event_with_timeout(0)
+}
+
+///|
+fn ElectronV2Runtime::poll_event_with_timeout(
+  self : ElectronV2Runtime,
+  timeout_ms : Int32,
+) -> NativeEvent? {
   if self.shutting_down {
     return None
   }
   let mut steps = 0
   while steps < 64 {
     steps = steps + 1
-    match self.gpui_host.next_event(0) {
+    let wait_ms = if steps == 1 { timeout_ms } else { 0 }
+    match self.gpui_host.next_event(wait_ms) {
       Ok(Some(ev)) => {
-        let win_id = self.gpui_to_window_id.get(ev.window().value()).unwrap_or(0UL)
+        let gpui_id = ev.window().value()
+        let gpui_destroyed = self.destroyed_gpui_windows.contains(gpui_id)
+        let win_id_opt = self.gpui_to_window_id.get(gpui_id)
+        let win_opt = match win_id_opt {
+          Some(id) => self.windows.get(id)
+          None => None
+        }
+        if is_stale_window_event(win_opt, gpui_destroyed, ev.kind()) {
+          self.stale_events_dropped = self.stale_events_dropped + 1
+          continue
+        }
+        let win_id = win_id_opt.unwrap_or(0UL)
         match ev.kind() {
           Input(PointerMoved(position~)) => {
             // The emoon X11 adapter forwards genuine LeaveNotify in an
@@ -1243,6 +1547,53 @@ pub fn ElectronV2Runtime::poll_event(self : ElectronV2Runtime) -> NativeEvent? {
           FrameCompleted =>
             match self.windows.get(win_id) {
               Some(win) => self.resume_redraw(win)
+              None => ()
+            }
+          FocusChanged(focused) =>
+            match self.windows.get(win_id) {
+              Some(win) => {
+                if focused {
+                  for _, other in self.windows {
+                    if other.id != win.id {
+                      other.focused = false
+                    }
+                  }
+                  win.focused = true
+                  self.focused_window_id = Some(win.id)
+                } else {
+                  win.focused = false
+                  if self.focused_window_id == Some(win.id) {
+                    self.focused_window_id = None
+                  }
+                }
+              }
+              None => ()
+            }
+          VisibilityChanged(visible) =>
+            match self.windows.get(win_id) {
+              Some(win) =>
+                // Compositor/X11 occlusion notifications (e.g. X11 VisibilityFullyObscured
+                // when another window overlaps) must not override explicit app show/hide
+                // state (`win.visible`) or drop keyboard/pointer input on a mapped window.
+                if !visible && !win.visible && win.focused {
+                  win.focused = false
+                  if self.focused_window_id == Some(win.id) {
+                    self.focused_window_id = None
+                  }
+                }
+              None => ()
+            }
+          ScaleChanged =>
+            match self.windows.get(win_id) {
+              Some(win) => {
+                let scale_factor = ev.scale()
+                if !scale_factor.is_nan() &&
+                  !scale_factor.is_inf() &&
+                  scale_factor > 0.0 {
+                  win.scale_factor = scale_factor
+                  self.redraw_window(win)
+                }
+              }
               None => ()
             }
           _ => ()
@@ -1413,6 +1764,17 @@ pub fn ElectronV2Runtime::destroy_window(
 ) -> Result[Unit, String] {
   match self.windows.get(id) {
     Some(win) => {
+      win.closed = true
+      win.visible = false
+      win.focused = false
+      win.surface_generation = win.surface_generation + 1UL
+      if self.focused_window_id == Some(id) {
+        self.focused_window_id = None
+      }
+      self.destroyed_gpui_windows.set(
+        win.gpui_window.value(),
+        win.surface_generation,
+      )
       let _ = win.discard_document()
       let _ = self.gpui_host.destroy_window(win.gpui_window)
       self.gpui_to_window_id.remove(win.gpui_window.value())
@@ -1476,6 +1838,8 @@ pub fn ElectronV2Runtime::shutdown(self : ElectronV2Runtime) -> Result[Unit, Str
   }
   self.windows.clear()
   self.gpui_to_window_id.clear()
+  self.destroyed_gpui_windows.clear()
+  self.focused_window_id = None
   active_gpui_host.val = None
   let _ = self.gpui_host.stop()
   Ok(())
