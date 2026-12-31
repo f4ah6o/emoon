@@ -9,7 +9,7 @@ test "heme_main_bootstrap_js is compacted and deterministically cached" {
   let bytes = @utf8.encode(js)
   // Pre-PR3 uncompacted eager bootstrap was 115955 bytes; compaction + lazy
   // ESM/extra-builtin loading must shrink cold bootstrap payload substantially.
-  assert_true(bytes.length() > 30000 && bytes.length() < 90000)
+  assert_true(bytes.length() > 15000 && bytes.length() < 80000)
   assert_eq(js, heme_main_bootstrap_js())
 }
 
@@ -76,7 +76,7 @@ test "split heme_main bootstrap and electron factory execute cleanly in heme rea
   )
   assert_eq(
     (realm.eval_json)(
-      "globalThis.__emoonNodeCliRun(JSON.stringify({ cwd: '/tmp', execPath: 'emoon', args: ['-e', 'const p = require(\"path\"); const n = require(\"net\"); const h = require(\"node:http\"); if (p.join(\"/a\", \"b\") !== \"/a/b\" || !n.isIPv4(\"127.0.0.1\") || !Array.isArray(h.METHODS)) throw new Error(\"bad builtins\");'] })) === 0",
+      "globalThis.__emoonNodeCliRun(JSON.stringify({ cwd: '/tmp', execPath: 'emoon', args: ['-e', 'const p = require(\"path\"); const n = require(\"net\"); const h = require(\"node:http\"); const u = require(\"util\"); const q = require(\"querystring\"); const s = require(\"stream\"); if (p.join(\"/a\", \"b\") !== \"/a/b\" || !n.isIPv4(\"127.0.0.1\") || !Array.isArray(h.METHODS) || u.format(\"a\", 1) !== \"a 1\" || q.parse(\"x=1\").x !== \"1\" || typeof s.Writable !== \"function\") throw new Error(\"bad builtins\");'] })) === 0",
       "<wbtest-cli-run>",
     ),
     Some("true"),

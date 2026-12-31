@@ -17,6 +17,55 @@ fn renderer_web_primitives_js() -> String {
 }
 
 ///|
+fn renderer_lazy_web_primitives_hook_js() -> String {
+  let s =
+    #|(() => {
+    #|  const g = globalThis;
+    #|  const loadWp = g.__emoonGetWebPrimitivesJs;
+    #|  delete g.__emoonGetWebPrimitivesJs;
+    #|  if (typeof loadWp !== 'function') return;
+    #|  let loaded = false;
+    #|  const keys = ['DOMException', 'AbortController', 'AbortSignal', 'TextEncoder', 'TextDecoder', '__emoonRunAbortTimeouts'];
+    #|  function ensureWp() {
+    #|    if (loaded) return;
+    #|    loaded = true;
+    #|    for (const k of keys) {
+    #|      const d = Object.getOwnPropertyDescriptor(g, k);
+    #|      if (d && d.get && d.get.__emoonWpLazy) delete g[k];
+    #|    }
+    #|    if (g.crypto) {
+    #|      const cd = Object.getOwnPropertyDescriptor(g.crypto, 'subtle');
+    #|      if (cd && cd.get && cd.get.__emoonWpLazy) delete g.crypto.subtle;
+    #|    }
+    #|    (0, eval)(loadWp(''));
+    #|  }
+    #|  for (const k of keys) {
+    #|    if (typeof g[k] === 'function') continue;
+    #|    const getter = function() { ensureWp(); return g[k]; };
+    #|    getter.__emoonWpLazy = true;
+    #|    Object.defineProperty(g, k, {
+    #|      configurable: true,
+    #|      enumerable: false,
+    #|      get: getter,
+    #|      set(v) {
+    #|        Object.defineProperty(g, k, { value: v, writable: true, enumerable: true, configurable: true });
+    #|      },
+    #|    });
+    #|  }
+    #|  if (g.crypto && typeof g.crypto.__emoonDigest === 'function' && !('subtle' in g.crypto)) {
+    #|    const subtleGetter = function() { ensureWp(); return g.crypto.subtle; };
+    #|    subtleGetter.__emoonWpLazy = true;
+    #|    Object.defineProperty(g.crypto, 'subtle', {
+    #|      configurable: true,
+    #|      enumerable: true,
+    #|      get: subtleGetter,
+    #|    });
+    #|  }
+    #|})();
+  s
+}
+
+///|
 fn renderer_lazy_dom_parser_hook_js() -> String {
   let s =
     #|(() => {
@@ -1493,6 +1542,9 @@ fn run_renderer(
     ignore(win.renderer_install_host_function("__emoonGetSvgParserJs", fn(_unused) {
       @electron_v2.svg_parser_js()
     }))
+    ignore(win.renderer_install_host_function("__emoonGetWebPrimitivesJs", fn(_unused) {
+      renderer_web_primitives_js()
+    }))
   }
   match win.renderer_eval_script(
     input_diag_flag + "globalThis.__emoonMeasureSnapshot.viewport=true;" +
@@ -1515,19 +1567,29 @@ fn run_renderer(
       return -7
     }
   }
-  match win.renderer_eval_script(
-    renderer_web_primitives_js(),
-    "<web-primitives>",
-  ) {
-    Ok(_) => ()
-    Err(e) => {
-      if diag { println("emoon: renderer web_primitives error: " + e) }
-      return -7
-    }
-  }
   if win.has_custom_renderer_realm() {
+    match win.renderer_eval_script(
+      renderer_lazy_web_primitives_hook_js(),
+      "<lazy-web-primitives>",
+    ) {
+      Ok(_) => ()
+      Err(e) => {
+        if diag { println("emoon: renderer lazy web_primitives error: " + e) }
+        return -7
+      }
+    }
     ignore(win.renderer_eval_script(renderer_lazy_dom_parser_hook_js(), "<lazy-dom-parser>"))
   } else {
+    match win.renderer_eval_script(
+      renderer_web_primitives_js(),
+      "<web-primitives>",
+    ) {
+      Ok(_) => ()
+      Err(e) => {
+        if diag { println("emoon: renderer web_primitives error: " + e) }
+        return -7
+      }
+    }
     ignore(win.renderer_eval_script(@electron_v2.svg_parser_js(), "<svg-parser>"))
   }
   match win.renderer_eval_script("document.readyState = 'loading';", "<renderer-ready-state>") {

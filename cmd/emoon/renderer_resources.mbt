@@ -1017,7 +1017,56 @@ fn renderer_resources_stub_js() -> String {
         #|      return result;
         #|    };
         #|  }
-        #|  if (typeof g.URL === 'function') {
+        #|  function installUrlPolyfill() {
+        #|    if (typeof g.URLSearchParams !== 'function') {
+        #|      class EmoonURLSearchParams {
+        #|        constructor(init) {
+        #|          this._map = Object.create(null);
+        #|          const raw = String(init || '').replace(/^\?/, '');
+        #|          if (raw) {
+        #|            for (const pair of raw.split('&')) {
+        #|              if (!pair) continue;
+        #|              const eq = pair.indexOf('=');
+        #|              if (eq === -1) this._map[decodeURIComponent(pair)] = '';
+        #|              else this._map[decodeURIComponent(pair.slice(0, eq))] = decodeURIComponent(pair.slice(eq + 1));
+        #|            }
+        #|          }
+        #|        }
+        #|        get(k) { return k in this._map ? this._map[k] : null; }
+        #|        set(k, v) { this._map[String(k)] = String(v); }
+        #|        has(k) { return String(k) in this._map; }
+        #|        delete(k) { delete this._map[String(k)]; }
+        #|        toString() {
+        #|          return Object.keys(this._map).map(k => encodeURIComponent(k) + '=' + encodeURIComponent(this._map[k])).join('&');
+        #|        }
+        #|      }
+        #|      g.URLSearchParams = EmoonURLSearchParams;
+        #|    }
+        #|    if (typeof g.URL !== 'function') {
+        #|      class EmoonURL {
+        #|        constructor(raw, base) {
+        #|          let s = String(raw);
+        #|          if (base && !/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(s)) {
+        #|            const b = String(base).replace(/^([a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^/?#]+)$/, '$1/').replace(/\/[^/]*$/, '/');
+        #|            s = s.startsWith('/') ? (b.match(/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^/]+/)?.[0] || '') + s : b + s;
+        #|          }
+        #|          const m = s.match(/^([a-zA-Z][a-zA-Z0-9+.-]*:)\/\/([^/?#]*)([^?#]*)(\?[^#]*)?(#.*)?$/);
+        #|          this.protocol = m ? m[1] : 'https:';
+        #|          this.host = m ? m[2] : '';
+        #|          const hp = this.host.split(':');
+        #|          this.hostname = hp[0] || '';
+        #|          this.port = hp[1] || '';
+        #|          this.pathname = (m && m[3]) ? m[3] : '/';
+        #|          this.search = (m && m[4]) ? m[4] : '';
+        #|          this.hash = (m && m[5]) ? m[5] : '';
+        #|          this.origin = this.protocol + '//' + this.host;
+        #|          this.searchParams = new g.URLSearchParams(this.search);
+        #|        }
+        #|        get href() { return this.protocol + '//' + this.host + this.pathname + this.search + this.hash; }
+        #|        toString() { return this.href; }
+        #|      }
+        #|      g.URL = EmoonURL;
+        #|    }
         #|    const objectUrls = new Map();
         #|    let nextObjectUrlId = 1;
         #|    if (typeof g.URL.createObjectURL !== 'function') {
@@ -1030,6 +1079,24 @@ fn renderer_resources_stub_js() -> String {
         #|    if (typeof g.URL.revokeObjectURL !== 'function') {
         #|      g.URL.revokeObjectURL = (url) => { objectUrls.delete(String(url)); };
         #|    }
+        #|  }
+        #|  if (!('URL' in g)) {
+        #|    Object.defineProperty(g, 'URL', {
+        #|      configurable: true,
+        #|      enumerable: false,
+        #|      get() { delete g.URL; delete g.URLSearchParams; installUrlPolyfill(); return g.URL; },
+        #|      set(v) { Object.defineProperty(g, 'URL', { value: v, writable: true, enumerable: true, configurable: true }); },
+        #|    });
+        #|  } else if (typeof g.URL === 'function') {
+        #|    installUrlPolyfill();
+        #|  }
+        #|  if (!('URLSearchParams' in g)) {
+        #|    Object.defineProperty(g, 'URLSearchParams', {
+        #|      configurable: true,
+        #|      enumerable: false,
+        #|      get() { delete g.URL; delete g.URLSearchParams; installUrlPolyfill(); return g.URLSearchParams; },
+        #|      set(v) { Object.defineProperty(g, 'URLSearchParams', { value: v, writable: true, enumerable: true, configurable: true }); },
+        #|    });
         #|  }
         #|  if (typeof g.WebSocket !== 'function' && getWsClientJs) {
         #|    const wsRequest = command => new Promise((resolve, reject) => {

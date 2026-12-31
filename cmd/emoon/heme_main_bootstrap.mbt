@@ -368,7 +368,7 @@ fn heme_main_boot_entry_js() -> String {
   #|    const createElectronModule = factoryFn(
   #|      lazyHttpMod,
   #|      cryptoMod,
-  #|      childProcessMod.execFile,
+  #|      (...a) => loadExtraBuiltins().child_process.execFile(...a),
   #|      EventEmitter,
   #|      Readable,
   #|      osMod.homedir,
