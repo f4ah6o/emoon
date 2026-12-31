@@ -60,6 +60,7 @@ function makeEnv(home, lang) {
     EMOON_TEST_CLASS_TEXT: '1',
     EMOON_STARTUP_PROFILE: '1',
     EMOON_RENDERER_DIAGNOSTICS: '1',
+    EMOON_IPC_DIAGNOSTICS: '1',
     LIBGL_ALWAYS_SOFTWARE: '1',
     MESA_GL_VERSION_OVERRIDE: '3.3',
   };
@@ -292,6 +293,28 @@ async function runRecorder({ binary, outDir, lang }) {
         timeoutMs,
       );
 
+    const findFirstWindow = (timeoutMs = 120000) =>
+      until(
+        'emoon window (600x700 or 1280x820)',
+        () => {
+          if (proc.exitCode !== null || proc.signalCode) {
+            throw new Error(`emoon exited early (${proc.exitCode ?? proc.signalCode})`);
+          }
+          const tree = run('xwininfo', '-root', '-tree').toString();
+          for (const line of tree.split('\n')) {
+            const m = /^\s*(0x[0-9a-fA-F]+)\s+.*?\s(\d+)x(\d+)\+/.exec(line);
+            if (m) {
+              const ww = Number(m[2]);
+              const hh = Number(m[3]);
+              if (ww === 600 && hh === 700) return { id: m[1], kind: 'welcome' };
+              if (ww === 1280 && hh === 820) return { id: m[1], kind: 'workspace' };
+            }
+          }
+          return null;
+        },
+        timeoutMs,
+      );
+
     // 1. Welcome & Workspace/Settings GIF
     const settingsDir = join(base, 'frames-settings');
     mkdirSync(settingsDir, { recursive: true });
@@ -303,35 +326,41 @@ async function runRecorder({ binary, outDir, lang }) {
       list.push({ ppmPath, label, durationSec, width: frame.width, height: frame.height, ink: frame.ink, frame });
     };
 
-    const welcomeId = await findWindow(600, 700, 120000);
-    await until('Welcome renderer ready', () => proc.stdoutText.includes('backend=heme'), 30000);
-    const welcomeFrame1 = await until('Welcome paint', () => captureXwdRgb(run, welcomeId), 30000);
-    recordFrame(settingsDir, settingsFrames, welcomeFrame1, 'welcome-initial', 1.2);
+    const firstWin = await findFirstWindow(120000);
+    await until('Renderer ready', () => proc.stdoutText.includes('backend=heme'), 30000);
 
-    // Click #api-key
-    const clickWelcome = async (targetName, fallbackY) => {
-      const rows = surfaces.get('welcome') ?? [];
-      const row = rows.find((r) => r.id === targetName && r.width > 0 && r.height > 0);
-      const x = row ? Math.round(row.x + row.width / 2) : 300;
-      const y = row ? Math.round(row.y + row.height / 2) : fallbackY;
-      run('xdotool', 'windowraise', welcomeId, 'mousemove', '--window', welcomeId, String(x), String(y), 'click', '1', 'mousemove', '1', '1');
-      await until(`welcome click ${targetName}`, () => proc.stdoutText.includes(`target=${targetName}`), 15000);
-    };
+    let mainId;
+    if (firstWin.kind === 'welcome') {
+      const welcomeId = firstWin.id;
+      const welcomeFrame1 = await until('Welcome paint', () => captureXwdRgb(run, welcomeId), 30000);
+      recordFrame(settingsDir, settingsFrames, welcomeFrame1, 'welcome-initial', 1.2);
 
-    await clickWelcome('api-key', 596);
-    const apiKeyFrame = await until(
-      'API key form paint',
-      () => {
-        const f = captureXwdRgb(run, welcomeId);
-        return f && framesDiffer(f, welcomeFrame1) ? f : null;
-      },
-      20000,
-    );
-    recordFrame(settingsDir, settingsFrames, apiKeyFrame, 'welcome-api-key-form', 1.3);
+      const clickWelcome = async (targetName, fallbackY) => {
+        const rows = surfaces.get('welcome') ?? [];
+        const row = rows.find((r) => r.id === targetName && r.width > 0 && r.height > 0);
+        const x = row ? Math.round(row.x + row.width / 2) : 300;
+        const y = row ? Math.round(row.y + row.height / 2) : fallbackY;
+        run('xdotool', 'windowraise', welcomeId, 'mousemove', '--window', welcomeId, String(x), String(y), 'click', '1', 'mousemove', '1', '1');
+        await until(`welcome click ${targetName}`, () => proc.stdoutText.includes(`target=${targetName}`), 15000);
+      };
 
-    // Click #skip-key -> Workspace opens
-    await clickWelcome('skip-key', 595);
-    const mainId = await findWindow(1280, 820, 60000);
+      await clickWelcome('api-key', 596);
+      const apiKeyFrame = await until(
+        'API key form paint',
+        () => {
+          const f = captureXwdRgb(run, welcomeId);
+          return f && framesDiffer(f, welcomeFrame1) ? f : null;
+        },
+        20000,
+      );
+      recordFrame(settingsDir, settingsFrames, apiKeyFrame, 'welcome-api-key-form', 1.3);
+
+      await clickWelcome('skip-key', 595);
+      mainId = await findWindow(1280, 820, 60000);
+    } else {
+      mainId = firstWin.id;
+    }
+
     const wsInitial = await until('Workspace initial paint', () => captureXwdRgb(run, mainId), 30000);
     recordFrame(settingsDir, settingsFrames, wsInitial, 'workspace-initial', 1.2);
 
