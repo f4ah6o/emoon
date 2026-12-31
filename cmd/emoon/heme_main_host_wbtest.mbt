@@ -194,9 +194,10 @@ test "split heme_main bootstrap and electron factory execute cleanly in heme rea
     #|  if (!res.ok || res.status !== 201 || res.headers.get('content-type') !== 'application/json') {
     #|    throw new Error('Response.json mismatch');
     #|  }
+    #|  const cloned = res.clone();
     #|  let done = false;
     #|  let err = null;
-    #|  Promise.all([req.text(), res.json(), res.clone().arrayBuffer()]).then(([rt, rj, rab]) => {
+    #|  Promise.all([req.text(), res.json(), cloned.arrayBuffer()]).then(([rt, rj, rab]) => {
     #|    if (rt !== 'hi' || !rj || rj.ok !== true || rab.byteLength !== JSON.stringify({ ok: true }).length) {
     #|      err = new Error('Fetch body decode mismatch');
     #|    }
@@ -213,6 +214,7 @@ test "split heme_main bootstrap and electron factory execute cleanly in heme rea
     Ok(_) => ()
     Err(e) => fail("perf & fetch test failed: " + e)
   }
+  ignore((realm.drain_microtasks)())
   assert_eq(
     (realm.eval_json)(
       "globalThis.__wbPerfFetchState().done === true && globalThis.__wbPerfFetchState().err === null",
