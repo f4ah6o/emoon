@@ -1851,6 +1851,9 @@ fn sync_renderer_dom(
     !win.redraw_pending &&
     pass == 0 &&
     window_first_frame_presented.get(id) == Some(true) {
+    if run_frame_timers(win, eligible) {
+      return sync_renderer_dom(rt, id, check_timers=false)
+    }
     return true
   }
   match rt.window_render_to_gpui(id) {

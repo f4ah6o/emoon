@@ -38,6 +38,7 @@ fn heme_main_bootstrap_prologue_js() -> String {
   #|  const rawFdClose = globalThis.__emoonMainFdClose;
   #|  const rawUtf8ByteLength = globalThis.__emoonMainUtf8ByteLength;
   #|  const rawGetEsmTransformJs = globalThis.__emoonGetEsmTransformJs;
+  #|  const rawGetNodeExtraBuiltinsJs = globalThis.__emoonGetNodeExtraBuiltinsJs;
   #|  delete globalThis.__emoonMainWindowCall;
   #|  delete globalThis.__emoonMainFsRead;
   #|  delete globalThis.__emoonMainFsExists;
@@ -69,6 +70,7 @@ fn heme_main_bootstrap_prologue_js() -> String {
   #|  delete globalThis.__emoonMainFdClose;
   #|  delete globalThis.__emoonMainUtf8ByteLength;
   #|  delete globalThis.__emoonGetEsmTransformJs;
+  #|  delete globalThis.__emoonGetNodeExtraBuiltinsJs;
   #|  let _lazyTransformEsm = null;
   #|  function transformEsm(source, modUrl) {
   #|    if (!_lazyTransformEsm) {
@@ -364,7 +366,7 @@ fn heme_main_boot_entry_js() -> String {
   #|    const factoryFn = globalThis.__emoonCreateElectronModule;
   #|    delete globalThis.__emoonCreateElectronModule;
   #|    const createElectronModule = factoryFn(
-  #|      httpMod,
+  #|      lazyHttpMod,
   #|      cryptoMod,
   #|      childProcessMod.execFile,
   #|      EventEmitter,

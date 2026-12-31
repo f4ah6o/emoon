@@ -323,15 +323,13 @@ fn run_preload(
     ";\nconst __emoonPreloadIpcDiag = " +
     (if ipc_diagnostics_enabled() { "true" } else { "false" }) +
     ";\n"
-  // Compile CommonJS separately in the isolated preload document realm.
-  // Evaluate only the shared DOM bootstrap here so CompiledScript AST caching
-  // hits 100% in Renderer without paying web_primitives/svg_parser parse cost
-  // in Preload.
+  // Evaluate a lightweight EventTarget/document/location/navigator bootstrap
+  // in Preload rather than the 188KB Crater/React DOM shim.
   perf_trace("preload.dom_bootstrap.start", "")
   let t_dom0 = if profile { @host_ffi.now_ms() } else { 0UL }
   guard win.preload_eval_script(
-    renderer_dom_bootstrap(),
-    "<dom-bootstrap>",
+    preload_dom_bootstrap(),
+    "<preload-dom-bootstrap>",
   ) is Ok(_) else { return -5 }
   perf_trace("preload.dom_bootstrap.done", "")
   if profile {

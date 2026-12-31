@@ -188,6 +188,12 @@ fn run_heme_main_backend(
   ignore((main_realm.install_host_function)("__emoonGetEsmTransformJs", fn(_unused) {
     @heme_renderer.esm_transform_js()
   }))
+  ignore((main_realm.install_host_function)("__emoonGetNodeExtraBuiltinsJs", fn(_unused) {
+    heme_main_node_builtins_extra_js()
+  }))
+  ignore((main_realm.install_host_function)("__emoonGetWsOwnerJs", fn(_unused) {
+    heme_ws_owner_bundle_js()
+  }))
   perf_trace("main.host_register.done", "")
   if profile {
     let dt = @heme_renderer.startup_profile_now_ms() - t_host0
