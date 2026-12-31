@@ -26,6 +26,17 @@ fn heme_main_bootstrap_prologue_js() -> String {
   #|  const rawStderr = globalThis.__emoonMainStderr;
   #|  const rawRandomHex = globalThis.__emoonMainRandomHex;
   #|  const rawSha256Hex = globalThis.__emoonMainSha256Hex;
+  #|  const rawHashHex = globalThis.__emoonMainHashHex;
+  #|  const rawHmacHex = globalThis.__emoonMainHmacHex;
+  #|  const rawPbkdf2Hex = globalThis.__emoonMainPbkdf2Hex;
+  #|  const rawAesGcm = globalThis.__emoonMainAesGcm;
+  #|  const rawAesCbc = globalThis.__emoonMainAesCbc;
+  #|  const rawSafeStorageStatus = globalThis.__emoonMainSafeStorageStatus;
+  #|  const rawSafeStorageEncrypt = globalThis.__emoonMainSafeStorageEncrypt;
+  #|  const rawSafeStorageDecrypt = globalThis.__emoonMainSafeStorageDecrypt;
+  #|  const rawHttpStart = globalThis.__emoonMainHttpStart;
+  #|  const rawHttpPoll = globalThis.__emoonMainHttpPoll;
+  #|  const rawHttpAbort = globalThis.__emoonMainHttpAbort;
   #|  const rawSpawnSync = globalThis.__emoonMainSpawnSync;
   #|  const rawSpawnAsync = globalThis.__emoonMainSpawnAsync;
   #|  const rawWaitpid = globalThis.__emoonMainWaitpid;
@@ -65,6 +76,17 @@ fn heme_main_bootstrap_prologue_js() -> String {
   #|  delete globalThis.__emoonMainStderr;
   #|  delete globalThis.__emoonMainRandomHex;
   #|  delete globalThis.__emoonMainSha256Hex;
+  #|  delete globalThis.__emoonMainHashHex;
+  #|  delete globalThis.__emoonMainHmacHex;
+  #|  delete globalThis.__emoonMainPbkdf2Hex;
+  #|  delete globalThis.__emoonMainAesGcm;
+  #|  delete globalThis.__emoonMainAesCbc;
+  #|  delete globalThis.__emoonMainSafeStorageStatus;
+  #|  delete globalThis.__emoonMainSafeStorageEncrypt;
+  #|  delete globalThis.__emoonMainSafeStorageDecrypt;
+  #|  delete globalThis.__emoonMainHttpStart;
+  #|  delete globalThis.__emoonMainHttpPoll;
+  #|  delete globalThis.__emoonMainHttpAbort;
   #|  delete globalThis.__emoonMainSpawnSync;
   #|  delete globalThis.__emoonMainSpawnAsync;
   #|  delete globalThis.__emoonMainWaitpid;
@@ -272,6 +294,8 @@ fn heme_main_ipc_bridge_js() -> String {
   #|  globalThis.__emoonMainHasWork = () => {
   #|    if (immediates.length > 0 || replyOutbox.length > 0 || notifyOutbox.length > 0) return true;
   #|    if (typeof globalThis.__emoonMainHasActiveFds === 'function' && globalThis.__emoonMainHasActiveFds()) return true;
+  #|    if (typeof globalThis.__emoonMainHasAsyncWork === 'function' && globalThis.__emoonMainHasAsyncWork()) return true;
+  #|    if (typeof globalThis.__emoonMainHasPendingEsm === 'function' && globalThis.__emoonMainHasPendingEsm()) return true;
   #|    for (const entry of timers.values()) {
   #|      if (entry.keepAlive) return true;
   #|    }
@@ -443,6 +467,15 @@ fn heme_main_boot_entry_js() -> String {
   #|      allowRegisteredHandlers: true,
   #|      isPackaged: cfg.isPackaged,
   #|      appPath: appRoot,
+  #|      safeStorageStatus: () => (typeof rawSafeStorageStatus === 'function'
+  #|        ? JSON.parse(rawSafeStorageStatus(String(cfg.appName || 'emoon')))
+  #|        : { available: false, backend: 'unknown' }),
+  #|      safeStorageEncrypt: (plainBuf) => (typeof rawSafeStorageEncrypt === 'function'
+  #|        ? JSON.parse(rawSafeStorageEncrypt(JSON.stringify([String(cfg.appName || 'emoon'), BufferImpl.from(plainBuf).toString('base64')])))
+  #|        : { ok: false, error: 'OS keyring unavailable' }),
+  #|      safeStorageDecrypt: (cipherBuf) => (typeof rawSafeStorageDecrypt === 'function'
+  #|        ? JSON.parse(rawSafeStorageDecrypt(JSON.stringify([String(cfg.appName || 'emoon'), BufferImpl.from(cipherBuf).toString('base64')])))
+  #|        : { ok: false, error: 'OS keyring unavailable' }),
   #|      onHandle() { console.error('emoon: ipcMain.handle registered'); },
   #|      onExit(code) { process.exit(code); },
   #|      onCreateWindow({ title, width, height, show }) {
