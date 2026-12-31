@@ -1,0 +1,263 @@
+///|
+/// OS and POSIX host bindings exposed to the `f4ah6o/heme` Main & CLI realms.
+
+///|
+fn parse_u64_decimal(s : String) -> UInt64 {
+  let mut acc = 0UL
+  for ch in s {
+    if ch >= '0' && ch <= '9' {
+      acc = acc * 10UL + (ch.to_int() - '0'.to_int()).to_uint64()
+    }
+  }
+  acc
+}
+
+///|
+fn parse_int_decimal(s : String) -> Int {
+  let mut neg = false
+  let mut acc = 0
+  let mut idx = 0
+  for ch in s {
+    if idx == 0 && ch == '-' {
+      neg = true
+    } else if ch >= '0' && ch <= '9' {
+      acc = acc * 10 + (ch.to_int() - '0'.to_int())
+    }
+    idx = idx + 1
+  }
+  if neg { -acc } else { acc }
+}
+
+///|
+fn install_heme_os_host_functions(
+  realm : @heme_renderer.HemeRealm,
+  exit_code : Ref[Int?],
+  use_stderr_stdout : Bool,
+  vfs? : @assets.Vfs? = None,
+) -> Unit {
+  ignore((realm.install_host_function)("__emoonMainFsRead", fn(path) {
+    if vfs is Some(v) && vfs_rel_path(path) is Some(rel) {
+      return match v.get_utf8(rel) {
+        Some(data) => "1" + data
+        None => "0"
+      }
+    }
+    try {
+      let data = @fs.read_file_to_string(path)
+      "1" + data
+    } catch {
+      _ => "0"
+    }
+  }))
+  ignore((realm.install_host_function)("__emoonMainFsExists", fn(path) {
+    if vfs is Some(v) && vfs_rel_path(path) is Some(rel) {
+      return if vfs_exists(v, rel) { "true" } else { "false" }
+    }
+    if @fs.path_exists(path) { "true" } else { "false" }
+  }))
+  ignore((realm.install_host_function)("__emoonMainFsIsDir", fn(path) {
+    if vfs is Some(v) && vfs_rel_path(path) is Some(rel) {
+      return if vfs_is_dir(v, rel) { "true" } else { "false" }
+    }
+    try {
+      if @fs.is_dir(path) { "true" } else { "false" }
+    } catch {
+      _ => "false"
+    }
+  }))
+  ignore((realm.install_host_function)("__emoonMainFsWrite", fn(req_json) {
+    match (try { @json.parse(req_json) } catch { _ => Json::null() }) {
+      Array([String(path), String(data)]) =>
+        try {
+          @fs.write_string_to_file(path, data)
+          "{\"ok\":true}"
+        } catch {
+          _ => "{\"ok\":false}"
+        }
+      _ => "{\"ok\":false}"
+    }
+  }))
+  ignore((realm.install_host_function)("__emoonMainFsReaddir", fn(path) {
+    if vfs is Some(v) && vfs_rel_path(path) is Some(rel) {
+      return match vfs_readdir(v, rel) {
+        Some(items) =>
+          Json::object(
+            Map([
+              ("ok", Json::boolean(true)),
+              ("items", Json::array(items.map(fn(s) { Json::string(s) }))),
+            ]),
+          ).stringify()
+        None => "{\"ok\":false}"
+      }
+    }
+    try {
+      let items = @fs.read_dir(path)
+      Json::object(
+        Map([
+          ("ok", Json::boolean(true)),
+          ("items", Json::array(items.map(fn(s) { Json::string(s) }))),
+        ]),
+      ).stringify()
+    } catch {
+      _ => "{\"ok\":false}"
+    }
+  }))
+  ignore((realm.install_host_function)("__emoonMainFsMkdir", fn(path) {
+    if @host_ffi.mkdir_p(path) { "true" } else { "false" }
+  }))
+  ignore((realm.install_host_function)("__emoonMainFsUnlink", fn(path) {
+    if @host_ffi.unlink_path(path) { "true" } else { "false" }
+  }))
+  ignore((realm.install_host_function)("__emoonMainFsRename", fn(req_json) {
+    match (try { @json.parse(req_json) } catch { _ => Json::null() }) {
+      Array([String(a), String(b)]) =>
+        if @host_ffi.rename_path(a, b) { "true" } else { "false" }
+      _ => "false"
+    }
+  }))
+  ignore((realm.install_host_function)("__emoonMainFsStat", fn(req_json) {
+    match (try { @json.parse(req_json) } catch { _ => Json::null() }) {
+      Array([String(path), follow_j]) => {
+        if vfs is Some(v) && vfs_rel_path(path) is Some(rel) {
+          return match v.stat(rel) {
+            Some(entry) =>
+              Json::object(
+                Map([
+                  ("ok", Json::boolean(true)),
+                  ("size", Json::number(entry.byte_length.to_double())),
+                  ("mtimeMs", Json::number(0.0)),
+                  ("mode", Json::number(33188.0)),
+                  ("isFile", Json::boolean(true)),
+                  ("isDirectory", Json::boolean(false)),
+                  ("isSymbolicLink", Json::boolean(false)),
+                ]),
+              ).stringify()
+            None =>
+              if vfs_is_dir(v, rel) {
+                "{\"ok\":true,\"size\":0,\"mtimeMs\":0,\"mode\":16877,\"isFile\":false,\"isDirectory\":true,\"isSymbolicLink\":false}"
+              } else {
+                "{\"ok\":false}"
+              }
+          }
+        }
+        @host_ffi.stat_json(path, follow_symlinks=follow_j is True)
+      }
+      _ => "{\"ok\":false}"
+    }
+  }))
+  ignore((realm.install_host_function)("__emoonMainFsRealpath", fn(path) {
+    if vfs is Some(v) && vfs_rel_path(path) is Some(rel) {
+      return if vfs_exists(v, rel) {
+        Json::object(
+          Map([("ok", Json::boolean(true)), ("path", Json::string(path))]),
+        ).stringify()
+      } else {
+        "{\"ok\":false}"
+      }
+    }
+    match @host_ffi.real_path(path) {
+      Some(p) => Json::object(Map([("ok", Json::boolean(true)), ("path", Json::string(p))])).stringify()
+      None => "{\"ok\":false}"
+    }
+  }))
+  ignore((realm.install_host_function)("__emoonMainEnv", fn(name) {
+    match @env.get_env_var(name) {
+      Some(v) => Json::string(v).stringify()
+      None => "null"
+    }
+  }))
+  ignore((realm.install_host_function)("__emoonMainEnvAll", fn(_unused) {
+    @host_ffi.env_json()
+  }))
+  ignore((realm.install_host_function)("__emoonMainPlatform", fn(_unused) {
+    @host_ffi.platform_name()
+  }))
+  ignore((realm.install_host_function)("__emoonMainArch", fn(_unused) {
+    @host_ffi.arch_name()
+  }))
+  ignore((realm.install_host_function)("__emoonMainStdout", fn(text) {
+    @host_ffi.stdout_write(text)
+    ""
+  }))
+  ignore((realm.install_host_function)("__emoonMainStderr", fn(text) {
+    @host_ffi.stderr_write(text)
+    ""
+  }))
+  ignore((realm.install_host_function)("__emoonMainRandomHex", fn(count_str) {
+    match @host_ffi.random_bytes_hex(parse_int_decimal(count_str)) {
+      Some(h) => h
+      None => ""
+    }
+  }))
+  ignore((realm.install_host_function)("__emoonMainSha256Hex", fn(text) {
+    @host_ffi.sha256_hex(@utf8.encode(text))
+  }))
+  ignore((realm.install_host_function)("__emoonMainUtf8ByteLength", fn(text) {
+    @utf8.encode(text).length().to_string()
+  }))
+  ignore((realm.install_host_function)("__emoonMainSpawnSync", fn(req_json) {
+    match (try { @json.parse(req_json) } catch { _ => Json::null() }) {
+      Object(obj) => {
+        let exe = match obj.get("exe") {
+          Some(String(s)) => s
+          _ => ""
+        }
+        let argv : Array[String] = [exe]
+        match obj.get("args") {
+          Some(Array(items)) =>
+            for item in items {
+              if item is String(s) {
+                argv.push(s)
+              }
+            }
+          _ => ()
+        }
+        let cwd = match obj.get("cwd") {
+          Some(String(s)) => s
+          _ => ""
+        }
+        let env_pairs : Array[String] = []
+        match obj.get("env") {
+          Some(Array(items)) =>
+            for item in items {
+              if item is String(s) {
+                env_pairs.push(s)
+              }
+            }
+          _ => ()
+        }
+        let timeout_ms = match obj.get("timeoutMs") {
+          Some(Number(n, ..)) => n.to_int()
+          _ => 0
+        }
+        @host_ffi.spawn_sync_json(exe, argv, cwd, env_pairs, timeout_ms)
+      }
+      _ => "{\"status\":-1,\"error\":\"invalid spawnSync request\",\"stdoutB64\":\"\",\"stderrB64\":\"\"}"
+    }
+  }))
+  ignore((realm.install_host_function)("__emoonMainNowMs", fn(_unused) {
+    @host_ffi.now_ms().to_string()
+  }))
+  ignore((realm.install_host_function)("__emoonMainLog", fn(req_json) {
+    match (try { @json.parse(req_json) } catch { _ => Json::null() }) {
+      Array([String("err"), String(msg)]) =>
+        if use_stderr_stdout {
+          @host_ffi.stderr_write(msg + "\n")
+        } else {
+          write_layout_line(@utf8.encode(msg))
+        }
+      Array([_, String(msg)]) =>
+        if use_stderr_stdout {
+          @host_ffi.stdout_write(msg + "\n")
+        } else {
+          println(msg)
+        }
+      _ => ()
+    }
+    ""
+  }))
+  ignore((realm.install_host_function)("__emoonMainExit", fn(code_str) {
+    exit_code.val = Some(parse_int_decimal(code_str))
+    ""
+  }))
+}
