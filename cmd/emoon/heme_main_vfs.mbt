@@ -103,25 +103,122 @@ fn heme_main_esm_helpers_js() -> String {
 ///|
 fn heme_main_module_loader_js() -> String {
   #|  function createModuleLoader(builtins, defaultBaseDir) {
+  #|    if (typeof fsMod.realpath === 'function' && !fsMod.realpath.native) fsMod.realpath.native = fsMod.realpath;
+  #|    if (typeof fsMod.realpathSync === 'function' && !fsMod.realpathSync.native) fsMod.realpathSync.native = fsMod.realpathSync;
   #|    const moduleCache = Object.create(null);
-  #|    function resolveAsFileOrDir(candBase) {
+  #|    const pkgJsonCache = new Map();
+  #|    function readPkgJson(pkgDir) {
+  #|      if (pkgJsonCache.has(pkgDir)) return pkgJsonCache.get(pkgDir);
+  #|      const pkgPath = pathMod.join(pkgDir, 'package.json');
+  #|      let parsed = null;
+  #|      if (fsMod.existsSync(pkgPath) && rawFsIsDir(pkgPath) !== 'true') {
+  #|        try { parsed = JSON.parse(fsMod.readFileSync(pkgPath, 'utf8')); } catch {}
+  #|      }
+  #|      pkgJsonCache.set(pkgDir, parsed);
+  #|      return parsed;
+  #|    }
+  #|    function splitBareSpec(spec) {
+  #|      if (spec.startsWith('@')) {
+  #|        const i1 = spec.indexOf('/');
+  #|        if (i1 < 0) return null;
+  #|        const i2 = spec.indexOf('/', i1 + 1);
+  #|        if (i2 < 0) return [spec, '.'];
+  #|        return [spec.slice(0, i2), '.' + spec.slice(i2)];
+  #|      }
+  #|      const i1 = spec.indexOf('/');
+  #|      if (i1 < 0) return [spec, '.'];
+  #|      return [spec.slice(0, i1), '.' + spec.slice(i1)];
+  #|    }
+  #|    function resolveCondTarget(target, conds) {
+  #|      if (typeof target === 'string') return target;
+  #|      if (Array.isArray(target)) {
+  #|        for (const item of target) {
+  #|          const r = resolveCondTarget(item, conds);
+  #|          if (r) return r;
+  #|        }
+  #|        return null;
+  #|      }
+  #|      if (target && typeof target === 'object') {
+  #|        for (const k of Object.keys(target)) {
+  #|          if (conds.includes(k)) {
+  #|            const r = resolveCondTarget(target[k], conds);
+  #|            if (r) return r;
+  #|          }
+  #|        }
+  #|      }
+  #|      return null;
+  #|    }
+  #|    function matchPatternMap(mapObj, keyStr, conds) {
+  #|      if (Object.prototype.hasOwnProperty.call(mapObj, keyStr)) {
+  #|        return resolveCondTarget(mapObj[keyStr], conds);
+  #|      }
+  #|      let bestKey = null;
+  #|      let bestPrefixLen = -1;
+  #|      let bestMatch = '';
+  #|      for (const k of Object.keys(mapObj)) {
+  #|        const star = k.indexOf('*');
+  #|        if (star < 0) continue;
+  #|        const prefix = k.slice(0, star);
+  #|        const suffix = k.slice(star + 1);
+  #|        if (keyStr.startsWith(prefix) && keyStr.endsWith(suffix) && keyStr.length >= prefix.length + suffix.length) {
+  #|          if (prefix.length > bestPrefixLen) {
+  #|            bestPrefixLen = prefix.length;
+  #|            bestKey = k;
+  #|            bestMatch = keyStr.slice(prefix.length, keyStr.length - suffix.length);
+  #|          }
+  #|        }
+  #|      }
+  #|      if (bestKey !== null) {
+  #|        const t = resolveCondTarget(mapObj[bestKey], conds);
+  #|        if (t) return t.split('*').join(bestMatch);
+  #|      }
+  #|      return null;
+  #|    }
+  #|    function matchExportsMap(exp, subpath, isImport) {
+  #|      if (!exp) return null;
+  #|      const primary = isImport ? ['node', 'import', 'default'] : ['node', 'require', 'default'];
+  #|      const fallback = isImport ? ['node', 'require', 'default'] : ['node', 'import', 'default'];
+  #|      function tryWith(conds) {
+  #|        if (typeof exp === 'string' || Array.isArray(exp)) {
+  #|          return subpath === '.' ? resolveCondTarget(exp, conds) : null;
+  #|        }
+  #|        if (typeof exp !== 'object') return null;
+  #|        const keys = Object.keys(exp);
+  #|        if (keys.length === 0) return null;
+  #|        const hasDotKeys = keys.some(k => k.startsWith('.'));
+  #|        if (!hasDotKeys) {
+  #|          return subpath === '.' ? resolveCondTarget(exp, conds) : null;
+  #|        }
+  #|        return matchPatternMap(exp, subpath, conds);
+  #|      }
+  #|      return tryWith(primary) || tryWith(fallback);
+  #|    }
+  #|    function resolvePackageExportTarget(pkgDir, pkg, subpath, isImport) {
+  #|      if (!pkg || !pkg.exports) return null;
+  #|      const relTarget = matchExportsMap(pkg.exports, subpath, isImport);
+  #|      if (!relTarget || typeof relTarget !== 'string') return null;
+  #|      const full = pathMod.resolve(pkgDir, relTarget);
+  #|      if (full !== pkgDir && !full.startsWith(pkgDir + '/')) return null;
+  #|      return resolveAsFileOrDir(full, isImport);
+  #|    }
+  #|    function resolveAsFileOrDir(candBase, isImport) {
   #|      const fileTries = [candBase, candBase + '.js', candBase + '.cjs', candBase + '.mjs', candBase + '.json'];
   #|      for (const p of fileTries) {
   #|        if (fsMod.existsSync(p) && rawFsIsDir(p) !== 'true') return p;
   #|      }
   #|      if (rawFsIsDir(candBase) === 'true') {
-  #|        const pkgPath = pathMod.join(candBase, 'package.json');
-  #|        if (fsMod.existsSync(pkgPath) && rawFsIsDir(pkgPath) !== 'true') {
-  #|          try {
-  #|            const pkg = JSON.parse(fsMod.readFileSync(pkgPath, 'utf8'));
-  #|            if (pkg && typeof pkg.main === 'string' && pkg.main) {
-  #|              const mainBase = pathMod.resolve(candBase, pkg.main);
-  #|              const mainTries = [mainBase, mainBase + '.js', mainBase + '.cjs', mainBase + '.mjs', mainBase + '.json', pathMod.join(mainBase, 'index.js'), pathMod.join(mainBase, 'index.cjs'), pathMod.join(mainBase, 'index.json')];
-  #|              for (const mp of mainTries) {
-  #|                if (fsMod.existsSync(mp) && rawFsIsDir(mp) !== 'true') return mp;
-  #|              }
+  #|        const pkg = readPkgJson(candBase);
+  #|        if (pkg) {
+  #|          const expFound = resolvePackageExportTarget(candBase, pkg, '.', isImport);
+  #|          if (expFound) return expFound;
+  #|          const entryField = (isImport && typeof pkg.module === 'string' && pkg.module) ? pkg.module : (typeof pkg.main === 'string' && pkg.main ? pkg.main : null);
+  #|          if (entryField) {
+  #|            const mainBase = pathMod.resolve(candBase, entryField);
+  #|            const mainTries = [mainBase, mainBase + '.js', mainBase + '.cjs', mainBase + '.mjs', mainBase + '.json', pathMod.join(mainBase, 'index.js'), pathMod.join(mainBase, 'index.cjs'), pathMod.join(mainBase, 'index.mjs'), pathMod.join(mainBase, 'index.json')];
+  #|            for (const mp of mainTries) {
+  #|              if (fsMod.existsSync(mp) && rawFsIsDir(mp) !== 'true') return mp;
   #|            }
-  #|          } catch {}
+  #|          }
   #|        }
   #|        const dirTries = [pathMod.join(candBase, 'index.js'), pathMod.join(candBase, 'index.cjs'), pathMod.join(candBase, 'index.mjs'), pathMod.join(candBase, 'index.json')];
   #|        for (const dp of dirTries) {
@@ -130,20 +227,58 @@ fn heme_main_module_loader_js() -> String {
   #|      }
   #|      return null;
   #|    }
-  #|    function resolveFile(baseDir, spec) {
+  #|    function resolveFile(baseDir, spec, isImport) {
   #|      if (spec.startsWith('file://')) {
   #|        const p = fileURLToPath(spec);
-  #|        const found = resolveAsFileOrDir(p);
+  #|        const found = resolveAsFileOrDir(p, isImport);
   #|        if (found) return found;
   #|      } else if (spec.startsWith('/') || spec.startsWith('./') || spec.startsWith('../') || spec === '.' || spec === '..') {
   #|        const candBase = spec.startsWith('/') ? pathMod.normalize(spec) : pathMod.resolve(baseDir, spec);
-  #|        const found = resolveAsFileOrDir(candBase);
+  #|        const found = resolveAsFileOrDir(candBase, isImport);
   #|        if (found) return found;
-  #|      } else {
+  #|      } else if (spec.startsWith('#')) {
+  #|        const primary = isImport ? ['node', 'import', 'default'] : ['node', 'require', 'default'];
+  #|        const fallback = isImport ? ['node', 'require', 'default'] : ['node', 'import', 'default'];
   #|        let cur = pathMod.resolve(baseDir);
   #|        while (true) {
+  #|          const pkg = readPkgJson(cur);
+  #|          if (pkg && pkg.imports && typeof pkg.imports === 'object') {
+  #|            const target = matchPatternMap(pkg.imports, spec, primary) || matchPatternMap(pkg.imports, spec, fallback);
+  #|            if (target) {
+  #|              if (target.startsWith('./') || target.startsWith('../') || target.startsWith('/')) {
+  #|                const found = resolveAsFileOrDir(pathMod.resolve(cur, target), isImport);
+  #|                if (found) return found;
+  #|              } else {
+  #|                return resolveFile(cur, target, isImport);
+  #|              }
+  #|            }
+  #|            break;
+  #|          }
+  #|          const parent = pathMod.dirname(cur);
+  #|          if (parent === cur) break;
+  #|          cur = parent;
+  #|        }
+  #|      } else {
+  #|        const parts = splitBareSpec(spec);
+  #|        let cur = pathMod.resolve(baseDir);
+  #|        while (true) {
+  #|          if (parts) {
+  #|            const selfPkg = readPkgJson(cur);
+  #|            if (selfPkg && selfPkg.name === parts[0] && selfPkg.exports) {
+  #|              const selfFound = resolvePackageExportTarget(cur, selfPkg, parts[1], isImport);
+  #|              if (selfFound) return selfFound;
+  #|            }
+  #|            const pkgDir = pathMod.join(cur, 'node_modules', parts[0]);
+  #|            if (rawFsIsDir(pkgDir) === 'true') {
+  #|              const pkg = readPkgJson(pkgDir);
+  #|              if (pkg && pkg.exports) {
+  #|                const expFound = resolvePackageExportTarget(pkgDir, pkg, parts[1], isImport);
+  #|                if (expFound) return expFound;
+  #|              }
+  #|            }
+  #|          }
   #|          const cand = pathMod.join(cur, 'node_modules', spec);
-  #|          const found = resolveAsFileOrDir(cand);
+  #|          const found = resolveAsFileOrDir(cand, isImport);
   #|          if (found) return found;
   #|          const parent = pathMod.dirname(cur);
   #|          if (parent === cur) break;
@@ -158,11 +293,15 @@ fn heme_main_module_loader_js() -> String {
   #|    function makeRequire(dir) {
   #|      const req = (spec) => {
   #|        if (Object.prototype.hasOwnProperty.call(builtins, spec)) return builtins[spec];
-  #|        return loadModule(resolveFile(dir, spec));
+  #|        return loadModule(resolveFile(dir, spec, false));
+  #|      };
+  #|      req._import = (spec) => {
+  #|        if (Object.prototype.hasOwnProperty.call(builtins, spec)) return builtins[spec];
+  #|        return loadModule(resolveFile(dir, spec, true));
   #|      };
   #|      req.resolve = (spec) => {
   #|        if (Object.prototype.hasOwnProperty.call(builtins, spec)) return spec;
-  #|        return resolveFile(dir, spec);
+  #|        return resolveFile(dir, spec, false);
   #|      };
   #|      req.cache = moduleCache;
   #|      Object.defineProperty(req, 'main', { enumerable: true, get: () => mainModule });
@@ -196,7 +335,7 @@ fn heme_main_module_loader_js() -> String {
   #|          const modUrl = pathToFileURL(absPath).href;
   #|          const code = transformEsm(src, modUrl);
   #|          Object.defineProperty(mod.exports, '__esModule', { value: true });
-  #|          const importSync = (_parentUrl, spec) => wrapEsmNamespace(localReq(spec));
+  #|          const importSync = (_parentUrl, spec) => wrapEsmNamespace(localReq._import(spec));
   #|          const importAsync = (_parentUrl, spec) => Promise.resolve().then(() => importSync(_parentUrl, spec));
   #|          let fn;
   #|          try {
