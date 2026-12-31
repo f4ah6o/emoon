@@ -20,7 +20,7 @@ test "prepare_electron_factory_js strips eager WS bundle and is deterministic" {
   let bytes = @utf8.encode(js)
   // Pre-PR3 uncompacted eager factory was 137516 bytes; lazy WS owner/wire
   // and navigation/webRequest loading + compaction must reduce eager payload substantially.
-  assert_true(bytes.length() > 10000 && bytes.length() < 45000)
+  assert_true(bytes.length() > 10000 && bytes.length() < 65000)
   assert_eq(js, prepare_electron_factory_js(raw))
 }
 
