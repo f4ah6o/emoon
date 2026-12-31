@@ -229,6 +229,7 @@ test "split heme_main bootstrap and electron factory execute cleanly in heme rea
     #|    const fs = require('fs');
     #|    const os = require('os');
     #|    const path = require('path');
+    #|    const cp = require('child_process');
     #|    const net = require('net');
     #|    const http = require('http');
     #|    if (typeof net.connect !== 'function' || typeof http.request !== 'function') {
@@ -237,7 +238,7 @@ test "split heme_main bootstrap and electron factory execute cleanly in heme rea
     #|    const htmlPath = path.join(os.tmpdir(), 'emoon-fetch-test-' + Date.now() + '.html');
     #|    const binPath = path.join(os.tmpdir(), 'emoon-fetch-bin-' + Date.now() + '.png');
     #|    fs.writeFileSync(htmlPath, '<h1>ok</h1>');
-    #|    fs.writeFileSync(binPath, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0xff]));
+    #|    cp.execFileSync('/bin/sh', ['-c', 'printf "\\211PNG\\000\\377" > "$1"', '--', binPath]);
     #|    let done = false;
     #|    let err = null;
     #|    Promise.all([
@@ -276,9 +277,9 @@ test "split heme_main bootstrap and electron factory execute cleanly in heme rea
   ignore((realm.drain_microtasks)())
   assert_eq(
     (realm.eval_json)(
-      "globalThis.__wbFileFetchState().done === true && globalThis.__wbFileFetchState().err === null",
+      "globalThis.__wbFileFetchState()",
       "<wbtest-file-fetch-check>",
     ),
-    Some("true"),
+    Some("{\"done\":true,\"err\":null}"),
   )
 }
