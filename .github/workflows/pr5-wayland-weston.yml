@@ -97,7 +97,7 @@ jobs:
           EMOON_DISPLAY_BACKEND=wayland \
           EMOON_WAYLAND_E2E=1 \
           EMOON_WAYLAND_EXPECT_SCALE=1 \
-            moon test --target native -p f4ah6o/emoon/electron_v2 --filter 'Wayland E2E' \
+            moon test --target native -p f4ah6o/emoon/electron_v2 --filter 'Wayland E2E 2-window hide/show/focus/close, scale 1/2, IME, and repeated open/close' \
             2>&1 | tee _work/pr5-wayland-weston/e2e-scale1.log
           grep -F 'Total tests: 1, passed: 1, failed: 0.' _work/pr5-wayland-weston/e2e-scale1.log
 
@@ -129,7 +129,7 @@ jobs:
           EMOON_DISPLAY_BACKEND=wayland \
           EMOON_WAYLAND_E2E=1 \
           EMOON_WAYLAND_EXPECT_SCALE=2 \
-            moon test --target native -p f4ah6o/emoon/electron_v2 --filter 'Wayland E2E' \
+            moon test --target native -p f4ah6o/emoon/electron_v2 --filter 'Wayland E2E 2-window hide/show/focus/close, scale 1/2, IME, and repeated open/close' \
             2>&1 | tee _work/pr5-wayland-weston/e2e-scale2.log
           grep -F 'Total tests: 1, passed: 1, failed: 0.' _work/pr5-wayland-weston/e2e-scale2.log
 
