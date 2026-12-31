@@ -1,5 +1,7 @@
 # Using `nodecute` Selective Static `libnode` in `emoon`
 
+> **Historical Archive (Pre-`heme` Unification):** `libnode`, V8, and `native/libnode_shim` were completely removed from `emoon` in PR #44 when Main, Preload, Renderer, and `ELECTRON_RUN_AS_NODE=1` unified onto standalone `f4ah6o/heme`. This document is retained solely as a historical reference for the prior `nodecute` selective static `libnode` architecture and measurements.
+
 `emoon` supports linking a selectively built static `libnode.a` produced by [`f4ah6o/nodecute`](https://github.com/f4ah6o/nodecute), physically eliminating unused Node.js subsystems (`wasi`/`uvwasi`, `sqlite`, `inspector`, `ffi`, `amaro`, `lief`, `sea`, `npm`, `snapshot`, `code_cache`, `brotli`, `zstd`, plus dead JS builtins via `js2c`) and optionally replacing individual Node.js core modules (`node:path`, `node:punycode`, `node:querystring`) with Pure MoonBit implementations via `cute-moonbit-libnode`, while retaining every capability required by `emoon` and DeepSeek Harness Desktop (`@deepseek-ai/dsh-desktop@0.3.0-rc.2`).
 
 ## Supported Profiles

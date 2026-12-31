@@ -1,5 +1,7 @@
 # E0: emoon V8/libnode Boundary Audit & Third-Party App Selection
 
+> **Historical Archive (Pre-`heme` Unification):** This E0 audit captured the pre-unification V8/`libnode` boundary at `c344f0dc`. Since PR #44, `emoon` runs entirely on standalone `f4ah6o/heme` with zero `libnode`/V8/C++ runtime linkage. In PR 7 (PR #64), the verified unmodified 3-app CI suite runs Electron Fiddle `v0.39.0`, Gitify `v8.3.0`, and draw.io Desktop `v33.0.9` (Stretchly `v1.22.1` was deferred because it hard-requires the compiled V8/N-API native addon `desktopIdle.node`, which fails closed with `ERR_DLOPEN_FAILED`).
+
 Base commit audited: `f4ah6o/emoon` `main @ c344f0dc054eb03dee1cd2456d7d63468db65b71` (CP94).
 
 ## 1. V8 / libnode / nodecute Dependency Table
