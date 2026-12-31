@@ -367,3 +367,52 @@ test "heme renderer ESM transformer handles ES2022 string names, import attribut
     Some("\"ok\""),
   )
 }
+
+///|
+test "heme renderer ESM transformer handles ASI regex after import/reexport, regex in method params, and string escape bounds" {
+  let realm = match create_heme_renderer_realm() {
+    Ok(r) => r
+    Err(e) => fail(e)
+  }
+  defer {
+    (realm.dispose)()
+  }
+  assert_true(
+    (realm.register_module)(
+      "file:///app/p1.js",
+      "./side.js",
+      "file:///app/side.js",
+      "globalThis.__p1Side = 1;",
+    )
+      is Ok(_),
+  )
+  assert_true(
+    (realm.register_module)(
+      "file:///app/p1.js",
+      "./ns.js",
+      "file:///app/ns.js",
+      "export const k = 99;",
+    )
+      is Ok(_),
+  )
+  let entry =
+    #|import "./side.js"
+    #|/don't/.test("don't")
+    #|export * as "ns\u{41}\x42" from "./ns.js"
+    #|/won't/.test("won't")
+    #|class RegexParam { import(x = /)/.source) { return x; } }
+    #|export const rp = new RegexParam().import();
+    #|globalThis.__p1Out = { side: globalThis.__p1Side, rp };
+  match (realm.eval_module)(entry, "file:///app/p1.js") {
+    Ok(_) => ()
+    Err(e) => fail(e)
+  }
+  assert_eq(
+    (realm.eval_json)("globalThis.__p1Out.side", "<check>"),
+    Some("1"),
+  )
+  assert_eq(
+    (realm.eval_json)("globalThis.__p1Out.rp", "<check>"),
+    Some("\")\""),
+  )
+}

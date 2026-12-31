@@ -211,7 +211,8 @@ fn heme_main_module_loader_js() -> String {
   #|          const t3 = trace ? nowMs() : 0;
   #|          if (trace && (traceThis || src.length > 65536)) rawStderr(`EMOON_PROFILE module.exec file=${absPath} ms=${Math.round(t3 - t2)}\n`);
   #|        } else {
-  #|          const cjsSrc = src.startsWith('#!') ? src.slice(src.indexOf('\n') >= 0 ? src.indexOf('\n') : src.length) : src;
+  #|          const nl = src.startsWith('#!') ? src.indexOf('\n') : -1;
+  #|          const cjsSrc = src.startsWith('#!') ? src.slice(nl >= 0 ? nl : src.length) : src;
   #|          let fn;
   #|          try {
   #|            fn = new Function('exports', 'require', 'module', '__filename', '__dirname', cjsSrc);
