@@ -263,6 +263,10 @@ fn run_heme_main_backend(
       did_work = true
       ignore((main_realm.drain_microtasks)())
     }
+    if (main_realm.call_global_str)("__emoonMainPollAsync", []) == Ok(Some("true")) {
+      did_work = true
+      ignore((main_realm.drain_microtasks)())
+    }
 
     let main_timer_due = match main_next_timer_due.val {
       Some(due) => due == 0UL || @host_ffi.now_ms() >= due
