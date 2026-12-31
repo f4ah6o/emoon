@@ -1,0 +1,676 @@
+///|
+/// I/O, networking, stream, and utility Node.js built-in modules for the
+/// `f4ah6o/heme` Main & CLI runtime, plus `createBaseBuiltins`.
+
+///|
+fn heme_main_node_builtins_io_js() -> String {
+  #|  class Stream extends EventEmitter {
+  #|    pipe(dest, opts) {
+  #|      this.on('data', (chunk) => { if (dest && typeof dest.write === 'function') dest.write(chunk); });
+  #|      if (!opts || opts.end !== false) {
+  #|        this.on('end', () => { if (dest && typeof dest.end === 'function') dest.end(); });
+  #|      }
+  #|      return dest;
+  #|    }
+  #|  }
+  #|  class Readable extends Stream {
+  #|    constructor(opts = {}) { super(); this._encoding = null; this.readable = true; if (opts && typeof opts.read === 'function') this._read = opts.read; }
+  #|    setEncoding(enc) { this._encoding = enc; return this; }
+  #|    push(chunk) {
+  #|      if (chunk === null) { this.emit('end'); return false; }
+  #|      const out = this._encoding && BufferImpl.isBuffer(chunk) ? chunk.toString(this._encoding) : chunk;
+  #|      this.emit('data', out);
+  #|      return true;
+  #|    }
+  #|    pause() { return this; }
+  #|    resume() { return this; }
+  #|    destroy(err) { if (err) this.emit('error', err); this.emit('close'); return this; }
+  #|    static from(iterable) {
+  #|      const r = new Readable();
+  #|      setTimeout(() => {
+  #|        try {
+  #|          for (const item of iterable) r.push(item);
+  #|          r.push(null);
+  #|        } catch (e) { r.destroy(e); }
+  #|      }, 0);
+  #|      return r;
+  #|    }
+  #|  }
+  #|  class Writable extends Stream {
+  #|    constructor(opts = {}) {
+  #|      super();
+  #|      this.writable = true;
+  #|      this._pendingWrites = 0;
+  #|      this._ending = false;
+  #|      this._finished = false;
+  #|      this._endCbs = [];
+  #|      if (opts && typeof opts.write === 'function') this._write = opts.write;
+  #|      if (opts && typeof opts.final === 'function') this._final = opts.final;
+  #|    }
+  #|    _maybeFinish() {
+  #|      if (!this._ending || this._finished || this._pendingWrites > 0) return;
+  #|      this._finished = true;
+  #|      const done = (err) => {
+  #|        const cbs = this._endCbs.splice(0, this._endCbs.length);
+  #|        if (err) {
+  #|          this.emit('error', err);
+  #|          for (const f of cbs) f(err);
+  #|          return;
+  #|        }
+  #|        this.emit('finish');
+  #|        for (const f of cbs) f();
+  #|      };
+  #|      if (typeof this._final === 'function') {
+  #|        try { this._final(done); } catch (e) { done(e); }
+  #|      } else {
+  #|        done();
+  #|      }
+  #|    }
+  #|    write(chunk, enc, cb) {
+  #|      if (typeof enc === 'function') { cb = enc; enc = 'utf8'; }
+  #|      if (typeof this._write === 'function') {
+  #|        this._pendingWrites++;
+  #|        let settled = false;
+  #|        const onDone = (err) => {
+  #|          if (settled) return;
+  #|          settled = true;
+  #|          this._pendingWrites--;
+  #|          if (err) this.emit('error', err);
+  #|          if (typeof cb === 'function') cb(err);
+  #|          this._maybeFinish();
+  #|        };
+  #|        try { this._write(chunk, enc || 'utf8', onDone); } catch (e) { onDone(e); }
+  #|      } else if (typeof cb === 'function') {
+  #|        cb();
+  #|      }
+  #|      return true;
+  #|    }
+  #|    end(chunk, enc, cb) {
+  #|      if (typeof chunk === 'function') { cb = chunk; chunk = undefined; }
+  #|      else if (typeof enc === 'function') { cb = enc; enc = 'utf8'; }
+  #|      if (this._finished) {
+  #|        if (typeof cb === 'function') cb();
+  #|        return this;
+  #|      }
+  #|      if (typeof cb === 'function') this._endCbs.push(cb);
+  #|      this._ending = true;
+  #|      if (chunk !== undefined) this.write(chunk, enc);
+  #|      this._maybeFinish();
+  #|      return this;
+  #|    }
+  #|    destroy(err) { if (err) this.emit('error', err); this.emit('close'); return this; }
+  #|  }
+  #|  class Duplex extends Readable {
+  #|    constructor(opts = {}) {
+  #|      super(opts);
+  #|      this.writable = true;
+  #|      this._pendingWrites = 0;
+  #|      this._ending = false;
+  #|      this._finished = false;
+  #|      this._endCbs = [];
+  #|      if (opts && typeof opts.write === 'function') this._write = opts.write;
+  #|      if (opts && typeof opts.final === 'function') this._final = opts.final;
+  #|    }
+  #|    _maybeFinish() {
+  #|      if (!this._ending || this._finished || this._pendingWrites > 0) return;
+  #|      this._finished = true;
+  #|      const done = (err) => {
+  #|        const cbs = this._endCbs.splice(0, this._endCbs.length);
+  #|        if (err) {
+  #|          this.emit('error', err);
+  #|          for (const f of cbs) f(err);
+  #|          return;
+  #|        }
+  #|        this.emit('finish');
+  #|        for (const f of cbs) f();
+  #|      };
+  #|      if (typeof this._final === 'function') {
+  #|        try { this._final(done); } catch (e) { done(e); }
+  #|      } else {
+  #|        done();
+  #|      }
+  #|    }
+  #|    write(chunk, enc, cb) {
+  #|      if (typeof enc === 'function') { cb = enc; enc = 'utf8'; }
+  #|      if (typeof this._write === 'function') {
+  #|        this._pendingWrites++;
+  #|        let settled = false;
+  #|        const onDone = (err) => {
+  #|          if (settled) return;
+  #|          settled = true;
+  #|          this._pendingWrites--;
+  #|          if (err) this.emit('error', err);
+  #|          if (typeof cb === 'function') cb(err);
+  #|          this._maybeFinish();
+  #|        };
+  #|        try { this._write(chunk, enc || 'utf8', onDone); } catch (e) { onDone(e); }
+  #|      } else if (typeof cb === 'function') {
+  #|        cb();
+  #|      }
+  #|      return true;
+  #|    }
+  #|    end(chunk, enc, cb) {
+  #|      if (typeof chunk === 'function') { cb = chunk; chunk = undefined; }
+  #|      else if (typeof enc === 'function') { cb = enc; enc = 'utf8'; }
+  #|      if (this._finished) {
+  #|        if (typeof cb === 'function') cb();
+  #|        return this;
+  #|      }
+  #|      if (typeof cb === 'function') this._endCbs.push(cb);
+  #|      this._ending = true;
+  #|      if (chunk !== undefined) this.write(chunk, enc);
+  #|      this._maybeFinish();
+  #|      return this;
+  #|    }
+  #|  }
+  #|  class Transform extends Duplex {
+  #|    constructor(opts = {}) {
+  #|      super(opts);
+  #|      if (opts && typeof opts.transform === 'function') this._transform = opts.transform;
+  #|      if (opts && typeof opts.flush === 'function') this._flush = opts.flush;
+  #|    }
+  #|    _write(chunk, enc, cb) {
+  #|      if (typeof this._transform === 'function') {
+  #|        this._transform(chunk, enc, (err, data) => {
+  #|          if (!err && data !== undefined && data !== null) this.push(data);
+  #|          cb(err);
+  #|        });
+  #|      } else {
+  #|        this.push(chunk);
+  #|        cb();
+  #|      }
+  #|    }
+  #|    _final(cb) {
+  #|      const finish = (err, data) => {
+  #|        if (!err && data !== undefined && data !== null) this.push(data);
+  #|        if (!err) this.push(null);
+  #|        cb(err);
+  #|      };
+  #|      if (typeof this._flush === 'function') {
+  #|        try { this._flush(finish); } catch (e) { finish(e); }
+  #|      } else {
+  #|        finish();
+  #|      }
+  #|    }
+  #|  }
+  #|  class PassThrough extends Transform {}
+  #|  Stream.Stream = Stream;
+  #|  Stream.Readable = Readable;
+  #|  Stream.Writable = Writable;
+  #|  Stream.Duplex = Duplex;
+  #|  Stream.Transform = Transform;
+  #|  Stream.PassThrough = PassThrough;
+  #|  Stream.finished = (s, cb) => {
+  #|    if (typeof cb !== 'function') return () => {};
+  #|    let settled = false;
+  #|    const needRead = Boolean(s.readable);
+  #|    const needWrite = Boolean(s.writable);
+  #|    let readDone = !needRead;
+  #|    let writeDone = !needWrite;
+  #|    const done = (err) => {
+  #|      if (settled) return;
+  #|      settled = true;
+  #|      cleanup();
+  #|      cb(err);
+  #|    };
+  #|    const onEnd = () => { readDone = true; if (readDone && writeDone) done(); };
+  #|    const onFinish = () => { writeDone = true; if (readDone && writeDone) done(); };
+  #|    const onClose = () => done();
+  #|    const onErr = (e) => done(e);
+  #|    const cleanup = () => {
+  #|      s.off('end', onEnd);
+  #|      s.off('finish', onFinish);
+  #|      s.off('close', onClose);
+  #|      s.off('error', onErr);
+  #|    };
+  #|    s.once('end', onEnd);
+  #|    s.once('finish', onFinish);
+  #|    s.once('close', onClose);
+  #|    s.once('error', onErr);
+  #|    return cleanup;
+  #|  };
+  #|  Stream.pipeline = (...args) => {
+  #|    const cb = typeof args[args.length - 1] === 'function' ? args.pop() : null;
+  #|    const streams = args.length === 1 && Array.isArray(args[0]) ? args[0] : args;
+  #|    if (streams.length === 0) {
+  #|      if (cb) cb();
+  #|      return undefined;
+  #|    }
+  #|    let settled = false;
+  #|    const finish = (err) => {
+  #|      if (settled) return;
+  #|      settled = true;
+  #|      for (const s of streams) {
+  #|        if (s && typeof s.off === 'function') s.off('error', finish);
+  #|      }
+  #|      if (err) {
+  #|        for (const s of streams) {
+  #|          if (s && typeof s.destroy === 'function') {
+  #|            try { s.destroy(); } catch {}
+  #|          }
+  #|        }
+  #|      }
+  #|      if (cb) cb(err);
+  #|    };
+  #|    for (const s of streams) {
+  #|      if (s && typeof s.on === 'function') s.on('error', finish);
+  #|    }
+  #|    for (let i = 0; i + 1 < streams.length; i++) streams[i].pipe(streams[i + 1]);
+  #|    const dest = streams[streams.length - 1];
+  #|    Stream.finished(dest, finish);
+  #|    return dest;
+  #|  };
+  #|  const streamMod = Stream;
+  #|
+  #|  fsMod.ReadStream = Readable;
+  #|  fsMod.WriteStream = Writable;
+  #|  fsMod.mkdtempSync = (prefix) => {
+  #|    const dir = String(prefix || '/tmp/emoon-') + cryptoMod.randomBytes(6).toString('hex');
+  #|    fsMod.mkdirSync(dir);
+  #|    return dir;
+  #|  };
+  #|  fsMod.mkdtemp = fsAsyncWrap(fsMod.mkdtempSync);
+  #|  fsPromisesMod.mkdtemp = async (prefix) => fsMod.mkdtempSync(prefix);
+  #|  fsMod.createReadStream = (p, opts = {}) => {
+  #|    const r = new Readable();
+  #|    const enc = typeof opts === 'string' ? opts : (opts && opts.encoding) || null;
+  #|    setTimeout(() => {
+  #|      try {
+  #|        const data = fsMod.readFileSync(p, enc || undefined);
+  #|        r.push(data);
+  #|        r.push(null);
+  #|      } catch (e) { r.destroy(e); }
+  #|    }, 0);
+  #|    return r;
+  #|  };
+  #|  fsMod.createWriteStream = (p) => {
+  #|    const chunks = [];
+  #|    const w = new Writable({
+  #|      write(chunk, enc, cb) {
+  #|        chunks.push(BufferImpl.isBuffer(chunk) ? chunk : BufferImpl.from(String(chunk), enc || 'utf8'));
+  #|        cb();
+  #|      },
+  #|      final(cb) {
+  #|        let err = null;
+  #|        try {
+  #|          fsMod.writeFileSync(p, BufferImpl.concat(chunks));
+  #|        } catch (e) {
+  #|          err = e;
+  #|        }
+  #|        cb(err);
+  #|        w.emit('close');
+  #|      },
+  #|    });
+  #|    return w;
+  #|  };
+  #|
+  #|  const ttyMod = {
+  #|    isatty: () => false,
+  #|    ReadStream: Readable,
+  #|    WriteStream: Writable,
+  #|  };
+  #|  const perfHooksMod = {
+  #|    performance: { now: () => nowMs(), timeOrigin: Date.now() },
+  #|  };
+  #|  function isIPv4(s) {
+  #|    const parts = String(s || '').split('.');
+  #|    if (parts.length !== 4) return false;
+  #|    return parts.every((p) => /^\d+$/.test(p) && Number(p) >= 0 && Number(p) <= 255 && (p.length === 1 || !p.startsWith('0')));
+  #|  }
+  #|  function isIPv6(s) {
+  #|    const str = String(s || '');
+  #|    if (!str.includes(':')) return false;
+  #|    return /^[0-9a-fA-F:]+$/.test(str) && str.split('::').length <= 2;
+  #|  }
+  #|  function unimplementedErr(name) {
+  #|    const err = new Error(`emoon: ${name} is unavailable in heme standalone mode`);
+  #|    err.code = 'EMOON_UNIMPLEMENTED_API';
+  #|    return err;
+  #|  }
+  #|  const activeFdSockets = new Set();
+  #|  class NetSocket extends Duplex {
+  #|    constructor(opts = {}) {
+  #|      super(opts);
+  #|      this._handle = null;
+  #|      this._fd = null;
+  #|      this.destroyed = false;
+  #|      this.remoteAddress = undefined;
+  #|      this.remotePort = undefined;
+  #|      this.localAddress = undefined;
+  #|      this.localPort = undefined;
+  #|      if (opts && Number.isSafeInteger(opts.fd) && opts.fd >= 3 && typeof rawFdRead === 'function') {
+  #|        this._fd = opts.fd;
+  #|        activeFdSockets.add(this);
+  #|      }
+  #|    }
+  #|    _write(chunk, enc, cb) {
+  #|      if (this._fd === null || this.destroyed || typeof rawFdWrite !== 'function') {
+  #|        cb(new Error('Socket is not writable'));
+  #|        return;
+  #|      }
+  #|      const text = BufferImpl.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk);
+  #|      const ok = rawFdWrite(JSON.stringify([this._fd, text])) === 'true';
+  #|      cb(ok ? undefined : new Error('EPIPE: socket write failed'));
+  #|    }
+  #|    destroy(err) {
+  #|      if (this.destroyed) return this;
+  #|      this.destroyed = true;
+  #|      activeFdSockets.delete(this);
+  #|      if (this._fd !== null && typeof rawFdClose === 'function') {
+  #|        rawFdClose(String(this._fd));
+  #|        this._fd = null;
+  #|      }
+  #|      if (err) this.emit('error', err);
+  #|      this.emit('close');
+  #|      return this;
+  #|    }
+  #|    setTimeout() { return this; }
+  #|    setNoDelay() { return this; }
+  #|    setKeepAlive() { return this; }
+  #|    ref() { return this; }
+  #|    unref() { return this; }
+  #|    address() { return {}; }
+  #|  }
+  #|  globalThis.__emoonMainPollFds = () => {
+  #|    if (activeFdSockets.size === 0 || typeof rawFdRead !== 'function') return false;
+  #|    let did = false;
+  #|    for (const sock of [...activeFdSockets]) {
+  #|      if (sock.destroyed || sock._fd === null) {
+  #|        activeFdSockets.delete(sock);
+  #|        continue;
+  #|      }
+  #|      for (let round = 0; round < 16; round++) {
+  #|        const res = rawFdRead(String(sock._fd));
+  #|        if (!res || res[0] === 'A') break;
+  #|        did = true;
+  #|        if (res[0] === 'D') {
+  #|          const chunk = res.slice(1);
+  #|          const payload = sock._encoding ? chunk : BufferImpl.from(chunk, 'utf8');
+  #|          sock.emit('data', payload);
+  #|        } else if (res[0] === 'E') {
+  #|          sock.emit('end');
+  #|          sock.destroy();
+  #|          break;
+  #|        } else {
+  #|          sock.destroy(new Error('EIO: socket read failed'));
+  #|          break;
+  #|        }
+  #|      }
+  #|    }
+  #|    return did;
+  #|  };
+  #|  class JSStreamSocket extends NetSocket {
+  #|    constructor(stream) {
+  #|      super();
+  #|      this.stream = stream || null;
+  #|    }
+  #|  }
+  #|  class TLSSocket extends NetSocket {
+  #|    constructor(socket, opts = {}) {
+  #|      super(opts);
+  #|      const parentWrap = socket instanceof JSStreamSocket ? socket : new JSStreamSocket(socket);
+  #|      this._handle = { _parentWrap: parentWrap };
+  #|      this._parent = socket || null;
+  #|      this.encrypted = true;
+  #|      this.authorized = false;
+  #|    }
+  #|  }
+  #|  class HttpAgent extends EventEmitter {
+  #|    constructor(opts = {}) {
+  #|      super();
+  #|      this.options = opts || {};
+  #|      this.maxSockets = opts && opts.maxSockets != null ? opts.maxSockets : Infinity;
+  #|      this.maxFreeSockets = opts && opts.maxFreeSockets != null ? opts.maxFreeSockets : 256;
+  #|      this.requests = {};
+  #|      this.sockets = {};
+  #|      this.freeSockets = {};
+  #|    }
+  #|    createConnection() { throw unimplementedErr('node:http.Agent.createConnection'); }
+  #|    destroy() {}
+  #|  }
+  #|  const netMod = {
+  #|    isIPv4,
+  #|    isIPv6,
+  #|    isIP: (s) => (isIPv4(s) ? 4 : isIPv6(s) ? 6 : 0),
+  #|    Socket: NetSocket,
+  #|    Server: EventEmitter,
+  #|    connect: () => { throw unimplementedErr('node:net.connect'); },
+  #|    createConnection: () => { throw unimplementedErr('node:net.createConnection'); },
+  #|    createServer: () => { throw unimplementedErr('node:net.createServer'); },
+  #|  };
+  #|  const httpMod = {
+  #|    METHODS: ['GET', 'HEAD', 'POST', 'PUT', 'DELETE', 'CONNECT', 'OPTIONS', 'TRACE', 'PATCH'],
+  #|    STATUS_CODES: { 200: 'OK', 201: 'Created', 204: 'No Content', 301: 'Moved Permanently', 302: 'Found', 304: 'Not Modified', 400: 'Bad Request', 401: 'Unauthorized', 403: 'Forbidden', 404: 'Not Found', 500: 'Internal Server Error' },
+  #|    Agent: HttpAgent,
+  #|    globalAgent: new HttpAgent(),
+  #|    Server: EventEmitter,
+  #|    IncomingMessage: Readable,
+  #|    ClientRequest: Writable,
+  #|    request: () => { throw unimplementedErr('node:http.request'); },
+  #|    get: () => { throw unimplementedErr('node:http.get'); },
+  #|    createServer: () => { throw unimplementedErr('node:http.createServer'); },
+  #|  };
+  #|  const httpsMod = {
+  #|    Agent: HttpAgent,
+  #|    globalAgent: new HttpAgent(),
+  #|    Server: EventEmitter,
+  #|    request: () => { throw unimplementedErr('node:https.request'); },
+  #|    get: () => { throw unimplementedErr('node:https.get'); },
+  #|    createServer: () => { throw unimplementedErr('node:https.createServer'); },
+  #|  };
+  #|  const tlsMod = {
+  #|    TLSSocket,
+  #|    Server: EventEmitter,
+  #|    DEFAULT_ECDH_CURVE: 'auto',
+  #|    DEFAULT_MIN_VERSION: 'TLSv1.2',
+  #|    DEFAULT_MAX_VERSION: 'TLSv1.3',
+  #|    rootCertificates: [],
+  #|    connect: () => { throw unimplementedErr('node:tls.connect'); },
+  #|    createSecureContext: () => ({}),
+  #|  };
+  #|  const dnsMod = {
+  #|    lookup: (_h, _o, cb) => { const f = typeof _o === 'function' ? _o : cb; if (f) f(unimplementedErr('node:dns.lookup')); },
+  #|    promises: { lookup: async () => { throw unimplementedErr('node:dns.promises.lookup'); } },
+  #|  };
+  #|  const zlibMod = {
+  #|    constants: { Z_NO_FLUSH: 0, Z_FINISH: 4, Z_DEFAULT_COMPRESSION: -1 },
+  #|    gzipSync: () => { throw unimplementedErr('node:zlib.gzipSync'); },
+  #|    gunzipSync: () => { throw unimplementedErr('node:zlib.gunzipSync'); },
+  #|    inflateSync: () => { throw unimplementedErr('node:zlib.inflateSync'); },
+  #|    deflateSync: () => { throw unimplementedErr('node:zlib.deflateSync'); },
+  #|    createGunzip: () => { throw unimplementedErr('node:zlib.createGunzip'); },
+  #|    createGzip: () => { throw unimplementedErr('node:zlib.createGzip'); },
+  #|  };
+  #|  const vmMod = {
+  #|    runInThisContext: (code) => (0, eval)(String(code)),
+  #|    runInNewContext: (code, sandbox = {}) => {
+  #|      const keys = Object.keys(sandbox || {});
+  #|      const vals = keys.map((k) => sandbox[k]);
+  #|      return (new Function(...keys, String(code)))(...vals);
+  #|    },
+  #|  };
+  #|  const readlineMod = {
+  #|    createInterface: () => { const rl = new EventEmitter(); rl.close = () => {}; rl.question = () => {}; return rl; },
+  #|  };
+  #|  const constantsMod = { ...fsMod.constants, ...osMod.constants.signals };
+  #|  const streamPromisesMod = {
+  #|    finished: (s) => new Promise((res, rej) => Stream.finished(s, (e) => (e ? rej(e) : res()))),
+  #|    pipeline: (...args) => new Promise((res, rej) => Stream.pipeline(...args, (e) => (e ? rej(e) : res()))),
+  #|  };
+  #|  const workerEnvData = new Map();
+  #|  class MessagePort extends EventEmitter {
+  #|    constructor() { super(); this._peer = null; this._closed = false; }
+  #|    postMessage(value) {
+  #|      if (this._closed || !this._peer || this._peer._closed) return;
+  #|      const peer = this._peer;
+  #|      Promise.resolve().then(() => { if (!peer._closed) peer.emit('message', value); });
+  #|    }
+  #|    start() {}
+  #|    close() {
+  #|      if (this._closed) return;
+  #|      this._closed = true;
+  #|      this.emit('close');
+  #|    }
+  #|    ref() { return this; }
+  #|    unref() { return this; }
+  #|  }
+  #|  class MessageChannel {
+  #|    constructor() {
+  #|      this.port1 = new MessagePort();
+  #|      this.port2 = new MessagePort();
+  #|      this.port1._peer = this.port2;
+  #|      this.port2._peer = this.port1;
+  #|    }
+  #|  }
+  #|  class WorkerStub extends EventEmitter {
+  #|    constructor() { super(); throw unimplementedErr('node:worker_threads.Worker'); }
+  #|  }
+  #|  const workerThreadsMod = {
+  #|    isMainThread: true,
+  #|    threadId: 0,
+  #|    parentPort: null,
+  #|    workerData: null,
+  #|    resourceLimits: {},
+  #|    SHARE_ENV: Symbol.for('nodejs.worker_threads.SHARE_ENV'),
+  #|    MessagePort,
+  #|    MessageChannel,
+  #|    Worker: WorkerStub,
+  #|    getEnvironmentData: (k) => workerEnvData.get(k),
+  #|    setEnvironmentData: (k, v) => { if (v === undefined) workerEnvData.delete(k); else workerEnvData.set(k, v); },
+  #|  };
+  #|  class AsyncLocalStorage {
+  #|    constructor() { this._store = undefined; }
+  #|    getStore() { return this._store; }
+  #|    disable() { this._store = undefined; }
+  #|    enterWith(store) { this._store = store; }
+  #|    run(store, cb, ...args) {
+  #|      const prev = this._store;
+  #|      this._store = store;
+  #|      try { return cb(...args); }
+  #|      finally { this._store = prev; }
+  #|    }
+  #|    exit(cb, ...args) { return this.run(undefined, cb, ...args); }
+  #|  }
+  #|  class AsyncResource {
+  #|    constructor(type) { this.type = String(type || ''); }
+  #|    runInAsyncScope(fn, thisArg, ...args) { return fn.apply(thisArg, args); }
+  #|    emitDestroy() { return this; }
+  #|    asyncId() { return 1; }
+  #|    triggerAsyncId() { return 0; }
+  #|    static bind(fn, _type, thisArg) { return thisArg !== undefined ? fn.bind(thisArg) : fn; }
+  #|  }
+  #|  const asyncHooksMod = {
+  #|    AsyncLocalStorage,
+  #|    AsyncResource,
+  #|    executionAsyncId: () => 1,
+  #|    triggerAsyncId: () => 0,
+  #|    createHook: () => ({ enable() { return this; }, disable() { return this; } }),
+  #|  };
+  #|  const diagChannels = new Map();
+  #|  class DiagChannel {
+  #|    constructor(name) { this.name = name; this._subs = []; }
+  #|    get hasSubscribers() { return this._subs.length > 0; }
+  #|    subscribe(fn) { if (typeof fn === 'function') this._subs.push(fn); }
+  #|    unsubscribe(fn) {
+  #|      const i = this._subs.indexOf(fn);
+  #|      if (i >= 0) { this._subs.splice(i, 1); return true; }
+  #|      return false;
+  #|    }
+  #|    publish(msg) { for (const fn of [...this._subs]) fn(msg, this.name); }
+  #|  }
+  #|  function getDiagChannel(name) {
+  #|    let ch = diagChannels.get(name);
+  #|    if (!ch) { ch = new DiagChannel(name); diagChannels.set(name, ch); }
+  #|    return ch;
+  #|  }
+  #|  const diagnosticsChannelMod = {
+  #|    Channel: DiagChannel,
+  #|    channel: getDiagChannel,
+  #|    hasSubscribers: (name) => Boolean(diagChannels.get(name) && diagChannels.get(name).hasSubscribers),
+  #|    subscribe: (name, fn) => getDiagChannel(name).subscribe(fn),
+  #|    unsubscribe: (name, fn) => Boolean(diagChannels.get(name) && diagChannels.get(name).unsubscribe(fn)),
+  #|  };
+  #|  const clusterMod = Object.assign(new EventEmitter(), {
+  #|    isPrimary: true,
+  #|    isMaster: true,
+  #|    isWorker: false,
+  #|    workers: {},
+  #|    fork: () => { throw unimplementedErr('node:cluster.fork'); },
+  #|  });
+  #|  const v8Mod = {
+  #|    getHeapStatistics: () => ({ total_heap_size: 0, used_heap_size: 0, heap_size_limit: 0 }),
+  #|    getHeapSpaceStatistics: () => [],
+  #|    serialize: () => { throw unimplementedErr('node:v8.serialize'); },
+  #|    deserialize: () => { throw unimplementedErr('node:v8.deserialize'); },
+  #|  };
+  #|  const dgramMod = {
+  #|    createSocket: () => { throw unimplementedErr('node:dgram.createSocket'); },
+  #|  };
+  #|  const http2Mod = {
+  #|    constants: { HTTP2_HEADER_STATUS: ':status', HTTP2_HEADER_METHOD: ':method', HTTP2_HEADER_PATH: ':path' },
+  #|    Http2Session: EventEmitter,
+  #|    ClientHttp2Session: EventEmitter,
+  #|    ServerHttp2Session: EventEmitter,
+  #|    Http2Stream: Duplex,
+  #|    ClientHttp2Stream: Duplex,
+  #|    ServerHttp2Stream: Duplex,
+  #|    getDefaultSettings: () => ({}),
+  #|    getPackedSettings: () => BufferImpl.alloc(0),
+  #|    getUnpackedSettings: () => ({}),
+  #|    connect: () => { throw unimplementedErr('node:http2.connect'); },
+  #|    createServer: () => { throw unimplementedErr('node:http2.createServer'); },
+  #|  };
+  #|  const punycodeMod = {
+  #|    toASCII: (s) => String(s || ''),
+  #|    toUnicode: (s) => String(s || ''),
+  #|  };
+  #|
+}
+
+///|
+fn heme_main_base_builtins_js() -> String {
+  #|  function createBaseBuiltins(proc) {
+  #|    return {
+  #|      path: pathMod, 'node:path': pathMod,
+  #|      os: osMod, 'node:os': osMod,
+  #|      fs: fsMod, 'node:fs': fsMod,
+  #|      'fs/promises': fsPromisesMod, 'node:fs/promises': fsPromisesMod,
+  #|      'original-fs': fsMod, 'original-fs/promises': fsPromisesMod,
+  #|      url: urlMod, 'node:url': urlMod,
+  #|      querystring: querystringMod, 'node:querystring': querystringMod,
+  #|      string_decoder: stringDecoderMod, 'node:string_decoder': stringDecoderMod,
+  #|      events: eventsMod, 'node:events': eventsMod,
+  #|      stream: streamMod, 'node:stream': streamMod,
+  #|      'stream/promises': streamPromisesMod, 'node:stream/promises': streamPromisesMod,
+  #|      worker_threads: workerThreadsMod, 'node:worker_threads': workerThreadsMod,
+  #|      async_hooks: asyncHooksMod, 'node:async_hooks': asyncHooksMod,
+  #|      diagnostics_channel: diagnosticsChannelMod, 'node:diagnostics_channel': diagnosticsChannelMod,
+  #|      cluster: clusterMod, 'node:cluster': clusterMod,
+  #|      v8: v8Mod, 'node:v8': v8Mod,
+  #|      dgram: dgramMod, 'node:dgram': dgramMod,
+  #|      http2: http2Mod, 'node:http2': http2Mod,
+  #|      punycode: punycodeMod, 'node:punycode': punycodeMod,
+  #|      crypto: cryptoMod, 'node:crypto': cryptoMod,
+  #|      buffer: bufferMod, 'node:buffer': bufferMod,
+  #|      assert: assertMod, 'node:assert': assertMod,
+  #|      'assert/strict': assertMod, 'node:assert/strict': assertMod,
+  #|      util: utilMod, 'node:util': utilMod,
+  #|      timers: timersMod, 'node:timers': timersMod,
+  #|      'timers/promises': timersPromisesMod, 'node:timers/promises': timersPromisesMod,
+  #|      child_process: childProcessMod, 'node:child_process': childProcessMod,
+  #|      tty: ttyMod, 'node:tty': ttyMod,
+  #|      perf_hooks: perfHooksMod, 'node:perf_hooks': perfHooksMod,
+  #|      constants: constantsMod, 'node:constants': constantsMod,
+  #|      net: netMod, 'node:net': netMod,
+  #|      http: httpMod, 'node:http': httpMod,
+  #|      https: httpsMod, 'node:https': httpsMod,
+  #|      tls: tlsMod, 'node:tls': tlsMod,
+  #|      dns: dnsMod, 'node:dns': dnsMod,
+  #|      zlib: zlibMod, 'node:zlib': zlibMod,
+  #|      vm: vmMod, 'node:vm': vmMod,
+  #|      readline: readlineMod, 'node:readline': readlineMod,
+  #|      process: proc, 'node:process': proc,
+  #|    };
+  #|  }
+  #|
+}
