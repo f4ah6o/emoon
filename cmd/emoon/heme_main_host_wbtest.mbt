@@ -18,10 +18,10 @@ test "heme_main_bootstrap_js preserves exact pre-split byte length and SHA-256" 
 test "prepare_electron_factory_js preserves exact pre-split byte length and SHA-256" {
   let js = prepare_electron_factory_js(@electron_v2.electron_virtual_module_js())
   let bytes = @utf8.encode(js)
-  assert_eq(bytes.length(), 86220)
+  assert_eq(bytes.length(), 137516)
   assert_eq(
     @host_ffi.sha256_hex(bytes),
-    "7f863df1ad4cea52a4d68d4e3c179505cb49ab45ead17cf211614e4e1df4455f",
+    "c15228244cc184aeefee64582931c95eb0cb0cd026171a98d49415cc71d7a66a",
   )
 }
 
@@ -63,6 +63,13 @@ test "split heme_main bootstrap and electron factory execute cleanly in heme rea
     (realm.eval_json)(
       "typeof globalThis.__emoonCreateElectronModule === 'function'",
       "<wbtest-factory-check>",
+    ),
+    Some("true"),
+  )
+  assert_eq(
+    (realm.eval_json)(
+      "globalThis.__emoonNodeCliRun(JSON.stringify({ cwd: '/tmp', execPath: 'emoon', args: ['-e', 'const p = require(\"path\"); if (p.join(\"/a\", \"b\") !== \"/a/b\") throw new Error(\"bad path\");'] })) === 0",
+      "<wbtest-cli-run>",
     ),
     Some("true"),
   )
