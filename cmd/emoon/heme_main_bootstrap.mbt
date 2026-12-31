@@ -236,6 +236,14 @@ fn heme_main_ipc_bridge_js() -> String {
   #|    }
   #|    return false;
   #|  };
+  #|  globalThis.__emoonMainResourceCounts = () => ({
+  #|    activeDocs: activeDocs.size,
+  #|    latestDocByWindow: latestDocByWindow.size,
+  #|    timers: timers.size,
+  #|    immediates: immediates.length,
+  #|    replyOutbox: replyOutbox.length,
+  #|    notifyOutbox: notifyOutbox.length,
+  #|  });
   #|
 }
 
@@ -437,8 +445,13 @@ fn heme_main_boot_entry_js() -> String {
   #|        if (!current()) throw Error('Document revoked');
   #|        const resp = JSON.parse(rawWindowCall(request));
   #|        if (resp.rc === id && id > 0) {
-  #|          activeDocs.set(`${id}:${resp.doc}`, enqueue);
-  #|          latestDocByWindow.set(id, String(resp.doc));
+  #|          const nextDoc = String(resp.doc);
+  #|          const prevDoc = latestDocByWindow.get(id);
+  #|          if (prevDoc !== undefined && prevDoc !== nextDoc) {
+  #|            activeDocs.delete(`${id}:${prevDoc}`);
+  #|          }
+  #|          activeDocs.set(`${id}:${nextDoc}`, enqueue);
+  #|          latestDocByWindow.set(id, nextDoc);
   #|          return;
   #|        }
   #|        throw Error(`loadFile failed (${resp.rc})`);
@@ -453,8 +466,13 @@ fn heme_main_boot_entry_js() -> String {
   #|        if (!current()) throw Error('Document revoked');
   #|        const resp = JSON.parse(rawWindowCall(request));
   #|        if (resp.rc === id && id > 0) {
-  #|          activeDocs.set(`${id}:${resp.doc}`, enqueue);
-  #|          latestDocByWindow.set(id, String(resp.doc));
+  #|          const nextDoc = String(resp.doc);
+  #|          const prevDoc = latestDocByWindow.get(id);
+  #|          if (prevDoc !== undefined && prevDoc !== nextDoc) {
+  #|            activeDocs.delete(`${id}:${prevDoc}`);
+  #|          }
+  #|          activeDocs.set(`${id}:${nextDoc}`, enqueue);
+  #|          latestDocByWindow.set(id, nextDoc);
   #|          return;
   #|        }
   #|        throw Error(`loadURL failed (${resp.rc})`);

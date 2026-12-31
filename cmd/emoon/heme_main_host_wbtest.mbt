@@ -4,13 +4,13 @@
 /// execution in a real `f4ah6o/heme` realm.
 
 ///|
-test "heme_main_bootstrap_js preserves exact pre-split byte length and SHA-256" {
+test "heme_main_bootstrap_js preserves exact byte length and SHA-256" {
   let js = heme_main_bootstrap_js()
   let bytes = @utf8.encode(js)
-  assert_eq(bytes.length(), 115331)
+  assert_eq(bytes.length(), 116027)
   assert_eq(
     @host_ffi.sha256_hex(bytes),
-    "236be7900fd953c9f848160e138051037d701a93bf1ed6883cbecfddb3d1a95a",
+    "4a5223fec4214ed8b75fe982d00d936d8fb8fddbf151fd1c13269e224c186161",
   )
 }
 

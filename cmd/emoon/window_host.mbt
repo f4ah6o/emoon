@@ -636,6 +636,10 @@ fn parse_navigation_bundle(value : Json) -> NavigationBundle? {
 fn begin_document_load(rt : @electron_v2.ElectronV2Runtime, id : UInt64) -> Bool {
   let pending_before = ipc_pending_count(rt, id)
   guard rt.windows.get(id) is Some(win) else { return false }
+  renderer_timers_active.remove(id)
+  preload_ipc_dirty.remove(id)
+  renderer_res_dirty.remove(id)
+  @electron_v2.clear_bridge_dirty(id)
   guard win.begin_document() is Ok(_) else { return false }
   ipc_begin_load(rt, id)
   ipc_pending_release(rt, id, "document-replacement", pending_before)
@@ -649,6 +653,10 @@ fn finish_document_load(
   result : Int,
 ) -> Int {
   if result != id.to_int() {
+    renderer_timers_active.remove(id)
+    preload_ipc_dirty.remove(id)
+    renderer_res_dirty.remove(id)
+    @electron_v2.clear_bridge_dirty(id)
     guard rt.windows.get(id) is Some(win) else { return -1 }
     guard win.discard_document() is Ok(_) else { return -1 }
   }

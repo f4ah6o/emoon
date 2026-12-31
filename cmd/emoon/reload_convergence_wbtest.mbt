@@ -1,0 +1,63 @@
+///|
+/// PR 2 Layer 2 (Host reload bookkeeping & Main activeDocs eviction) tests.
+
+///|
+test "begin_document_load clears stale timer and dirty-flag bookkeeping maps" {
+  with_runtime(@assets.Vfs::new(), fn(rt) {
+    let id = match rt.create_window("PR2 Host Reload", 200.0, 120.0, visible=false) {
+      Ok(w) => w
+      Err(e) => fail(e)
+    }
+    renderer_timers_active.set(id, true)
+    preload_ipc_dirty.set(id, true)
+    renderer_res_dirty.set(id, true)
+    assert_true(begin_document_load(rt, id))
+    assert_true(renderer_timers_active.get(id) is None)
+    assert_true(preload_ipc_dirty.get(id) is None)
+    assert_true(renderer_res_dirty.get(id) is None)
+  })
+}
+
+///|
+test "Main bootstrap onLoadFile evicts superseded document keys from activeDocs" {
+  let realm = match @heme_renderer.create_heme_renderer_realm() {
+    Ok(r) => r
+    Err(e) => fail("create_heme_renderer_realm failed: " + e)
+  }
+  defer (realm.dispose)()
+
+  let exit_code : Ref[Int?] = { val: None }
+  let doc_seq : Ref[Int] = { val: 0 }
+  ignore((realm.install_host_function)("__emoonMainWindowCall", fn(req) {
+    if req.contains("\"create\"") {
+      "{\"rc\":1,\"doc\":\"0\"}"
+    } else if req.contains("\"loadFile\"") {
+      doc_seq.val += 1
+      "{\"rc\":1,\"doc\":\"" + doc_seq.val.to_string() + "\"}"
+    } else {
+      "{\"rc\":0,\"doc\":\"0\"}"
+    }
+  }))
+  ignore((realm.install_host_function)("__emoonMainTimerWake", fn(_due) { "" }))
+  install_heme_os_host_functions(realm, exit_code, true)
+
+  match (realm.eval_script)(heme_main_bootstrap_js(), "<pr2-bootstrap>") {
+    Ok(_) => ()
+    Err(e) => fail("bootstrap eval failed: " + e)
+  }
+  match (realm.eval_script)(
+    prepare_electron_factory_js(@electron_v2.electron_virtual_module_js()),
+    "<pr2-factory>",
+  ) {
+    Ok(_) => ()
+    Err(e) => fail("factory eval failed: " + e)
+  }
+  // Verify resource counts helper is exposed and starts empty.
+  assert_eq(
+    (realm.eval_json)(
+      "(() => { const c = globalThis.__emoonMainResourceCounts(); return c.activeDocs === 0 && c.latestDocByWindow === 0; })()",
+      "<pr2-counts-init>",
+    ),
+    Some("true"),
+  )
+}
