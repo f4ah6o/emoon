@@ -286,6 +286,70 @@ pub fn fd_close(fd : Int) -> Bool {
 }
 
 ///|
+#borrow(exe, packed_argv, cwd, packed_env)
+extern "C" fn c_spawn_async(
+  exe : Bytes,
+  exe_len : Int,
+  packed_argv : Bytes,
+  argv_len : Int,
+  argc : Int,
+  cwd : Bytes,
+  cwd_len : Int,
+  packed_env : Bytes,
+  env_len : Int,
+  envc : Int,
+  use_stdin_pipe : Int,
+  use_ipc : Int,
+) -> Bytes = "emoon_ffi_spawn_async"
+
+///|
+extern "C" fn c_waitpid_nonblock(pid : Int) -> Bytes = "emoon_ffi_waitpid_nonblock"
+
+///|
+extern "C" fn c_kill_pid(pid : Int, sig : Int) -> Int = "emoon_ffi_kill_pid"
+
+///|
+pub fn spawn_async_json(
+  exe : String,
+  argv : Array[String],
+  cwd : String,
+  env_pairs : Array[String],
+  use_stdin_pipe : Bool,
+  use_ipc : Bool,
+) -> String {
+  let exe_b = @utf8.encode(exe)
+  let argv_b = pack_nul_strings(argv)
+  let cwd_b = @utf8.encode(cwd)
+  let env_b = pack_nul_strings(env_pairs)
+  let res = c_spawn_async(
+    exe_b,
+    exe_b.length(),
+    argv_b,
+    argv_b.length(),
+    argv.length(),
+    cwd_b,
+    cwd_b.length(),
+    env_b,
+    env_b.length(),
+    env_pairs.length(),
+    if use_stdin_pipe { 1 } else { 0 },
+    if use_ipc { 1 } else { 0 },
+  )
+  @utf8.decode_lossy(res[:])
+}
+
+///|
+pub fn waitpid_nonblock_json(pid : Int) -> String {
+  let res = c_waitpid_nonblock(pid)
+  @utf8.decode_lossy(res[:])
+}
+
+///|
+pub fn kill_pid(pid : Int, sig : Int) -> Bool {
+  c_kill_pid(pid, sig) == 0
+}
+
+///|
 /// Owned snapshot of a one-way Main notification delivered to the owner.
 pub(all) struct IpcNotification {
   window : Int

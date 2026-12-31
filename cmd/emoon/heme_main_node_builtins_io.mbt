@@ -84,6 +84,7 @@ fn heme_main_node_builtins_io_js() -> String {
   #|  };
   #|
   #|  globalThis.__emoonMainPollFds = () => false;
+  #|  globalThis.__emoonMainHasActiveFds = () => false;
   #|  let _extraBuiltinsCache = null;
   #|  function loadExtraBuiltins() {
   #|    if (_extraBuiltinsCache) return _extraBuiltinsCache;
@@ -91,13 +92,15 @@ fn heme_main_node_builtins_io_js() -> String {
   #|    const factory = new Function(
   #|      'EventEmitter', 'Stream', 'Readable', 'BufferImpl',
   #|      'fsMod', 'osMod', 'envObj', 'formatArg', 'nowMs',
-  #|      'rawSpawnSync', 'rawFdRead', 'rawFdWrite', 'rawFdClose',
+  #|      'rawSpawnSync', 'rawSpawnAsync', 'rawWaitpid', 'rawKill',
+  #|      'rawFdRead', 'rawFdWrite', 'rawFdClose',
   #|      rawGetNodeExtraBuiltinsJs('')
   #|    );
   #|    _extraBuiltinsCache = factory(
   #|      EventEmitter, Stream, Readable, BufferImpl,
   #|      fsMod, osMod, envObj, formatArg, nowMs,
-  #|      rawSpawnSync, rawFdRead, rawFdWrite, rawFdClose
+  #|      rawSpawnSync, rawSpawnAsync, rawWaitpid, rawKill,
+  #|      rawFdRead, rawFdWrite, rawFdClose
   #|    );
   #|    return _extraBuiltinsCache;
   #|  }
@@ -420,6 +423,14 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|      error,
         #|    };
         #|  }
+        #|  const activeChildProcs = new Set();
+        #|  const SIG_NUM_BY_NAME = { SIGHUP: 1, SIGINT: 2, SIGQUIT: 3, SIGKILL: 9, SIGTERM: 15, SIGUSR1: 10, SIGUSR2: 12 };
+        #|  const SIG_NAME_BY_NUM = { 1: 'SIGHUP', 2: 'SIGINT', 3: 'SIGQUIT', 9: 'SIGKILL', 10: 'SIGUSR1', 12: 'SIGUSR2', 15: 'SIGTERM' };
+        #|  function resolveSignalNum(sig) {
+        #|    if (typeof sig === 'number' && Number.isFinite(sig)) return sig;
+        #|    if (typeof sig === 'string' && SIG_NUM_BY_NAME[sig]) return SIG_NUM_BY_NAME[sig];
+        #|    return 15;
+        #|  }
         #|  const childProcessMod = {
         #|    spawnSync(exe, args, opts) {
         #|      if (args && !Array.isArray(args)) { opts = args; args = []; }
@@ -467,21 +478,145 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|    },
         #|    spawn(exe, args, opts) {
         #|      if (args && !Array.isArray(args)) { opts = args; args = []; }
+        #|      const o = opts && typeof opts === 'object' ? opts : {};
+        #|      const argv = Array.isArray(args) ? args.map((v) => String(v)) : [];
         #|      const child = new EventEmitter();
-        #|      child.stdout = new EventEmitter();
-        #|      child.stderr = new EventEmitter();
-        #|      child.stdin = { write() { return false; }, end() {} };
-        #|      child.kill = () => {};
-        #|      setTimeout(() => {
-        #|        const r = runSpawnSync(exe, args || [], opts || {});
-        #|        if (r.stdout && r.stdout.length) child.stdout.emit('data', r.stdout);
-        #|        if (r.stderr && r.stderr.length) child.stderr.emit('data', r.stderr);
-        #|        child.stdout.emit('end');
-        #|        child.stderr.emit('end');
-        #|        if (r.error) child.emit('error', r.error);
-        #|        child.emit('exit', r.status, r.signal);
-        #|        child.emit('close', r.status, r.signal);
-        #|      }, 0);
+        #|      child.stdout = new Readable();
+        #|      child.stderr = new Readable();
+        #|      child.stdin = null;
+        #|      child.stdio = [null, child.stdout, child.stderr];
+        #|      child.pid = undefined;
+        #|      child.exitCode = null;
+        #|      child.signalCode = null;
+        #|      child.killed = false;
+        #|      child.connected = false;
+        #|      child.ref = () => { if (entry) entry.refd = true; return child; };
+        #|      child.unref = () => { if (entry) entry.refd = false; return child; };
+        #|      let entry = null;
+        #|      if (typeof rawSpawnAsync !== 'function' || typeof rawFdRead !== 'function') {
+        #|        child.stdin = new Writable();
+        #|        child.stdio[0] = child.stdin;
+        #|        child.kill = () => false;
+        #|        setTimeout(() => {
+        #|          const r = runSpawnSync(exe, argv, o);
+        #|          if (r.stdout && r.stdout.length) child.stdout.push(r.stdout);
+        #|          if (r.stderr && r.stderr.length) child.stderr.push(r.stderr);
+        #|          child.stdout.push(null);
+        #|          child.stderr.push(null);
+        #|          if (r.error) child.emit('error', r.error);
+        #|          child.exitCode = r.status;
+        #|          child.signalCode = r.signal;
+        #|          child.emit('exit', r.status, r.signal);
+        #|          child.emit('close', r.status, r.signal);
+        #|        }, 0);
+        #|        return child;
+        #|      }
+        #|      const stdio = o.stdio;
+        #|      const useStdinPipe = !(stdio === 'ignore' || (Array.isArray(stdio) && stdio[0] === 'ignore'));
+        #|      const useIpc = Array.isArray(stdio) && stdio.includes('ipc');
+        #|      const cwd = o.cwd ? String(o.cwd) : '';
+        #|      const envSource = (o.env && typeof o.env === 'object') ? o.env : envObj;
+        #|      const envPairs = [];
+        #|      for (const [k, v] of Object.entries(envSource)) {
+        #|        if (v !== undefined && v !== null) envPairs.push(`${k}=${String(v)}`);
+        #|      }
+        #|      const raw = JSON.parse(rawSpawnAsync(JSON.stringify({
+        #|        exe: String(exe),
+        #|        args: argv,
+        #|        cwd,
+        #|        env: envPairs,
+        #|        useStdinPipe,
+        #|        useIpc,
+        #|      })));
+        #|      if (!raw || !raw.ok) {
+        #|        child.kill = () => false;
+        #|        setTimeout(() => {
+        #|          child.emit('error', new Error(String((raw && raw.error) || `spawn ${exe} failed`)));
+        #|          child.emit('close', null, null);
+        #|        }, 0);
+        #|        return child;
+        #|      }
+        #|      child.pid = Number(raw.pid);
+        #|      let stdinFd = Number(raw.stdinFd);
+        #|      let stdoutFd = Number(raw.stdoutFd);
+        #|      let stderrFd = Number(raw.stderrFd);
+        #|      let ipcFd = Number(raw.ipcFd);
+        #|      if (stdinFd >= 3) {
+        #|        child.stdin = new Writable({
+        #|          write(chunk, enc, cb) {
+        #|            if (stdinFd < 3) { cb(new Error('EPIPE: stdin closed')); return; }
+        #|            const text = BufferImpl.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk);
+        #|            const ok = rawFdWrite(JSON.stringify([stdinFd, text])) === 'true';
+        #|            cb(ok ? undefined : new Error('EPIPE: stdin write failed'));
+        #|          },
+        #|          final(cb) {
+        #|            if (stdinFd >= 3) {
+        #|              rawFdClose(String(stdinFd));
+        #|              stdinFd = -1;
+        #|            }
+        #|            cb();
+        #|          },
+        #|        });
+        #|        child.stdio[0] = child.stdin;
+        #|      }
+        #|      if (useIpc && ipcFd >= 3) {
+        #|        child.connected = true;
+        #|        child.stdio.push(null);
+        #|        child.send = (msg, _sendHandle, _opts, cb) => {
+        #|          const done = typeof _sendHandle === 'function' ? _sendHandle : (typeof _opts === 'function' ? _opts : cb);
+        #|          if (!child.connected || ipcFd < 3) {
+        #|            const err = new Error('Channel closed');
+        #|            err.code = 'ERR_IPC_CHANNEL_CLOSED';
+        #|            if (typeof done === 'function') done(err);
+        #|            return false;
+        #|          }
+        #|          const line = JSON.stringify(msg) + '\n';
+        #|          const ok = rawFdWrite(JSON.stringify([ipcFd, line])) === 'true';
+        #|          if (typeof done === 'function') done(ok ? null : new Error('EPIPE: ipc write failed'));
+        #|          return ok;
+        #|        };
+        #|        child.disconnect = () => {
+        #|          if (ipcFd >= 3) {
+        #|            rawFdClose(String(ipcFd));
+        #|            ipcFd = -1;
+        #|          }
+        #|          if (child.connected) {
+        #|            child.connected = false;
+        #|            child.emit('disconnect');
+        #|          }
+        #|        };
+        #|      }
+        #|      child.kill = (sig = 'SIGTERM') => {
+        #|        if (entry && entry.exited) return false;
+        #|        const num = resolveSignalNum(sig);
+        #|        const ok = typeof rawKill === 'function' && rawKill(JSON.stringify([child.pid, num])) === 'true';
+        #|        if (ok) child.killed = true;
+        #|        return ok;
+        #|      };
+        #|      entry = {
+        #|        child,
+        #|        pid: child.pid,
+        #|        get stdinFd() { return stdinFd; },
+        #|        closeStdin() { if (stdinFd >= 3) { rawFdClose(String(stdinFd)); stdinFd = -1; } },
+        #|        get stdoutFd() { return stdoutFd; },
+        #|        closeStdout() { if (stdoutFd >= 3) { rawFdClose(String(stdoutFd)); stdoutFd = -1; } },
+        #|        get stderrFd() { return stderrFd; },
+        #|        closeStderr() { if (stderrFd >= 3) { rawFdClose(String(stderrFd)); stderrFd = -1; } },
+        #|        get ipcFd() { return ipcFd; },
+        #|        closeIpc() {
+        #|          if (ipcFd >= 3) { rawFdClose(String(ipcFd)); ipcFd = -1; }
+        #|          if (child.connected) { child.connected = false; child.emit('disconnect'); }
+        #|        },
+        #|        ipcBuf: '',
+        #|        stdoutClosed: stdoutFd < 3,
+        #|        stderrClosed: stderrFd < 3,
+        #|        exited: false,
+        #|        exitCode: null,
+        #|        signalCode: null,
+        #|        refd: true,
+        #|      };
+        #|      activeChildProcs.add(entry);
+        #|      setTimeout(() => { child.emit('spawn'); }, 0);
         #|      return child;
         #|    },
         #|  };
@@ -670,8 +805,15 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|    unref() { return this; }
         #|    address() { return {}; }
         #|  }
+        #|  globalThis.__emoonMainHasActiveFds = () => {
+        #|    if (activeFdSockets.size > 0) return true;
+        #|    for (const p of activeChildProcs) {
+        #|      if (p.refd) return true;
+        #|    }
+        #|    return false;
+        #|  };
         #|  globalThis.__emoonMainPollFds = () => {
-        #|    if (activeFdSockets.size === 0 || typeof rawFdRead !== 'function') return false;
+        #|    if ((activeFdSockets.size === 0 && activeChildProcs.size === 0) || typeof rawFdRead !== 'function') return false;
         #|    let did = false;
         #|    for (const sock of [...activeFdSockets]) {
         #|      if (sock.destroyed || sock._fd === null) {
@@ -694,6 +836,78 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|          sock.destroy(new Error('EIO: socket read failed'));
         #|          break;
         #|        }
+        #|      }
+        #|    }
+        #|    for (const p of [...activeChildProcs]) {
+        #|      if (!p.stdoutClosed && p.stdoutFd >= 3) {
+        #|        for (let round = 0; round < 16; round++) {
+        #|          const res = rawFdRead(String(p.stdoutFd));
+        #|          if (!res || res[0] === 'A') break;
+        #|          did = true;
+        #|          if (res[0] === 'D') {
+        #|            p.child.stdout.push(BufferImpl.from(res.slice(1), 'utf8'));
+        #|          } else {
+        #|            p.closeStdout();
+        #|            p.stdoutClosed = true;
+        #|            p.child.stdout.push(null);
+        #|            break;
+        #|          }
+        #|        }
+        #|      }
+        #|      if (!p.stderrClosed && p.stderrFd >= 3) {
+        #|        for (let round = 0; round < 16; round++) {
+        #|          const res = rawFdRead(String(p.stderrFd));
+        #|          if (!res || res[0] === 'A') break;
+        #|          did = true;
+        #|          if (res[0] === 'D') {
+        #|            p.child.stderr.push(BufferImpl.from(res.slice(1), 'utf8'));
+        #|          } else {
+        #|            p.closeStderr();
+        #|            p.stderrClosed = true;
+        #|            p.child.stderr.push(null);
+        #|            break;
+        #|          }
+        #|        }
+        #|      }
+        #|      if (p.ipcFd >= 3) {
+        #|        for (let round = 0; round < 16; round++) {
+        #|          const res = rawFdRead(String(p.ipcFd));
+        #|          if (!res || res[0] === 'A') break;
+        #|          did = true;
+        #|          if (res[0] === 'D') {
+        #|            p.ipcBuf += res.slice(1);
+        #|            let nl = p.ipcBuf.indexOf('\n');
+        #|            while (nl >= 0) {
+        #|              const line = p.ipcBuf.slice(0, nl).trim();
+        #|              p.ipcBuf = p.ipcBuf.slice(nl + 1);
+        #|              if (line) {
+        #|                try { p.child.emit('message', JSON.parse(line)); } catch {}
+        #|              }
+        #|              nl = p.ipcBuf.indexOf('\n');
+        #|            }
+        #|          } else {
+        #|            p.closeIpc();
+        #|            break;
+        #|          }
+        #|        }
+        #|      }
+        #|      if (!p.exited && typeof rawWaitpid === 'function') {
+        #|        const w = JSON.parse(rawWaitpid(String(p.pid)));
+        #|        if (w && !w.running) {
+        #|          did = true;
+        #|          p.exited = true;
+        #|          p.exitCode = (typeof w.status === 'number' && w.status >= 0) ? w.status : null;
+        #|          p.signalCode = (typeof w.signal === 'number' && w.signal > 0) ? (SIG_NAME_BY_NUM[w.signal] || `SIG${w.signal}`) : null;
+        #|          p.child.exitCode = p.exitCode;
+        #|          p.child.signalCode = p.signalCode;
+        #|          p.child.emit('exit', p.exitCode, p.signalCode);
+        #|        }
+        #|      }
+        #|      if (p.exited && p.stdoutClosed && p.stderrClosed) {
+        #|        p.closeStdin();
+        #|        p.closeIpc();
+        #|        activeChildProcs.delete(p);
+        #|        p.child.emit('close', p.exitCode, p.signalCode);
         #|      }
         #|    }
         #|    return did;

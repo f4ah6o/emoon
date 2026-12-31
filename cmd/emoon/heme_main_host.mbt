@@ -155,19 +155,6 @@ fn run_heme_main_backend(
   install_heme_os_host_functions(main_realm, exit_code, false, vfs=vfs_mount)
   if test_driver != "" {
     ignore(@host_ffi.fd_set_nonblock(3))
-    ignore((main_realm.install_host_function)("__emoonMainFdRead", fn(fd_str) {
-      @host_ffi.fd_read_nonblock(parse_int_decimal(fd_str))
-    }))
-    ignore((main_realm.install_host_function)("__emoonMainFdWrite", fn(req_json) {
-      match (try { @json.parse(req_json) } catch { _ => Json::null() }) {
-        Array([Number(fd_n, ..), String(text)]) =>
-          if @host_ffi.fd_write_all(fd_n.to_int(), text) { "true" } else { "false" }
-        _ => "false"
-      }
-    }))
-    ignore((main_realm.install_host_function)("__emoonMainFdClose", fn(fd_str) {
-      if @host_ffi.fd_close(parse_int_decimal(fd_str)) { "true" } else { "false" }
-    }))
   }
   ignore((main_realm.install_host_function)("__emoonMainPushReply", fn(entry_json) {
     pending_replies.push(entry_json)
@@ -272,8 +259,7 @@ fn run_heme_main_backend(
   while exit_code.val is None {
     let mut did_work = false
 
-    if test_driver != "" &&
-      (main_realm.call_global_str)("__emoonMainPollFds", []) == Ok(Some("true")) {
+    if (main_realm.call_global_str)("__emoonMainPollFds", []) == Ok(Some("true")) {
       did_work = true
       ignore((main_realm.drain_microtasks)())
     }
