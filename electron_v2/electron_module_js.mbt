@@ -142,6 +142,9 @@ pub fn electron_virtual_module_js() -> String {
     #|    dock: {
     #|      show: async () => {},
     #|      hide() {},
+    #|      isVisible: () => true,
+    #|      bounce: () => 0,
+    #|      cancelBounce() {},
     #|      setBadge() {},
     #|      getBadge: () => '',
     #|      setMenu() {},
@@ -1841,15 +1844,98 @@ pub fn electron_virtual_module_js() -> String {
     #|      super();
     #|      this._image = image;
     #|      this._tooltip = '';
+    #|      this._title = '';
     #|      this._menu = null;
+    #|      this._bounds = { x: 0, y: 0, width: 22, height: 22 };
+    #|      this._ignoreDoubleClickEvents = false;
     #|      this._destroyed = false;
     #|    }
     #|    setToolTip(t) { this._tooltip = String(t); }
+    #|    setTitle(t) { this._title = String(t); }
+    #|    getTitle() { return this._title; }
     #|    setContextMenu(m) { this._menu = m; }
+    #|    popUpContextMenu() {}
     #|    setImage(img) { this._image = img; }
+    #|    setPressedImage() {}
+    #|    getBounds() { return { ...this._bounds }; }
+    #|    setIgnoreDoubleClickEvents(v) { this._ignoreDoubleClickEvents = Boolean(v); }
+    #|    getIgnoreDoubleClickEvents() { return this._ignoreDoubleClickEvents; }
     #|    isDestroyed() { return this._destroyed; }
     #|    destroy() { this._destroyed = true; }
     #|  }
+    #|
+    #|  const registeredShortcuts = new Map();
+    #|  const globalShortcut = makeUnimplementedProxy('globalShortcut', {
+    #|    register(accelerator, callback) {
+    #|      const key = String(accelerator || '').trim();
+    #|      if (!key || typeof callback !== 'function') return false;
+    #|      registeredShortcuts.set(key, callback);
+    #|      return true;
+    #|    },
+    #|    registerAll(accelerators, callback) {
+    #|      if (!Array.isArray(accelerators)) return;
+    #|      for (const acc of accelerators) globalShortcut.register(acc, callback);
+    #|    },
+    #|    isRegistered(accelerator) {
+    #|      return registeredShortcuts.has(String(accelerator || '').trim());
+    #|    },
+    #|    unregister(accelerator) {
+    #|      registeredShortcuts.delete(String(accelerator || '').trim());
+    #|    },
+    #|    unregisterAll() {
+    #|      registeredShortcuts.clear();
+    #|    },
+    #|  });
+    #|
+    #|  function safeStorageUnavailableErr(detail) {
+    #|    const err = new Error(`emoon: safeStorage encryption unavailable (${detail || 'no OS keyring'})`);
+    #|    err.code = 'EMOON_SAFE_STORAGE_UNAVAILABLE';
+    #|    return err;
+    #|  }
+    #|  function querySafeStorageStatus() {
+    #|    if (typeof hostBridge.safeStorageStatus !== 'function') {
+    #|      return { available: false, backend: 'unknown' };
+    #|    }
+    #|    try {
+    #|      const s = hostBridge.safeStorageStatus();
+    #|      return {
+    #|        available: Boolean(s && s.available === true),
+    #|        backend: (s && typeof s.backend === 'string' && s.backend) ? s.backend : 'unknown',
+    #|      };
+    #|    } catch {
+    #|      return { available: false, backend: 'unknown' };
+    #|    }
+    #|  }
+    #|  const safeStorage = makeUnimplementedProxy('safeStorage', {
+    #|    isEncryptionAvailable() {
+    #|      return querySafeStorageStatus().available;
+    #|    },
+    #|    getSelectedStorageBackend() {
+    #|      return querySafeStorageStatus().backend;
+    #|    },
+    #|    setUsePlainTextEncryption() {},
+    #|    encryptString(plainText) {
+    #|      if (typeof hostBridge.safeStorageEncrypt !== 'function' || !querySafeStorageStatus().available) {
+    #|        throw safeStorageUnavailableErr('OS keyring unavailable');
+    #|      }
+    #|      const res = hostBridge.safeStorageEncrypt(Buffer.from(String(plainText), 'utf8'));
+    #|      if (!res || !res.ok || typeof res.dataB64 !== 'string') {
+    #|        throw safeStorageUnavailableErr(res && res.error ? res.error : 'encrypt failed');
+    #|      }
+    #|      return Buffer.from(res.dataB64, 'base64');
+    #|    },
+    #|    decryptString(encrypted) {
+    #|      if (typeof hostBridge.safeStorageDecrypt !== 'function' || !querySafeStorageStatus().available) {
+    #|        throw safeStorageUnavailableErr('OS keyring unavailable');
+    #|      }
+    #|      const buf = Buffer.isBuffer(encrypted) ? encrypted : Buffer.from(encrypted);
+    #|      const res = hostBridge.safeStorageDecrypt(buf);
+    #|      if (!res || !res.ok || typeof res.dataB64 !== 'string') {
+    #|        throw safeStorageUnavailableErr(res && res.error ? res.error : 'decrypt failed');
+    #|      }
+    #|      return Buffer.from(res.dataB64, 'base64').toString('utf8');
+    #|    },
+    #|  });
     #|
     #|  class Notification extends EventEmitter {
     #|    constructor(opts = {}) {
@@ -2114,6 +2200,8 @@ pub fn electron_virtual_module_js() -> String {
     #|    nativeImage,
     #|    powerMonitor,
     #|    Tray,
+    #|    globalShortcut,
+    #|    safeStorage,
     #|    Notification,
     #|    systemPreferences,
     #|    sharedTexture: makeUnimplementedProxy('sharedTexture'),
