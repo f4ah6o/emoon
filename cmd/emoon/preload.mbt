@@ -69,8 +69,9 @@ fn run_preload(
   let platform_json = Json::string(platform).stringify()
   let preload_location_json = Json::string(location_data_json).stringify()
   let setup =
-    #|const __emoonPreload = ((preloadArgs, preloadPlatform, preloadLocationJson, ipcDiag) => {
+    #|const __emoonPreload = ((preloadArgs, preloadPlatform, preloadLocationJson) => {
     #|  'use strict';
+    #|  const ipcDiag = typeof __emoonPreloadIpcDiag !== 'undefined' && __emoonPreloadIpcDiag === true;
     #|  if (typeof require !== 'undefined' || typeof module !== 'undefined' ||
     #|      typeof exports !== 'undefined' || typeof global !== 'undefined' ||
     #|      typeof Buffer !== 'undefined' || typeof __emoonWindowCall !== 'undefined')
@@ -311,7 +312,7 @@ fn run_preload(
     #|    return electron;
     #|  }
     #|  return Object.freeze({require: sandboxRequire, names: () => keys(apis), get: key => apis[key]});
-    #|})(__emoonPreloadArgs, __emoonPreloadPlatform, __emoonPreloadLocationJson, __emoonPreloadIpcDiag)
+    #|})(__emoonPreloadArgs, __emoonPreloadPlatform, __emoonPreloadLocationJson)
   let profile = @env.get_env_var("EMOON_STARTUP_PROFILE") == Some("1")
   let preload_vars = "const __emoonPreloadArgs = " +
     args_json +

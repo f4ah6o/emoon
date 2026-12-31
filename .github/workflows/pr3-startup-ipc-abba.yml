@@ -75,9 +75,10 @@ jobs:
             BASE_SHA="$(git rev-parse HEAD~1)"
           fi
           echo "Building baseline from $BASE_SHA"
-          git worktree add --detach /tmp/emoon-baseline "$BASE_SHA"
+          mkdir -p /tmp/pr3-base
+          git worktree add --detach /tmp/pr3-base/emoon "$BASE_SHA"
           (
-            cd /tmp/emoon-baseline
+            cd /tmp/pr3-base/emoon
             bash scripts/bootstrap_workspace.sh --mode locked --lock "$PWD/integration.lock.json"
             make -C native/packed
             moon update
@@ -87,7 +88,8 @@ jobs:
             fi
             cp -L _build/native/release/build/f4ah6o/emoon/cmd/emoon/emoon.exe /tmp/emoon-baseline.exe
           )
-          git worktree remove --force /tmp/emoon-baseline
+          git worktree remove --force /tmp/pr3-base/emoon
+          rm -rf /tmp/pr3-base
           ls -lh /tmp/emoon-baseline.exe
 
       - name: Run same-runner ABBA startup (>=30) & IPC (4 channels x 10,000) + differential tests
