@@ -257,7 +257,7 @@ fn dispatch_create_window(
     return -1
   }
   let profile = @env.get_env_var("EMOON_STARTUP_PROFILE") == Some("1")
-  let t_win0 = if profile { @libnode_ffi.now_ms() } else { 0UL }
+  let t_win0 = if profile { @host_ffi.now_ms() } else { 0UL }
   match rt.create_window(title, w, h, visible~) {
     Err(_) => -1
     Ok(id) => {
@@ -265,7 +265,7 @@ fn dispatch_create_window(
         ignore(x11_window_action(id.to_int(), 0))
       }
       if profile {
-        println("EMOON_PROFILE window.create id=" + id.to_string() + " ms=" + (@libnode_ffi.now_ms() - t_win0).to_string())
+        println("EMOON_PROFILE window.create id=" + id.to_string() + " ms=" + (@host_ffi.now_ms() - t_win0).to_string())
       }
       println(
         "emoon: managed window id=\{id} size=\{w.to_int()}x\{h.to_int()} count=\{rt.window_count()}",
@@ -704,7 +704,7 @@ fn load_document(
     ipc_stage_outbox(rt, id, true)
   }
   let profile = @env.get_env_var("EMOON_STARTUP_PROFILE") == Some("1")
-  let t_html0 = if profile { @libnode_ffi.now_ms() } else { 0UL }
+  let t_html0 = if profile { @host_ffi.now_ms() } else { 0UL }
   let parsed_root = @html.parse_document_v2(input.html)
   let sheet_slots = []
   let css = collect_stylesheets_from_root(
@@ -716,12 +716,12 @@ fn load_document(
   css.push("[hidden]{display:none !important}")
   guard rt.window_set_html(id, input.html, css~) is Ok(_) else { return -1 }
   if profile {
-    println("EMOON_PROFILE document.html_css_init ms=" + (@libnode_ffi.now_ms() - t_html0).to_string())
+    println("EMOON_PROFILE document.html_css_init ms=" + (@host_ffi.now_ms() - t_html0).to_string())
   }
-  let t_pre0 = if profile { @libnode_ffi.now_ms() } else { 0UL }
+  let t_pre0 = if profile { @host_ffi.now_ms() } else { 0UL }
   guard rt.window_render_to_gpui(id) is Ok(commands) else { return -3 }
   if profile {
-    println("EMOON_PROFILE document.pre_script_render ms=" + (@libnode_ffi.now_ms() - t_pre0).to_string())
+    println("EMOON_PROFILE document.pre_script_render ms=" + (@host_ffi.now_ms() - t_pre0).to_string())
   }
   println("emoon: submitted document id=\{id} commands=\{commands}")
   let rendered = run_renderer(
@@ -1080,33 +1080,27 @@ fn collect_scripts_from_root(
 }
 
 ///|
-#borrow(root)
-extern "C" fn install_module_root(
-  ctx : UInt64,
-  root : Bytes,
-  length : Int,
-) -> Int = "emoon_v8_install_module_root"
-
-///|
 fn register_navigation_modules(
+  rt : @electron_v2.ElectronV2Runtime,
   win : @electron_v2.ManagedWindow,
   resources : DocumentResources,
-  app_dir : String?,
 ) -> Int {
   match resources {
-    AppResources =>
-      if win.has_custom_renderer_realm() {
-        0
-      } else {
-        match app_dir {
-          Some(path) => {
-            let root = @utf8.encode(path)
-            install_module_root(win.renderer_ctx.raw, root, root.length())
-          }
-          None => 0
+    AppResources => {
+      win.renderer_set_module_resolver(Some(fn(parent, spec) {
+        let base = if parent.has_prefix("file:///") {
+          parent[8:].to_owned()
+        } else if parent.has_prefix("/") {
+          parent[1:].to_owned()
+        } else {
+          parent
         }
-      }
+        resolve_document_resource(rt, AppResources, base, spec)
+      }))
+      0
+    }
     UrlResources(bundle) => {
+      win.renderer_set_module_resolver(None)
       for _, resource in bundle.resources {
         ignore((resource.status, resource.headers, resource.imports))
         let source = @utf8.decode_lossy(resource.body[:])
@@ -1253,7 +1247,7 @@ fn run_renderer(
     Json::array(targets.map(uid => Json::number(uid.to_double()))).stringify()
   }
   let profile = @env.get_env_var("EMOON_STARTUP_PROFILE") == Some("1")
-  let t_rhost0 = if profile { @libnode_ffi.now_ms() } else { 0UL }
+  let t_rhost0 = if profile { @host_ffi.now_ms() } else { 0UL }
   let mut scratch_revision = -1.0
   guard win.renderer_install_measure(fn(request) {
     let snapshot = try { @json.parse(request) } catch { _ => return "" }
@@ -1305,7 +1299,7 @@ fn run_renderer(
     Json::array([Json::number(b.x), Json::number(b.y), Json::number(b.width), Json::number(b.height)]).stringify()
   }) else { return -7 }
   if profile {
-    println("EMOON_PROFILE renderer.host_register ms=" + (@libnode_ffi.now_ms() - t_rhost0).to_string())
+    println("EMOON_PROFILE renderer.host_register ms=" + (@host_ffi.now_ms() - t_rhost0).to_string())
   }
   let input_diag_flag = if @env.get_env_var("EMOON_INPUT_DIAGNOSTICS") == Some("1") {
     "globalThis.__emoonInputDiagEnabled=true;"
@@ -1316,7 +1310,7 @@ fn run_renderer(
   // Advertise the extended page tuple only on a bridge that supplies it.
   // Keep the static DOM+WebPrimitives+SVG bootstrap identical to Preload so
   // CompiledScript AST caching eliminates repeated parsing across realms.
-  let t_rdom0 = if profile { @libnode_ffi.now_ms() } else { 0UL }
+  let t_rdom0 = if profile { @host_ffi.now_ms() } else { 0UL }
   match win.renderer_eval_script(
     input_diag_flag + "globalThis.__emoonMeasureSnapshot.viewport=true;",
     "<renderer-flags>",
@@ -1354,9 +1348,9 @@ fn run_renderer(
     ignore(win.renderer_eval_script(renderer_timer_wake_hook_js(), "<renderer-timer-wake>"))
   }
   if profile {
-    println("EMOON_PROFILE renderer.dom_bootstrap ms=" + (@libnode_ffi.now_ms() - t_rdom0).to_string())
+    println("EMOON_PROFILE renderer.dom_bootstrap ms=" + (@host_ffi.now_ms() - t_rdom0).to_string())
   }
-  let t_rinit0 = if profile { @libnode_ffi.now_ms() } else { 0UL }
+  let t_rinit0 = if profile { @host_ffi.now_ms() } else { 0UL }
   match win.renderer_eval_script(renderer_location_script(input), page) {
     Ok(_) => ()
     Err(e) => {
@@ -1364,7 +1358,7 @@ fn run_renderer(
       return -7
     }
   }
-  guard register_navigation_modules(win, input.resources, rt.app_dir) == 0 else { return -7 }
+  guard register_navigation_modules(rt, win, input.resources) == 0 else { return -7 }
   let body_call = "globalThis.innerWidth=\{live.viewport_w};globalThis.innerHeight=\{live.viewport_h};__emoonSetBodyHtml(" +
     Json::string(input.html).stringify() + "," + Json::array(sheet_slots).stringify() +
     ");"
@@ -1378,14 +1372,14 @@ fn run_renderer(
   install_renderer_resources(win)
   guard win.perform_microtask_checkpoint() is Ok(_) else { return -7 }
   if profile {
-    println("EMOON_PROFILE renderer.dom_init ms=" + (@libnode_ffi.now_ms() - t_rinit0).to_string())
+    println("EMOON_PROFILE renderer.dom_init ms=" + (@host_ffi.now_ms() - t_rinit0).to_string())
   }
   if win.has_custom_renderer_realm() || diag {
     println(
       "emoon: renderer_backend id=\{id} backend=\{win.renderer_backend_name()} v8_renderer_contexts=\{rt.v8_renderer_contexts_created()}",
     )
   }
-  let t_rscripts0 = if profile { @libnode_ffi.now_ms() } else { 0UL }
+  let t_rscripts0 = if profile { @host_ffi.now_ms() } else { 0UL }
   let mut renderer_log_path = page
   let mut found_renderer_path = false
   for script in scripts {
@@ -1459,13 +1453,13 @@ fn run_renderer(
     guard win.perform_microtask_checkpoint() is Ok(_) else { return -7 }
   }
   if profile {
-    println("EMOON_PROFILE renderer.user_scripts ms=" + (@libnode_ffi.now_ms() - t_rscripts0).to_string())
+    println("EMOON_PROFILE renderer.user_scripts ms=" + (@host_ffi.now_ms() - t_rscripts0).to_string())
   }
   ipc_stage_outbox(rt, id, true)
-  let t_sync0 = if profile { @libnode_ffi.now_ms() } else { 0UL }
+  let t_sync0 = if profile { @host_ffi.now_ms() } else { 0UL }
   guard sync_renderer_dom(rt, id) else { return -3 }
   if profile {
-    println("EMOON_PROFILE renderer.first_frame_sync ms=" + (@libnode_ffi.now_ms() - t_sync0).to_string())
+    println("EMOON_PROFILE renderer.first_frame_sync ms=" + (@host_ffi.now_ms() - t_sync0).to_string())
   }
   println("emoon: executed renderer id=\{id} path=\{renderer_log_path}")
   0

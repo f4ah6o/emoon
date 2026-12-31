@@ -307,7 +307,7 @@ fn ipc_stage_outbox(
 /// pending request before entering the preload realm.
 fn ipc_handle_reply(
   rt : @electron_v2.ElectronV2Runtime,
-  reply : @libnode_ffi.InvokeReply,
+  reply : @host_ffi.InvokeReply,
 ) -> Bool {
   if reply.window <= 0 {
     return false
@@ -384,7 +384,7 @@ fn ipc_handle_reply(
 /// isolate's microtasks. Return whether the owner should publish the DOM.
 fn ipc_handle_notification(
   rt : @electron_v2.ElectronV2Runtime,
-  notification : @libnode_ffi.IpcNotification,
+  notification : @host_ffi.IpcNotification,
 ) -> Bool {
   if notification.window <= 0 {
     return false

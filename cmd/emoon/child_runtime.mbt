@@ -406,7 +406,7 @@ fn maybe_handoff_child_runtime(args : Array[String]) -> Unit {
     }
   }
   perf_trace("child.handoff.policy", "")
-  let resolved_entry = @libnode_ffi.real_path(entry)
+  let resolved_entry = @host_ffi.real_path(entry)
   let packed_required = match packed_policy {
     Some(p) =>
       entry_matches_suffixes(entry, resolved_entry, p.match_entry_suffixes)

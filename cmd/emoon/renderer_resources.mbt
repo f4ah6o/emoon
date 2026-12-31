@@ -187,7 +187,7 @@ fn stage_renderer_resource_request(
     window_id, document, resource_id, kind, reference, http_method, base_url, headers,
     body_base64, body_byte_length, has_body,
   )
-  let request = @libnode_ffi.stage_live_invoke(
+  let request = host_stage_live_invoke(
     window_id.to_int(),
     document,
     renderer_resource_channel(),

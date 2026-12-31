@@ -1,9 +1,4 @@
 ///|
-fn is_stub_shim() -> Bool {
-  @libnode_ffi.shim_version().has_prefix("shim-stub:")
-}
-
-///|
 fn with_runtime(
   vfs : @assets.Vfs,
   body : (@electron_v2.ElectronV2Runtime) -> Unit raise,
@@ -60,84 +55,63 @@ test "dispatch returns runtime IDs, propagates create failure and never invents 
     assert_true(rt.create_window("existing", 100.0, 100.0) is Ok(1UL))
     assert_eq(dispatch_window(rt, request), 2)
     guard rt.windows.get(2UL) is Some(win) else { fail("missing window") }
-    let first = win.renderer_ctx
-    assert_false(win.preload_ctx.install_measure(s => s))
-    if is_stub_shim() {
-      // shim-stub explicitly returns -1 for install_measure and Err for V8 eval.
-      assert_false(first.install_measure(s => "計測:" + s))
-      assert_eq(first.eval_json("__emoonMeasureSnapshot('幅')", "measure"), None)
-      assert_eq(dispatch_window(rt, "[\"loadFile\",2,\"missing.html\",null]"), -2)
-      assert_eq(dispatch_window(rt, "[\"loadFile\",3,\"page.html\",null]"), -1)
-      let missing_preload =
-        #|["loadFile",2,"page.html","missing.js"]
-      assert_eq(dispatch_window(rt, missing_preload), -5)
-      assert_eq(win.ipc_document, 0UL)
-      assert_true(first.eval_script("1", "stale") is Err(_))
-      assert_true(@libnode_ffi.context_bridge_expose(
-        win.preload_ctx, win.renderer_ctx, "stale", "{}",
-      ) is Err(_))
-      assert_eq(rt.window_count(), 2)
-    } else {
-      assert_true(first.install_measure(s => "計測:" + s))
-      assert_false(first.install_measure(s => s))
-      assert_eq(first.eval_json("__emoonMeasureSnapshot('幅')", "measure"), Some("\"計測:幅\""))
-      assert_eq(first.eval_json("__emoonMeasureSnapshot('高さ')", "measure"), Some("\"計測:高さ\""))
-      assert_eq(dispatch_window(rt, "[\"loadFile\",2,\"missing.html\",null]"), -2)
-      assert_eq(dispatch_window(rt, "[\"loadFile\",3,\"page.html\",null]"), -1)
-      let missing_preload =
-        #|["loadFile",2,"page.html","missing.js"]
-      assert_eq(dispatch_window(rt, missing_preload), -5)
-      // The first load uses the initial realm; failure destroys rather than replaces it.
-      assert_eq(win.ipc_document, 0UL)
-      assert_true(first.eval_script("1", "stale") is Err(_))
-      assert_true(@libnode_ffi.context_bridge_expose(
-        win.preload_ctx, win.renderer_ctx, "stale", "{}",
-      ) is Err(_))
-      assert_eq(dispatch_window(rt, "[\"loadFile\",2,\"page.html\",null]"), 2)
-      assert_true(win.renderer_ctx.eval_script("1", "live") is Ok(_))
-      let measure =
-        #|(() => {
-        #|  const el = document.createElement('div');
-        #|  el.style.height = '31px';
-        #|  el.style.visibility = 'hidden';
-        #|  const clone = el.cloneNode(true);
-        #|  document.body.append(clone);
-        #|  const h = clone.getBoundingClientRect().height;
-        #|  clone.style.height = '53px';
-        #|  const h2 = clone.offsetHeight;
-        #|  clone.remove();
-        #|  return [h,h2,clone.offsetHeight];
-        #|})()
-      let passes = win.layout.layout_pass_count()
-      assert_eq(win.renderer_ctx.eval_json(measure, "temporary"), Some("[31,53,0]"))
-      assert_eq(win.layout.layout_pass_count(), passes)
-      assert_eq(win.css.length(), 4) // Three author sheets plus the UA hidden rule.
-      assert_eq(win.renderer_ctx.eval_json("[innerWidth,innerHeight]", "size"), Some("[320,240]"))
-      fn probe() -> Double {
-        match win.layout.get_bounding_client_rect("probe") {
-          Some(box) => box.height
-          None => -1.0
-        }
+    assert_true(win.renderer_install_measure(s => "計測:" + s))
+    assert_false(win.renderer_install_measure(s => s))
+    assert_eq(win.renderer_eval_json("__emoonMeasureSnapshot('幅')", "measure"), Some("\"計測:幅\""))
+    assert_eq(win.renderer_eval_json("__emoonMeasureSnapshot('高さ')", "measure"), Some("\"計測:高さ\""))
+    assert_eq(dispatch_window(rt, "[\"loadFile\",2,\"missing.html\",null]"), -2)
+    assert_eq(dispatch_window(rt, "[\"loadFile\",3,\"page.html\",null]"), -1)
+    let missing_preload =
+      #|["loadFile",2,"page.html","missing.js"]
+    assert_eq(dispatch_window(rt, missing_preload), -5)
+    // The first load uses the initial realm; failure destroys rather than replaces it.
+    assert_eq(win.ipc_document, 0UL)
+    assert_true(win.renderer_eval_script("1", "stale") is Err(_))
+    assert_true(rt.expose_in_main_world(2UL, "stale", "{}") is Err(_))
+    assert_eq(dispatch_window(rt, "[\"loadFile\",2,\"page.html\",null]"), 2)
+    assert_true(win.renderer_eval_script("1", "live") is Ok(_))
+    let measure =
+      #|(() => {
+      #|  const el = document.createElement('div');
+      #|  el.style.height = '31px';
+      #|  el.style.visibility = 'hidden';
+      #|  const clone = el.cloneNode(true);
+      #|  document.body.append(clone);
+      #|  const h = clone.getBoundingClientRect().height;
+      #|  clone.style.height = '53px';
+      #|  const h2 = clone.offsetHeight;
+      #|  clone.remove();
+      #|  return [h,h2,clone.offsetHeight];
+      #|})()
+    let passes = win.layout.layout_pass_count()
+    assert_eq(win.renderer_eval_json(measure, "temporary"), Some("[31,53,0]"))
+    assert_eq(win.layout.layout_pass_count(), passes)
+    assert_eq(win.css.length(), 4) // Three author sheets plus the UA hidden rule.
+    assert_eq(win.renderer_eval_json("[innerWidth,innerHeight]", "size"), Some("[320,240]"))
+    fn probe() -> Double {
+      match win.layout.get_bounding_client_rect("probe") {
+        Some(box) => box.height
+        None => -1.0
       }
-      assert_eq(probe(), 20.0)
-      let add =
-        #|const liveSheet=document.createElement('style');liveSheet.media='(min-width:400px)';
-        #|liveSheet.innerHTML='#probe{height:41px}';document.head.appendChild(liveSheet);
-      assert_true(win.renderer_ctx.eval_script(add, "add") is Ok(_))
-      assert_true(sync_renderer_dom(rt, 2UL))
-      assert_eq(probe(), 20.0)
-      win.layout.set_viewport(420, 240)
-      assert_true(sync_renderer_dom(rt, 2UL))
-      assert_eq(probe(), 41.0)
-      assert_true(win.renderer_ctx.eval_script("liveSheet.textContent='#probe{height:55px}'", "edit") is Ok(_))
-      assert_true(sync_renderer_dom(rt, 2UL))
-      assert_eq(probe(), 55.0)
-      assert_true(win.renderer_ctx.eval_script("liveSheet.remove()", "remove") is Ok(_))
-      assert_true(sync_renderer_dom(rt, 2UL))
-      assert_eq(probe(), 25.0)
-      assert_eq(win.css.length(), 4) // Three author sheets plus the UA hidden rule.
-      assert_eq(rt.window_count(), 2)
     }
+    assert_eq(probe(), 20.0)
+    let add =
+      #|const liveSheet=document.createElement('style');liveSheet.media='(min-width:400px)';
+      #|liveSheet.innerHTML='#probe{height:41px}';document.head.appendChild(liveSheet);
+    assert_true(win.renderer_eval_script(add, "add") is Ok(_))
+    assert_true(sync_renderer_dom(rt, 2UL))
+    assert_eq(probe(), 20.0)
+    win.layout.set_viewport(420, 240)
+    assert_true(sync_renderer_dom(rt, 2UL))
+    assert_eq(probe(), 41.0)
+    assert_true(win.renderer_eval_script("liveSheet.textContent='#probe{height:55px}'", "edit") is Ok(_))
+    assert_true(sync_renderer_dom(rt, 2UL))
+    assert_eq(probe(), 55.0)
+    assert_true(win.renderer_eval_script("liveSheet.remove()", "remove") is Ok(_))
+    assert_true(sync_renderer_dom(rt, 2UL))
+    assert_eq(probe(), 25.0)
+    assert_eq(win.css.length(), 4) // Three author sheets plus the UA hidden rule.
+    assert_eq(rt.window_count(), 2)
   })
   guard captured_rt is Some(rt) else { fail("runtime not captured") }
   assert_eq(dispatch_window(rt, request), -1)
@@ -168,46 +142,31 @@ test "renderer DOM shim supports compareDocumentPosition, marginTop, and cancela
       #|  cancelAnimationFrame(rafId);
       #|  return { sorted, contained, disconnected, marginTop, rafIsNum: typeof rafId === 'number', firedCanceled };
       #|})()
-    if is_stub_shim() {
-      // shim-stub has no linked V8 engine: loadFile returns -7 (renderer script failed)
-      // and direct eval_json must report unsupported (None) cleanly.
-      assert_eq(dispatch_window(rt, "[\"loadFile\",1,\"motion.html\",null]"), -7)
-      guard rt.windows.get(1UL) is Some(win) else { fail("missing window") }
-      assert_eq(win.renderer_ctx.eval_json(check, "motion-regression"), None)
-    } else {
-      assert_eq(dispatch_window(rt, "[\"loadFile\",1,\"motion.html\",null]"), 1)
-      guard rt.windows.get(1UL) is Some(win) else { fail("missing window") }
-      assert_eq(
-        win.renderer_ctx.eval_json(check, "motion-regression"),
-        Some("{\"sorted\":[\"a\",\"b\"],\"contained\":true,\"disconnected\":true,\"marginTop\":\"0px\",\"rafIsNum\":true,\"firedCanceled\":false}"),
-      )
-    }
+    assert_eq(dispatch_window(rt, "[\"loadFile\",1,\"motion.html\",null]"), 1)
+    guard rt.windows.get(1UL) is Some(win) else { fail("missing window") }
+    assert_eq(
+      win.renderer_eval_json(check, "motion-regression"),
+      Some("{\"sorted\":[\"a\",\"b\"],\"contained\":true,\"disconnected\":true,\"marginTop\":\"0px\",\"rafIsNum\":true,\"firedCanceled\":false}"),
+    )
   })
 }
 
 ///|
-test "with_runtime cleans up platform state on error to prevent ALREADY_INITIALIZED cascades" {
+test "with_runtime cleans up runtime state on error across restarts" {
   let vfs = @assets.Vfs::new().add_utf8("index.html", "<html><body></body></html>")
-  if is_stub_shim() {
-    let mut caught = false
-    try {
-      with_runtime(vfs, rt => {
-        assert_eq(dispatch_window(rt, "[\"create\",\"fail-early\",200,100]"), 1)
-        fail("simulated mid-test failure before shutdown")
-      })
-    } catch {
-      _ => caught = true
-    }
-    assert_true(caught)
-    // Subsequent runtime start must succeed (no EMOON_ERR_ALREADY_INITIALIZED / status 3).
+  let mut caught = false
+  try {
     with_runtime(vfs, rt => {
-      assert_eq(dispatch_window(rt, "[\"create\",\"after-cleanup\",200,100]"), 1)
+      assert_eq(dispatch_window(rt, "[\"create\",\"fail-early\",200,100]"), 1)
+      fail("simulated mid-test failure before shutdown")
     })
-  } else {
-    // Real V8 cannot be re-initialized in the same process after Dispose();
-    // real-libnode CI runs each V8 whitebox test in its own process.
-    assert_true(@libnode_ffi.shim_version().has_prefix("libnode:"))
+  } catch {
+    _ => caught = true
   }
+  assert_true(caught)
+  with_runtime(vfs, rt => {
+    assert_eq(dispatch_window(rt, "[\"create\",\"after-cleanup\",200,100]"), 1)
+  })
 }
 
 ///|
@@ -589,8 +548,6 @@ test "a live stylesheet plan reuses source slots without changing the next measu
 
 ///|
 test "a deadline crossed in layout updates the submitted frame once without starving paint" {
-  // The stub cannot evaluate renderer scripts or schedule real callbacks.
-  if is_stub_shim() { return }
   let html = "<html><body><div id='panel' style='width:25px;height:16px'></div></body></html>"
   let vfs = @assets.Vfs::new().add_utf8("frame.html", html)
   with_runtime(vfs, rt => {
@@ -613,16 +570,16 @@ test "a deadline crossed in layout updates the submitted frame once without star
       #|  queueMicrotask(() => document.getElementById('panel').style.width = '76px');
       #|  setTimeout(() => clock.calls.push('next'), 0);
       #|}, 20);
-    assert_true(win.renderer_ctx.eval_script(script, "clock") is Ok(_))
+    assert_true(win.renderer_eval_script(script, "clock") is Ok(_))
     assert_true(sync_renderer_dom(rt, 1UL))
     guard win.layout.get_bounding_client_rect("panel") is Some(box) else { fail("panel") }
     assert_eq(box.width, 76.0)
     assert_eq(
-      win.renderer_ctx.eval_json("clock.calls", "frame"),
+      win.renderer_eval_json("clock.calls", "frame"),
       Some("[\"tick\",\"due\"]"),
     )
     assert_eq(
-      win.renderer_ctx.eval_json("clearInterval(pulse);__emoonRunTimers();clock.calls", "next"),
+      win.renderer_eval_json("clearInterval(pulse);__emoonRunTimers();clock.calls", "next"),
       Some("[\"tick\",\"due\",\"next\"]"),
     )
   })
@@ -630,7 +587,6 @@ test "a deadline crossed in layout updates the submitted frame once without star
 
 ///|
 test "a deadline crossed before resize delivery is not lost on the next layout pass" {
-  if is_stub_shim() { return }
   let html = "<html><body><div id='panel' style='width:25px;height:16px'></div></body></html>"
   let vfs = @assets.Vfs::new().add_utf8("reflow.html", html)
   with_runtime(vfs, rt => {
@@ -656,16 +612,16 @@ test "a deadline crossed before resize delivery is not lost on the next layout p
       #|  clock.calls.push('due');
       #|  panel.style.width = '76px';
       #|}, 20);
-    assert_true(win.renderer_ctx.eval_script(script, "clock") is Ok(_))
+    assert_true(win.renderer_eval_script(script, "clock") is Ok(_))
     assert_true(sync_renderer_dom(rt, 1UL))
     guard win.layout.get_bounding_client_rect("panel") is Some(box) else { fail("panel") }
     assert_eq(box.width, 76.0)
     assert_eq(
-      win.renderer_ctx.eval_json("clock.calls", "frame"),
+      win.renderer_eval_json("clock.calls", "frame"),
       Some("[\"size-25\",\"due\"]"),
     )
     assert_eq(
-      win.renderer_ctx.eval_json("__emoonRunTimers();clock.calls", "next"),
+      win.renderer_eval_json("__emoonRunTimers();clock.calls", "next"),
       Some("[\"size-25\",\"due\",\"new\"]"),
     )
   })
@@ -673,7 +629,6 @@ test "a deadline crossed before resize delivery is not lost on the next layout p
 
 ///|
 test "a renderer deadline during submission is handled once before the next redraw" {
-  if is_stub_shim() { return }
   let html = "<html><body><div id='panel' style='width:25px;height:16px'></div></body></html>"
   let vfs = @assets.Vfs::new().add_utf8("submit.html", html)
   with_runtime(vfs, rt => {
@@ -717,7 +672,6 @@ test "a renderer deadline during submission is handled once before the next redr
 
 ///|
 test "a hover reflow keeps the original timer boundary for the whole frame" {
-  if is_stub_shim() { return }
   let html = "<html><body><div id='panel' style='width:48px;height:40px'></div></body></html>"
   let vfs = @assets.Vfs::new().add_utf8("pointer.html", html)
   with_runtime(vfs, rt => {
@@ -757,7 +711,6 @@ test "a hover reflow keeps the original timer boundary for the whole frame" {
 
 ///|
 test "synchronous point queries respect stacking, clipping, mutations and pending scroll" {
-  if is_stub_shim() { return }
   let html =
     #|<!doctype html><html><head><style>html,body{margin:0}body{height:200px}#wrap{position:relative;overflow:hidden;width:90px;height:80px}#floor{position:absolute;left:0;top:0;width:260px;height:120px;z-index:-1}#long{height:200px}#chip{position:absolute;left:10px;top:10px;width:190px;height:45px;opacity:0}</style></head><body><div id="floor"></div><div id="wrap"><div id="long"></div><div id="chip"></div></div></body></html>
   let vfs = @assets.Vfs::new().add_utf8("points.html", html)
@@ -805,7 +758,6 @@ test "synchronous point queries respect stacking, clipping, mutations and pendin
 
 ///|
 test "synchronous page clients include a newly required bar before a frame is published" {
-  if is_stub_shim() { return }
   let html =
     #|<!doctype html><html><head><style>html,body{margin:0}#doc{width:60px;height:80px}#pin{position:fixed;right:0;top:40px;width:8px;height:20px}</style></head><body><div id="doc"></div><aside id="pin"></aside></body></html>
   let vfs = @assets.Vfs::new().add_utf8("client.html", html)
@@ -849,7 +801,6 @@ test "synchronous page clients include a newly required bar before a frame is pu
 
 ///|
 test "horizontal RTL requests use signed private geometry and notify only after publication" {
-  if is_stub_shim() { return }
   let html =
     #|<!doctype html><html><head><style>html,body{margin:0}main{width:220px;height:90px;overflow:auto}div{width:430px;height:30px}footer{width:830px;height:30px}</style></head><body><main id="port"><div id="lane"></div></main><footer></footer></body></html>
   let vfs = @assets.Vfs::new().add_utf8("inline.html", html)
@@ -905,7 +856,6 @@ test "horizontal RTL requests use signed private geometry and notify only after 
 
 ///|
 test "renderer globals and wheel listener defaults decide whether native scrolling is allowed" {
-  if is_stub_shim() { return }
   let html = "<!doctype html><html><body><main><div></div></main></body></html>"
   let vfs = @assets.Vfs::new().add_utf8("events.html", html)
   with_runtime(vfs, rt => {
@@ -939,7 +889,6 @@ test "renderer globals and wheel listener defaults decide whether native scrolli
 
 ///|
 test "a bottom-origin column exposes clamped geometry, reveal and deferred notifications" {
-  if is_stub_shim() { return }
   let html =
     #|<!doctype html><html><head><style>html,body{margin:0}main{display:flex;flex-direction:column-reverse;overflow:auto;width:200px;height:164px}article{flex:none;width:144px;height:286px;position:relative}aside{position:absolute;left:4px;top:6px;width:50px;height:24px}</style></head><body><main id="port"><article id="lane"><aside id="goal"></aside></article></main></body></html>
   let vfs = @assets.Vfs::new().add_utf8("bottom.html", html)
@@ -998,6 +947,7 @@ test "frame timer cutoff uses custom renderer realm and its microtask checkpoint
         eval_script: fn(_src, _file) { Ok(()) },
         eval_module: fn(_src, _spec) { Ok(()) },
         register_module: fn(_p, _s, _u, _src) { Ok(()) },
+        set_module_resolver: fn(_r) { () },
         eval_json: fn(src, file) {
           evaluations.push((src, file))
           if file == "<frame-timers>" && fired.val { Some("true") } else { Some("false") }
@@ -1055,6 +1005,7 @@ test "frame timer cutoff drains dual custom preload and renderer realms once" {
           eval_script: fn(_src, _file) { Ok(()) },
           eval_module: fn(_src, _spec) { Ok(()) },
           register_module: fn(_p, _s, _u, _src) { Ok(()) },
+        set_module_resolver: fn(_r) { () },
           eval_json: fn(src, file) {
             if file == "<frame-timers>" {
               evaluations.push((src, if preload { "preload-timer" } else { file }))
@@ -1108,7 +1059,6 @@ test "frame timer cutoff drains dual custom preload and renderer realms once" {
 
 ///|
 test "fractional overflow keeps the signed origin across immediate reads and resizes" {
-  if is_stub_shim() { return }
   let html =
     #|<!doctype html><html><head><style>html,body{margin:0}main{overflow:hidden;width:200px;height:84px;direction:rtl}main div{width:300.5px;height:68px}section{display:flex;flex-direction:column-reverse;overflow:hidden;width:180px;height:164px}section div{flex:none;width:146px;height:286.5px}</style></head><body><main id="left"><div id="row"></div></main><section id="bottom"><div id="column"></div></section></body></html>
   let vfs = @assets.Vfs::new().add_utf8("edges.html", html)

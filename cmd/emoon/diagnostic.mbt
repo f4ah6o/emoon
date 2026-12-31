@@ -6,7 +6,7 @@ fn append_local_stylesheets(
   html : String,
   html_path : String,
 ) -> Unit {
-  guard @libnode_ffi.real_path(parent_directory(html_path)) is Some(root) else {
+  guard @host_ffi.real_path(parent_directory(html_path)) is Some(root) else {
     return
   }
   let base = if root == "/" { root } else { root + "/" }
@@ -20,7 +20,7 @@ fn append_local_stylesheets(
     if name == "" || name.contains(":") || name.has_prefix("/") {
       continue
     }
-    guard @libnode_ffi.real_path(base + name) is Some(path) else { continue }
+    guard @host_ffi.real_path(base + name) is Some(path) else { continue }
     if !path.has_prefix(base) || !path.to_lower().has_suffix(".css") {
       continue
     }
