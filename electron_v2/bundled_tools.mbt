@@ -79,7 +79,7 @@ pub fn allow_tool_for_runtime_role(
       tool_name +
       "' is forbidden for runtime role '" +
       target_role +
-      "' (must use embedded libnode/V8)",
+      "' (must use embedded heme)",
     )
   }
   Ok(())

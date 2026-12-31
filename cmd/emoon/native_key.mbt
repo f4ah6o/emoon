@@ -89,7 +89,7 @@ fn dispatch_native_key(
         Json::string(preedit).stringify() +
         ")"
       ignore(win.renderer_eval_json(script, "<ime-commit>"))
-      // V8 kAuto microtask policy drains the entire microtask queue recursively in one checkpoint.
+      // Drain the heme microtask queue recursively in one checkpoint.
       ignore(win.perform_microtask_checkpoint())
       if @env.get_env_var("EMOON_TEST_IME_DIAGNOSTICS") == Some("1") {
         println(
@@ -103,7 +103,7 @@ fn dispatch_native_key(
       win.dom_ime.composition_end("")
       let script = "typeof __emoonImeCancel === 'function' && __emoonImeCancel()"
       ignore(win.renderer_eval_json(script, "<ime-cancel>"))
-      // V8 kAuto microtask policy drains the entire microtask queue recursively in one checkpoint.
+      // Drain the heme microtask queue recursively in one checkpoint.
       ignore(win.perform_microtask_checkpoint())
       if @env.get_env_var("EMOON_TEST_IME_DIAGNOSTICS") == Some("1") {
         println("emoon: test-ime event=cancel id=\{id} utf8_bytes=0")
@@ -118,7 +118,7 @@ fn dispatch_native_key(
       guard win.renderer_eval_json(script, "<key>") == Some("true") else {
         return false
       }
-      // V8 kAuto microtask policy drains the entire microtask queue recursively in one checkpoint.
+      // Drain the heme microtask queue recursively in one checkpoint.
       ignore(win.perform_microtask_checkpoint())
       if @env.get_env_var("EMOON_INPUT_DIAGNOSTICS") == Some("1") &&
         (

@@ -13,13 +13,13 @@
 
 ## Linux x86_64 の準備
 
-[親ディレクトリの手順](../README.md)で `npm ci` と実 libnode 版の最適化ビルドを済ませます。追加で XCB の開発ヘッダーとライブラリ、`xprop`、`xwininfo` が必要です。Debian 系では `libxcb1-dev x11-utils` を追加します。Node.js 24、`git`、UTF-8 ロケール、Noto CJK と DejaVu、Xvfb、xauth、xwd、xdotool を使います。結果ディレクトリは毎回新しく作ります。
+[親ディレクトリの手順](../README.md)で `npm ci` とスタンドアロン `f4ah6o/heme` 版の最適化ビルドを済ませます。追加で XCB の開発ヘッダーとライブラリ、`xprop`、`xwininfo` が必要です。Debian 系では `libxcb1-dev x11-utils` を追加します。Node.js 24、`git`、UTF-8 ロケール、Noto CJK と DejaVu、Xvfb、xauth、xwd、xdotool を使います。結果ディレクトリは毎回新しく作ります。
 
 ```sh
 # emoon のルートで実行
 REPO="$PWD"
 PAIR="$REPO/scripts/pair"
-BIN="$REPO/_build/native/release/build/cmd/emoon/emoon.exe"
+BIN="$REPO/_build/native/release/build/f4ah6o/emoon/cmd/emoon/emoon.exe"
 WORK="$(mktemp -d)"
 export REPO PAIR BIN WORK
 cd "$PAIR"
@@ -141,11 +141,7 @@ node e2e/inventory.mjs --tests "$MW/tests/e2e" --typescript "$MT" \
 ```sh
 cd "$PAIR"
 npm test
-EMOON_BIN="$BIN" EMOON_PAIR_PW_ROOT="$MT" node test/e2e-linux.mjs
-cd "$REPO"
-cmake -S native/libnode_shim -B "$WORK/local-test"
-cmake --build "$WORK/local-test" --target emoon_local_modules_test
-"$WORK/local-test/emoon_local_modules_test"
+EMOON_BIN="$BIN" EMOON_PAIR_PW_ROOT="$PAIR" EMOON_PAIR_STANDALONE_CORE=1 node test/e2e-linux.mjs
 ```
 
-ネイティブテストでは同じ大きさとタイトルの 2 窓を開き、preload、静的・動的 import、入力、窓の前後関係、IPC によるファイル保存とスクリーンショットを検査します。ローカルモジュールのテストは libnode をリンクせず、相対パスの解決、通常ファイル、読み込み容量とシンボリックリンクの扱いを検査します。実アプリの E2E 比較には実 libnode 版が必要です。
+ネイティブテストでは同じ大きさとタイトルの 2 窓を開き、preload、静的・動的 import、入力、窓の前後関係、IPC によるファイル保存、`crypto.subtle.digest('SHA-256')`、スクリーンショットをスタンドアロン `f4ah6o/heme` ランタイム上で検査します。

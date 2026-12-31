@@ -1821,7 +1821,7 @@ fn dispatch_pointer_click(
   guard win.renderer_eval_json(script, "<input>") == Some("true") else {
     return
   }
-  // V8 kAuto microtask policy drains the entire microtask queue recursively in one checkpoint.
+  // Drain the heme microtask queue recursively in one checkpoint.
   ignore(win.perform_microtask_checkpoint())
   win.record_click(x, y)
   if sync_renderer_dom(rt, window_id) {
@@ -1849,7 +1849,7 @@ fn pump_renderer_timers(rt : @electron_v2.ElectronV2Runtime) -> Unit {
           }
           let layout_pending = win.take_layout_resync()
           if bridge_changed || timer_changed || layout_pending {
-            // V8 kAuto microtask policy drains the entire microtask queue recursively in one checkpoint.
+            // Drain the heme microtask queue recursively in one checkpoint.
             ignore(win.perform_microtask_checkpoint())
             ignore(sync_renderer_dom(rt, id))
           }
