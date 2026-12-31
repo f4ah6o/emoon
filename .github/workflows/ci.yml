@@ -129,6 +129,7 @@ jobs:
           node tests/acceptance/heme_main_esm_and_single_binary.mjs --binary "$EMOON_BIN"
           node tests/acceptance/heme_run_as_node.mjs --binary "$EMOON_BIN"
           node tests/acceptance/heme_builtins_m2.mjs --binary "$EMOON_BIN"
+          node tests/acceptance/pr7_async_io_http_crypto_safestorage.mjs --binary "$EMOON_BIN"
           node tests/acceptance/node_mode_reentry.mjs "$EMOON_BIN"
           node tests/acceptance/preload_document.mjs
           node tests/acceptance/electron_virtual_module.mjs
