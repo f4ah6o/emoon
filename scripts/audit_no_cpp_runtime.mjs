@@ -104,8 +104,21 @@ if (targetKind === 'archive') {
   })
 }
 
+// Upstream MoonBit native runtime (`libmoonbitrun`) emits these two
+// standalone stubs/weak refs even when zero C++ code or libstdc++/libc++ is
+// linked (verified on both Linux and macOS arm64). They are excluded only on
+// final `binary` targets (never on `libemoon_unpack.a` archives) and are
+// always recorded transparently in `report.knownToolchainSymbols`.
+const KNOWN_MOONBIT_TOOLCHAIN_SYMBOLS = new Set([
+  '_ZSt21__glibcxx_assert_failPKciS0_S0_',
+  '__ZSt21__glibcxx_assert_failPKciS0_S0_',
+  '_ZSt15get_new_handlerv',
+  '__ZSt15get_new_handlerv',
+])
+
 const symbolFindings = {}
 const symbolSamples = {}
+const knownToolchainSymbols = new Set()
 const symLines = symText.split('\n')
 for (const { id, re } of PROHIBITED_SYMBOL_PATTERNS) {
   let hits = 0
@@ -113,6 +126,10 @@ for (const { id, re } of PROHIBITED_SYMBOL_PATTERNS) {
   for (const line of symLines) {
     const sym = extractSymbolName(line)
     if (sym && re.test(sym)) {
+      if (targetKind === 'binary' && KNOWN_MOONBIT_TOOLCHAIN_SYMBOLS.has(sym)) {
+        knownToolchainSymbols.add(sym)
+        continue
+      }
       hits++
       if (samples.length < 10) samples.push(sym)
     }
@@ -136,6 +153,7 @@ const report = {
   prohibitedNeeded,
   symbolFindings,
   symbolSamples,
+  knownToolchainSymbols: [...knownToolchainSymbols].sort(),
   totalFindingCategories: totalFindings,
   passed: expectCpp ? totalFindings > 0 : totalFindings === 0,
 }
