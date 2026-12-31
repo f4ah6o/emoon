@@ -11,7 +11,7 @@
  *    (non-zero exit) and NEVER fall back to X11.
  */
 import { spawn, spawnSync } from 'node:child_process'
-import { mkdirSync, readdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 
 function parseArgs(argv) {
@@ -61,10 +61,15 @@ async function runNativeWaylandOnce(opts, runIndex) {
   env.LIBGL_ALWAYS_SOFTWARE = '1'
   env.MESA_GL_VERSION_OVERRIDE = '3.3'
 
-  const child = spawn(opts.binary, ['--app-dir', opts.appDir], {
-    env,
-    stdio: ['ignore', 'pipe', 'pipe'],
-  })
+  const stdbuf = existsSync('/usr/bin/stdbuf')
+  const child = spawn(
+    stdbuf ? '/usr/bin/stdbuf' : opts.binary,
+    stdbuf ? ['-oL', '-eL', opts.binary, '--app-dir', opts.appDir] : ['--app-dir', opts.appDir],
+    {
+      env,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    },
+  )
 
   let stdout = ''
   let stderr = ''
@@ -85,7 +90,7 @@ async function runNativeWaylandOnce(opts, runIndex) {
   while (!exited && Date.now() < deadline) {
     const fds = countFds(child.pid)
     if (fds !== null) fdSamples.push(fds)
-    if (stdout.includes('emoon: startup_profile') || stdout.includes('emoon: renderer_backend')) {
+    if (stdout.includes('emoon: executed renderer id=1') || stdout.includes('emoon: renderer_backend id=1 backend=heme')) {
       // Let it settle for 300ms then sample FD again before clean SIGTERM
       await new Promise((r) => setTimeout(r, 300))
       const fdsAfter = countFds(child.pid)
@@ -111,7 +116,7 @@ async function runNativeWaylandOnce(opts, runIndex) {
   const fellBackToX11 = combined.includes('gpui-x11') || combined.includes('XWayland')
   const fellBackToHeadless = combined.includes('gpui-headless-egl')
   const hasWaylandError = combined.includes('gpui wayland Host::start failed')
-  const rendered = stdout.includes('emoon: renderer_backend id=1 backend=heme') || stdout.includes('emoon: startup_profile')
+  const rendered = stdout.includes('emoon: renderer_backend id=1 backend=heme') && stdout.includes('emoon: submitted document id=1')
   const cleanTermination = exited && (exitCode === 0 || exitSignal === 'SIGTERM')
 
   return {

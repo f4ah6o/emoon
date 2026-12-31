@@ -1571,15 +1571,16 @@ fn ElectronV2Runtime::poll_event_with_timeout(
             }
           VisibilityChanged(visible) =>
             match self.windows.get(win_id) {
-              Some(win) => {
-                win.visible = visible
-                if !visible && win.focused {
+              Some(win) =>
+                // Compositor/X11 occlusion notifications (e.g. X11 VisibilityFullyObscured
+                // when another window overlaps) must not override explicit app show/hide
+                // state (`win.visible`) or drop keyboard/pointer input on a mapped window.
+                if !visible && !win.visible && win.focused {
                   win.focused = false
                   if self.focused_window_id == Some(win.id) {
                     self.focused_window_id = None
                   }
                 }
-              }
               None => ()
             }
           ScaleChanged =>
