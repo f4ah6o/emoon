@@ -111,126 +111,22 @@ fn heme_main_node_builtins_io_js() -> String {
   #|    return w;
   #|  };
   #|
-  #|  class HeadersImpl {
-  #|    constructor(init) {
-  #|      this._map = new Map();
-  #|      this._setCookies = [];
-  #|      if (init instanceof HeadersImpl) {
-  #|        for (const [k, v] of init._map.entries()) this._map.set(k, v);
-  #|        this._setCookies = [...init._setCookies];
-  #|      } else if (Array.isArray(init)) {
-  #|        for (const pair of init) {
-  #|          if (Array.isArray(pair) && pair.length >= 2) this.append(pair[0], pair[1]);
-  #|        }
-  #|      } else if (init && typeof init === 'object') {
-  #|        for (const [k, v] of Object.entries(init)) this.append(k, v);
-  #|      }
-  #|    }
-  #|    append(name, value) {
-  #|      const k = String(name).toLowerCase();
-  #|      const v = String(value);
-  #|      if (k === 'set-cookie') this._setCookies.push(v);
-  #|      const prev = this._map.get(k);
-  #|      this._map.set(k, prev === undefined ? v : `${prev}, ${v}`);
-  #|    }
-  #|    set(name, value) {
-  #|      const k = String(name).toLowerCase();
-  #|      const v = String(value);
-  #|      if (k === 'set-cookie') this._setCookies = [v];
-  #|      this._map.set(k, v);
-  #|    }
-  #|    get(name) { const v = this._map.get(String(name).toLowerCase()); return v === undefined ? null : v; }
-  #|    has(name) { return this._map.has(String(name).toLowerCase()); }
-  #|    delete(name) {
-  #|      const k = String(name).toLowerCase();
-  #|      if (k === 'set-cookie') this._setCookies = [];
-  #|      this._map.delete(k);
-  #|    }
-  #|    getSetCookie() { return [...this._setCookies]; }
-  #|    forEach(cb, thisArg) { for (const [k, v] of this._map.entries()) cb.call(thisArg, v, k, this); }
-  #|    entries() { return this._map.entries(); }
-  #|    keys() { return this._map.keys(); }
-  #|    values() { return this._map.values(); }
-  #|    [Symbol.iterator]() { return this._map.entries(); }
-  #|  }
-  #|  class RequestImpl {
-  #|    constructor(input, init = {}) {
-  #|      if (input instanceof RequestImpl) {
-  #|        this.url = input.url;
-  #|        this.method = String(init.method || input.method || 'GET').toUpperCase();
-  #|        this.headers = new HeadersImpl(init.headers !== undefined ? init.headers : input.headers);
-  #|        this.body = init.body !== undefined ? init.body : input.body;
-  #|        this.signal = init.signal || input.signal || null;
-  #|      } else {
-  #|        this.url = String(input);
-  #|        this.method = String(init.method || 'GET').toUpperCase();
-  #|        this.headers = new HeadersImpl(init.headers);
-  #|        this.body = init.body !== undefined ? init.body : null;
-  #|        this.signal = init.signal || null;
-  #|      }
-  #|    }
-  #|    async arrayBuffer() {
-  #|      if (this.body == null) return new ArrayBuffer(0);
-  #|      const b = BufferImpl.isBuffer(this.body) ? this.body : BufferImpl.from(this.body);
-  #|      return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength);
-  #|    }
-  #|    async text() {
-  #|      if (this.body == null) return '';
-  #|      return typeof this.body === 'string' ? this.body : BufferImpl.from(this.body).toString('utf8');
-  #|    }
-  #|  }
-  #|  class ResponseImpl {
-  #|    constructor(body, init = {}) {
-  #|      this.status = init.status !== undefined ? Number(init.status) : 200;
-  #|      this.statusText = init.statusText !== undefined ? String(init.statusText) : '';
-  #|      this.ok = this.status >= 200 && this.status < 300;
-  #|      this.url = init.url !== undefined ? String(init.url) : '';
-  #|      this.redirected = Boolean(init.redirected);
-  #|      this.headers = new HeadersImpl(init.headers);
-  #|      this._bytes = body == null
-  #|        ? BufferImpl.alloc(0)
-  #|        : (BufferImpl.isBuffer(body) ? body : BufferImpl.from(body));
-  #|      this.bodyUsed = false;
-  #|      const self = this;
-  #|      this.body = {
-  #|        getReader() {
-  #|          let sent = false;
-  #|          return {
-  #|            async read() {
-  #|              if (sent || self._bytes.length === 0) { sent = true; return { done: true, value: undefined }; }
-  #|              sent = true;
-  #|              self.bodyUsed = true;
-  #|              return { done: false, value: self._bytes };
-  #|            },
-  #|            async cancel() { sent = true; },
-  #|            releaseLock() {},
-  #|          };
+  #|  for (const name of ['Headers', 'Request', 'Response']) {
+  #|    if (typeof globalThis[name] !== 'function') {
+  #|      Object.defineProperty(globalThis, name, {
+  #|        configurable: true,
+  #|        enumerable: false,
+  #|        get() {
+  #|          const Ctor = loadExtraBuiltins()['_' + name];
+  #|          Object.defineProperty(globalThis, name, { value: Ctor, configurable: true, writable: true, enumerable: false });
+  #|          return Ctor;
   #|        },
-  #|        async cancel() {},
-  #|      };
-  #|    }
-  #|    async arrayBuffer() {
-  #|      this.bodyUsed = true;
-  #|      return this._bytes.buffer.slice(this._bytes.byteOffset, this._bytes.byteOffset + this._bytes.byteLength);
-  #|    }
-  #|    async text() {
-  #|      this.bodyUsed = true;
-  #|      return this._bytes.toString('utf8');
-  #|    }
-  #|    async json() { return JSON.parse(await this.text()); }
-  #|    clone() {
-  #|      return new ResponseImpl(new BufferImpl(this._bytes), {
-  #|        status: this.status,
-  #|        statusText: this.statusText,
-  #|        url: this.url,
-  #|        redirected: this.redirected,
-  #|        headers: this.headers,
+  #|        set(v) {
+  #|          Object.defineProperty(globalThis, name, { value: v, configurable: true, writable: true, enumerable: false });
+  #|        },
   #|      });
   #|    }
   #|  }
-  #|  if (typeof globalThis.Headers !== 'function') globalThis.Headers = HeadersImpl;
-  #|  if (typeof globalThis.Request !== 'function') globalThis.Request = RequestImpl;
-  #|  if (typeof globalThis.Response !== 'function') globalThis.Response = ResponseImpl;
   #|  globalThis.fetch = (input, init) => loadExtraBuiltins()._execFetch(input, init);
   #|
   #|  globalThis.__emoonMainPollFds = () => false;
@@ -246,7 +142,7 @@ fn heme_main_node_builtins_io_js() -> String {
   #|      'rawSpawnSync', 'rawFdRead', 'rawFdWrite', 'rawFdClose',
   #|      'rawSpawnAsync', 'rawWaitpidNonblock', 'rawKillPid', 'rawFdReadB64',
   #|      'rawHttpStart', 'rawHttpPoll', 'rawHttpAbort',
-  #|      'HeadersImpl', 'RequestImpl', 'ResponseImpl',
+  #|      'rawRandomHex', 'rawSha256Hex', 'rawHashHex', 'rawHmacHex', 'rawPbkdf2Hex', 'rawAesGcm', 'rawAesCbc',
   #|      rawGetNodeExtraBuiltinsJs('')
   #|    );
   #|    _extraBuiltinsCache = factory(
@@ -255,7 +151,7 @@ fn heme_main_node_builtins_io_js() -> String {
   #|      rawSpawnSync, rawFdRead, rawFdWrite, rawFdClose,
   #|      rawSpawnAsync, rawWaitpidNonblock, rawKillPid, rawFdReadB64,
   #|      rawHttpStart, rawHttpPoll, rawHttpAbort,
-  #|      HeadersImpl, RequestImpl, ResponseImpl
+  #|      rawRandomHex, rawSha256Hex, rawHashHex, rawHmacHex, rawPbkdf2Hex, rawAesGcm, rawAesCbc
   #|    );
   #|    return _extraBuiltinsCache;
   #|  }
@@ -274,6 +170,301 @@ fn heme_main_node_builtins_extra_js() -> String {
     Some(cached) => cached
     None => {
       let s =
+        #|  function toCryptoBuf(data, enc) {
+        #|    if (BufferImpl.isBuffer(data)) return data;
+        #|    if (data instanceof Uint8Array) return new BufferImpl(data);
+        #|    if (ArrayBuffer.isView(data)) return new BufferImpl(data.buffer, data.byteOffset, data.byteLength);
+        #|    if (data instanceof ArrayBuffer) return new BufferImpl(data);
+        #|    if (typeof data === 'string') return BufferImpl.from(data, enc || 'utf8');
+        #|    return BufferImpl.from(String(data), enc || 'utf8');
+        #|  }
+        #|  function normHashAlg(alg) {
+        #|    const a = String(alg || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+        #|    if (a === 'md5' || a === 'sha1' || a === 'sha256' || a === 'sha512') return a;
+        #|    const err = new Error(`emoon: unsupported hash algorithm '${alg}'`);
+        #|    err.code = 'EMOON_UNSUPPORTED_HASH';
+        #|    throw err;
+        #|  }
+        #|  function formatDigestHex(hex, enc) {
+        #|    if (!enc || enc === 'buffer') return BufferImpl.from(hex, 'hex');
+        #|    const e = String(enc).toLowerCase();
+        #|    if (e === 'hex') return hex;
+        #|    if (e === 'base64') return BufferImpl.from(hex, 'hex').toString('base64');
+        #|    if (e === 'base64url') return BufferImpl.from(hex, 'hex').toString('base64url');
+        #|    return BufferImpl.from(hex, 'hex').toString(e);
+        #|  }
+        #|  function parseAesAlg(alg) {
+        #|    const a = String(alg || '').toLowerCase();
+        #|    const m = /^aes-(128|192|256)-(gcm|cbc)$/.exec(a);
+        #|    if (!m) {
+        #|      const err = new Error(`emoon: unsupported cipher algorithm '${alg}'`);
+        #|      err.code = 'EMOON_UNSUPPORTED_CIPHER';
+        #|      throw err;
+        #|    }
+        #|    return { keyBytes: Number(m[1]) / 8, mode: m[2] };
+        #|  }
+        #|  function makeCipher(encrypt, alg, key, iv) {
+        #|    const spec = parseAesAlg(alg);
+        #|    const keyBuf = toCryptoBuf(key);
+        #|    const ivBuf = toCryptoBuf(iv);
+        #|    if (keyBuf.length !== spec.keyBytes) throw new RangeError(`Invalid key length: expected ${spec.keyBytes}, got ${keyBuf.length}`);
+        #|    if (spec.mode === 'cbc' && ivBuf.length !== 16) throw new RangeError('Invalid IV length for AES-CBC');
+        #|    if (spec.mode === 'gcm' && ivBuf.length < 1) throw new RangeError('Invalid IV length for AES-GCM');
+        #|    const chunks = [];
+        #|    let aadBuf = BufferImpl.alloc(0);
+        #|    let authTagBuf = BufferImpl.alloc(0);
+        #|    let finalized = false;
+        #|    return {
+        #|      setAAD(buf) {
+        #|        if (spec.mode !== 'gcm') throw new Error('setAAD only supported for GCM');
+        #|        aadBuf = toCryptoBuf(buf);
+        #|        return this;
+        #|      },
+        #|      setAuthTag(buf) {
+        #|        if (spec.mode !== 'gcm' || encrypt) throw new Error('setAuthTag only supported for GCM decipher');
+        #|        authTagBuf = toCryptoBuf(buf);
+        #|        return this;
+        #|      },
+        #|      getAuthTag() {
+        #|        if (spec.mode !== 'gcm' || !encrypt || !finalized) throw new Error('Invalid state for getAuthTag');
+        #|        return authTagBuf;
+        #|      },
+        #|      update(data, inEnc, outEnc) {
+        #|        if (finalized) throw new Error('Cipher already finalized');
+        #|        chunks.push(toCryptoBuf(data, inEnc));
+        #|        return outEnc ? '' : BufferImpl.alloc(0);
+        #|      },
+        #|      final(outEnc) {
+        #|        if (finalized) throw new Error('Cipher already finalized');
+        #|        finalized = true;
+        #|        const input = BufferImpl.concat(chunks);
+        #|        let res;
+        #|        if (spec.mode === 'gcm') {
+        #|          res = JSON.parse(rawAesGcm(JSON.stringify([
+        #|            Boolean(encrypt),
+        #|            keyBuf.toString('base64'),
+        #|            ivBuf.toString('base64'),
+        #|            aadBuf.toString('base64'),
+        #|            input.toString('base64'),
+        #|            authTagBuf.toString('base64'),
+        #|          ])));
+        #|          if (!res.ok) throw new Error(res.error || 'AES-GCM operation failed');
+        #|          if (encrypt && res.tagB64) authTagBuf = BufferImpl.from(res.tagB64, 'base64');
+        #|        } else {
+        #|          res = JSON.parse(rawAesCbc(JSON.stringify([
+        #|            Boolean(encrypt),
+        #|            keyBuf.toString('base64'),
+        #|            ivBuf.toString('base64'),
+        #|            input.toString('base64'),
+        #|          ])));
+        #|          if (!res.ok) throw new Error(res.error || 'AES-CBC operation failed');
+        #|        }
+        #|        const out = BufferImpl.from(res.dataB64 || '', 'base64');
+        #|        return outEnc ? out.toString(outEnc) : out;
+        #|      },
+        #|    };
+        #|  }
+        #|  const cryptoMod = {
+        #|    randomBytes(size) {
+        #|      const n = Number(size) || 0;
+        #|      if (n <= 0) return BufferImpl.alloc(0);
+        #|      const hex = rawRandomHex(String(n));
+        #|      if (!hex || hex.length !== n * 2) throw new Error('emoon: OS CSPRNG failed');
+        #|      return BufferImpl.from(hex, 'hex');
+        #|    },
+        #|    randomUUID() {
+        #|      const b = cryptoMod.randomBytes(16);
+        #|      b[6] = (b[6] & 0x0f) | 0x40;
+        #|      b[8] = (b[8] & 0x3f) | 0x80;
+        #|      const h = b.toString('hex');
+        #|      return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20, 32)}`;
+        #|    },
+        #|    getHashes: () => ['md5', 'sha1', 'sha256', 'sha512'],
+        #|    createHash(alg) {
+        #|      const a = normHashAlg(alg);
+        #|      const chunks = [];
+        #|      return {
+        #|        update(data, enc) {
+        #|          chunks.push(toCryptoBuf(data, enc));
+        #|          return this;
+        #|        },
+        #|        digest(enc) {
+        #|          const input = BufferImpl.concat(chunks);
+        #|          const hex = typeof rawHashHex === 'function'
+        #|            ? rawHashHex(JSON.stringify([a, input.toString('base64')]))
+        #|            : rawSha256Hex(input.toString('utf8'));
+        #|          if (!hex) throw new Error(`emoon: hash '${a}' failed`);
+        #|          return formatDigestHex(hex, enc);
+        #|        },
+        #|      };
+        #|    },
+        #|    createHmac(alg, key) {
+        #|      const a = normHashAlg(alg);
+        #|      const keyBuf = toCryptoBuf(key);
+        #|      const chunks = [];
+        #|      return {
+        #|        update(data, enc) {
+        #|          chunks.push(toCryptoBuf(data, enc));
+        #|          return this;
+        #|        },
+        #|        digest(enc) {
+        #|          const input = BufferImpl.concat(chunks);
+        #|          const hex = rawHmacHex(JSON.stringify([a, keyBuf.toString('base64'), input.toString('base64')]));
+        #|          if (!hex) throw new Error(`emoon: hmac '${a}' failed`);
+        #|          return formatDigestHex(hex, enc);
+        #|        },
+        #|      };
+        #|    },
+        #|    pbkdf2Sync(password, salt, iterations, keylen, digest = 'sha1') {
+        #|      const a = normHashAlg(digest);
+        #|      const passBuf = toCryptoBuf(password);
+        #|      const saltBuf = toCryptoBuf(salt);
+        #|      const iters = Math.floor(Number(iterations) || 0);
+        #|      const klen = Math.floor(Number(keylen) || 0);
+        #|      if (iters <= 0 || klen <= 0) throw new RangeError('Invalid pbkdf2 parameters');
+        #|      const hex = rawPbkdf2Hex(JSON.stringify([a, passBuf.toString('base64'), saltBuf.toString('base64'), iters, klen]));
+        #|      if (!hex || hex.length !== klen * 2) throw new Error('emoon: pbkdf2 failed');
+        #|      return BufferImpl.from(hex, 'hex');
+        #|    },
+        #|    pbkdf2(password, salt, iterations, keylen, digest, cb) {
+        #|      if (typeof digest === 'function') { cb = digest; digest = 'sha1'; }
+        #|      setTimeout(() => {
+        #|        try {
+        #|          const dk = cryptoMod.pbkdf2Sync(password, salt, iterations, keylen, digest);
+        #|          if (typeof cb === 'function') cb(null, dk);
+        #|        } catch (err) {
+        #|          if (typeof cb === 'function') cb(err);
+        #|        }
+        #|      }, 0);
+        #|    },
+        #|    createCipheriv(alg, key, iv) { return makeCipher(true, alg, key, iv); },
+        #|    createDecipheriv(alg, key, iv) { return makeCipher(false, alg, key, iv); },
+        #|    timingSafeEqual(a, b) {
+        #|      const ba = toCryptoBuf(a);
+        #|      const bb = toCryptoBuf(b);
+        #|      if (ba.length !== bb.length) throw new RangeError('Input buffers must have the same byte length');
+        #|      let diff = 0;
+        #|      for (let i = 0; i < ba.length; i++) diff |= (ba[i] ^ bb[i]);
+        #|      return diff === 0;
+        #|    },
+        #|  };
+        #|  class HeadersImpl {
+        #|    constructor(init) {
+        #|      this._map = new Map();
+        #|      this._setCookies = [];
+        #|      if (init instanceof HeadersImpl) {
+        #|        for (const [k, v] of init._map.entries()) this._map.set(k, v);
+        #|        this._setCookies = [...init._setCookies];
+        #|      } else if (Array.isArray(init)) {
+        #|        for (const pair of init) {
+        #|          if (Array.isArray(pair) && pair.length >= 2) this.append(pair[0], pair[1]);
+        #|        }
+        #|      } else if (init && typeof init === 'object') {
+        #|        for (const [k, v] of Object.entries(init)) this.append(k, v);
+        #|      }
+        #|    }
+        #|    append(name, value) {
+        #|      const k = String(name).toLowerCase();
+        #|      const v = String(value);
+        #|      if (k === 'set-cookie') this._setCookies.push(v);
+        #|      const prev = this._map.get(k);
+        #|      this._map.set(k, prev === undefined ? v : `${prev}, ${v}`);
+        #|    }
+        #|    set(name, value) {
+        #|      const k = String(name).toLowerCase();
+        #|      const v = String(value);
+        #|      if (k === 'set-cookie') this._setCookies = [v];
+        #|      this._map.set(k, v);
+        #|    }
+        #|    get(name) { const v = this._map.get(String(name).toLowerCase()); return v === undefined ? null : v; }
+        #|    has(name) { return this._map.has(String(name).toLowerCase()); }
+        #|    delete(name) {
+        #|      const k = String(name).toLowerCase();
+        #|      if (k === 'set-cookie') this._setCookies = [];
+        #|      this._map.delete(k);
+        #|    }
+        #|    getSetCookie() { return [...this._setCookies]; }
+        #|    forEach(cb, thisArg) { for (const [k, v] of this._map.entries()) cb.call(thisArg, v, k, this); }
+        #|    entries() { return this._map.entries(); }
+        #|    keys() { return this._map.keys(); }
+        #|    values() { return this._map.values(); }
+        #|    [Symbol.iterator]() { return this._map.entries(); }
+        #|  }
+        #|  class RequestImpl {
+        #|    constructor(input, init = {}) {
+        #|      if (input instanceof RequestImpl) {
+        #|        this.url = input.url;
+        #|        this.method = String(init.method || input.method || 'GET').toUpperCase();
+        #|        this.headers = new HeadersImpl(init.headers !== undefined ? init.headers : input.headers);
+        #|        this.body = init.body !== undefined ? init.body : input.body;
+        #|        this.signal = init.signal || input.signal || null;
+        #|      } else {
+        #|        this.url = String(input);
+        #|        this.method = String(init.method || 'GET').toUpperCase();
+        #|        this.headers = new HeadersImpl(init.headers);
+        #|        this.body = init.body !== undefined ? init.body : null;
+        #|        this.signal = init.signal || null;
+        #|      }
+        #|    }
+        #|    async arrayBuffer() {
+        #|      if (this.body == null) return new ArrayBuffer(0);
+        #|      const b = BufferImpl.isBuffer(this.body) ? this.body : BufferImpl.from(this.body);
+        #|      return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength);
+        #|    }
+        #|    async text() {
+        #|      if (this.body == null) return '';
+        #|      return typeof this.body === 'string' ? this.body : BufferImpl.from(this.body).toString('utf8');
+        #|    }
+        #|  }
+        #|  class ResponseImpl {
+        #|    constructor(body, init = {}) {
+        #|      this.status = init.status !== undefined ? Number(init.status) : 200;
+        #|      this.statusText = init.statusText !== undefined ? String(init.statusText) : '';
+        #|      this.ok = this.status >= 200 && this.status < 300;
+        #|      this.url = init.url !== undefined ? String(init.url) : '';
+        #|      this.redirected = Boolean(init.redirected);
+        #|      this.headers = new HeadersImpl(init.headers);
+        #|      this._bytes = body == null
+        #|        ? BufferImpl.alloc(0)
+        #|        : (BufferImpl.isBuffer(body) ? body : BufferImpl.from(body));
+        #|      this.bodyUsed = false;
+        #|      const self = this;
+        #|      this.body = {
+        #|        getReader() {
+        #|          let sent = false;
+        #|          return {
+        #|            async read() {
+        #|              if (sent || self._bytes.length === 0) { sent = true; return { done: true, value: undefined }; }
+        #|              sent = true;
+        #|              self.bodyUsed = true;
+        #|              return { done: false, value: self._bytes };
+        #|            },
+        #|            async cancel() { sent = true; },
+        #|            releaseLock() {},
+        #|          };
+        #|        },
+        #|        async cancel() {},
+        #|      };
+        #|    }
+        #|    async arrayBuffer() {
+        #|      this.bodyUsed = true;
+        #|      return this._bytes.buffer.slice(this._bytes.byteOffset, this._bytes.byteOffset + this._bytes.byteLength);
+        #|    }
+        #|    async text() {
+        #|      this.bodyUsed = true;
+        #|      return this._bytes.toString('utf8');
+        #|    }
+        #|    async json() { return JSON.parse(await this.text()); }
+        #|    clone() {
+        #|      return new ResponseImpl(new BufferImpl(this._bytes), {
+        #|        status: this.status,
+        #|        statusText: this.statusText,
+        #|        url: this.url,
+        #|        redirected: this.redirected,
+        #|        headers: this.headers,
+        #|      });
+        #|    }
+        #|  }
         #|  class Writable extends Stream {
         #|    constructor(opts = {}) {
         #|      super();
@@ -1418,7 +1609,11 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|    toUnicode: (s) => String(s || ''),
         #|  };
         #|  return {
+        #|    crypto: cryptoMod,
         #|    stream: streamMod,
+        #|    _Headers: HeadersImpl,
+        #|    _Request: RequestImpl,
+        #|    _Response: ResponseImpl,
         #|    querystring: querystringMod,
         #|    string_decoder: stringDecoderMod,
         #|    assert: assertMod,
@@ -1467,12 +1662,11 @@ fn heme_main_base_builtins_js() -> String {
   #|      'original-fs': fsMod, 'original-fs/promises': fsPromisesMod,
   #|      url: urlMod, 'node:url': urlMod,
   #|      events: eventsMod, 'node:events': eventsMod,
-  #|      crypto: cryptoMod, 'node:crypto': cryptoMod,
   #|      buffer: bufferMod, 'node:buffer': bufferMod,
   #|      process: proc, 'node:process': proc,
   #|    };
   #|    const lazyKeys = [
-  #|      'stream', 'querystring', 'string_decoder', 'assert', 'assert/strict',
+  #|      'crypto', 'stream', 'querystring', 'string_decoder', 'assert', 'assert/strict',
   #|      'util', 'timers', 'timers/promises', 'child_process',
   #|      'stream/promises', 'worker_threads', 'async_hooks', 'diagnostics_channel',
   #|      'cluster', 'v8', 'dgram', 'http2', 'punycode', 'tty', 'perf_hooks',

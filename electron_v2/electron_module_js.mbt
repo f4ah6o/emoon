@@ -142,6 +142,9 @@ pub fn electron_virtual_module_js() -> String {
     #|    dock: {
     #|      show: async () => {},
     #|      hide() {},
+    #|      isVisible: () => false,
+    #|      bounce: () => 0,
+    #|      cancelBounce() {},
     #|      setBadge() {},
     #|      getBadge: () => '',
     #|      setMenu() {},
@@ -1841,12 +1844,21 @@ pub fn electron_virtual_module_js() -> String {
     #|      super();
     #|      this._image = image;
     #|      this._tooltip = '';
+    #|      this._title = '';
     #|      this._menu = null;
+    #|      this._bounds = { x: 0, y: 0, width: 24, height: 24 };
     #|      this._destroyed = false;
     #|    }
     #|    setToolTip(t) { this._tooltip = String(t); }
+    #|    setTitle(t) { this._title = String(t); }
+    #|    getTitle() { return this._title; }
     #|    setContextMenu(m) { this._menu = m; }
+    #|    popUpContextMenu() {}
     #|    setImage(img) { this._image = img; }
+    #|    setPressedImage() {}
+    #|    setIgnoreDoubleClickEvents() {}
+    #|    getIgnoreDoubleClickEvents() { return false; }
+    #|    getBounds() { return { ...this._bounds }; }
     #|    isDestroyed() { return this._destroyed; }
     #|    destroy() { this._destroyed = true; }
     #|  }
