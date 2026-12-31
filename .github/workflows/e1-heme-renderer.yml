@@ -12,11 +12,13 @@ on:
       - "heme_renderer/**"
       - "electron_v2/**"
       - "cmd/emoon/**"
+      - "native/packed/**"
       - "scripts/bootstrap_workspace.sh"
       - "scripts/build_linux_runtime.sh"
       - "scripts/build_macos_runtime.sh"
       - "scripts/macos_runtime_cc.sh"
       - "scripts/audit_no_libnode.mjs"
+      - "scripts/audit_no_cpp_runtime.mjs"
       - "scripts/e45_single_binary_eval.mjs"
       - "tests/acceptance/e0_vertical_x11.mjs"
       - "tests/acceptance/e2_heme_bridge_isolation_x11.mjs"
@@ -77,12 +79,15 @@ jobs:
           fi
           ls -lhL _build/native/release/build/f4ah6o/emoon/cmd/emoon/emoon.exe
 
-      - name: Audit emoon.exe for zero libnode/V8/QuickJS dependencies
+      - name: Audit emoon.exe for zero libnode/V8/QuickJS & zero C++ runtime dependencies
         run: |
           set -euo pipefail
           node scripts/audit_no_libnode.mjs \
             --binary _build/native/release/build/f4ah6o/emoon/cmd/emoon/emoon.exe \
             --out _work/e3-standalone/audit-standalone.json
+          node scripts/audit_no_cpp_runtime.mjs \
+            --binary _build/native/release/build/f4ah6o/emoon/cmd/emoon/emoon.exe \
+            --out _work/e3-standalone/audit-no-cpp-linux.json
 
       - name: Verify ELECTRON_RUN_AS_NODE=1, ESM, sendSync & M2 Node builtins on heme standalone
         run: |
@@ -164,6 +169,7 @@ jobs:
           if-no-files-found: warn
           path: |
             _work/e3-standalone/audit-standalone.json
+            _work/e3-standalone/audit-no-cpp-linux.json
             _work/e3-standalone/e0-vertical/summary.json
             _work/e3-standalone/e0-vertical/run-*/*.png
             _work/e3-standalone/e0-vertical/run-*/stdout.log
@@ -309,6 +315,9 @@ jobs:
           node scripts/audit_no_libnode.mjs \
             --binary "$RUNNER_TEMP/dist/emoon" \
             --out _work/macos-heme-standalone/audit-macos-runtime.json
+          node scripts/audit_no_cpp_runtime.mjs \
+            --binary "$RUNNER_TEMP/dist/emoon" \
+            --out _work/macos-heme-standalone/audit-no-cpp-macos-runtime.json
           node tests/acceptance/node_mode_reentry.mjs "$RUNNER_TEMP/dist/emoon"
           node tests/acceptance/heme_run_as_node.mjs --binary "$RUNNER_TEMP/dist/emoon"
           node tests/acceptance/heme_builtins_m2.mjs --binary "$RUNNER_TEMP/dist/emoon"
@@ -329,6 +338,9 @@ jobs:
           node scripts/audit_no_libnode.mjs \
             --binary "$RUNNER_TEMP/isolated-app/e0-vertical-macos" \
             --out _work/macos-heme-standalone/audit-macos-packed.json
+          node scripts/audit_no_cpp_runtime.mjs \
+            --binary "$RUNNER_TEMP/isolated-app/e0-vertical-macos" \
+            --out _work/macos-heme-standalone/audit-no-cpp-macos-packed.json
           PATH=/nonexistent ELECTRON_RUN_AS_NODE=1 "$RUNNER_TEMP/isolated-app/e0-vertical-macos" \
             -e 'const a = require("node:assert/strict"); a.equal(process.platform, "darwin"); a.equal(process.arch, "arm64"); console.log("macos-packed-ok");' \
             | grep -Fx "macos-packed-ok"
@@ -342,6 +354,8 @@ jobs:
           path: |
             _work/macos-heme-standalone/audit-macos-runtime.json
             _work/macos-heme-standalone/audit-macos-packed.json
+            _work/macos-heme-standalone/audit-no-cpp-macos-runtime.json
+            _work/macos-heme-standalone/audit-no-cpp-macos-packed.json
 
   m2-fiddle-heme-standalone-x11:
     runs-on: ubuntu-24.04

@@ -475,6 +475,16 @@ void integration_tests(const fs::path& binary_dir, const fs::path& work) {
   check(second.exit_code == 0 && trim(second.output) == root,
         "verified existing cache is reused atomically");
 
+  const ProcessResult read_ok = run_process({packed.string(), "--read-entry", "assets/index.html"}, cache);
+  check(read_ok.exit_code == 0 && read_ok.output == "<html>emoon</html>\n",
+        "emoon_packed_read_entry reads a valid packed entry");
+  const ProcessResult read_missing = run_process({packed.string(), "--read-entry", "does/not/exist"}, cache);
+  check(read_missing.exit_code == 2,
+        "emoon_packed_read_entry reports missing entry as absent");
+  const ProcessResult read_traversal = run_process({packed.string(), "--read-entry", "../etc/passwd"}, cache);
+  check(read_traversal.exit_code == 2,
+        "emoon_packed_read_entry does not match traversal paths");
+
   Footer footer;
   check(read_packed_footer(packed, &footer) && footer.payload_length > 0,
         "packed footer and payload bounds can be decoded");

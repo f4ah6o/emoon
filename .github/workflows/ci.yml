@@ -72,9 +72,14 @@ jobs:
           set -euo pipefail
           bash scripts/bootstrap_workspace.sh --mode locked --lock "$PWD/integration.lock.json"
 
-      - name: Build native packed unpacker (libemoon_unpack.a) & test
-        run: |
-          make -C native/packed all test
+      - name: Build native C11 packed unpacker (libemoon_unpack.a, no C++ compiler) & run ASan/UBSan + compat tests
+        run: |\n          set -euo pipefail
+          make -C native/packed clean
+          make -C native/packed unpack test-runtime test-c11 CXX=/nonexistent/c++
+          node scripts/audit_no_cpp_runtime.mjs --archive native/packed/build/libemoon_unpack.a --out _work/pr6-c11-unpack/audit-libemoon-unpack.json
+          node scripts/audit_no_cpp_runtime.mjs --binary native/packed/build/test_runtime --out _work/pr6-c11-unpack/audit-test-runtime.json
+          make -C native/packed all test test-asan
+          node scripts/audit_no_cpp_runtime.mjs --binary native/packed/build/emoon-pack --expect-cpp --out _work/pr6-c11-unpack/audit-emoon-pack-positive-control.json
 
       - name: MoonBit check & unit tests (all 13 packages incl. host_ffi, heme_renderer, cmd/emoon whitebox)
         run: |
@@ -116,6 +121,7 @@ jobs:
           EMOON_BIN="_build/native/release/build/f4ah6o/emoon/cmd/emoon/emoon.exe"
           test -x "$EMOON_BIN"
           node scripts/audit_no_libnode.mjs --binary "$EMOON_BIN"
+          node scripts/audit_no_cpp_runtime.mjs --binary "$EMOON_BIN" --out _work/pr6-c11-unpack/audit-linux-standalone.json
           "$EMOON_BIN" --dump-rgba /tmp/emoon-ci.rgba
           node scripts/rgba_to_png.mjs --in /tmp/emoon-ci.rgba --width 200 --height 100 --out /tmp/emoon-ci.png
           node tests/acceptance/run_suite.mjs "$EMOON_BIN"
@@ -143,13 +149,30 @@ jobs:
           if-no-files-found: warn
           path: _work/pr0-baseline/baseline-overhead.json
 
-      - name: Verify emoon-pack v2 with real Linux runtime
+      - name: Verify emoon-pack v2 with real Linux runtime & audit packed single binary for zero C++ deps
         run: |
           node tests/acceptance/emoon_pack_v2_linux.mjs \
             _build/native/release/build/f4ah6o/emoon/cmd/emoon_pack/emoon_pack.exe \
             native/packed/build/emoon-pack \
             _build/native/release/build/f4ah6o/emoon/cmd/emoon/emoon.exe \
             tests/fixtures/app-dir-minimal
+          native/packed/build/emoon-pack \
+            --runtime _build/native/release/build/f4ah6o/emoon/cmd/emoon/emoon.exe \
+            --dir tests/fixtures/app-dir-minimal \
+            --out /tmp/emoon-packed-pr6-audit \
+            --level 3
+          node scripts/audit_no_cpp_runtime.mjs \
+            --binary /tmp/emoon-packed-pr6-audit \
+            --out _work/pr6-c11-unpack/audit-linux-packed.json
+          rm -f /tmp/emoon-packed-pr6-audit
+
+      - name: Upload PR 6 C11 unpack & zero-C++ audit evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pr6-c11-unpack-audit
+          if-no-files-found: warn
+          path: _work/pr6-c11-unpack/*.json
 
       - name: Compare known PNGs and verify native layout diagnostics & bench tests
         run: |
