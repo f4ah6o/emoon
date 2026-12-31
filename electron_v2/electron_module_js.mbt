@@ -2092,6 +2092,79 @@ pub fn electron_virtual_module_js() -> String {
     #|  };
     #|  autoUpdater.quitAndInstall = () => {};
     #|
+    #|  // Fail-closed OS keyring safeStorage (zero plaintext fallback).
+    #|  const safeStorage = makeUnimplementedProxy('safeStorage', {
+    #|    isEncryptionAvailable() {
+    #|      if (!hostBridge.safeStorage || typeof hostBridge.safeStorage.status !== 'function') return false;
+    #|      try {
+    #|        const st = hostBridge.safeStorage.status(appName);
+    #|        return Boolean(st && st.available === true);
+    #|      } catch {
+    #|        return false;
+    #|      }
+    #|    },
+    #|    getSelectedStorageBackend() {
+    #|      if (!hostBridge.safeStorage || typeof hostBridge.safeStorage.status !== 'function') return 'unknown';
+    #|      try {
+    #|        const st = hostBridge.safeStorage.status(appName);
+    #|        return st && typeof st.backend === 'string' ? st.backend : 'unknown';
+    #|      } catch {
+    #|        return 'unknown';
+    #|      }
+    #|    },
+    #|    encryptString(plainText) {
+    #|      if (!hostBridge.safeStorage || typeof hostBridge.safeStorage.encrypt !== 'function') {
+    #|        const err = new Error('emoon: safeStorage encryption is unavailable (no OS keyring; plaintext fallback forbidden)');
+    #|        err.code = 'EMOON_SAFE_STORAGE_UNAVAILABLE';
+    #|        throw err;
+    #|      }
+    #|      const plainB64 = Buffer.from(String(plainText), 'utf8').toString('base64');
+    #|      const res = hostBridge.safeStorage.encrypt(appName, plainB64);
+    #|      if (!res || !res.ok || typeof res.cipherB64 !== 'string') {
+    #|        const err = new Error(String((res && res.error) || 'emoon: safeStorage encryption unavailable'));
+    #|        err.code = 'EMOON_SAFE_STORAGE_UNAVAILABLE';
+    #|        throw err;
+    #|      }
+    #|      return Buffer.from(res.cipherB64, 'base64');
+    #|    },
+    #|    decryptString(encrypted) {
+    #|      if (!hostBridge.safeStorage || typeof hostBridge.safeStorage.decrypt !== 'function') {
+    #|        const err = new Error('emoon: safeStorage decryption is unavailable (no OS keyring; plaintext fallback forbidden)');
+    #|        err.code = 'EMOON_SAFE_STORAGE_UNAVAILABLE';
+    #|        throw err;
+    #|      }
+    #|      if (!(encrypted instanceof Uint8Array)) {
+    #|        throw new TypeError('safeStorage.decryptString requires a Buffer');
+    #|      }
+    #|      const cipherB64 = Buffer.from(encrypted).toString('base64');
+    #|      const res = hostBridge.safeStorage.decrypt(appName, cipherB64);
+    #|      if (!res || !res.ok || typeof res.plainB64 !== 'string') {
+    #|        const err = new Error(String((res && res.error) || 'emoon: safeStorage decryption failed'));
+    #|        err.code = 'EMOON_SAFE_STORAGE_DECRYPT_FAILED';
+    #|        throw err;
+    #|      }
+    #|      return Buffer.from(res.plainB64, 'base64').toString('utf8');
+    #|    },
+    #|  });
+    #|
+    #|  const registeredShortcuts = new Map();
+    #|  const globalShortcut = makeUnimplementedProxy('globalShortcut', {
+    #|    register(accelerator, callback) {
+    #|      if (typeof accelerator !== 'string' || !accelerator || typeof callback !== 'function') return false;
+    #|      registeredShortcuts.set(accelerator, callback);
+    #|      return true;
+    #|    },
+    #|    registerAll(accelerators, callback) {
+    #|      if (!Array.isArray(accelerators) || typeof callback !== 'function') return;
+    #|      for (const acc of accelerators) {
+    #|        if (typeof acc === 'string' && acc) registeredShortcuts.set(acc, callback);
+    #|      }
+    #|    },
+    #|    isRegistered: (accelerator) => registeredShortcuts.has(String(accelerator || '')),
+    #|    unregister(accelerator) { registeredShortcuts.delete(String(accelerator || '')); },
+    #|    unregisterAll() { registeredShortcuts.clear(); },
+    #|  });
+    #|
     #|  return {
     #|    app,
     #|    autoUpdater,
@@ -2116,6 +2189,8 @@ pub fn electron_virtual_module_js() -> String {
     #|    Tray,
     #|    Notification,
     #|    systemPreferences,
+    #|    safeStorage,
+    #|    globalShortcut,
     #|    sharedTexture: makeUnimplementedProxy('sharedTexture'),
     #|    webUtils,
     #|    WebContentsView,

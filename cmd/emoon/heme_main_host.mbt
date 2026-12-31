@@ -158,16 +158,6 @@ fn run_heme_main_backend(
     ignore((main_realm.install_host_function)("__emoonMainFdRead", fn(fd_str) {
       @host_ffi.fd_read_nonblock(parse_int_decimal(fd_str))
     }))
-    ignore((main_realm.install_host_function)("__emoonMainFdWrite", fn(req_json) {
-      match (try { @json.parse(req_json) } catch { _ => Json::null() }) {
-        Array([Number(fd_n, ..), String(text)]) =>
-          if @host_ffi.fd_write_all(fd_n.to_int(), text) { "true" } else { "false" }
-        _ => "false"
-      }
-    }))
-    ignore((main_realm.install_host_function)("__emoonMainFdClose", fn(fd_str) {
-      if @host_ffi.fd_close(parse_int_decimal(fd_str)) { "true" } else { "false" }
-    }))
   }
   ignore((main_realm.install_host_function)("__emoonMainPushReply", fn(entry_json) {
     pending_replies.push(entry_json)
@@ -274,6 +264,11 @@ fn run_heme_main_backend(
 
     if test_driver != "" &&
       (main_realm.call_global_str)("__emoonMainPollFds", []) == Ok(Some("true")) {
+      did_work = true
+      ignore((main_realm.drain_microtasks)())
+    }
+
+    if (main_realm.call_global_str)("__emoonMainPollAsync", []) == Ok(Some("true")) {
       did_work = true
       ignore((main_realm.drain_microtasks)())
     }
@@ -397,18 +392,20 @@ fn run_heme_main_backend(
       pending_invokes.is_empty() &&
       pending_replies.is_empty() &&
       pending_notifications.is_empty() {
+      let has_async = (main_realm.call_global_str)("__emoonMainHasAsyncWork", []) == Ok(Some("true"))
+      let max_sleep = if has_async { 4 } else { 16 }
       let sleep_dur = match main_next_timer_due.val {
         Some(due) => {
           let now = @host_ffi.now_ms()
           if due <= now {
             0
-          } else if due - now < 16UL {
+          } else if due - now < max_sleep.to_uint64() {
             (due - now).to_int()
           } else {
-            16
+            max_sleep
           }
         }
-        None => 16
+        None => max_sleep
       }
       if sleep_dur > 0 {
         @host_ffi.sleep_ms(sleep_dur)

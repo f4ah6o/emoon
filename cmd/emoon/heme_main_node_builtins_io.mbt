@@ -14,10 +14,17 @@ fn heme_main_node_builtins_io_js() -> String {
   #|    }
   #|  }
   #|  class Readable extends Stream {
-  #|    constructor(opts = {}) { super(); this._encoding = null; this.readable = true; if (opts && typeof opts.read === 'function') this._read = opts.read; }
+  #|    constructor(opts = {}) { super(); this._encoding = null; this.readable = true; this.readableEnded = false; if (opts && typeof opts.read === 'function') this._read = opts.read; }
   #|    setEncoding(enc) { this._encoding = enc; return this; }
   #|    push(chunk) {
-  #|      if (chunk === null) { this.emit('end'); return false; }
+  #|      if (chunk === null) {
+  #|        if (!this.readableEnded) {
+  #|          this.readableEnded = true;
+  #|          this.emit('end');
+  #|          this.emit('close');
+  #|        }
+  #|        return false;
+  #|      }
   #|      const out = this._encoding && BufferImpl.isBuffer(chunk) ? chunk.toString(this._encoding) : chunk;
   #|      this.emit('data', out);
   #|      return true;
@@ -33,6 +40,27 @@ fn heme_main_node_builtins_io_js() -> String {
   #|          r.push(null);
   #|        } catch (e) { r.destroy(e); }
   #|      }, 0);
+  #|      return r;
+  #|    }
+  #|    static fromWeb(webStream) {
+  #|      const r = new Readable();
+  #|      if (!webStream || typeof webStream.getReader !== 'function') {
+  #|        setTimeout(() => r.push(null), 0);
+  #|        return r;
+  #|      }
+  #|      const reader = webStream.getReader();
+  #|      const pump = () => {
+  #|        reader.read().then(
+  #|          (step) => {
+  #|            if (step.done) { r.push(null); return; }
+  #|            const val = step.value;
+  #|            r.push(BufferImpl.isBuffer(val) ? val : BufferImpl.from(val));
+  #|            pump();
+  #|          },
+  #|          (err) => r.destroy(err),
+  #|        );
+  #|      };
+  #|      queueMicrotask(pump);
   #|      return r;
   #|    }
   #|  }
@@ -83,7 +111,131 @@ fn heme_main_node_builtins_io_js() -> String {
   #|    return w;
   #|  };
   #|
+  #|  class HeadersImpl {
+  #|    constructor(init) {
+  #|      this._map = new Map();
+  #|      this._setCookies = [];
+  #|      if (init instanceof HeadersImpl) {
+  #|        for (const [k, v] of init._map.entries()) this._map.set(k, v);
+  #|        this._setCookies = [...init._setCookies];
+  #|      } else if (Array.isArray(init)) {
+  #|        for (const pair of init) {
+  #|          if (Array.isArray(pair) && pair.length >= 2) this.append(pair[0], pair[1]);
+  #|        }
+  #|      } else if (init && typeof init === 'object') {
+  #|        for (const [k, v] of Object.entries(init)) this.append(k, v);
+  #|      }
+  #|    }
+  #|    append(name, value) {
+  #|      const k = String(name).toLowerCase();
+  #|      const v = String(value);
+  #|      if (k === 'set-cookie') this._setCookies.push(v);
+  #|      const prev = this._map.get(k);
+  #|      this._map.set(k, prev === undefined ? v : `${prev}, ${v}`);
+  #|    }
+  #|    set(name, value) {
+  #|      const k = String(name).toLowerCase();
+  #|      const v = String(value);
+  #|      if (k === 'set-cookie') this._setCookies = [v];
+  #|      this._map.set(k, v);
+  #|    }
+  #|    get(name) { const v = this._map.get(String(name).toLowerCase()); return v === undefined ? null : v; }
+  #|    has(name) { return this._map.has(String(name).toLowerCase()); }
+  #|    delete(name) {
+  #|      const k = String(name).toLowerCase();
+  #|      if (k === 'set-cookie') this._setCookies = [];
+  #|      this._map.delete(k);
+  #|    }
+  #|    getSetCookie() { return [...this._setCookies]; }
+  #|    forEach(cb, thisArg) { for (const [k, v] of this._map.entries()) cb.call(thisArg, v, k, this); }
+  #|    entries() { return this._map.entries(); }
+  #|    keys() { return this._map.keys(); }
+  #|    values() { return this._map.values(); }
+  #|    [Symbol.iterator]() { return this._map.entries(); }
+  #|  }
+  #|  class RequestImpl {
+  #|    constructor(input, init = {}) {
+  #|      if (input instanceof RequestImpl) {
+  #|        this.url = input.url;
+  #|        this.method = String(init.method || input.method || 'GET').toUpperCase();
+  #|        this.headers = new HeadersImpl(init.headers !== undefined ? init.headers : input.headers);
+  #|        this.body = init.body !== undefined ? init.body : input.body;
+  #|        this.signal = init.signal || input.signal || null;
+  #|      } else {
+  #|        this.url = String(input);
+  #|        this.method = String(init.method || 'GET').toUpperCase();
+  #|        this.headers = new HeadersImpl(init.headers);
+  #|        this.body = init.body !== undefined ? init.body : null;
+  #|        this.signal = init.signal || null;
+  #|      }
+  #|    }
+  #|    async arrayBuffer() {
+  #|      if (this.body == null) return new ArrayBuffer(0);
+  #|      const b = BufferImpl.isBuffer(this.body) ? this.body : BufferImpl.from(this.body);
+  #|      return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength);
+  #|    }
+  #|    async text() {
+  #|      if (this.body == null) return '';
+  #|      return typeof this.body === 'string' ? this.body : BufferImpl.from(this.body).toString('utf8');
+  #|    }
+  #|  }
+  #|  class ResponseImpl {
+  #|    constructor(body, init = {}) {
+  #|      this.status = init.status !== undefined ? Number(init.status) : 200;
+  #|      this.statusText = init.statusText !== undefined ? String(init.statusText) : '';
+  #|      this.ok = this.status >= 200 && this.status < 300;
+  #|      this.url = init.url !== undefined ? String(init.url) : '';
+  #|      this.redirected = Boolean(init.redirected);
+  #|      this.headers = new HeadersImpl(init.headers);
+  #|      this._bytes = body == null
+  #|        ? BufferImpl.alloc(0)
+  #|        : (BufferImpl.isBuffer(body) ? body : BufferImpl.from(body));
+  #|      this.bodyUsed = false;
+  #|      const self = this;
+  #|      this.body = {
+  #|        getReader() {
+  #|          let sent = false;
+  #|          return {
+  #|            async read() {
+  #|              if (sent || self._bytes.length === 0) { sent = true; return { done: true, value: undefined }; }
+  #|              sent = true;
+  #|              self.bodyUsed = true;
+  #|              return { done: false, value: self._bytes };
+  #|            },
+  #|            async cancel() { sent = true; },
+  #|            releaseLock() {},
+  #|          };
+  #|        },
+  #|        async cancel() {},
+  #|      };
+  #|    }
+  #|    async arrayBuffer() {
+  #|      this.bodyUsed = true;
+  #|      return this._bytes.buffer.slice(this._bytes.byteOffset, this._bytes.byteOffset + this._bytes.byteLength);
+  #|    }
+  #|    async text() {
+  #|      this.bodyUsed = true;
+  #|      return this._bytes.toString('utf8');
+  #|    }
+  #|    async json() { return JSON.parse(await this.text()); }
+  #|    clone() {
+  #|      return new ResponseImpl(new BufferImpl(this._bytes), {
+  #|        status: this.status,
+  #|        statusText: this.statusText,
+  #|        url: this.url,
+  #|        redirected: this.redirected,
+  #|        headers: this.headers,
+  #|      });
+  #|    }
+  #|  }
+  #|  if (typeof globalThis.Headers !== 'function') globalThis.Headers = HeadersImpl;
+  #|  if (typeof globalThis.Request !== 'function') globalThis.Request = RequestImpl;
+  #|  if (typeof globalThis.Response !== 'function') globalThis.Response = ResponseImpl;
+  #|  globalThis.fetch = (input, init) => loadExtraBuiltins()._execFetch(input, init);
+  #|
   #|  globalThis.__emoonMainPollFds = () => false;
+  #|  globalThis.__emoonMainPollAsync = () => false;
+  #|  globalThis.__emoonMainHasAsyncWork = () => false;
   #|  let _extraBuiltinsCache = null;
   #|  function loadExtraBuiltins() {
   #|    if (_extraBuiltinsCache) return _extraBuiltinsCache;
@@ -92,12 +244,18 @@ fn heme_main_node_builtins_io_js() -> String {
   #|      'EventEmitter', 'Stream', 'Readable', 'BufferImpl',
   #|      'fsMod', 'osMod', 'envObj', 'formatArg', 'nowMs',
   #|      'rawSpawnSync', 'rawFdRead', 'rawFdWrite', 'rawFdClose',
+  #|      'rawSpawnAsync', 'rawWaitpidNonblock', 'rawKillPid', 'rawFdReadB64',
+  #|      'rawHttpStart', 'rawHttpPoll', 'rawHttpAbort',
+  #|      'HeadersImpl', 'RequestImpl', 'ResponseImpl',
   #|      rawGetNodeExtraBuiltinsJs('')
   #|    );
   #|    _extraBuiltinsCache = factory(
   #|      EventEmitter, Stream, Readable, BufferImpl,
   #|      fsMod, osMod, envObj, formatArg, nowMs,
-  #|      rawSpawnSync, rawFdRead, rawFdWrite, rawFdClose
+  #|      rawSpawnSync, rawFdRead, rawFdWrite, rawFdClose,
+  #|      rawSpawnAsync, rawWaitpidNonblock, rawKillPid, rawFdReadB64,
+  #|      rawHttpStart, rawHttpPoll, rawHttpAbort,
+  #|      HeadersImpl, RequestImpl, ResponseImpl
   #|    );
   #|    return _extraBuiltinsCache;
   #|  }
@@ -420,6 +578,174 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|      error,
         #|    };
         #|  }
+        #|  const activeChildren = new Set();
+        #|  const activeHttpReqs = new Map();
+        #|  const SIG_MAP = { SIGHUP: 1, SIGINT: 2, SIGQUIT: 3, SIGKILL: 9, SIGTERM: 15 };
+        #|  function signalToNum(sig) {
+        #|    if (typeof sig === 'number' && Number.isFinite(sig)) return sig;
+        #|    const s = String(sig || 'SIGTERM').toUpperCase();
+        #|    return SIG_MAP[s] || 15;
+        #|  }
+        #|  function spawnAsyncChild(exe, args = [], opts = {}) {
+        #|    const child = new EventEmitter();
+        #|    child.stdout = new Readable();
+        #|    child.stderr = new Readable();
+        #|    child.pid = undefined;
+        #|    child.exitCode = null;
+        #|    child.signalCode = null;
+        #|    child.killed = false;
+        #|    const argv = Array.isArray(args) ? args.map((v) => String(v)) : [];
+        #|    const cwd = opts && opts.cwd ? String(opts.cwd) : '';
+        #|    const envSource = (opts && opts.env && typeof opts.env === 'object') ? opts.env : envObj;
+        #|    const envPairs = [];
+        #|    for (const [k, v] of Object.entries(envSource)) {
+        #|      if (v !== undefined && v !== null) envPairs.push(`${k}=${String(v)}`);
+        #|    }
+        #|    let stdinFd = -1;
+        #|    child.stdin = new Writable({
+        #|      write(chunk, enc, cb) {
+        #|        if (stdinFd < 0 || typeof rawFdWrite !== 'function') { cb(new Error('EPIPE')); return; }
+        #|        const text = BufferImpl.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk);
+        #|        const ok = rawFdWrite(JSON.stringify([stdinFd, text])) === 'true';
+        #|        cb(ok ? undefined : new Error('EPIPE'));
+        #|      },
+        #|      final(cb) {
+        #|        if (stdinFd >= 0 && typeof rawFdClose === 'function') {
+        #|          rawFdClose(String(stdinFd));
+        #|          stdinFd = -1;
+        #|        }
+        #|        cb();
+        #|      },
+        #|    });
+        #|    child.kill = (sig = 'SIGTERM') => {
+        #|      if (!child.pid || child.exitCode !== null || child.signalCode !== null) return false;
+        #|      child.killed = true;
+        #|      return typeof rawKillPid === 'function' && rawKillPid(JSON.stringify([child.pid, signalToNum(sig)])) === 'true';
+        #|    };
+        #|    if (typeof rawSpawnAsync !== 'function') {
+        #|      setTimeout(() => {
+        #|        const err = new Error('emoon: async spawn unavailable');
+        #|        child.emit('error', err);
+        #|        child.emit('close', null, null);
+        #|      }, 0);
+        #|      return child;
+        #|    }
+        #|    const raw = JSON.parse(rawSpawnAsync(JSON.stringify({
+        #|      cmd: String(exe),
+        #|      argsJson: JSON.stringify(argv),
+        #|      cwd,
+        #|      envJson: JSON.stringify(envPairs),
+        #|    })));
+        #|    if (!raw.ok) {
+        #|      setTimeout(() => {
+        #|        const err = new Error(`spawn ${exe} ${raw.error || 'failed'}`);
+        #|        if (raw.errno === 2) err.code = 'ENOENT';
+        #|        else if (raw.errno === 13) err.code = 'EACCES';
+        #|        child.stdout.push(null);
+        #|        child.stderr.push(null);
+        #|        child.emit('error', err);
+        #|        child.emit('close', null, null);
+        #|      }, 0);
+        #|      return child;
+        #|    }
+        #|    child.pid = Number(raw.pid);
+        #|    stdinFd = Number(raw.stdinFd);
+        #|    const entry = {
+        #|      child,
+        #|      pid: child.pid,
+        #|      stdinFdRef: () => stdinFd,
+        #|      closeStdin: () => { if (stdinFd >= 0 && typeof rawFdClose === 'function') { rawFdClose(String(stdinFd)); stdinFd = -1; } },
+        #|      stdoutFd: Number(raw.stdoutFd),
+        #|      stderrFd: Number(raw.stderrFd),
+        #|      stdoutDone: false,
+        #|      stderrDone: false,
+        #|      exited: false,
+        #|      exitCode: null,
+        #|      signal: null,
+        #|    };
+        #|    activeChildren.add(entry);
+        #|    queueMicrotask(() => child.emit('spawn'));
+        #|    return child;
+        #|  }
+        #|  function pollAsyncChildren() {
+        #|    if (activeChildren.size === 0) return false;
+        #|    let did = false;
+        #|    for (const entry of [...activeChildren]) {
+        #|      const drainPipe = (fd, stream, doneKey) => {
+        #|        if (entry[doneKey] || fd < 0) return;
+        #|        for (let r = 0; r < 16; r++) {
+        #|          const res = JSON.parse(rawFdReadB64(String(fd)));
+        #|          if (res.status === 'data') {
+        #|            did = true;
+        #|            const buf = BufferImpl.from(res.b64 || '', 'base64');
+        #|            if (buf.length > 0) stream.push(buf);
+        #|          } else if (res.status === 'eof' || res.status === 'err') {
+        #|            did = true;
+        #|            entry[doneKey] = true;
+        #|            if (typeof rawFdClose === 'function') rawFdClose(String(fd));
+        #|            if (doneKey === 'stdoutDone') entry.stdoutFd = -1;
+        #|            else entry.stderrFd = -1;
+        #|            stream.push(null);
+        #|            break;
+        #|          } else {
+        #|            break;
+        #|          }
+        #|        }
+        #|      };
+        #|      drainPipe(entry.stdoutFd, entry.child.stdout, 'stdoutDone');
+        #|      drainPipe(entry.stderrFd, entry.child.stderr, 'stderrDone');
+        #|      if (!entry.exited) {
+        #|        const wp = JSON.parse(rawWaitpidNonblock(String(entry.pid)));
+        #|        if (wp.status === 'exited') {
+        #|          did = true;
+        #|          entry.exited = true;
+        #|          entry.exitCode = wp.signal ? null : Number(wp.exitCode);
+        #|          entry.signal = wp.signal ? `SIG${wp.signal}` : null;
+        #|          if (wp.signal === 15) entry.signal = 'SIGTERM';
+        #|          else if (wp.signal === 9) entry.signal = 'SIGKILL';
+        #|          else if (wp.signal === 2) entry.signal = 'SIGINT';
+        #|          entry.child.exitCode = entry.exitCode;
+        #|          entry.child.signalCode = entry.signal;
+        #|          entry.closeStdin();
+        #|          entry.child.emit('exit', entry.exitCode, entry.signal);
+        #|        } else if (wp.status === 'err') {
+        #|          did = true;
+        #|          entry.exited = true;
+        #|          entry.closeStdin();
+        #|        }
+        #|      }
+        #|      if (entry.exited && entry.stdoutDone && entry.stderrDone) {
+        #|        activeChildren.delete(entry);
+        #|        entry.child.emit('close', entry.exitCode, entry.signal);
+        #|      }
+        #|    }
+        #|    return did;
+        #|  }
+        #|  function pollAsyncHttp() {
+        #|    if (activeHttpReqs.size === 0) return false;
+        #|    let did = false;
+        #|    for (const [id, entry] of [...activeHttpReqs.entries()]) {
+        #|      const res = JSON.parse(rawHttpPoll(String(id)));
+        #|      if (res.status === 'pending') continue;
+        #|      did = true;
+        #|      activeHttpReqs.delete(id);
+        #|      if (entry.cleanupAbort) entry.cleanupAbort();
+        #|      if (res.status === 'done') {
+        #|        entry.onDone(res);
+        #|      } else {
+        #|        const err = new Error(res.error || 'HTTP request failed');
+        #|        if (entry.aborted) err.name = 'AbortError';
+        #|        entry.onError(err);
+        #|      }
+        #|    }
+        #|    return did;
+        #|  }
+        #|  globalThis.__emoonMainPollAsync = () => {
+        #|    const a = pollAsyncChildren();
+        #|    const b = pollAsyncHttp();
+        #|    return a || b;
+        #|  };
+        #|  globalThis.__emoonMainHasAsyncWork = () => activeChildren.size > 0 || activeHttpReqs.size > 0;
         #|  const childProcessMod = {
         #|    spawnSync(exe, args, opts) {
         #|      if (args && !Array.isArray(args)) { opts = args; args = []; }
@@ -451,38 +777,38 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|        o = args;
         #|        if (typeof opts === 'function') callback = opts;
         #|      }
-        #|      const child = new EventEmitter();
-        #|      setTimeout(() => {
-        #|        const r = runSpawnSync(exe, a, { encoding: 'utf8', ...o });
-        #|        let err = r.error || null;
-        #|        if (!err && r.status !== 0) {
-        #|          err = new Error(`Command failed: ${exe} (status=${r.status})`);
-        #|          err.code = r.status;
+        #|      const child = spawnAsyncChild(exe, a, o);
+        #|      const outChunks = [];
+        #|      const errChunks = [];
+        #|      let settled = false;
+        #|      const enc = o && o.encoding && o.encoding !== 'buffer' ? String(o.encoding) : 'utf8';
+        #|      child.stdout.on('data', (c) => outChunks.push(BufferImpl.isBuffer(c) ? c : BufferImpl.from(c)));
+        #|      child.stderr.on('data', (c) => errChunks.push(BufferImpl.isBuffer(c) ? c : BufferImpl.from(c)));
+        #|      child.on('error', (err) => {
+        #|        if (settled) return;
+        #|        settled = true;
+        #|        if (typeof callback === 'function') callback(err, '', '');
+        #|      });
+        #|      child.on('close', (code, signal) => {
+        #|        if (settled) return;
+        #|        settled = true;
+        #|        const outBuf = BufferImpl.concat(outChunks);
+        #|        const errBuf = BufferImpl.concat(errChunks);
+        #|        const outVal = enc === 'buffer' ? outBuf : outBuf.toString(enc);
+        #|        const errVal = enc === 'buffer' ? errBuf : errBuf.toString(enc);
+        #|        let err = null;
+        #|        if (code !== 0) {
+        #|          err = new Error(`Command failed: ${exe} (status=${code}, signal=${signal})`);
+        #|          err.code = code;
+        #|          err.signal = signal;
         #|        }
-        #|        if (typeof callback === 'function') callback(err, r.stdout, r.stderr);
-        #|        child.emit('exit', r.status, r.signal);
-        #|        child.emit('close', r.status, r.signal);
-        #|      }, 0);
+        #|        if (typeof callback === 'function') callback(err, outVal, errVal);
+        #|      });
         #|      return child;
         #|    },
         #|    spawn(exe, args, opts) {
         #|      if (args && !Array.isArray(args)) { opts = args; args = []; }
-        #|      const child = new EventEmitter();
-        #|      child.stdout = new EventEmitter();
-        #|      child.stderr = new EventEmitter();
-        #|      child.stdin = { write() { return false; }, end() {} };
-        #|      child.kill = () => {};
-        #|      setTimeout(() => {
-        #|        const r = runSpawnSync(exe, args || [], opts || {});
-        #|        if (r.stdout && r.stdout.length) child.stdout.emit('data', r.stdout);
-        #|        if (r.stderr && r.stderr.length) child.stderr.emit('data', r.stderr);
-        #|        child.stdout.emit('end');
-        #|        child.stderr.emit('end');
-        #|        if (r.error) child.emit('error', r.error);
-        #|        child.emit('exit', r.status, r.signal);
-        #|        child.emit('close', r.status, r.signal);
-        #|      }, 0);
-        #|      return child;
+        #|      return spawnAsyncChild(exe, args || [], opts || {});
         #|    },
         #|  };
         #|  function deepEqualImpl(a, b) {
@@ -737,6 +1063,174 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|    createConnection: () => { throw unimplementedErr('node:net.createConnection'); },
         #|    createServer: () => { throw unimplementedErr('node:net.createServer'); },
         #|  };
+        #|  function startNativeHttp({ method, url, headers, body, timeoutMs = 30000, followRedirects = true, signal }, onDone, onError) {
+        #|    if (signal && signal.aborted) {
+        #|      const err = signal.reason || Object.assign(new Error('The operation was aborted'), { name: 'AbortError' });
+        #|      queueMicrotask(() => onError(err));
+        #|      return -1;
+        #|    }
+        #|    const headerLines = [];
+        #|    if (headers instanceof HeadersImpl) {
+        #|      for (const [k, v] of headers.entries()) headerLines.push(`${k}: ${v}`);
+        #|    } else if (headers && typeof headers === 'object') {
+        #|      for (const [k, v] of Object.entries(headers)) {
+        #|        if (v !== undefined && v !== null) headerLines.push(`${k}: ${Array.isArray(v) ? v.join(', ') : String(v)}`);
+        #|      }
+        #|    }
+        #|    const bodyBuf = body == null
+        #|      ? BufferImpl.alloc(0)
+        #|      : (BufferImpl.isBuffer(body) ? body : BufferImpl.from(body));
+        #|    const reqId = Number(rawHttpStart(JSON.stringify({
+        #|      method: String(method || 'GET').toUpperCase(),
+        #|      url: String(url),
+        #|      headersJson: JSON.stringify(headerLines),
+        #|      bodyB64: bodyBuf.length > 0 ? bodyBuf.toString('base64') : '',
+        #|      timeoutMs: Math.floor(Number(timeoutMs) || 30000),
+        #|      followRedirects: followRedirects !== false,
+        #|    })));
+        #|    if (!(reqId > 0)) {
+        #|      queueMicrotask(() => onError(new Error('emoon: failed to start HTTP request')));
+        #|      return -1;
+        #|    }
+        #|    const entry = { onDone, onError, aborted: false, cleanupAbort: null };
+        #|    if (signal && typeof signal.addEventListener === 'function') {
+        #|      const onAbort = () => {
+        #|        entry.aborted = true;
+        #|        if (typeof rawHttpAbort === 'function') rawHttpAbort(String(reqId));
+        #|      };
+        #|      signal.addEventListener('abort', onAbort, { once: true });
+        #|      entry.cleanupAbort = () => {
+        #|        if (typeof signal.removeEventListener === 'function') signal.removeEventListener('abort', onAbort);
+        #|      };
+        #|    }
+        #|    activeHttpReqs.set(reqId, entry);
+        #|    return reqId;
+        #|  }
+        #|  function execFetch(input, init = {}) {
+        #|    const req = input instanceof RequestImpl ? new RequestImpl(input, init) : new RequestImpl(input, init);
+        #|    const followRedirects = init.redirect !== 'manual';
+        #|    return new Promise((resolve, reject) => {
+        #|      startNativeHttp(
+        #|        {
+        #|          method: req.method,
+        #|          url: req.url,
+        #|          headers: req.headers,
+        #|          body: req.body,
+        #|          followRedirects,
+        #|          signal: req.signal,
+        #|        },
+        #|        (res) => {
+        #|          const hdrs = new HeadersImpl();
+        #|          if (Array.isArray(res.headers)) {
+        #|            for (const pair of res.headers) {
+        #|              if (Array.isArray(pair) && pair.length >= 2) hdrs.append(pair[0], pair[1]);
+        #|            }
+        #|          }
+        #|          const bodyBytes = BufferImpl.from(res.bodyB64 || '', 'base64');
+        #|          resolve(new ResponseImpl(bodyBytes, {
+        #|            status: Number(res.statusCode) || 200,
+        #|            statusText: String(res.statusText || ''),
+        #|            url: String(res.url || req.url),
+        #|            redirected: Boolean(res.url && res.url !== req.url),
+        #|            headers: hdrs,
+        #|          }));
+        #|        },
+        #|        reject,
+        #|      );
+        #|    });
+        #|  }
+        #|  function makeNodeHttpRequest(defaultProtocol, urlOrOpts, optsOrCb, maybeCb) {
+        #|    let opts = {};
+        #|    let cb = null;
+        #|    if (typeof urlOrOpts === 'string' || urlOrOpts instanceof globalThis.URL) {
+        #|      const u = urlOrOpts instanceof globalThis.URL ? urlOrOpts : new globalThis.URL(urlOrOpts);
+        #|      opts = {
+        #|        protocol: u.protocol,
+        #|        hostname: u.hostname,
+        #|        port: u.port,
+        #|        path: (u.pathname || '/') + (u.search || ''),
+        #|      };
+        #|      if (typeof optsOrCb === 'function') cb = optsOrCb;
+        #|      else if (optsOrCb && typeof optsOrCb === 'object') {
+        #|        opts = { ...opts, ...optsOrCb };
+        #|        if (typeof maybeCb === 'function') cb = maybeCb;
+        #|      }
+        #|    } else if (urlOrOpts && typeof urlOrOpts === 'object') {
+        #|      opts = { ...urlOrOpts };
+        #|      if (typeof optsOrCb === 'function') cb = optsOrCb;
+        #|    }
+        #|    const proto = opts.protocol || defaultProtocol;
+        #|    const host = opts.hostname || opts.host || 'localhost';
+        #|    const portPart = opts.port && !String(host).includes(':') ? `:${opts.port}` : '';
+        #|    const reqPath = opts.path || '/';
+        #|    const fullUrl = `${proto}//${host}${portPart}${reqPath.startsWith('/') ? reqPath : '/' + reqPath}`;
+        #|    const method = String(opts.method || 'GET').toUpperCase();
+        #|    const reqHeaders = new HeadersImpl(opts.headers || {});
+        #|    const chunks = [];
+        #|    let reqId = -1;
+        #|    const clientReq = new Writable({
+        #|      write(chunk, enc, done) {
+        #|        chunks.push(BufferImpl.isBuffer(chunk) ? chunk : BufferImpl.from(String(chunk), enc || 'utf8'));
+        #|        done();
+        #|      },
+        #|      final(done) {
+        #|        const body = chunks.length > 0 && method !== 'GET' && method !== 'HEAD' ? BufferImpl.concat(chunks) : null;
+        #|        reqId = startNativeHttp(
+        #|          {
+        #|            method,
+        #|            url: fullUrl,
+        #|            headers: reqHeaders,
+        #|            body,
+        #|            timeoutMs: opts.timeout || 30000,
+        #|            followRedirects: false,
+        #|            signal: opts.signal,
+        #|          },
+        #|          (res) => {
+        #|            const incoming = new Readable();
+        #|            incoming.statusCode = Number(res.statusCode) || 200;
+        #|            incoming.statusMessage = String(res.statusText || '');
+        #|            incoming.headers = {};
+        #|            incoming.rawHeaders = [];
+        #|            if (Array.isArray(res.headers)) {
+        #|              for (const pair of res.headers) {
+        #|                if (Array.isArray(pair) && pair.length >= 2) {
+        #|                  const k = String(pair[0]).toLowerCase();
+        #|                  const v = String(pair[1]);
+        #|                  incoming.rawHeaders.push(String(pair[0]), v);
+        #|                  if (k === 'set-cookie') {
+        #|                    if (!Array.isArray(incoming.headers[k])) incoming.headers[k] = [];
+        #|                    incoming.headers[k].push(v);
+        #|                  } else {
+        #|                    incoming.headers[k] = incoming.headers[k] ? `${incoming.headers[k]}, ${v}` : v;
+        #|                  }
+        #|                }
+        #|              }
+        #|            }
+        #|            const bodyBytes = BufferImpl.from(res.bodyB64 || '', 'base64');
+        #|            clientReq.emit('response', incoming);
+        #|            queueMicrotask(() => {
+        #|              if (bodyBytes.length > 0) incoming.push(bodyBytes);
+        #|              incoming.push(null);
+        #|            });
+        #|          },
+        #|          (err) => {
+        #|            clientReq.emit('error', err);
+        #|          },
+        #|        );
+        #|        done();
+        #|      },
+        #|    });
+        #|    clientReq.setHeader = (k, v) => { reqHeaders.set(k, v); return clientReq; };
+        #|    clientReq.getHeader = (k) => reqHeaders.get(k);
+        #|    clientReq.removeHeader = (k) => { reqHeaders.delete(k); };
+        #|    clientReq.setTimeout = () => clientReq;
+        #|    clientReq.abort = () => {
+        #|      if (reqId > 0 && typeof rawHttpAbort === 'function') rawHttpAbort(String(reqId));
+        #|      clientReq.destroy();
+        #|    };
+        #|    if (typeof cb === 'function') clientReq.once('response', cb);
+        #|    return clientReq;
+        #|  }
         #|  const httpMod = {
         #|    METHODS: ['GET', 'HEAD', 'POST', 'PUT', 'DELETE', 'CONNECT', 'OPTIONS', 'TRACE', 'PATCH'],
         #|    STATUS_CODES: { 200: 'OK', 201: 'Created', 204: 'No Content', 301: 'Moved Permanently', 302: 'Found', 304: 'Not Modified', 400: 'Bad Request', 401: 'Unauthorized', 403: 'Forbidden', 404: 'Not Found', 500: 'Internal Server Error' },
@@ -745,16 +1239,16 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|    Server: EventEmitter,
         #|    IncomingMessage: Readable,
         #|    ClientRequest: Writable,
-        #|    request: () => { throw unimplementedErr('node:http.request'); },
-        #|    get: () => { throw unimplementedErr('node:http.get'); },
+        #|    request: (u, o, cb) => makeNodeHttpRequest('http:', u, o, cb),
+        #|    get: (u, o, cb) => { const req = makeNodeHttpRequest('http:', u, o, cb); req.end(); return req; },
         #|    createServer: () => { throw unimplementedErr('node:http.createServer'); },
         #|  };
         #|  const httpsMod = {
         #|    Agent: HttpAgent,
         #|    globalAgent: new HttpAgent(),
         #|    Server: EventEmitter,
-        #|    request: () => { throw unimplementedErr('node:https.request'); },
-        #|    get: () => { throw unimplementedErr('node:https.get'); },
+        #|    request: (u, o, cb) => makeNodeHttpRequest('https:', u, o, cb),
+        #|    get: (u, o, cb) => { const req = makeNodeHttpRequest('https:', u, o, cb); req.end(); return req; },
         #|    createServer: () => { throw unimplementedErr('node:https.createServer'); },
         #|  };
         #|  const tlsMod = {
@@ -953,6 +1447,7 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|    zlib: zlibMod,
         #|    vm: vmMod,
         #|    readline: readlineMod,
+        #|    _execFetch: execFetch,
         #|  };
       let compacted = @heme_renderer.compact_js_source(s)
       heme_main_node_builtins_extra_cache.val = Some(compacted)
