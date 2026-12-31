@@ -17,6 +17,7 @@
           pkgs.libxkbcommon
           pkgs.xorg.libX11
           pkgs.xorg.libxcb
+          pkgs.xorg.xorgserver
           pkgs.vulkan-loader
           pkgs.vulkan-headers
           pkgs.fontconfig
@@ -37,6 +38,8 @@
             pkgs.python3
             pkgs.binutils
             pkgs.lld
+            pkgs.zstd
+            pkgs.openssl
 
             # Acceptance tests and workspace bootstrap scripts
             pkgs.nodejs_22

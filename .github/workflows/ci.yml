@@ -52,6 +52,7 @@ jobs:
         run: |
           node --test scripts/vrt/layout-diagnostics.test.mjs
           node --test scripts/bootstrap_workspace.test.mjs
+          node scripts/verify_baseline_consistency.mjs
 
       - name: Test native X11 pointer-leave carrier & e2e-driver-fd
         run: |
@@ -132,6 +133,15 @@ jobs:
           moon run scripts/vlmkit_diff.mbtx --target native -- --self-test
           moon run scripts/size_report.mbtx --target native
           moon run scripts/bench_compare.mbtx --target native -- --runs 3
+          node scripts/measure_baseline_overhead.mjs --binary "$EMOON_BIN" --out _work/pr0-baseline/baseline-overhead.json
+
+      - name: Upload PR 0 baseline & harness overhead evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pr0-baseline-overhead
+          if-no-files-found: warn
+          path: _work/pr0-baseline/baseline-overhead.json
 
       - name: Verify emoon-pack v2 with real Linux runtime
         run: |

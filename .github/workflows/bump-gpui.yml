@@ -83,9 +83,6 @@ jobs:
           # Confirm the new version is published on Mooncakes and passes native check
           moon update
           moon check --target native
-          if [ -f scripts/patch_gpui_mbtx.mbtx ]; then
-            moon run scripts/patch_gpui_mbtx.mbtx --target native
-          fi
 
           test_pkgs=(-p f4ah6o/emoon/display_list)
           if [ -d display_list_gpui ]; then
