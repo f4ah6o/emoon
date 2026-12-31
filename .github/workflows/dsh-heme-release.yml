@@ -235,10 +235,7 @@ jobs:
                 done
                 if (( ! extracted )); then sleep 0.1; continue; fi
               fi
-              win_id="$(DISPLAY="$display" xwininfo -root -tree 2>/dev/null | awk '/"gpui\.mbt"|emoon|DeepSeek/ {print $1; exit}' || true)"
-              if [ -z "$win_id" ]; then
-                win_id="$(DISPLAY="$display" xdotool search --onlyvisible --name ".*" 2>/dev/null | head -n 1 || true)"
-              fi
+              win_id="$(DISPLAY="$display" xwininfo -root -tree 2>/dev/null | awk '/^[[:space:]]+0x[0-9a-fA-F]+/ {print $1; exit}' || true)"
               if [ -n "$win_id" ] && kill -0 "$pid" 2>/dev/null; then
                 mapped=1
                 break
