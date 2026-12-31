@@ -223,12 +223,12 @@ fn stage_renderer_resource_outbox(
     }
     renderer_res_dirty.set(id, false)
   }
-  match win.renderer_eval_json(
-    "__emoonTakeRendererResourceRequests()",
-    "<renderer-resource-outbox>",
+  match win.renderer_call_global_str(
+    "__emoonTakeRendererResourceRequests",
+    [],
   ) {
-    Some(outbox_json) =>
-      match ipc_embedded_json_array(Some(outbox_json)) {
+    Ok(Some(outbox_json)) =>
+      match ipc_parse_json_array(outbox_json) {
         Some(items) =>
           for item in items {
             match item {
@@ -295,7 +295,7 @@ fn stage_renderer_resource_outbox(
           }
         None => ()
       }
-    None => ()
+    _ => ()
   }
 }
 
