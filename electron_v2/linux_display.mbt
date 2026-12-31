@@ -22,6 +22,7 @@ priv enum LinuxDisplayPreference {
 /// Ordered Linux GPUI host backend candidate to attempt at startup.
 #derive(Eq, Debug)
 priv enum LinuxBackendCandidate {
+  Wayland
   X11
   Headless
 }
@@ -44,9 +45,6 @@ priv struct LinuxDisplayPlan {
   attempts : Array[LinuxBackendCandidate]
   diagnostic : String?
 }
-
-///|
-let wayland_gpui_blocker_detail : String = "native Wayland is blocked on gpui.mbt ubuntu backend (missing wayland-scanner protocol stubs in published f4ah6o/gpui, single-window limit, and missing visibility API)"
 
 ///|
 fn LinuxDisplayEnv::from_process() -> LinuxDisplayEnv {
@@ -140,19 +138,15 @@ fn plan_linux_display(
           Ok({
             session,
             preference,
-            attempts: [X11, Headless],
-            diagnostic: Some(
-              "Wayland session detected; using X11 backend via XWayland because \{wayland_gpui_blocker_detail}",
-            ),
+            attempts: [Wayland, X11, Headless],
+            diagnostic: None,
           })
         WaylandOnly =>
           Ok({
             session,
             preference,
-            attempts: [Headless],
-            diagnostic: Some(
-              "Wayland-only session detected without DISPLAY/XWayland; falling back to headless EGL because \{wayland_gpui_blocker_detail}",
-            ),
+            attempts: [Wayland, Headless],
+            diagnostic: None,
           })
         Headless =>
           Ok({
@@ -177,12 +171,15 @@ fn plan_linux_display(
     Wayland =>
       match session {
         WaylandOnly | WaylandWithXWayland =>
-          Err(
-            "EMOON_DISPLAY_BACKEND=wayland is not yet available: \{wayland_gpui_blocker_detail}; unset EMOON_DISPLAY_BACKEND or use XWayland/headless",
-          )
+          Ok({
+            session,
+            preference,
+            attempts: [Wayland],
+            diagnostic: None,
+          })
         X11Only | Headless =>
           Err(
-            "EMOON_DISPLAY_BACKEND=wayland requires WAYLAND_DISPLAY or WAYLAND_SOCKET, and \{wayland_gpui_blocker_detail}",
+            "EMOON_DISPLAY_BACKEND=wayland requires WAYLAND_DISPLAY or WAYLAND_SOCKET",
           )
       }
     Headless =>
@@ -196,15 +193,23 @@ fn plan_linux_display(
 }
 
 ///|
-/// Secondary diagnostic emitted only when an Auto Wayland+XWayland plan falls
-/// back from `X11` to `Headless` after `@x11.Host::start()` fails.
+/// Secondary diagnostic emitted only when an Auto Wayland plan falls back
+/// after `@ubuntu.Host::start()` or `@x11.Host::start()` fails.
 fn linux_fallback_diagnostic(
   plan : LinuxDisplayPlan,
   selected : LinuxBackendCandidate,
 ) -> String? {
   match (plan.session, plan.preference, selected) {
+    (WaylandWithXWayland, Auto, X11) =>
+      Some(
+        "native Wayland (gpui-wayland) startup failed; falling back to XWayland (gpui-x11)",
+      )
     (WaylandWithXWayland, Auto, Headless) =>
-      Some("XWayland (gpui-x11) startup failed; falling back to headless EGL")
+      Some("Wayland and XWayland startup failed; falling back to headless EGL")
+    (WaylandOnly, Auto, Headless) =>
+      Some(
+        "native Wayland (gpui-wayland) startup failed; falling back to headless EGL",
+      )
     _ => None
   }
 }

@@ -1,0 +1,179 @@
+name: PR 5 Native Wayland (Headless Weston) Verification
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - "electron_v2/linux_display.mbt"
+      - "electron_v2/linux_display_wbtest.mbt"
+      - "electron_v2/electron_api.mbt"
+      - "electron_v2/wayland_e2e_wbtest.mbt"
+      - "electron_v2/moon.pkg"
+      - "cmd/emoon/moon.pkg"
+      - "scripts/verify_pr5_wayland_weston.mjs"
+      - ".github/workflows/pr5-wayland-weston.yml"
+  pull_request:
+    paths:
+      - "electron_v2/linux_display.mbt"
+      - "electron_v2/linux_display_wbtest.mbt"
+      - "electron_v2/electron_api.mbt"
+      - "electron_v2/wayland_e2e_wbtest.mbt"
+      - "electron_v2/moon.pkg"
+      - "cmd/emoon/moon.pkg"
+      - "scripts/verify_pr5_wayland_weston.mjs"
+      - ".github/workflows/pr5-wayland-weston.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  wayland-weston-linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install native Wayland, headless Weston & build dependencies (NO libnode/V8)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential binutils pkg-config \
+            libx11-dev libwayland-dev wayland-protocols libssl-dev libzstd-dev \
+            libegl1-mesa-dev libgles2-mesa-dev libxkbcommon-dev \
+            libpango1.0-dev libfontconfig1-dev fontconfig \
+            fonts-dejavu-core fonts-noto-cjk fonts-liberation \
+            weston xvfb xauth mesa-utils
+
+      - name: Setup Node.js 24 (out-of-process harness only)
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Install MoonBit CLI
+        run: |
+          curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
+          echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
+
+      - name: Bootstrap locked workspace & build Linux release emoon.exe
+        run: |
+          set -euo pipefail
+          bash scripts/bootstrap_workspace.sh --mode locked --lock "$PWD/integration.lock.json"
+          make -C native/packed all
+          moon update
+          if ! moon build --target native --release cmd/emoon >/tmp/moon-build.log 2>&1; then
+            awk '/^Warning: \[/{skip=1; next} skip && /^[[:space:]]*─+╯[[:space:]]*$/{skip=0; next} !skip' /tmp/moon-build.log | tail -n 300 >&2
+            exit 1
+          fi
+          ls -lhL _build/native/release/build/f4ah6o/emoon/cmd/emoon/emoon.exe
+
+      - name: Verify native Wayland E2E under headless Weston (scale=1, DISPLAY unset, XWayland disabled)
+        run: |
+          set -euo pipefail
+          mkdir -p _work/pr5-wayland-weston
+          export XDG_RUNTIME_DIR="/tmp/xdg-weston-s1"
+          rm -rf "$XDG_RUNTIME_DIR"
+          mkdir -p "$XDG_RUNTIME_DIR"
+          chmod 700 "$XDG_RUNTIME_DIR"
+          unset DISPLAY XAUTHORITY
+          export LIBGL_ALWAYS_SOFTWARE=1
+          export WLR_RENDERER=pixman
+          export XDG_SESSION_TYPE=wayland
+
+          weston --backend=headless-backend.so --no-config --socket=wayland-emoon-s1 \
+            --width=1280 --height=800 --scale=1 \
+            >_work/pr5-wayland-weston/weston-s1.log 2>&1 &
+          WESTON_PID=$!
+          trap 'kill "$WESTON_PID" 2>/dev/null || true' EXIT
+
+          for i in $(seq 1 50); do
+            [ -S "$XDG_RUNTIME_DIR/wayland-emoon-s1" ] && break
+            sleep 0.1
+          done
+          test -S "$XDG_RUNTIME_DIR/wayland-emoon-s1"
+
+          WAYLAND_DISPLAY=wayland-emoon-s1 \
+          EMOON_DISPLAY_BACKEND=wayland \
+          EMOON_WAYLAND_E2E=1 \
+          EMOON_WAYLAND_EXPECT_SCALE=1 \
+            moon test --target native -p f4ah6o/emoon/electron_v2 --filter 'Wayland E2E 2-window hide/show/focus/close, scale 1/2, IME, and repeated open/close' \
+            2>&1 | tee _work/pr5-wayland-weston/e2e-scale1.log
+          grep -F 'Total tests: 1, passed: 1, failed: 0.' _work/pr5-wayland-weston/e2e-scale1.log
+
+      - name: Verify native Wayland E2E under headless Weston (scale=2, DISPLAY unset, XWayland disabled)
+        run: |
+          set -euo pipefail
+          mkdir -p _work/pr5-wayland-weston
+          export XDG_RUNTIME_DIR="/tmp/xdg-weston-s2"
+          rm -rf "$XDG_RUNTIME_DIR"
+          mkdir -p "$XDG_RUNTIME_DIR"
+          chmod 700 "$XDG_RUNTIME_DIR"
+          unset DISPLAY XAUTHORITY
+          export LIBGL_ALWAYS_SOFTWARE=1
+          export XDG_SESSION_TYPE=wayland
+
+          weston --backend=headless-backend.so --no-config --socket=wayland-emoon-s2 \
+            --width=1280 --height=800 --scale=2 \
+            >_work/pr5-wayland-weston/weston-s2.log 2>&1 &
+          WESTON_PID=$!
+          trap 'kill "$WESTON_PID" 2>/dev/null || true' EXIT
+
+          for i in $(seq 1 50); do
+            [ -S "$XDG_RUNTIME_DIR/wayland-emoon-s2" ] && break
+            sleep 0.1
+          done
+          test -S "$XDG_RUNTIME_DIR/wayland-emoon-s2"
+
+          WAYLAND_DISPLAY=wayland-emoon-s2 \
+          EMOON_DISPLAY_BACKEND=wayland \
+          EMOON_WAYLAND_E2E=1 \
+          EMOON_WAYLAND_EXPECT_SCALE=2 \
+            moon test --target native -p f4ah6o/emoon/electron_v2 --filter 'Wayland E2E 2-window hide/show/focus/close, scale 1/2, IME, and repeated open/close' \
+            2>&1 | tee _work/pr5-wayland-weston/e2e-scale2.log
+          grep -F 'Total tests: 1, passed: 1, failed: 0.' _work/pr5-wayland-weston/e2e-scale2.log
+
+      - name: Verify release emoon.exe under headless Weston + FD leak check + explicit Wayland no-X11-fallback negative control
+        run: |
+          set -euo pipefail
+          mkdir -p _work/pr5-wayland-weston
+          export XDG_RUNTIME_DIR="/tmp/xdg-weston-bin"
+          rm -rf "$XDG_RUNTIME_DIR"
+          mkdir -p "$XDG_RUNTIME_DIR"
+          chmod 700 "$XDG_RUNTIME_DIR"
+          export LIBGL_ALWAYS_SOFTWARE=1
+
+          weston --backend=headless-backend.so --no-config --socket=wayland-emoon-bin \
+            --width=1280 --height=800 --scale=1 \
+            >_work/pr5-wayland-weston/weston-bin.log 2>&1 &
+          WESTON_PID=$!
+
+          Xvfb :98 -screen 0 1024x768x24 -nolisten tcp >/tmp/xvfb-neg.log 2>&1 &
+          XVFB_PID=$!
+          trap 'kill "$WESTON_PID" "$XVFB_PID" 2>/dev/null || true' EXIT
+
+          for i in $(seq 1 50); do
+            [ -S "$XDG_RUNTIME_DIR/wayland-emoon-bin" ] && break
+            sleep 0.1
+          done
+          test -S "$XDG_RUNTIME_DIR/wayland-emoon-bin"
+
+          BIN="$PWD/_build/native/release/build/f4ah6o/emoon/cmd/emoon/emoon.exe"
+          node scripts/verify_pr5_wayland_weston.mjs \
+            --binary "$BIN" \
+            --app-dir "$PWD/tests/fixtures/app-dir-e0-vertical" \
+            --wayland-display wayland-emoon-bin \
+            --xdg-runtime-dir "$XDG_RUNTIME_DIR" \
+            --x11-display-neg :98 \
+            --runs 3 \
+            --out _work/pr5-wayland-weston
+
+      - name: Upload PR 5 headless Weston Wayland evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pr5-wayland-weston-evidence
+          if-no-files-found: warn
+          path: |
+            _work/pr5-wayland-weston/summary.json
+            _work/pr5-wayland-weston/*.log
