@@ -137,7 +137,7 @@ node cli.mjs check --scenario examples/scroll.json
 
 ## Current Status
 
-`emoon` runs Main, Preload, Renderer, and `ELECTRON_RUN_AS_NODE=1` entirely on `f4ah6o/heme` with zero `libnode`, V8, QuickJS, or C++ runtime linkage:
+`emoon` runs Main, Preload, Renderer, and `ELECTRON_RUN_AS_NODE=1` entirely on `f4ah6o/heme` with zero `libnode`, V8, or QuickJS linkage (and zero C++ runtime linkage in `host_ffi` and macOS arm64 builds):
 
 - **Targets verified on `heme` standalone**: `app-dir-e0-vertical` (5/5 runs), unmodified `electron/minimal-repro` (`3a4fa9365b6278a7a4165295b1e667ddf479b53a`, 5/5 runs + single-binary zstd packed), and unmodified Electron Fiddle `v0.39.0` (5/5 runs on Linux x86_64).
 - **Zero-dependency audit**: `scripts/audit_no_libnode.mjs` enforces `0` prohibited `libnode`/V8/QuickJS findings on both Linux x86_64 and macOS arm64 standalone/packed binaries.

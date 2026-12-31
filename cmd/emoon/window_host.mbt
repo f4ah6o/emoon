@@ -1757,13 +1757,29 @@ fn pump_ui(rt : @electron_v2.ElectronV2Runtime) -> Unit {
             if rt.windows.get(event.window_id) is Some(win) {
               let changed = leave_pointer(win, event.x, event.y)
               ignore(win.perform_microtask_checkpoint())
-              if changed { ignore(sync_renderer_dom(rt, event.window_id)) }
+              if changed {
+                ignore(sync_renderer_dom(rt, event.window_id))
+              } else {
+                let probe = "typeof __emoonRunTimers === 'function' && __emoonRunTimers()"
+                if win.renderer_eval_json(probe, "<timers>") == Some("true") {
+                  ignore(win.perform_microtask_checkpoint())
+                  ignore(sync_renderer_dom(rt, event.window_id))
+                }
+              }
             }
           2 =>
             if rt.windows.get(event.window_id) is Some(win) {
               let changed = update_pointer(win, event.x, event.y, true)
               ignore(win.perform_microtask_checkpoint())
-              if changed { ignore(sync_renderer_dom(rt, event.window_id)) }
+              if changed {
+                ignore(sync_renderer_dom(rt, event.window_id))
+              } else {
+                let probe = "typeof __emoonRunTimers === 'function' && __emoonRunTimers()"
+                if win.renderer_eval_json(probe, "<timers>") == Some("true") {
+                  ignore(win.perform_microtask_checkpoint())
+                  ignore(sync_renderer_dom(rt, event.window_id))
+                }
+              }
             }
           1 =>
             if event.button == 0 || event.button == 1 {

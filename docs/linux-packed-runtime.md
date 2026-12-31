@@ -1,8 +1,8 @@
 # Linux x86-64: 単体バイナリ構築と梱包ガイド（Pure MoonBit `heme`）
 
-## ランタイムの再ビルド（CMake / libnode / C++ 不要）
+## ランタイムの再ビルド（CMake / libnode / V8 不要）
 
-リポジトリ直下で実行する。MoonBit、C11 コンパイラ（`cc`）・binutils・`make`、X11 / EGL / GLESv2 / xkbcommon / Pango / Fontconfig / OpenSSL / zstd の開発ファイルが必要。`libnode` / V8 / QuickJS / `libstdc++` は不要。
+リポジトリ直下で実行する。MoonBit、C/C++ コンパイラ（`cc` / `c++`、`native/packed` 展開器用）・binutils・`make`、X11 / EGL / GLESv2 / xkbcommon / Pango / Fontconfig / OpenSSL / zstd の開発ファイルが必要。`libnode` / V8 / QuickJS は不要（`host_ffi` は純粋 C11 POSIX のみ）。
 
 ```sh
 bash scripts/bootstrap_workspace.sh --mode locked --lock "$PWD/integration.lock.json"
@@ -18,7 +18,7 @@ node scripts/audit_no_libnode.mjs --binary "$EMOON"
 ## 実行環境
 
 - X11 に接続可能なユーザーセッションが必要（CI 検証は Xvfb 上の software EGL/GLESv2 を使用）。
-- ランタイム本体の動的リンクは標準的な Linux デスクトップ共有ライブラリ（glibc, X11, EGL/GLESv2, xkbcommon, Pango, Fontconfig, OpenSSL, zstd 等）のみ。`libnode` / `libv8` / `libquickjs` / `libstdc++` はリンクしない。
+- ランタイム本体の動的リンクは標準的な Linux デスクトップ共有ライブラリ（glibc, X11, EGL/GLESv2, xkbcommon, Pango, Fontconfig, OpenSSL, zstd 等、`native/packed` 用 `libstdc++`）のみ。`libnode` / `libv8` / `libquickjs` はリンクしない。
 - 再ビルド時は `ldd` と `node scripts/audit_no_libnode.mjs --binary "$EMOON"` で禁止依存ゼロを確認する。
 
 ## アプリ配布ルートの梱包

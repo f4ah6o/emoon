@@ -65,8 +65,8 @@ jobs:
         run: |
           set -euo pipefail
           BIN="$PWD/_build/native/release/build/f4ah6o/emoon/cmd/emoon/emoon.exe"
-          APP_URL="$(jq -r '.repositories.minimalRepro.url' integration.lock.json)"
-          APP_SHA="$(jq -r '.repositories.minimalRepro.sha' integration.lock.json)"
+          APP_URL="$(jq -r '.upstream.minimalRepro.url' integration.lock.json)"
+          APP_SHA="$(jq -r '.upstream.minimalRepro.ref' integration.lock.json)"
           rm -rf /tmp/third-party-minimal-repro
           git init /tmp/third-party-minimal-repro
           git -C /tmp/third-party-minimal-repro remote add origin "$APP_URL"
