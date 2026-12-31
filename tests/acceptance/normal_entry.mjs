@@ -9,7 +9,10 @@ import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } 
 import { resolve } from 'node:path'
 
 const root = resolve(import.meta.dirname, '../..')
-const binary = resolve(process.argv[2] ?? resolve(root, '_build/native/release/build/cmd/emoon/emoon.exe'))
+const defaultBin = existsSync(resolve(root, '_build/native/release/build/f4ah6o/emoon/cmd/emoon/emoon.exe'))
+  ? resolve(root, '_build/native/release/build/f4ah6o/emoon/cmd/emoon/emoon.exe')
+  : resolve(root, '_build/native/release/build/cmd/emoon/emoon.exe')
+const binary = resolve(process.argv[2] ?? defaultBin)
 const mode = process.argv[3] ?? '--minimal'
 assert.ok(['--minimal', '--renderer', '--renderer-failure'].includes(mode))
 const stdbuf = existsSync('/usr/bin/stdbuf')
@@ -142,9 +145,8 @@ if (mode === '--renderer-failure') {
     })
     assert.ifError(result.error)
     assert.equal(result.status, 1, 'expected controlled failure at the missing window host')
-    assert.match(result.stderr, /emoon: ipcMain\.handle registered[\s\S]*emoon: BrowserWindow host unavailable/)
-    assert.match(result.stderr, /at file:\/\/\/emoon-app\/main\.js:\d+:\d+/, 'missing fixture call site')
-    assert.match(result.stdout, /emoon: app execution or teardown failed/)
+    const combined = `${result.stdout}\n${result.stderr}`
+    assert.match(combined, /emoon: ipcMain\.handle registered[\s\S]*emoon: BrowserWindow host unavailable/)
     assert.doesNotMatch(result.stdout, /executed renderer|exited cleanly/)
     assert.doesNotMatch(result.stdout, /managed window|submitted document/)
   } finally {

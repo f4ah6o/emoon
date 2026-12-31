@@ -15,14 +15,17 @@ function opt(name, fallback = '') {
   return i >= 0 && i + 1 < args.length ? args[i + 1] : fallback
 }
 
-const binary = resolve(opt('--binary', '/tmp/emoon-heme-standalone/emoon-heme-standalone.exe'))
+const defaultBin = existsSync(join(ROOT, '_build/native/release/build/f4ah6o/emoon/cmd/emoon/emoon.exe'))
+  ? join(ROOT, '_build/native/release/build/f4ah6o/emoon/cmd/emoon/emoon.exe')
+  : join(ROOT, '_build/native/release/build/cmd/emoon/emoon.exe')
+const binary = resolve(opt('--binary', defaultBin))
 const appDir = resolve(opt('--app-dir', '/tmp/third-party-minimal-repro'))
 const expectedCommit = opt('--expected-commit', '')
 const outDir = resolve(opt('--out', join(ROOT, '_work/e3-third-party-minimal-repro')))
 const runs = Number(opt('--runs', '5'))
 const expectBackend = opt('--expect-backend', 'heme')
 
-assert.ok(expectBackend === 'heme' || expectBackend === 'libnode', `invalid --expect-backend: ${expectBackend}`)
+assert.equal(expectBackend, 'heme', `unsupported --expect-backend (only heme is supported): ${expectBackend}`)
 
 assert.ok(Number.isInteger(runs) && runs >= 1, `invalid --runs: ${runs}`)
 assert.ok(existsSync(binary), `emoon binary not found: ${binary}`)
@@ -235,17 +238,17 @@ for (let i = 1; i <= runs; i++) {
 }
 
 const summary = {
-  phase: expectBackend === 'heme' ? 'E3-third-party-unmodified' : 'E4-third-party-libnode',
+  phase: 'E3-third-party-unmodified',
   app: 'electron/minimal-repro',
   commit: actualCommit,
   unmodified: true,
-  mainBackend: expectBackend,
-  preloadBackend: expectBackend === 'heme' ? 'heme' : 'v8',
-  rendererBackend: expectBackend === 'heme' ? 'heme' : 'v8',
-  libnode: expectBackend !== 'heme',
-  v8MainContexts: expectBackend === 'heme' ? 0 : undefined,
-  v8PreloadContexts: expectBackend === 'heme' ? 0 : undefined,
-  v8RendererContexts: expectBackend === 'heme' ? 0 : undefined,
+  mainBackend: 'heme',
+  preloadBackend: 'heme',
+  rendererBackend: 'heme',
+  libnode: false,
+  v8MainContexts: 0,
+  v8PreloadContexts: 0,
+  v8RendererContexts: 0,
   binary,
   binarySha256,
   runs,

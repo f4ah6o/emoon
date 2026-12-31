@@ -24,24 +24,22 @@ fn run_or_die(cmd : String) -> Unit {
 /// Local 1-command verification mirroring .github/workflows/ci.yml.
 /// Usage: `moon run scripts/run_all_tests.mbtx --target native`
 fn main {
-  println("=== 1. C++ libnode_shim build & smoke ===")
-  run_or_die("cmake -S native/libnode_shim -B native/libnode_shim/build -G Ninja")
-  run_or_die("cmake --build native/libnode_shim/build")
-  run_or_die("./native/libnode_shim/build/emoon_node_smoke")
+  println("=== 1. Native packed unpacker build & test ===")
+  run_or_die("make -C native/packed all test")
 
-  println("=== 2. MoonBit check & unit tests ===")
+  println("=== 2. MoonBit check & unit tests (heme standalone, zero libnode/V8) ===")
   run_or_die("moon check --target native")
   run_or_die(
-    "moon test --target native -p f4ah6o/emoon/assets -p f4ah6o/emoon/css_prepare -p f4ah6o/emoon/paint_bridge -p f4ah6o/emoon/libnode_ffi -p f4ah6o/emoon/display_list -p f4ah6o/emoon/display_list_gpui -p f4ah6o/emoon/electron_v2 -p f4ah6o/emoon/nodecute_libnode",
+    "moon test --target native -p f4ah6o/emoon/assets -p f4ah6o/emoon/css_prepare -p f4ah6o/emoon/paint_bridge -p f4ah6o/emoon/host_ffi -p f4ah6o/emoon/heme_renderer -p f4ah6o/emoon/display_list -p f4ah6o/emoon/display_list_gpui -p f4ah6o/emoon/electron_v2 -p f4ah6o/emoon/packed/format -p f4ah6o/emoon/packed/compression -p f4ah6o/emoon/packed/builder -p f4ah6o/emoon/packed/platform -p f4ah6o/emoon/cmd/emoon",
   )
 
-  println("=== 3. V8 isolation, virtual electron, React 19, E2E, A02, API audit, VRT & size suites ===")
-  run_or_die("node tests/acceptance/preload_sandbox_isolation.mjs")
+  println("=== 3. Heme standalone build, zero-libnode audit, acceptance & size suites ===")
+  run_or_die("moon build --target native --release cmd/emoon")
+  run_or_die("node scripts/audit_no_libnode.mjs --binary _build/native/release/build/f4ah6o/emoon/cmd/emoon/emoon.exe")
+  run_or_die("node tests/acceptance/run_suite.mjs")
+  run_or_die("node tests/acceptance/heme_main_esm_and_single_binary.mjs")
   run_or_die("node tests/acceptance/electron_virtual_module.mjs")
-  run_or_die("node tests/acceptance/react19_v8_vertical_slice.mjs")
-  run_or_die("node tests/acceptance/v8_crater_gpui_e2e.mjs")
   run_or_die("node tests/acceptance/host_crash_recovery.mjs")
-  run_or_die("node targets/deepseek-harness/gate2_host_ipc.mjs --oracle-node")
   run_or_die("node targets/deepseek-harness/audit_api_coverage.mjs")
   run_or_die("node scripts/rgba_to_png.mjs --self-test")
   run_or_die("moon run scripts/vlmkit_diff.mbtx --target native -- --self-test")
