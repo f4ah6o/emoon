@@ -176,14 +176,33 @@ fn heme_main_node_builtins_core_js() -> String {
   #|        let chunk = '';
   #|        for (let i = 0; i < arr.length; ) {
   #|          const b0 = arr[i++];
-  #|          if (b0 < 0x80) chunk += String.fromCharCode(b0);
-  #|          else if ((b0 & 0xe0) === 0xc0 && i < arr.length) {
-  #|            chunk += String.fromCharCode(((b0 & 0x1f) << 6) | (arr[i++] & 0x3f));
-  #|          } else if ((b0 & 0xf0) === 0xe0 && i + 1 < arr.length) {
-  #|            chunk += String.fromCharCode(((b0 & 0x0f) << 12) | ((arr[i++] & 0x3f) << 6) | (arr[i++] & 0x3f));
-  #|          } else if ((b0 & 0xf8) === 0xf0 && i + 2 < arr.length) {
-  #|            const cp = (((b0 & 0x07) << 18) | ((arr[i++] & 0x3f) << 12) | ((arr[i++] & 0x3f) << 6) | (arr[i++] & 0x3f)) - 0x10000;
-  #|            chunk += String.fromCharCode(0xd800 + (cp >> 10), 0xdc00 + (cp & 0x3ff));
+  #|          if (b0 < 0x80) {
+  #|            chunk += String.fromCharCode(b0);
+  #|          } else if (b0 >= 0xc2 && b0 <= 0xdf && i < arr.length && (arr[i] & 0xc0) === 0x80) {
+  #|            const b1 = arr[i++];
+  #|            chunk += String.fromCharCode(((b0 & 0x1f) << 6) | (b1 & 0x3f));
+  #|          } else if (b0 >= 0xe0 && b0 <= 0xef && i + 1 < arr.length && (arr[i] & 0xc0) === 0x80 && (arr[i + 1] & 0xc0) === 0x80) {
+  #|            const b1 = arr[i];
+  #|            const b2 = arr[i + 1];
+  #|            const cp = ((b0 & 0x0f) << 12) | ((b1 & 0x3f) << 6) | (b2 & 0x3f);
+  #|            if (cp >= 0x800 && (cp < 0xd800 || cp > 0xdfff)) {
+  #|              i += 2;
+  #|              chunk += String.fromCharCode(cp);
+  #|            } else {
+  #|              chunk += '\ufffd';
+  #|            }
+  #|          } else if (b0 >= 0xf0 && b0 <= 0xf4 && i + 2 < arr.length && (arr[i] & 0xc0) === 0x80 && (arr[i + 1] & 0xc0) === 0x80 && (arr[i + 2] & 0xc0) === 0x80) {
+  #|            const b1 = arr[i];
+  #|            const b2 = arr[i + 1];
+  #|            const b3 = arr[i + 2];
+  #|            const cp = ((b0 & 0x07) << 18) | ((b1 & 0x3f) << 12) | ((b2 & 0x3f) << 6) | (b3 & 0x3f);
+  #|            if (cp >= 0x10000 && cp <= 0x10ffff) {
+  #|              i += 3;
+  #|              const u = cp - 0x10000;
+  #|              chunk += String.fromCharCode(0xd800 + (u >> 10), 0xdc00 + (u & 0x3ff));
+  #|            } else {
+  #|              chunk += '\ufffd';
+  #|            }
   #|          } else {
   #|            chunk += '\ufffd';
   #|          }
@@ -398,15 +417,19 @@ fn heme_main_node_builtins_core_js() -> String {
   #|  for (let i = 0; i < B64_CHARS.length; i++) B64_LUT[B64_CHARS.charCodeAt(i)] = i;
   #|  function decodeBase64Bytes(str) {
   #|    const s = String(str || '').replace(/[^A-Za-z0-9+/=]/g, '');
-  #|    const out = new Uint8Array(Math.floor((s.length * 3) / 4));
+  #|    const out = new Uint8Array(Math.ceil((s.length * 3) / 4));
   #|    let off = 0;
   #|    for (let i = 0; i < s.length; i += 4) {
-  #|      const a = B64_LUT[s.charCodeAt(i)] ?? 0;
-  #|      const b = B64_LUT[s.charCodeAt(i + 1)] ?? 0;
+  #|      const v0 = B64_LUT[s.charCodeAt(i)];
+  #|      const a = v0 >= 0 ? v0 : 0;
+  #|      const v1 = i + 1 < s.length ? B64_LUT[s.charCodeAt(i + 1)] : -1;
+  #|      const b = v1 >= 0 ? v1 : 0;
   #|      const cCh = s[i + 2];
   #|      const dCh = s[i + 3];
-  #|      const c = cCh && cCh !== '=' ? (B64_LUT[s.charCodeAt(i + 2)] ?? 0) : -1;
-  #|      const d = dCh && dCh !== '=' ? (B64_LUT[s.charCodeAt(i + 3)] ?? 0) : -1;
+  #|      const vc = cCh && cCh !== '=' ? B64_LUT[s.charCodeAt(i + 2)] : -1;
+  #|      const c = vc >= 0 ? vc : -1;
+  #|      const vd = dCh && dCh !== '=' ? B64_LUT[s.charCodeAt(i + 3)] : -1;
+  #|      const d = vd >= 0 ? vd : -1;
   #|      out[off++] = ((a << 2) | (b >> 4)) & 0xff;
   #|      if (c >= 0) out[off++] = (((b & 15) << 4) | (c >> 2)) & 0xff;
   #|      if (d >= 0) out[off++] = (((c & 3) << 6) | d) & 0xff;

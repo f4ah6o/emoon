@@ -65,6 +65,7 @@ fn decode_base64_to_utf8(b64 : String) -> String {
     if bits >= 8 {
       bits -= 8
       out.push(((acc >> bits) & 0xff).to_byte())
+      acc = acc & ((1 << bits) - 1)
     }
   }
   @utf8.decode_lossy(Bytes::from_array(out))

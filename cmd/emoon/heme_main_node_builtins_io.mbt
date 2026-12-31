@@ -1652,7 +1652,7 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|    for (const c of chunks) { out.set(c, off); off += c.length; }
         #|    return out;
         #|  }
-        #|  function makeWebReadableBody(rawBody) {
+        #|  function makeWebReadableBody(rawBody, onConsume) {
         #|    if (rawBody === undefined || rawBody === null) return null;
         #|    const resolveRaw = () => (typeof rawBody === 'function' ? rawBody() : rawBody);
         #|    return {
@@ -1662,6 +1662,7 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|          async read() {
         #|            if (done) return { done: true, value: undefined };
         #|            done = true;
+        #|            if (typeof onConsume === 'function') onConsume();
         #|            const value = await fetchBodyToBytes(resolveRaw());
         #|            return value.length > 0 ? { done: false, value } : { done: true, value: undefined };
         #|          },
@@ -1676,6 +1677,7 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|          async next() {
         #|            if (done) return { done: true, value: undefined };
         #|            done = true;
+        #|            if (typeof onConsume === 'function') onConsume();
         #|            const value = await fetchBodyToBytes(resolveRaw());
         #|            return value.length > 0 ? { done: false, value } : { done: true, value: undefined };
         #|          },
@@ -1774,7 +1776,9 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|      this.url = '';
         #|      this.type = 'default';
         #|      this.redirected = false;
-        #|      this.bodyUsed = false;
+        #|      this._bodyState = (body && typeof body === 'object' && body._emoonBodyState && typeof body._emoonBodyState === 'object')
+        #|        ? body._emoonBodyState
+        #|        : { used: false };
         #|      if (body && typeof body === 'object' && typeof body._emoonBodyB64 === 'string' && typeof body._emoonByteLength === 'number') {
         #|        this._body = null;
         #|        this._bodyB64 = body._emoonBodyB64;
@@ -1785,22 +1789,29 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|        this._bodyByteLength = 0;
         #|      }
         #|    }
+        #|    get bodyUsed() { return this._bodyState.used; }
+        #|    set bodyUsed(v) { this._bodyState.used = Boolean(v); }
+        #|    _markBodyUsed() { this._bodyState.used = true; }
         #|    get ok() { return this.status >= 200 && this.status < 300; }
         #|    get body() {
+        #|      const markUsed = () => { this._bodyState.used = true; };
         #|      if (this._bodyB64 !== null) {
         #|        const b64 = this._bodyB64;
         #|        const byteLen = this._bodyByteLength;
         #|        const stream = makeWebReadableBody(() => {
         #|          const buf = BufferImpl.from(b64, 'base64');
         #|          return new Uint8Array(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength));
-        #|        });
+        #|        }, markUsed);
         #|        if (stream) {
         #|          stream._emoonBodyB64 = b64;
         #|          stream._emoonByteLength = byteLen;
+        #|          stream._emoonBodyState = this._bodyState;
         #|        }
         #|        return stream;
         #|      }
-        #|      return makeWebReadableBody(this._body);
+        #|      const stream = makeWebReadableBody(this._body, markUsed);
+        #|      if (stream) stream._emoonBodyState = this._bodyState;
+        #|      return stream;
         #|    }
         #|    async bytes() {
         #|      if (this.bodyUsed) throw new TypeError('Body has already been consumed');
