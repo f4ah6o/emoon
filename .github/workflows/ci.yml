@@ -73,7 +73,8 @@ jobs:
           bash scripts/bootstrap_workspace.sh --mode locked --lock "$PWD/integration.lock.json"
 
       - name: Build native C11 packed unpacker (libemoon_unpack.a, no C++ compiler) & run ASan/UBSan + compat tests
-        run: |\n          set -euo pipefail
+        run: |
+          set -euo pipefail
           make -C native/packed clean
           make -C native/packed unpack test-runtime test-c11 CXX=/nonexistent/c++
           node scripts/audit_no_cpp_runtime.mjs --archive native/packed/build/libemoon_unpack.a --out _work/pr6-c11-unpack/audit-libemoon-unpack.json
