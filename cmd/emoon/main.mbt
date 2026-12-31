@@ -260,9 +260,13 @@ fn main {
     app_dir
   }
 
-  // B04: Load real embedded read-only VFS generated at build time (zero external app dir needed)
-  perf_trace("main.vfs.start", "")
-  let vfs = build_embedded_vfs()
+  // B04: Load real embedded read-only VFS only when needed (skip for external app_dir launches)
+  perf_trace("main.vfs.start", if app_dir != "" { "skip" } else { "embedded" })
+  let vfs = if app_dir != "" && verify_manifest_path == "" && !self_test && dump_rgba_path == "" {
+    @assets.Vfs::new()
+  } else {
+    build_embedded_vfs()
+  }
   perf_trace("main.vfs.done", "")
 
   if verify_manifest_path != "" {
@@ -292,6 +296,7 @@ fn main {
     }
   }
 
+  perf_trace("main.manifest.start", if app_dir != "" { "app_dir" } else { "vfs" })
   let app_manifest = if app_dir != "" {
     match @electron_v2.resolve_app_manifest_dir(app_dir) {
       Ok(m) => m
@@ -311,6 +316,7 @@ fn main {
       }
     }
   }
+  perf_trace("main.manifest.done", app_manifest.name)
 
   let native_window = !self_test &&
     dump_rgba_path == "" &&

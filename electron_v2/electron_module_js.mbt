@@ -261,6 +261,28 @@ pub fn electron_virtual_module_js() -> String {
     #|    isProtocolHandled: (scheme) => protocolHandlers.has(String(scheme)),
     #|  });
     #|
+    #|  function navigationError(code, message) {
+    #|    const error = Error(message);
+    #|    error.code = code;
+    #|    return error;
+    #|  }
+    #|  function parseRendererSendRequest(input) {
+    #|    if (!input || typeof input !== 'object' || Array.isArray(input)) {
+    #|      throw TypeError('Invalid renderer send request');
+    #|    }
+    #|    const fields = Object.keys(input);
+    #|    if (fields.length !== 2 || !fields.includes('channel') || !fields.includes('args')) {
+    #|      throw TypeError('Invalid renderer send request');
+    #|    }
+    #|    const channel = input.channel;
+    #|    if (typeof channel !== 'string' || !channel || channel.length > 256 || isReservedIpcChannel(channel)) {
+    #|      throw Error('IPC denied');
+    #|    }
+    #|    if (!Array.isArray(input.args)) throw TypeError('Invalid renderer send request');
+    #|    return { channel, args: input.args };
+    #|  }
+    #|  /* socket-owner */
+    #|  /* emoon-nav-webrequest-start */
     #|  const NAVIGATION_BODY_LIMIT = 8 * 1024 * 1024;
     #|  const NAVIGATION_RESOURCE_LIMIT = 64;
     #|  const NAVIGATION_TOTAL_LIMIT = 24 * 1024 * 1024;
@@ -348,11 +370,6 @@ pub fn electron_virtual_module_js() -> String {
     #|      if (!forbiddenRendererResponseHeader(key)) out[key] = input[key];
     #|    }
     #|    return out;
-    #|  }
-    #|  function navigationError(code, message) {
-    #|    const error = Error(message);
-    #|    error.code = code;
-    #|    return error;
     #|  }
     #|  function navigationParts(target) {
     #|    const parsed = new URL(String(target));
@@ -575,7 +592,6 @@ pub fn electron_virtual_module_js() -> String {
     #|    const request = new Request(parts.url, init);
     #|    return normalizeProtocolResponse(await handler(request));
     #|  }
-    #|  /* socket-owner */
     #|  async function handleRendererResourceRequest(input, job, windowId, wcId) {
     #|    if (!input || typeof input !== 'object' || Array.isArray(input)) {
     #|      throw TypeError('Invalid renderer resource request');
@@ -656,21 +672,6 @@ pub fn electron_virtual_module_js() -> String {
     #|      bodyBase64: response.bodyBase64,
     #|      byteLength: response.byteLength,
     #|    };
-    #|  }
-    #|  function parseRendererSendRequest(input) {
-    #|    if (!input || typeof input !== 'object' || Array.isArray(input)) {
-    #|      throw TypeError('Invalid renderer send request');
-    #|    }
-    #|    const fields = Object.keys(input);
-    #|    if (fields.length !== 2 || !fields.includes('channel') || !fields.includes('args')) {
-    #|      throw TypeError('Invalid renderer send request');
-    #|    }
-    #|    const channel = input.channel;
-    #|    if (typeof channel !== 'string' || !channel || channel.length > 256 || isReservedIpcChannel(channel)) {
-    #|      throw Error('IPC denied');
-    #|    }
-    #|    if (!Array.isArray(input.args)) throw TypeError('Invalid renderer send request');
-    #|    return { channel, args: input.args };
     #|  }
     #|  function decodeBase64(text) {
     #|    const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
@@ -1058,6 +1059,11 @@ pub fn electron_virtual_module_js() -> String {
     #|    });
     #|  }
     #|
+    #|  function registerBeforeSendHeaders(filter, listener) {
+    #|    registerWebRequestListener(webRequestSlots.beforeSendHeaders, filter, listener);
+    #|  }
+    #|  /* emoon-nav-webrequest-end */
+    #|
     #|  const sessionEmitter = new EventEmitter();
     #|  const frameScripts = new Map();
     #|  let nextScript = 0;
@@ -1086,7 +1092,7 @@ pub fn electron_virtual_module_js() -> String {
     #|    emit: (...a) => sessionEmitter.emit(...a),
     #|    webRequest: makeUnimplementedProxy('session.webRequest', {
     #|      onBeforeSendHeaders(filter, listener) {
-    #|        registerWebRequestListener(webRequestSlots.beforeSendHeaders, filter, listener);
+    #|        registerBeforeSendHeaders(filter, listener);
     #|      },
     #|    }),
     #|    setPermissionRequestHandler() {},

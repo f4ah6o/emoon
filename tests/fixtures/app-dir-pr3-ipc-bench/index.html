@@ -1,0 +1,187 @@
+<!doctype html>
+<html>
+  <head>
+    <title>emoon PR3 Bench</title>
+    <style>
+      body { margin: 0; background: #0d1117; color: #c9d1d9; }
+      #status { width: 320px; height: 40px; background: #161b22; color: #ffffff; }
+    </style>
+  </head>
+  <body>
+    <div id="status">pr3-init</div>
+    <script>
+      (async () => {
+        function nowMs() {
+          if (typeof performance !== 'undefined' && typeof performance.now === 'function') {
+            return performance.now()
+          }
+          return Date.now()
+        }
+
+        const api = window.pr3Bridge
+        if (!api) {
+          throw new Error('pr3Bridge missing')
+        }
+
+        const cfg = await api.getConfig()
+        const statusEl = document.getElementById('status')
+
+        if (cfg.mode === 'startup') {
+          if (statusEl) statusEl.textContent = 'startup-ok'
+          await api.done({
+            tag: 'PR3_STARTUP_RESULT',
+            ok: true,
+            payload: { mode: 'startup', bridgeLabel: api.staticInfo.label },
+          })
+          return
+        }
+
+        if (cfg.mode === 'ipc-diff') {
+          const sendOn = await api.diffSendOn()
+          const invokeHandle = await api.diffInvokeHandle()
+          const sendSync = api.diffSendSync()
+
+          // contextBridge differential checks (isolation, sync, async, throw, reject, callback)
+          const isolated = typeof require === 'undefined' && typeof process === 'undefined'
+          const syncRes = api.bridgeEchoSync(7, { tag: '日本語-cb', a: 19, b: 23 })
+          const asyncRes = await api.bridgeEchoAsync(8, { tag: 'async-cb', a: 10, b: 32 })
+          let syncThrew = false
+          try {
+            api.bridgeThrowSync('boom-sync')
+          } catch (e) {
+            syncThrew = e && e.name === 'TypeError' && String(e.message).includes('boom-sync')
+          }
+          let asyncRejected = false
+          try {
+            await api.bridgeRejectAsync('boom-async')
+          } catch (e) {
+            asyncRejected = e && e.name === 'RangeError' && String(e.message).includes('boom-async')
+          }
+          const cbPayload = await new Promise((resolve) => {
+            const ret = api.bridgeInvokeCb((msg) => resolve({ ret, msg }), { k: 'v', n: 42 })
+            if (ret !== 'cb-scheduled') resolve({ ret, msg: null })
+          })
+          const cbOk =
+            cbPayload &&
+            cbPayload.ret === 'cb-scheduled' &&
+            cbPayload.msg &&
+            cbPayload.msg.via === 'preload' &&
+            cbPayload.msg.payload &&
+            cbPayload.msg.payload.n === 42
+          const contextBridge = {
+            ok:
+              isolated &&
+              syncRes && syncRes.seq === 7 && syncRes.sum === 42 && syncRes.tag === '日本語-cb' &&
+              asyncRes && asyncRes.seq === 8 && asyncRes.sum === 42 && asyncRes.tag === 'async-cb' &&
+              syncThrew &&
+              asyncRejected &&
+              cbOk &&
+              api.staticInfo.version === 3,
+            isolated,
+            syncThrew,
+            asyncRejected,
+            cbOk,
+          }
+
+          const allOk = Boolean(sendOn.ok && invokeHandle.ok && sendSync.ok && contextBridge.ok)
+          if (statusEl) statusEl.textContent = allOk ? 'diff-pass' : 'diff-fail'
+          await api.done({
+            tag: 'PR3_DIFF_RESULT',
+            ok: allOk,
+            payload: { send_on: sendOn, invoke_handle: invokeHandle, send_sync: sendSync, context_bridge: contextBridge },
+          })
+          return
+        }
+
+        if (cfg.mode === 'ipc-bench') {
+          let result
+          if (cfg.kind === 'send_on') {
+            await api.runSendOnBench(cfg.warmup)
+            const t0 = nowMs()
+            const r = await api.runSendOnBench(cfg.iters)
+            const elapsed = nowMs() - t0
+            result = {
+              kind: 'send_on',
+              warmup: cfg.warmup,
+              iters: cfg.iters,
+              total_ms: elapsed,
+              us_per_op: cfg.iters > 0 ? (elapsed * 1000) / cfg.iters : 0,
+              ops_per_sec: elapsed > 0 ? (cfg.iters * 1000) / elapsed : 0,
+              checksum: r.checksum,
+            }
+          } else if (cfg.kind === 'invoke_handle') {
+            await api.runInvokeBench(cfg.warmup)
+            const t0 = nowMs()
+            const r = await api.runInvokeBench(cfg.iters)
+            const elapsed = nowMs() - t0
+            result = {
+              kind: 'invoke_handle',
+              warmup: cfg.warmup,
+              iters: cfg.iters,
+              total_ms: elapsed,
+              us_per_op: cfg.iters > 0 ? (elapsed * 1000) / cfg.iters : 0,
+              ops_per_sec: elapsed > 0 ? (cfg.iters * 1000) / elapsed : 0,
+              checksum: r.checksum,
+            }
+          } else if (cfg.kind === 'send_sync') {
+            api.runSendSyncBench(cfg.warmup)
+            const t0 = nowMs()
+            const r = api.runSendSyncBench(cfg.iters)
+            const elapsed = nowMs() - t0
+            result = {
+              kind: 'send_sync',
+              warmup: cfg.warmup,
+              iters: cfg.iters,
+              total_ms: elapsed,
+              us_per_op: cfg.iters > 0 ? (elapsed * 1000) / cfg.iters : 0,
+              ops_per_sec: elapsed > 0 ? (cfg.iters * 1000) / elapsed : 0,
+              checksum: r.checksum,
+            }
+          } else if (cfg.kind === 'context_bridge') {
+            const payload = { tag: 'pr3-cb', a: 17, b: 25 }
+            let checksum = 0
+            for (let i = 0; i < cfg.warmup; i++) {
+              const r = api.bridgeEchoSync(i, payload)
+              if (!r || r.seq !== i || r.sum !== 42) throw new Error('cb warmup mismatch')
+            }
+            const t0 = nowMs()
+            for (let i = 0; i < cfg.iters; i++) {
+              const r = api.bridgeEchoSync(i, payload)
+              if (!r || r.seq !== i || r.sum !== 42) throw new Error('cb mismatch')
+              checksum = (checksum + r.seq + r.sum) % 1000000007
+            }
+            const elapsed = nowMs() - t0
+            result = {
+              kind: 'context_bridge',
+              warmup: cfg.warmup,
+              iters: cfg.iters,
+              total_ms: elapsed,
+              us_per_op: cfg.iters > 0 ? (elapsed * 1000) / cfg.iters : 0,
+              ops_per_sec: elapsed > 0 ? (cfg.iters * 1000) / elapsed : 0,
+              checksum,
+            }
+          } else {
+            throw new Error('Unknown PR3_IPC_KIND: ' + cfg.kind)
+          }
+
+          if (statusEl) statusEl.textContent = 'bench-ok:' + cfg.kind
+          await api.done({
+            tag: 'PR3_IPC_BENCH_RESULT',
+            ok: true,
+            payload: result,
+          })
+        }
+      })().catch(async (err) => {
+        try {
+          if (window.pr3Bridge && window.pr3Bridge.done) {
+            await window.pr3Bridge.done({
+              tag: 'PR3_ERROR',
+              ok: false,
+              payload: { error: String(err && err.stack ? err.stack : err) },
+            })
+          }
+        } catch (_e) {}
+      })
+    </script>
+  </body>
+</html>

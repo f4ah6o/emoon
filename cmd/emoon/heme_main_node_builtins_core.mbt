@@ -240,48 +240,6 @@ fn heme_main_node_builtins_core_js() -> String {
   #|    };
   #|  }
   #|
-  #|  const querystringMod = {
-  #|    escape: (s) => encodeURIComponent(String(s == null ? '' : s)),
-  #|    unescape: (s) => {
-  #|      try { return decodeURIComponent(String(s == null ? '' : s).replace(/\+/g, ' ')); }
-  #|      catch { return String(s == null ? '' : s); }
-  #|    },
-  #|    parse(str, sep = '&', eq = '=') {
-  #|      const out = Object.create(null);
-  #|      const s = String(str == null ? '' : str);
-  #|      if (!s) return out;
-  #|      for (const part of s.split(sep)) {
-  #|        if (!part) continue;
-  #|        const idx = part.indexOf(eq);
-  #|        const k = querystringMod.unescape(idx >= 0 ? part.slice(0, idx) : part);
-  #|        const v = querystringMod.unescape(idx >= 0 ? part.slice(idx + eq.length) : '');
-  #|        if (Object.prototype.hasOwnProperty.call(out, k)) {
-  #|          if (Array.isArray(out[k])) out[k].push(v);
-  #|          else out[k] = [out[k], v];
-  #|        } else {
-  #|          out[k] = v;
-  #|        }
-  #|      }
-  #|      return out;
-  #|    },
-  #|    stringify(obj, sep = '&', eq = '=') {
-  #|      if (!obj || typeof obj !== 'object') return '';
-  #|      const parts = [];
-  #|      for (const [k, v] of Object.entries(obj)) {
-  #|        if (v === undefined) continue;
-  #|        const ek = querystringMod.escape(k);
-  #|        if (Array.isArray(v)) {
-  #|          for (const item of v) parts.push(`${ek}${eq}${querystringMod.escape(item)}`);
-  #|        } else {
-  #|          parts.push(`${ek}${eq}${querystringMod.escape(v)}`);
-  #|        }
-  #|      }
-  #|      return parts.join(sep);
-  #|    },
-  #|  };
-  #|  querystringMod.encode = querystringMod.stringify;
-  #|  querystringMod.decode = querystringMod.parse;
-  #|
   #|  function parseLegacyUrl(input, parseQueryString = false) {
   #|    const raw = String(input || '');
   #|    const m = /^(?:([a-zA-Z][a-zA-Z0-9+.-]*):)?(\/\/([^/?#]*))?([^?#]*)(\?([^#]*))?(#.*)?$/.exec(raw);
@@ -306,7 +264,7 @@ fn heme_main_node_builtins_core_js() -> String {
   #|    const pathname = m && m[4] ? m[4] : (slashes ? '/' : null);
   #|    const search = m && m[5] ? m[5] : null;
   #|    const rawQuery = m && m[6] !== undefined ? m[6] : null;
-  #|    const query = parseQueryString ? querystringMod.parse(rawQuery || '') : rawQuery;
+  #|    const query = parseQueryString ? loadExtraBuiltins().querystring.parse(rawQuery || '') : rawQuery;
   #|    const hash = m && m[7] ? m[7] : null;
   #|    const path = (pathname || '') + (search || '') || null;
   #|    return { protocol, slashes, auth, host, port, hostname, hash, search, query, pathname, path, href: raw };
@@ -322,7 +280,7 @@ fn heme_main_node_builtins_core_js() -> String {
   #|    const pathname = obj.pathname || '';
   #|    let search = obj.search || '';
   #|    if (!search && obj.query) {
-  #|      search = typeof obj.query === 'string' ? (obj.query.startsWith('?') ? obj.query : '?' + obj.query) : ('?' + querystringMod.stringify(obj.query));
+  #|      search = typeof obj.query === 'string' ? (obj.query.startsWith('?') ? obj.query : '?' + obj.query) : ('?' + loadExtraBuiltins().querystring.stringify(obj.query));
   #|    }
   #|    const hash = obj.hash ? (obj.hash.startsWith('#') ? obj.hash : '#' + obj.hash) : '';
   #|    return `${proto}${slashes}${auth}${host}${pathname}${search}${hash}`;
@@ -840,230 +798,6 @@ fn heme_main_node_builtins_core_js() -> String {
   #|      };
   #|    },
   #|  };
-  #|
-  #|  function runSpawnSync(exe, args = [], opts = {}) {
-  #|    const argv = Array.isArray(args) ? args.map((v) => String(v)) : [];
-  #|    const cwd = opts && opts.cwd ? String(opts.cwd) : '';
-  #|    const envSource = (opts && opts.env && typeof opts.env === 'object') ? opts.env : envObj;
-  #|    const envPairs = [];
-  #|    for (const [k, v] of Object.entries(envSource)) {
-  #|      if (v !== undefined && v !== null) envPairs.push(`${k}=${String(v)}`);
-  #|    }
-  #|    const timeoutMs = opts && Number(opts.timeout) > 0 ? Math.floor(Number(opts.timeout)) : 0;
-  #|    const raw = JSON.parse(rawSpawnSync(JSON.stringify({
-  #|      exe: String(exe),
-  #|      args: argv,
-  #|      cwd,
-  #|      env: envPairs,
-  #|      timeoutMs,
-  #|    })));
-  #|    const outBuf = BufferImpl.from(raw.stdoutB64 || '', 'base64');
-  #|    const errBuf = BufferImpl.from(raw.stderrB64 || '', 'base64');
-  #|    const enc = opts && opts.encoding && opts.encoding !== 'buffer' ? String(opts.encoding) : null;
-  #|    const stdout = enc ? outBuf.toString(enc) : outBuf;
-  #|    const stderr = enc ? errBuf.toString(enc) : errBuf;
-  #|    let error = undefined;
-  #|    if (raw.error) {
-  #|      error = new Error(String(raw.error));
-  #|    } else if (raw.timedOut) {
-  #|      error = new Error(`spawnSync ${exe} ETIMEDOUT`);
-  #|      error.code = 'ETIMEDOUT';
-  #|    }
-  #|    return {
-  #|      pid: 0,
-  #|      output: [null, stdout, stderr],
-  #|      stdout,
-  #|      stderr,
-  #|      status: raw.status === -1 ? null : Number(raw.status),
-  #|      signal: raw.signal ? String(raw.signal) : null,
-  #|      error,
-  #|    };
-  #|  }
-  #|  const childProcessMod = {
-  #|    spawnSync(exe, args, opts) {
-  #|      if (args && !Array.isArray(args)) { opts = args; args = []; }
-  #|      return runSpawnSync(exe, args || [], opts || {});
-  #|    },
-  #|    execFileSync(exe, args, opts) {
-  #|      if (args && !Array.isArray(args)) { opts = args; args = []; }
-  #|      const r = runSpawnSync(exe, args || [], opts || {});
-  #|      if (r.error) throw r.error;
-  #|      if (r.status !== 0) {
-  #|        const err = new Error(`Command failed: ${exe} (status=${r.status})`);
-  #|        err.status = r.status;
-  #|        err.stdout = r.stdout;
-  #|        err.stderr = r.stderr;
-  #|        throw err;
-  #|      }
-  #|      return r.stdout;
-  #|    },
-  #|    execFile(exe, args, opts, cb) {
-  #|      let a = [];
-  #|      let o = {};
-  #|      let callback = cb;
-  #|      if (typeof args === 'function') { callback = args; }
-  #|      else if (Array.isArray(args)) {
-  #|        a = args;
-  #|        if (typeof opts === 'function') callback = opts;
-  #|        else if (opts && typeof opts === 'object') o = opts;
-  #|      } else if (args && typeof args === 'object') {
-  #|        o = args;
-  #|        if (typeof opts === 'function') callback = opts;
-  #|      }
-  #|      const child = new EventEmitter();
-  #|      setTimeout(() => {
-  #|        const r = runSpawnSync(exe, a, { encoding: 'utf8', ...o });
-  #|        let err = r.error || null;
-  #|        if (!err && r.status !== 0) {
-  #|          err = new Error(`Command failed: ${exe} (status=${r.status})`);
-  #|          err.code = r.status;
-  #|        }
-  #|        if (typeof callback === 'function') callback(err, r.stdout, r.stderr);
-  #|        child.emit('exit', r.status, r.signal);
-  #|        child.emit('close', r.status, r.signal);
-  #|      }, 0);
-  #|      return child;
-  #|    },
-  #|    spawn(exe, args, opts) {
-  #|      if (args && !Array.isArray(args)) { opts = args; args = []; }
-  #|      const child = new EventEmitter();
-  #|      child.stdout = new EventEmitter();
-  #|      child.stderr = new EventEmitter();
-  #|      child.stdin = { write() { return false; }, end() {} };
-  #|      child.kill = () => {};
-  #|      setTimeout(() => {
-  #|        const r = runSpawnSync(exe, args || [], opts || {});
-  #|        if (r.stdout && r.stdout.length) child.stdout.emit('data', r.stdout);
-  #|        if (r.stderr && r.stderr.length) child.stderr.emit('data', r.stderr);
-  #|        child.stdout.emit('end');
-  #|        child.stderr.emit('end');
-  #|        if (r.error) child.emit('error', r.error);
-  #|        child.emit('exit', r.status, r.signal);
-  #|        child.emit('close', r.status, r.signal);
-  #|      }, 0);
-  #|      return child;
-  #|    },
-  #|  };
-  #|
-  #|  function deepEqualImpl(a, b) {
-  #|    if (Object.is(a, b)) return true;
-  #|    if (typeof a !== typeof b || a === null || b === null) return false;
-  #|    if (Array.isArray(a) || Array.isArray(b)) {
-  #|      if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
-  #|      for (let i = 0; i < a.length; i++) if (!deepEqualImpl(a[i], b[i])) return false;
-  #|      return true;
-  #|    }
-  #|    if (typeof a === 'object') {
-  #|      const ka = Object.keys(a);
-  #|      const kb = Object.keys(b);
-  #|      if (ka.length !== kb.length) return false;
-  #|      for (const k of ka) {
-  #|        if (!Object.prototype.hasOwnProperty.call(b, k) || !deepEqualImpl(a[k], b[k])) return false;
-  #|      }
-  #|      return true;
-  #|    }
-  #|    return false;
-  #|  }
-  #|  function assertFn(val, msg) {
-  #|    if (!val) throw new Error(msg || `AssertionError: expected truthy value, got ${val}`);
-  #|  }
-  #|  assertFn.ok = assertFn;
-  #|  assertFn.strictEqual = (a, b, msg) => {
-  #|    if (!Object.is(a, b)) throw new Error(msg || `AssertionError: ${JSON.stringify(a)} !== ${JSON.stringify(b)}`);
-  #|  };
-  #|  assertFn.equal = assertFn.strictEqual;
-  #|  assertFn.notStrictEqual = (a, b, msg) => {
-  #|    if (Object.is(a, b)) throw new Error(msg || `AssertionError: expected values to differ (${JSON.stringify(a)})`);
-  #|  };
-  #|  assertFn.notEqual = assertFn.notStrictEqual;
-  #|  assertFn.deepStrictEqual = (a, b, msg) => {
-  #|    if (!deepEqualImpl(a, b)) throw new Error(msg || `AssertionError: deepStrictEqual failed`);
-  #|  };
-  #|  assertFn.deepEqual = assertFn.deepStrictEqual;
-  #|  assertFn.match = (str, re, msg) => {
-  #|    if (!re.test(String(str))) throw new Error(msg || `AssertionError: ${str} did not match ${re}`);
-  #|  };
-  #|  assertFn.doesNotMatch = (str, re, msg) => {
-  #|    if (re.test(String(str))) throw new Error(msg || `AssertionError: ${str} unexpectedly matched ${re}`);
-  #|  };
-  #|  assertFn.ifError = (err) => { if (err !== null && err !== undefined) throw err; };
-  #|  assertFn.fail = (msg) => { throw new Error(msg || 'AssertionError: fail'); };
-  #|  assertFn.throws = (fn, msg) => {
-  #|    let threw = false;
-  #|    try { fn(); } catch { threw = true; }
-  #|    if (!threw) throw new Error(msg || 'AssertionError: missing expected exception');
-  #|  };
-  #|  assertFn.strict = assertFn;
-  #|  const assertMod = assertFn;
-  #|
-  #|  const promisifyCustom = Symbol.for('nodejs.util.promisify.custom');
-  #|  const inspectCustom = Symbol.for('nodejs.util.inspect.custom');
-  #|  function utilInspect(v) { return formatArg(v); }
-  #|  utilInspect.custom = inspectCustom;
-  #|  function utilPromisify(fn) {
-  #|    if (fn && typeof fn[promisifyCustom] === 'function') return fn[promisifyCustom];
-  #|    return (...args) => new Promise((res, rej) => fn(...args, (e, v) => (e ? rej(e) : res(v))));
-  #|  }
-  #|  utilPromisify.custom = promisifyCustom;
-  #|  const utilMod = {
-  #|    format: (...a) => a.map(formatArg).join(' '),
-  #|    inspect: utilInspect,
-  #|    promisify: utilPromisify,
-  #|    callbackify: (fn) => (...args) => {
-  #|      const cb = args.pop();
-  #|      Promise.resolve().then(() => fn(...args)).then((v) => cb(null, v), (e) => cb(e));
-  #|    },
-  #|    inherits: (ctor, superCtor) => {
-  #|      if (ctor && superCtor) {
-  #|        ctor.super_ = superCtor;
-  #|        Object.setPrototypeOf(ctor.prototype, superCtor.prototype);
-  #|      }
-  #|    },
-  #|    deprecate: (fn) => fn,
-  #|    debuglog: () => () => {},
-  #|    TextEncoder: globalThis.TextEncoder,
-  #|    TextDecoder: globalThis.TextDecoder,
-  #|    isArray: Array.isArray,
-  #|    isBuffer: BufferImpl.isBuffer,
-  #|    isDate: (v) => v instanceof Date,
-  #|    isError: (v) => v instanceof Error,
-  #|    isFunction: (v) => typeof v === 'function',
-  #|    isNull: (v) => v === null,
-  #|    isNullOrUndefined: (v) => v === null || v === undefined,
-  #|    isObject: (v) => typeof v === 'object' && v !== null,
-  #|    isRegExp: (v) => v instanceof RegExp,
-  #|    isString: (v) => typeof v === 'string',
-  #|    isUndefined: (v) => v === undefined,
-  #|    types: {
-  #|      isUint8Array: (v) => v instanceof Uint8Array,
-  #|      isDate: (v) => v instanceof Date,
-  #|      isRegExp: (v) => v instanceof RegExp,
-  #|      isPromise: (v) => v instanceof Promise,
-  #|      isArrayBuffer: (v) => v instanceof ArrayBuffer,
-  #|      isMap: (v) => v instanceof Map,
-  #|      isSet: (v) => v instanceof Set,
-  #|      isNativeError: (v) => v instanceof Error,
-  #|    },
-  #|  };
-  #|  const timersPromisesMod = {
-  #|    setTimeout: (ms = 0, val) => new Promise((res) => setTimeout(() => res(val), ms)),
-  #|    setImmediate: (val) => new Promise((res) => setImmediate(() => res(val))),
-  #|  };
-  #|  const timersMod = {
-  #|    setTimeout: globalThis.setTimeout,
-  #|    clearTimeout: globalThis.clearTimeout,
-  #|    setInterval: globalThis.setInterval,
-  #|    clearInterval: globalThis.clearInterval,
-  #|    setImmediate: globalThis.setImmediate,
-  #|    clearImmediate: globalThis.clearImmediate,
-  #|    promises: timersPromisesMod,
-  #|  };
-  #|  class StringDecoder {
-  #|    constructor(enc = 'utf8') { this.encoding = String(enc || 'utf8').toLowerCase(); }
-  #|    write(buf) { return BufferImpl.isBuffer(buf) ? buf.toString(this.encoding) : BufferImpl.from(buf).toString(this.encoding); }
-  #|    end(buf) { return buf !== undefined ? this.write(buf) : ''; }
-  #|  }
-  #|  const stringDecoderMod = { StringDecoder };
 }
 
 ///|
