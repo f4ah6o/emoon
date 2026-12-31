@@ -4,15 +4,20 @@ package "f4ah6o/emoon/electron_v2"
 import {
   "f4ah6o/emoon/assets",
   "f4ah6o/emoon/display_list",
-  "f4ah6o/emoon/gpui_rs",
-  "f4ah6o/emoon/libnode_ffi",
+  "f4ah6o/gpui/platform",
   "moonbitlang/core/debug",
 }
 
 // Values
+pub fn active_preload_backend_name() -> String
+
+pub fn active_renderer_backend_name() -> String
+
 pub fn allow_tool_for_runtime_role(String, String) -> Result[Unit, String]
 
 pub fn authorize_network_request(ScopedSessionAuth?, UInt64, String, Bool, Bool) -> Result[String?, String]
+
+pub fn clear_bridge_dirty(UInt64) -> Unit
 
 pub fn clipboard_write_text(String) -> Result[Unit, String]
 
@@ -36,6 +41,10 @@ pub fn react19_dom_bootstrap_js() -> String
 
 pub fn redact_sensitive_summary(String) -> String
 
+pub fn register_preload_backend(RendererBackend?) -> Unit
+
+pub fn register_renderer_backend(RendererBackend?) -> Unit
+
 pub fn resolve_app_manifest(@assets.Vfs) -> Result[AppManifest, String]
 
 pub fn resolve_app_manifest_dir(String) -> Result[AppManifest, String]
@@ -51,6 +60,10 @@ pub fn svg_parser_js() -> String
 pub fn tray_create() -> Result[Unit, String]
 
 pub fn unimplemented_electron_api(String, String) -> Result[Unit, String]
+
+pub fn v8_preload_contexts_created_total() -> Int
+
+pub fn v8_renderer_contexts_created_total() -> Int
 
 pub fn verify_manifest_json(@assets.Vfs, String) -> Result[Int32, Array[String]]
 
@@ -200,8 +213,10 @@ pub struct ElectronV2Runtime {
   vfs : @assets.Vfs
   app_dir : String?
   windows : Map[UInt64, ManagedWindow]
+  gpui_to_window_id : Map[Int64, UInt64]
   registered_schemes : Array[String]
   mut next_window_id : UInt64
+  mut next_image_id : UInt
   mut shutting_down : Bool
   mut session_auth : ScopedSessionAuth?
 }
@@ -212,20 +227,24 @@ pub fn ElectronV2Runtime::expose_in_main_world(Self, UInt64, String, String) -> 
 pub fn ElectronV2Runtime::gpui_backend_name(Self) -> Result[String, String]
 pub fn ElectronV2Runtime::has_scheme(Self, String) -> Bool
 pub fn ElectronV2Runtime::load_url(Self, UInt64, String) -> Result[Unit, String]
+pub fn ElectronV2Runtime::poll_event(Self) -> NativeEvent?
 pub fn ElectronV2Runtime::read_resource_utf8(Self, String) -> String?
-pub fn ElectronV2Runtime::register_image(Self, Bytes, Int32, Int32) -> Result[UInt32, String]
+pub fn ElectronV2Runtime::register_image(Self, Bytes, Int, Int) -> Result[UInt, String]
 pub fn ElectronV2Runtime::register_scheme(Self, String) -> Unit
 pub fn ElectronV2Runtime::shutdown(Self) -> Result[Unit, String]
-pub fn ElectronV2Runtime::start(@assets.Vfs, worker_threads? : Int32, app_dir? : String?, native_window? : Bool) -> Result[Self, String]
-pub fn ElectronV2Runtime::window_capture_rgba(Self, UInt64, Int32, Int32) -> Result[FixedArray[Byte], String]
-pub fn ElectronV2Runtime::window_count(Self) -> Int32
+pub fn ElectronV2Runtime::start(@assets.Vfs, worker_threads? : Int, app_dir? : String?, native_window? : Bool) -> Result[Self, String]
+pub fn ElectronV2Runtime::v8_preload_contexts_created(Self) -> Int
+pub fn ElectronV2Runtime::v8_renderer_contexts_created(Self) -> Int
+pub fn ElectronV2Runtime::window_capture_rgba(Self, UInt64, Int, Int) -> Result[FixedArray[Byte], String]
+pub fn ElectronV2Runtime::window_count(Self) -> Int
 pub fn ElectronV2Runtime::window_get_bounding_client_rect(Self, UInt64, String) -> Result[@display_list.LayoutBox?, String]
 pub fn ElectronV2Runtime::window_hit_test_id(Self, UInt64, Double, Double) -> Result[String?, String]
 pub fn ElectronV2Runtime::window_ime_commit(Self, UInt64, String) -> Result[String, String]
 pub fn ElectronV2Runtime::window_ime_update(Self, UInt64, String, Double, Double, Double) -> Result[Unit, String]
-pub fn ElectronV2Runtime::window_render_to_gpui(Self, UInt64) -> Result[Int32, String]
+pub fn ElectronV2Runtime::window_render_to_gpui(Self, UInt64) -> Result[Int, String]
 pub fn ElectronV2Runtime::window_set_html(Self, UInt64, String, css? : Array[String]) -> Result[Unit, String]
 pub fn ElectronV2Runtime::window_set_scroll(Self, UInt64, Double, Double) -> Result[Unit, String]
+pub fn ElectronV2Runtime::window_set_title(Self, UInt64, String) -> Result[Unit, String]
 pub fn ElectronV2Runtime::window_set_visible(Self, UInt64, Bool) -> Result[Unit, String]
 
 pub(all) struct IpcPending {
@@ -256,10 +275,17 @@ pub(all) struct IpcSender {
 
 pub struct ManagedWindow {
   id : UInt64
-  gpui_window : @gpui_rs.GpuiWindow
-  mut isolate : @libnode_ffi.V8Isolate
-  mut preload_ctx : @libnode_ffi.V8Context
-  mut renderer_ctx : @libnode_ffi.V8Context
+  gpui_window : @platform.WindowId
+  mut surface_w : Int
+  mut surface_h : Int
+  mut last_capture_w : Int
+  mut last_capture_h : Int
+  mut last_capture_rgba : FixedArray[Byte]?
+  mut preload_realm : RendererRealm?
+  mut renderer_realm : RendererRealm?
+  mut bridge_installed : Bool
+  mut bridge_token : String
+  mut flushing_bridge : Bool
   layout : @display_list.LiveDomLayout
   mut css : Array[String]
   dom_ime : DomImeState
@@ -269,16 +295,66 @@ pub struct ManagedWindow {
   mut current_url : String
   mut closed : Bool
   mut visible : Bool
+  mut redraw_pending : Bool
 }
 pub fn ManagedWindow::add_ipc_pending(Self, UInt64, IpcPending) -> Unit
 pub fn ManagedWindow::begin_document(Self) -> Result[Unit, String]
 pub fn ManagedWindow::commit_url(Self, String) -> Unit
+pub fn ManagedWindow::defer_layout_resync(Self) -> Unit
 pub fn ManagedWindow::discard_document(Self) -> Result[Unit, String]
+pub fn ManagedWindow::expose_serialized_bridge(Self, String, String) -> Result[Unit, String]
+pub fn ManagedWindow::flush_bridge_settlements(Self) -> Bool
 pub fn ManagedWindow::get_ipc_pending(Self, UInt64) -> IpcPending?
+pub fn ManagedWindow::has_custom_preload_realm(Self) -> Bool
+pub fn ManagedWindow::has_custom_renderer_realm(Self) -> Bool
 pub fn ManagedWindow::ipc_document_token(Self) -> UInt64
-pub fn ManagedWindow::ipc_pending_count(Self) -> Int32
+pub fn ManagedWindow::ipc_pending_count(Self) -> Int
+pub fn ManagedWindow::perform_microtask_checkpoint(Self) -> Result[Unit, String]
+pub fn ManagedWindow::preload_backend_name(Self) -> String
+pub fn ManagedWindow::preload_drain_microtasks(Self) -> Result[Unit, String]
+pub fn ManagedWindow::preload_eval_json(Self, String, String) -> String?
+pub fn ManagedWindow::preload_eval_script(Self, String, String) -> Result[Unit, String]
+pub fn ManagedWindow::preload_install_host_function(Self, String, (String) -> String) -> Bool
+pub fn ManagedWindow::preload_install_send_sync(Self, (String) -> String) -> Bool
 pub fn ManagedWindow::remove_ipc_pending(Self, UInt64) -> Unit
+pub fn ManagedWindow::renderer_backend_name(Self) -> String
+pub fn ManagedWindow::renderer_eval_json(Self, String, String) -> String?
+pub fn ManagedWindow::renderer_eval_script(Self, String, String) -> Result[Unit, String]
+pub fn ManagedWindow::renderer_eval_module(Self, String, String) -> Result[Unit, String]
+pub fn ManagedWindow::renderer_install_host_function(Self, String, (String) -> String) -> Bool
+pub fn ManagedWindow::renderer_install_measure(Self, (String) -> String) -> Bool
+pub fn ManagedWindow::renderer_register_module(Self, String, String, String, String) -> Result[Unit, String]
+pub fn ManagedWindow::renderer_set_module_resolver(Self, ((String, String) -> (String, String)?)?) -> Unit
 pub fn ManagedWindow::set_ipc_document(Self, UInt64) -> Unit
+pub fn ManagedWindow::sync_scroll_metrics(Self) -> Bool
+pub fn ManagedWindow::take_layout_resync(Self) -> Bool
+
+pub(all) struct NativeEvent {
+  window_id : UInt64
+  kind : Int
+  x : Double
+  y : Double
+  button : Int
+  key_flags : Int
+}
+
+pub(all) struct RendererBackend {
+  name : String
+  create_realm : () -> Result[RendererRealm, String]
+}
+
+pub(all) struct RendererRealm {
+  backend_name : String
+  eval_script : (String, String) -> Result[Unit, String]
+  eval_module : (String, String) -> Result[Unit, String]
+  register_module : (String, String, String, String) -> Result[Unit, String]
+  set_module_resolver : (((String, String) -> (String, String)?)?) -> Unit
+  eval_json : (String, String) -> String?
+  install_measure : ((String) -> String) -> Bool
+  install_host_function : (String, (String) -> String) -> Bool
+  drain_microtasks : () -> Result[Unit, String]
+  dispose : () -> Unit
+}
 
 #derive(Eq, @debug.Debug)
 pub(all) struct MenuItemSpec {

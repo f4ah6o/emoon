@@ -97,7 +97,7 @@ fn renderer_resource_transport_valid(
 
 ///|
 fn renderer_resource_checkpoint(win : @electron_v2.ManagedWindow) -> Unit {
-  // V8 kAuto microtask policy drains the entire microtask queue recursively in one checkpoint.
+  // Drain the heme microtask queue recursively in one checkpoint.
   ignore(win.perform_microtask_checkpoint())
 }
 

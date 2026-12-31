@@ -269,9 +269,9 @@ pub fn ManagedWindow::renderer_install_measure(
 }
 
 ///|
-/// Drain microtasks in the preload realm (V8 or custom) and, when a non-V8
-/// RendererRealm is active, flush explicit serialized contextBridge
-/// settlements/callbacks and drain Renderer microtasks in lockstep.
+/// Drain microtasks in the preload realm and, when a RendererRealm is active,
+/// flush explicit serialized contextBridge settlements/callbacks and drain
+/// Renderer microtasks in lockstep.
 pub fn ManagedWindow::perform_microtask_checkpoint(
   self : ManagedWindow,
 ) -> Result[Unit, String] {

@@ -165,7 +165,7 @@ fn ipc_settle_preload(
     Ok(_) => true
     Err(_) => false
   }
-  // V8 kAuto microtask policy drains the entire microtask queue recursively in one checkpoint.
+  // Drain the heme microtask queue recursively in one checkpoint.
   ignore(win.perform_microtask_checkpoint())
   match win.preload_eval_json("__emoonTakeIpcOutcomes()", "<ipc-outcome>") {
     Some(outcomes_json) =>
@@ -428,7 +428,7 @@ fn ipc_handle_notification(
     }
     return false
   }
-  // V8 kAuto microtask policy drains the entire microtask queue recursively in one checkpoint.
+  // Drain the heme microtask queue recursively in one checkpoint.
   ignore(win.perform_microtask_checkpoint())
   match win.preload_eval_json(
     "__emoonTakeIpcNotifyOutcomes()",

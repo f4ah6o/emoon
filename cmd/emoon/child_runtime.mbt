@@ -10,15 +10,15 @@
 /// Guarantees:
 /// - Zero app-specific paths in `emoon` core.
 /// - Non-script flags (`-e`, `-p`, `-v`, `-h`, `-c`) bypass disk checks and
-///   stay on embedded `libnode` (preserving `node_mode_reentry.mjs`).
-/// - Unselected scripts stay on embedded `libnode`.
+///   stay on embedded `heme` (preserving `node_mode_reentry.mjs`).
+/// - Unselected scripts stay on embedded `heme`.
 /// - When `EMOON_REQUIRE_CHILD_RUNTIME_HANDOFF` is set (`"1"` or a
 ///   comma-separated list of entry suffixes), matching entries MUST hand off
 ///   and fail closed (exit 127) if the config is missing, invalid, or does not
-///   match the entry — never falling back silently to `libnode`.
+///   match the entry — never falling back silently to `heme`.
 /// - Matched entries fail closed (exit 127) if the config or helper is missing,
 ///   unsafe, non-executable, or fails SHA-256 verification; never falls back to
-///   `libnode`.
+///   `heme`.
 
 ///|
 extern "C" fn c_packed_child_runtime_config() -> Bytes = "emoon_packed_child_runtime_config"
