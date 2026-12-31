@@ -264,3 +264,106 @@ test "heme renderer set_module_resolver resolves unpreloaded relative modules on
     Some("42"),
   )
 }
+
+///|
+test "heme renderer ESM transformer handles ES2022 string names, import attributes, regex control parens, methods, templates, and shebang" {
+  let realm = match create_heme_renderer_realm() {
+    Ok(r) => r
+    Err(e) => fail(e)
+  }
+  defer {
+    (realm.dispose)()
+  }
+  let dep_src =
+    #|#!/usr/bin/env node
+    #|const val = 7;
+    #|const pair = 35;
+    #|export { val as "default", pair as "a,b" };
+    #|export function* gen() { yield 10; }
+  assert_true(
+    (realm.register_module)(
+      "file:///app/modern.js",
+      "./dep.js",
+      "file:///app/dep.js",
+      dep_src,
+    )
+      is Ok(_),
+  )
+  assert_true(
+    (realm.register_module)(
+      "file:///app/modern.js",
+      "./side.js",
+      "file:///app/side.js",
+      "globalThis.__sideRan = true;",
+    )
+      is Ok(_),
+  )
+  assert_true(
+    (realm.register_module)(
+      "file:///app/modern.js",
+      "./lazy.js",
+      "file:///app/lazy.js",
+      "export const v = 'ok';",
+    )
+      is Ok(_),
+  )
+  let entry =
+    #|#!/usr/bin/env node
+    #|import "./side.js" with { type: "json" };
+    #|import { "default" as defVal, "a,b" as pairVal, gen } from "./dep.js" assert { type: "json" };
+    #|const helper = { export: 1, import(x) { return x + 2; } };
+    #|class Importer { import(x) { return x + 3; } }
+    #|let idx = 10;
+    #|const half = idx++ / 2;
+    #|let reHit = false;
+    #|if (half === 5) reHit = /don't/.test("don't");
+    #|const tplUrl = `${import.meta.url}`;
+    #|const dynP = import("./lazy.js");
+    #|globalThis.__modern = {
+    #|  sum: defVal + pairVal,
+    #|  genVal: gen().next().value,
+    #|  helperVal: helper.import(4),
+    #|  classVal: new Importer().import(5),
+    #|  reHit,
+    #|  tplUrl,
+    #|  sideRan: !!globalThis.__sideRan,
+    #|};
+    #|dynP.then(m => { globalThis.__modernLazy = m.v; });
+  match (realm.eval_module)(entry, "file:///app/modern.js") {
+    Ok(_) => ()
+    Err(e) => fail(e)
+  }
+  assert_true((realm.drain_microtasks)() is Ok(_))
+  assert_eq(
+    (realm.eval_json)("globalThis.__modern.sum", "<check>"),
+    Some("42"),
+  )
+  assert_eq(
+    (realm.eval_json)("globalThis.__modern.genVal", "<check>"),
+    Some("10"),
+  )
+  assert_eq(
+    (realm.eval_json)("globalThis.__modern.helperVal", "<check>"),
+    Some("6"),
+  )
+  assert_eq(
+    (realm.eval_json)("globalThis.__modern.classVal", "<check>"),
+    Some("8"),
+  )
+  assert_eq(
+    (realm.eval_json)("globalThis.__modern.reHit", "<check>"),
+    Some("true"),
+  )
+  assert_eq(
+    (realm.eval_json)("globalThis.__modern.tplUrl", "<check>"),
+    Some("\"file:///app/modern.js\""),
+  )
+  assert_eq(
+    (realm.eval_json)("globalThis.__modern.sideRan", "<check>"),
+    Some("true"),
+  )
+  assert_eq(
+    (realm.eval_json)("globalThis.__modernLazy", "<check>"),
+    Some("\"ok\""),
+  )
+}

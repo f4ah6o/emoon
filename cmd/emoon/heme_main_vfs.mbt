@@ -198,14 +198,27 @@ fn heme_main_module_loader_js() -> String {
   #|          Object.defineProperty(mod.exports, '__esModule', { value: true });
   #|          const importSync = (_parentUrl, spec) => wrapEsmNamespace(localReq(spec));
   #|          const importAsync = (_parentUrl, spec) => Promise.resolve().then(() => importSync(_parentUrl, spec));
-  #|          const fn = new Function('__exports', '__emoonImport', '__emoonDynImport', 'exports', 'require', 'module', '__filename', '__dirname', code);
+  #|          let fn;
+  #|          try {
+  #|            fn = new Function('__exports', '__emoonImport', '__emoonDynImport', 'exports', 'require', 'module', '__filename', '__dirname', code);
+  #|          } catch (compileErr) {
+  #|            rawStderr(`emoon: heme esm compile error file=${absPath} bytes=${code.length}: ${compileErr && compileErr.message ? compileErr.message : compileErr}\n`);
+  #|            throw compileErr;
+  #|          }
   #|          const t2 = trace ? nowMs() : 0;
   #|          if (trace && (traceThis || src.length > 65536)) rawStderr(`EMOON_PROFILE module.compile file=${absPath} ms=${Math.round(t2 - t1)}\n`);
   #|          fn(mod.exports, importSync, importAsync, mod.exports, localReq, mod, absPath, dir);
   #|          const t3 = trace ? nowMs() : 0;
   #|          if (trace && (traceThis || src.length > 65536)) rawStderr(`EMOON_PROFILE module.exec file=${absPath} ms=${Math.round(t3 - t2)}\n`);
   #|        } else {
-  #|          const fn = new Function('exports', 'require', 'module', '__filename', '__dirname', src);
+  #|          const cjsSrc = src.startsWith('#!') ? src.slice(src.indexOf('\n') >= 0 ? src.indexOf('\n') : src.length) : src;
+  #|          let fn;
+  #|          try {
+  #|            fn = new Function('exports', 'require', 'module', '__filename', '__dirname', cjsSrc);
+  #|          } catch (compileErr) {
+  #|            rawStderr(`emoon: heme cjs compile error file=${absPath} bytes=${cjsSrc.length}: ${compileErr && compileErr.message ? compileErr.message : compileErr}\n`);
+  #|            throw compileErr;
+  #|          }
   #|          const t2 = trace ? nowMs() : 0;
   #|          if (trace && (traceThis || src.length > 65536)) rawStderr(`EMOON_PROFILE module.compile file=${absPath} ms=${Math.round(t2 - t1)}\n`);
   #|          fn(mod.exports, localReq, mod, absPath, dir);
