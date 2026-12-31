@@ -7,7 +7,7 @@
  */
 
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
+import { spawn } from 'node:child_process'
 import http from 'node:http'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -225,13 +225,29 @@ console.log('PR7_NODE_CLI_ALL_PASS');
 `,
   )
 
-  const runRes = spawnSync(binaryPath, [testScript], {
-    encoding: 'utf8',
-    timeout: 20000,
-    env: {
-      ...process.env,
-      ELECTRON_RUN_AS_NODE: '1',
-    },
+  const runRes = await new Promise((resolveRun, rejectRun) => {
+    const child = spawn(binaryPath, [testScript], {
+      env: {
+        ...process.env,
+        ELECTRON_RUN_AS_NODE: '1',
+      },
+    })
+    let stdout = ''
+    let stderr = ''
+    child.stdout.on('data', (d) => { stdout += d.toString('utf8') })
+    child.stderr.on('data', (d) => { stderr += d.toString('utf8') })
+    const timer = setTimeout(() => {
+      child.kill('SIGKILL')
+      resolveRun({ status: null, stdout, stderr: stderr + '\n[timed out after 20000ms]' })
+    }, 20000)
+    child.on('error', (err) => {
+      clearTimeout(timer)
+      rejectRun(err)
+    })
+    child.on('close', (code) => {
+      clearTimeout(timer)
+      resolveRun({ status: code, stdout, stderr })
+    })
   })
   assert.equal(runRes.status, 0, `emoon CLI PR7 test failed:\nstdout:\n${runRes.stdout}\nstderr:\n${runRes.stderr}`)
   assert.match(runRes.stdout, /PR7_NODE_CLI_ALL_PASS/)

@@ -337,6 +337,11 @@ fn heme_main_module_loader_js() -> String {
   #|      moduleCache[absPath] = mod;
   #|      try {
   #|        if (traceThis) rawStderr(`EMOON_PROFILE module.begin file=${absPath}\n`);
+  #|        if (absPath.endsWith('.node')) {
+  #|          const err = new Error(`emoon: native addon (.node) loading is not supported in heme standalone mode: ${absPath}`);
+  #|          err.code = 'ERR_DLOPEN_FAILED';
+  #|          throw err;
+  #|        }
   #|        const src = fsMod.readFileSync(absPath, 'utf8');
   #|        if (absPath.endsWith('.json')) {
   #|          mod.exports = JSON.parse(src);
