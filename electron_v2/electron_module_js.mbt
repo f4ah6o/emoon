@@ -437,19 +437,22 @@ pub fn electron_virtual_module_js() -> String {
     #|  }
     #|  function encodeBase64(bytes) {
     #|    const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
-    #|    let out = '';
+    #|    const parts = [];
+    #|    let chunk = '';
     #|    for (let i = 0; i < bytes.length; i += 3) {
     #|      const a = bytes[i];
     #|      const hasB = i + 1 < bytes.length;
     #|      const hasC = i + 2 < bytes.length;
     #|      const b = hasB ? bytes[i + 1] : 0;
     #|      const c = hasC ? bytes[i + 2] : 0;
-    #|      out += alphabet[a >> 2];
-    #|      out += alphabet[((a & 3) << 4) | (b >> 4)];
-    #|      out += hasB ? alphabet[((b & 15) << 2) | (c >> 6)] : '=';
-    #|      out += hasC ? alphabet[c & 63] : '=';
+    #|      chunk += alphabet[a >> 2]
+    #|        + alphabet[((a & 3) << 4) | (b >> 4)]
+    #|        + (hasB ? alphabet[((b & 15) << 2) | (c >> 6)] : '=')
+    #|        + (hasC ? alphabet[c & 63] : '=');
+    #|      if (chunk.length >= 4096) { parts.push(chunk); chunk = ''; }
     #|    }
-    #|    return out;
+    #|    if (chunk.length > 0) parts.push(chunk);
+    #|    return parts.join('');
     #|  }
     #|  function normalizeHeaderMap(input) {
     #|    const out = Object.create(null);
@@ -474,6 +477,24 @@ pub fn electron_virtual_module_js() -> String {
     #|    let headers;
     #|    let bytes;
     #|    const statusText = typeof value.statusText === 'string' ? value.statusText : '';
+    #|    if (typeof value._bodyB64 === 'string' && typeof value._bodyByteLength === 'number' && value.headers && !value.bodyUsed) {
+    #|      status = Number(value.status);
+    #|      headers = normalizeHeaderMap(value.headers);
+    #|      value.bodyUsed = true;
+    #|      if (!Number.isInteger(status) || status < 100 || status > 599) {
+    #|        throw navigationError('ERR_INVALID_RESPONSE', 'Protocol response status is invalid');
+    #|      }
+    #|      if (value._bodyByteLength > NAVIGATION_BODY_LIMIT) {
+    #|        throw navigationError('ERR_INVALID_RESPONSE', 'Protocol response body is too large');
+    #|      }
+    #|      return {
+    #|        status,
+    #|        headers,
+    #|        statusText,
+    #|        bodyBase64: value._bodyB64,
+    #|        byteLength: value._bodyByteLength,
+    #|      };
+    #|    }
     #|    if (typeof value.arrayBuffer === 'function' && value.headers) {
     #|      status = Number(value.status);
     #|      headers = normalizeHeaderMap(value.headers);
@@ -673,30 +694,38 @@ pub fn electron_virtual_module_js() -> String {
     #|      byteLength: response.byteLength,
     #|    };
     #|  }
-    #|  function decodeBase64(text) {
+    #|  const B64_DECODE_LUT = new Int16Array(128).fill(-1);
+    #|  {
     #|    const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+    #|    for (let i = 0; i < alphabet.length; i++) B64_DECODE_LUT[alphabet.charCodeAt(i)] = i;
+    #|  }
+    #|  function decodeBase64(text) {
     #|    const clean = String(text).replace(/\s+/g, '');
     #|    if (clean.length % 4 !== 0) throw navigationError('ERR_INVALID_RESPONSE', 'Invalid protocol body encoding');
-    #|    const bytes = [];
+    #|    const out = new Uint8Array((clean.length / 4) * 3);
+    #|    let off = 0;
     #|    for (let i = 0; i < clean.length; i += 4) {
-    #|      const c0 = clean[i];
-    #|      const c1 = clean[i + 1];
-    #|      const c2 = clean[i + 2];
-    #|      const c3 = clean[i + 3];
-    #|      const v0 = alphabet.indexOf(c0);
-    #|      const v1 = alphabet.indexOf(c1);
-    #|      const v2 = c2 === '=' ? 0 : alphabet.indexOf(c2);
-    #|      const v3 = c3 === '=' ? 0 : alphabet.indexOf(c3);
-    #|      if (v0 < 0 || v1 < 0 || (c2 !== '=' && v2 < 0) || (c3 !== '=' && v3 < 0)) {
+    #|      const c0 = clean.charCodeAt(i);
+    #|      const c1 = clean.charCodeAt(i + 1);
+    #|      const c2 = clean.charCodeAt(i + 2);
+    #|      const c3 = clean.charCodeAt(i + 3);
+    #|      const v0 = c0 < 128 ? B64_DECODE_LUT[c0] : -1;
+    #|      const v1 = c1 < 128 ? B64_DECODE_LUT[c1] : -1;
+    #|      const v2 = c2 === 61 ? 0 : (c2 < 128 ? B64_DECODE_LUT[c2] : -1);
+    #|      const v3 = c3 === 61 ? 0 : (c3 < 128 ? B64_DECODE_LUT[c3] : -1);
+    #|      if (v0 < 0 || v1 < 0 || (c2 !== 61 && v2 < 0) || (c3 !== 61 && v3 < 0)) {
     #|        throw navigationError('ERR_INVALID_RESPONSE', 'Invalid protocol body encoding');
     #|      }
-    #|      bytes.push((v0 << 2) | (v1 >> 4));
-    #|      if (c2 !== '=') bytes.push(((v1 & 15) << 4) | (v2 >> 2));
-    #|      if (c3 !== '=') bytes.push(((v2 & 3) << 6) | v3);
+    #|      out[off++] = (v0 << 2) | (v1 >> 4);
+    #|      if (c2 !== 61) out[off++] = ((v1 & 15) << 4) | (v2 >> 2);
+    #|      if (c3 !== 61) out[off++] = ((v2 & 3) << 6) | v3;
     #|    }
-    #|    return new Uint8Array(bytes);
+    #|    return off === out.length ? out : out.subarray(0, off);
     #|  }
     #|  function responseText(response) {
+    #|    if (typeof globalThis.__emoonBase64ToUtf8 === 'function') {
+    #|      return globalThis.__emoonBase64ToUtf8(response.bodyBase64);
+    #|    }
     #|    return new TextDecoder('utf-8').decode(decodeBase64(response.bodyBase64));
     #|  }
     #|  async function collectNavigationBundle(target) {

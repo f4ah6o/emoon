@@ -250,7 +250,14 @@ test "split heme_main bootstrap and electron factory execute cleanly in heme rea
     #|        if (!r.ok || r.status !== 200 || !String(r.headers.get('content-type')).includes('text/html')) {
     #|          throw new Error('html fetch meta mismatch');
     #|        }
-    #|        const txt = await r.text();
+    #|        if (typeof r._bodyB64 !== 'string' || r._bodyByteLength !== 11) {
+    #|          throw new Error('expected lazy _bodyB64 fast path');
+    #|        }
+    #|        const wrapped = new globalThis.Response(r.body, { status: r.status, headers: r.headers });
+    #|        if (wrapped._bodyB64 !== r._bodyB64 || wrapped._bodyByteLength !== 11) {
+    #|          throw new Error('Response(res.body) did not preserve _bodyB64 fast path');
+    #|        }
+    #|        const txt = await wrapped.text();
     #|        if (txt !== '<h1>ok</h1>') throw new Error('html body mismatch: ' + txt);
     #|      }),
     #|      globalThis.fetch('file://' + binPath).then(async (r) => {

@@ -783,7 +783,8 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|  function bytesToBase64(u8) {
         #|    const len = u8.length;
         #|    if (len === 0) return '';
-        #|    let out = '';
+        #|    const parts = [];
+        #|    let chunk = '';
         #|    for (let i = 0; i < len; i += 3) {
         #|      const a = u8[i];
         #|      const hasB = i + 1 < len;
@@ -791,11 +792,13 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|      const hasC = i + 2 < len;
         #|      const c = hasC ? u8[i + 2] : 0;
         #|      const v = (a << 16) | (b << 8) | c;
-        #|      out += _b64Alphabet[(v >> 18) & 63] + _b64Alphabet[(v >> 12) & 63]
+        #|      chunk += _b64Alphabet[(v >> 18) & 63] + _b64Alphabet[(v >> 12) & 63]
         #|        + (hasB ? _b64Alphabet[(v >> 6) & 63] : '=')
         #|        + (hasC ? _b64Alphabet[v & 63] : '=');
+        #|      if (chunk.length >= 4096) { parts.push(chunk); chunk = ''; }
         #|    }
-        #|    return out;
+        #|    if (chunk.length > 0) parts.push(chunk);
+        #|    return parts.join('');
         #|  }
         #|  function toByteBuf(chunk, enc) {
         #|    if (BufferImpl.isBuffer(chunk)) return chunk;
@@ -1651,6 +1654,7 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|  }
         #|  function makeWebReadableBody(rawBody) {
         #|    if (rawBody === undefined || rawBody === null) return null;
+        #|    const resolveRaw = () => (typeof rawBody === 'function' ? rawBody() : rawBody);
         #|    return {
         #|      getReader() {
         #|        let done = false;
@@ -1658,7 +1662,7 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|          async read() {
         #|            if (done) return { done: true, value: undefined };
         #|            done = true;
-        #|            const value = await fetchBodyToBytes(rawBody);
+        #|            const value = await fetchBodyToBytes(resolveRaw());
         #|            return value.length > 0 ? { done: false, value } : { done: true, value: undefined };
         #|          },
         #|          releaseLock() {},
@@ -1672,7 +1676,7 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|          async next() {
         #|            if (done) return { done: true, value: undefined };
         #|            done = true;
-        #|            const value = await fetchBodyToBytes(rawBody);
+        #|            const value = await fetchBodyToBytes(resolveRaw());
         #|            return value.length > 0 ? { done: false, value } : { done: true, value: undefined };
         #|          },
         #|          async return() { done = true; return { done: true, value: undefined }; },
@@ -1771,21 +1775,58 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|      this.type = 'default';
         #|      this.redirected = false;
         #|      this.bodyUsed = false;
-        #|      this._body = body === undefined ? null : body;
+        #|      if (body && typeof body === 'object' && typeof body._emoonBodyB64 === 'string' && typeof body._emoonByteLength === 'number') {
+        #|        this._body = null;
+        #|        this._bodyB64 = body._emoonBodyB64;
+        #|        this._bodyByteLength = body._emoonByteLength;
+        #|      } else {
+        #|        this._body = body === undefined ? null : body;
+        #|        this._bodyB64 = null;
+        #|        this._bodyByteLength = 0;
+        #|      }
         #|    }
         #|    get ok() { return this.status >= 200 && this.status < 300; }
-        #|    get body() { return makeWebReadableBody(this._body); }
+        #|    get body() {
+        #|      if (this._bodyB64 !== null) {
+        #|        const b64 = this._bodyB64;
+        #|        const byteLen = this._bodyByteLength;
+        #|        const stream = makeWebReadableBody(() => {
+        #|          const buf = BufferImpl.from(b64, 'base64');
+        #|          return new Uint8Array(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength));
+        #|        });
+        #|        if (stream) {
+        #|          stream._emoonBodyB64 = b64;
+        #|          stream._emoonByteLength = byteLen;
+        #|        }
+        #|        return stream;
+        #|      }
+        #|      return makeWebReadableBody(this._body);
+        #|    }
         #|    async bytes() {
         #|      if (this.bodyUsed) throw new TypeError('Body has already been consumed');
         #|      this.bodyUsed = true;
+        #|      if (this._bodyB64 !== null) {
+        #|        const buf = BufferImpl.from(this._bodyB64, 'base64');
+        #|        return new Uint8Array(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength));
+        #|      }
         #|      return await fetchBodyToBytes(this._body);
         #|    }
         #|    async arrayBuffer() { const u8 = await this.bytes(); return u8.buffer; }
-        #|    async text() { return _fetchTd.decode(await this.bytes()); }
+        #|    async text() {
+        #|      if (this._bodyB64 !== null && typeof globalThis.__emoonBase64ToUtf8 === 'function') {
+        #|        if (this.bodyUsed) throw new TypeError('Body has already been consumed');
+        #|        this.bodyUsed = true;
+        #|        return globalThis.__emoonBase64ToUtf8(this._bodyB64);
+        #|      }
+        #|      return _fetchTd.decode(await this.bytes());
+        #|    }
         #|    async json() { return JSON.parse(await this.text()); }
         #|    clone() {
         #|      if (this.bodyUsed) throw new TypeError('Body has already been consumed');
-        #|      return new ResponseImpl(this._body, { status: this.status, statusText: this.statusText, headers: new HeadersImpl(this.headers) });
+        #|      const copy = new ResponseImpl(this._body, { status: this.status, statusText: this.statusText, headers: new HeadersImpl(this.headers) });
+        #|      copy._bodyB64 = this._bodyB64;
+        #|      copy._bodyByteLength = this._bodyByteLength;
+        #|      return copy;
         #|    }
         #|    static json(data, init = {}) {
         #|      const opts = init && typeof init === 'object' ? { ...init } : {};
@@ -1851,21 +1892,32 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|      const u = new globalThis.URL(currentUrl);
         #|      if (u.protocol === 'file:') {
         #|        const filePath = fileURLToPath(u);
-        #|        let bytes = null;
         #|        if (typeof rawFsReadB64 === 'function') {
         #|          const res = rawFsReadB64(filePath);
         #|          if (res && res[0] === '1') {
-        #|            const buf = BufferImpl.from(res.slice(1), 'base64');
-        #|            bytes = new Uint8Array(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength));
+        #|            const b64 = res.slice(1);
+        #|            const pad = b64.endsWith('==') ? 2 : (b64.endsWith('=') ? 1 : 0);
+        #|            const byteLen = Math.max(0, Math.floor((b64.length * 3) / 4) - pad);
+        #|            const resp = new ResponseImpl(null, {
+        #|              status: 200,
+        #|              statusText: 'OK',
+        #|              headers: {
+        #|                'content-type': mimeForPath(filePath),
+        #|                'content-length': String(byteLen),
+        #|              },
+        #|            });
+        #|            resp._bodyB64 = b64;
+        #|            resp._bodyByteLength = byteLen;
+        #|            resp.url = currentUrl;
+        #|            return resp;
         #|          }
         #|        }
-        #|        if (bytes === null) {
-        #|          try {
-        #|            const buf = fsMod.readFileSync(filePath);
-        #|            bytes = new Uint8Array(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength));
-        #|          } catch {
-        #|            throw new TypeError(`Failed to fetch file URL: ${currentUrl}`);
-        #|          }
+        #|        let bytes = null;
+        #|        try {
+        #|          const buf = fsMod.readFileSync(filePath);
+        #|          bytes = new Uint8Array(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength));
+        #|        } catch {
+        #|          throw new TypeError(`Failed to fetch file URL: ${currentUrl}`);
         #|        }
         #|        const resp = new ResponseImpl(bytes, {
         #|          status: 200,

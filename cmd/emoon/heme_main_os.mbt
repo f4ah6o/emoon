@@ -29,6 +29,48 @@ fn parse_int_decimal(s : String) -> Int {
 }
 
 ///|
+fn b64_val(ch : Int) -> Int {
+  if ch >= 65 && ch <= 90 {
+    ch - 65
+  } else if ch >= 97 && ch <= 122 {
+    ch - 97 + 26
+  } else if ch >= 48 && ch <= 57 {
+    ch - 48 + 52
+  } else if ch == 43 {
+    62
+  } else if ch == 47 {
+    63
+  } else {
+    -1
+  }
+}
+
+///|
+fn decode_base64_to_utf8(b64 : String) -> String {
+  let len = b64.length()
+  let out : Array[Byte] = Array::new(capacity=(len / 4) * 3)
+  let mut acc = 0
+  let mut bits = 0
+  for i = 0; i < len; i = i + 1 {
+    let ch = b64.code_unit_at(i).to_int()
+    if ch == 61 {
+      break
+    }
+    let v = b64_val(ch)
+    if v < 0 {
+      continue
+    }
+    acc = (acc << 6) | v
+    bits += 6
+    if bits >= 8 {
+      bits -= 8
+      out.push(((acc >> bits) & 0xff).to_byte())
+    }
+  }
+  @utf8.decode_lossy(Bytes::from_array(out))
+}
+
+///|
 fn install_heme_os_host_functions(
   realm : @heme_renderer.HemeRealm,
   exit_code : Ref[Int?],
@@ -317,6 +359,9 @@ fn install_heme_os_host_functions(
       Some(b64) => "1" + b64
       None => "0"
     }
+  }))
+  ignore((realm.install_host_function)("__emoonBase64ToUtf8", fn(b64) {
+    decode_base64_to_utf8(b64)
   }))
   ignore((realm.install_host_function)("__emoonMainTcpConnect", fn(req_json) {
     match (try { @json.parse(req_json) } catch { _ => Json::null() }) {
