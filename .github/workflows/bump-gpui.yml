@@ -77,6 +77,9 @@ jobs:
           sed -i "s|\"f4ah6o/gpui@${CURRENT_VER}\"|\"f4ah6o/gpui@${LATEST_VER}\"|g" moon.mod
           git diff -- moon.mod
 
+          # Bootstrap sibling f4ah6o/heme required by moon.work
+          bash scripts/bootstrap_workspace.sh --mode locked --lock "$PWD/integration.lock.json"
+
           # Confirm the new version is published on Mooncakes and passes native check
           moon update
           moon check --target native
