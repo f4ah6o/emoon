@@ -15,6 +15,7 @@
 
 import { spawn, spawnSync } from 'node:child_process'
 import {
+  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -358,6 +359,11 @@ async function main() {
     console.log(
       `Startup app-dir wall p50: base=${startupSummary.baseline_wall.p50}ms cand=${startupSummary.candidate_wall.p50}ms (${startupSummary.wall_p50_reduction_pct}% reduction, p95 reg=${startupSummary.wall_p95_regression_pct}%)`,
     )
+    console.log('Startup app-dir candidate phase p50 (ms):')
+    for (const [k, v] of Object.entries(startupSummary.candidate_phases)) {
+      const b = startupSummary.baseline_phases[k]?.p50 ?? 'n/a'
+      console.log(`  ${k}: base=${b}ms cand=${v.p50}ms (p95=${v.p95}ms)`)
+    }
 
     // 2b. Built-in VFS & Packed miss/hit & Single-factor comparison (candidate)
     console.log('=== [2b/4] Startup Mode Breakdown (built-in VFS, packed miss/hit) & Single-Factor Comparison ===')
@@ -369,10 +375,13 @@ async function main() {
 
     let packedReport = { status: 'NOT_RUN' }
     if (opts.v1Packer && existsSync(opts.v1Packer)) {
+      const packStage = join(scratch, 'pack-stage')
+      mkdirSync(join(packStage, 'resources', 'app'), { recursive: true })
+      cpSync(opts.appDir, join(packStage, 'resources', 'app'), { recursive: true })
       const packedCand = join(scratch, 'pr3-packed-cand')
       const packRes = spawnSync(
         opts.v1Packer,
-        ['--runtime', opts.candidate, '--dir', opts.appDir, '--out', packedCand, '--level', '3'],
+        ['--runtime', opts.candidate, '--dir', packStage, '--out', packedCand, '--level', '3'],
         { encoding: 'utf8', timeout: 180000 },
       )
       if (packRes.status !== 0) {
