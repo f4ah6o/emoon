@@ -30,7 +30,7 @@ fn prepare_electron_factory_js(raw : String) -> String {
     buf.write_string("\n")
   }
   buf.write_string("return createElectronModule;\n};\n")
-  let out = buf.to_string()
+  let out = @heme_renderer.compact_js_source(buf.to_string())
   prepared_electron_factory_cache.val = Some((raw, out))
   out
 }

@@ -83,6 +83,97 @@ let eval_json_cache_max_entries : Int = 32
 let eval_json_cache_max_bytes : Int = 128
 
 ///|
+/// Strip leading indentation, blank lines, and whole-line `//` comments from
+/// static embedded JS bootstraps to reduce `heme` lex/parse overhead on cold
+/// startup. Preserves multi-line template literals verbatim.
+pub fn compact_js_source(src : String) -> String {
+  let n = src.length()
+  let buf = StringBuilder::new(size_hint=n)
+  let mut i = 0
+  let mut in_template = false
+  while i < n {
+    let mut line_end = i
+    while line_end < n && src.code_unit_at(line_end).to_int() != 10 {
+      line_end += 1
+    }
+    if in_template {
+      buf.write_string(src[i:line_end].to_owned())
+      if line_end < n {
+        buf.write_char('\n')
+      }
+      let mut k = i
+      while k < line_end {
+        let cu = src.code_unit_at(k).to_int()
+        if cu == 92 {
+          k += 2
+          continue
+        }
+        if cu == 96 {
+          in_template = !in_template
+        }
+        k += 1
+      }
+    } else {
+      let mut j = i
+      while j < line_end {
+        let cu = src.code_unit_at(j).to_int()
+        if cu == 32 || cu == 9 {
+          j += 1
+        } else {
+          break
+        }
+      }
+      let is_empty = j == line_end
+      let is_comment = j + 1 < line_end &&
+        src.code_unit_at(j).to_int() == 47 &&
+        src.code_unit_at(j + 1).to_int() == 47
+      if !is_empty && !is_comment {
+        buf.write_string(src[j:line_end].to_owned())
+        if line_end < n {
+          buf.write_char('\n')
+        }
+        let mut k = j
+        let mut in_sq = false
+        let mut in_dq = false
+        while k < line_end {
+          let cu = src.code_unit_at(k).to_int()
+          if in_sq {
+            if cu == 92 {
+              k += 2
+              continue
+            }
+            if cu == 39 {
+              in_sq = false
+            }
+          } else if in_dq {
+            if cu == 92 {
+              k += 2
+              continue
+            }
+            if cu == 34 {
+              in_dq = false
+            }
+          } else if cu == 47 &&
+            k + 1 < line_end &&
+            src.code_unit_at(k + 1).to_int() == 47 {
+            break
+          } else if cu == 39 {
+            in_sq = true
+          } else if cu == 34 {
+            in_dq = true
+          } else if cu == 96 {
+            in_template = !in_template
+          }
+          k += 1
+        }
+      }
+    }
+    i = if line_end < n { line_end + 1 } else { n }
+  }
+  buf.to_string()
+}
+
+///|
 pub fn startup_profile_enabled() -> Bool {
   match startup_profile_flag.val {
     Some(v) => v

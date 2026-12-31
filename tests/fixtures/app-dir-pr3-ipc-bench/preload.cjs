@@ -1,18 +1,13 @@
 const { contextBridge, ipcRenderer } = require('electron')
 
-function nowMs() {
-  if (typeof performance !== 'undefined' && typeof performance.now === 'function') {
-    return performance.now()
-  }
-  return Date.now()
-}
-
-function runSendOnBench(warmup, iters) {
+function runSendOnBench(iters) {
   return new Promise((resolve, reject) => {
-    const total = warmup + iters
+    if (iters <= 0) {
+      resolve({ checksum: 0 })
+      return
+    }
     const payload = 'pr3-send-on-payload-0123456789abcdef'
     let expected = 0
-    let t0 = 0
     let checksum = 0
 
     const onPong = (_event, seq, len) => {
@@ -21,46 +16,24 @@ function runSendOnBench(warmup, iters) {
         reject(new Error(`send/on mismatch: expected=${expected} got=${seq} len=${len}`))
         return
       }
-      if (seq >= warmup) {
-        checksum = (checksum + seq + len) % 1000000007
-      }
+      checksum = (checksum + seq + len) % 1000000007
       expected += 1
-      if (expected === warmup) {
-        t0 = nowMs()
-      }
-      if (expected >= total) {
-        const elapsed = nowMs() - t0
+      if (expected >= iters) {
         ipcRenderer.removeListener('pr3:pong', onPong)
-        resolve({
-          kind: 'send_on',
-          warmup,
-          iters,
-          total_ms: elapsed,
-          us_per_op: iters > 0 ? (elapsed * 1000) / iters : 0,
-          ops_per_sec: elapsed > 0 ? (iters * 1000) / elapsed : 0,
-          checksum,
-        })
+        resolve({ checksum })
         return
       }
       ipcRenderer.send('pr3:ping', expected, payload)
     }
 
     ipcRenderer.on('pr3:pong', onPong)
-    if (warmup === 0) t0 = nowMs()
     ipcRenderer.send('pr3:ping', 0, payload)
   })
 }
 
-async function runInvokeBench(warmup, iters) {
+async function runInvokeBench(iters) {
   const payload = 'pr3-invoke-payload-0123456789abcdef'
   let checksum = 0
-  for (let i = 0; i < warmup; i++) {
-    const r = await ipcRenderer.invoke('pr3:invoke', i, payload)
-    if (!r || r.seq !== i || r.len !== payload.length) {
-      throw new Error(`invoke warmup mismatch at ${i}`)
-    }
-  }
-  const t0 = nowMs()
   for (let i = 0; i < iters; i++) {
     const r = await ipcRenderer.invoke('pr3:invoke', i, payload)
     if (!r || r.seq !== i || r.len !== payload.length) {
@@ -68,28 +41,12 @@ async function runInvokeBench(warmup, iters) {
     }
     checksum = (checksum + r.seq + r.len) % 1000000007
   }
-  const elapsed = nowMs() - t0
-  return {
-    kind: 'invoke_handle',
-    warmup,
-    iters,
-    total_ms: elapsed,
-    us_per_op: iters > 0 ? (elapsed * 1000) / iters : 0,
-    ops_per_sec: elapsed > 0 ? (iters * 1000) / elapsed : 0,
-    checksum,
-  }
+  return { checksum }
 }
 
-function runSendSyncBench(warmup, iters) {
+function runSendSyncBench(iters) {
   const payload = 'pr3-sendsync-payload-0123456789abcdef'
   let checksum = 0
-  for (let i = 0; i < warmup; i++) {
-    const r = ipcRenderer.sendSync('pr3:sync', i, payload)
-    if (!r || r.seq !== i || r.len !== payload.length) {
-      throw new Error(`sendSync warmup mismatch at ${i}`)
-    }
-  }
-  const t0 = nowMs()
   for (let i = 0; i < iters; i++) {
     const r = ipcRenderer.sendSync('pr3:sync', i, payload)
     if (!r || r.seq !== i || r.len !== payload.length) {
@@ -97,16 +54,7 @@ function runSendSyncBench(warmup, iters) {
     }
     checksum = (checksum + r.seq + r.len) % 1000000007
   }
-  const elapsed = nowMs() - t0
-  return {
-    kind: 'send_sync',
-    warmup,
-    iters,
-    total_ms: elapsed,
-    us_per_op: iters > 0 ? (elapsed * 1000) / iters : 0,
-    ops_per_sec: elapsed > 0 ? (iters * 1000) / elapsed : 0,
-    checksum,
-  }
+  return { checksum }
 }
 
 function diffSendOn() {

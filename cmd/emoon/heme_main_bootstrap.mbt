@@ -37,6 +37,7 @@ fn heme_main_bootstrap_prologue_js() -> String {
   #|  const rawFdWrite = globalThis.__emoonMainFdWrite;
   #|  const rawFdClose = globalThis.__emoonMainFdClose;
   #|  const rawUtf8ByteLength = globalThis.__emoonMainUtf8ByteLength;
+  #|  const rawGetEsmTransformJs = globalThis.__emoonGetEsmTransformJs;
   #|  delete globalThis.__emoonMainWindowCall;
   #|  delete globalThis.__emoonMainFsRead;
   #|  delete globalThis.__emoonMainFsExists;
@@ -67,6 +68,15 @@ fn heme_main_bootstrap_prologue_js() -> String {
   #|  delete globalThis.__emoonMainFdWrite;
   #|  delete globalThis.__emoonMainFdClose;
   #|  delete globalThis.__emoonMainUtf8ByteLength;
+  #|  delete globalThis.__emoonGetEsmTransformJs;
+  #|  let _lazyTransformEsm = null;
+  #|  function transformEsm(source, modUrl) {
+  #|    if (!_lazyTransformEsm) {
+  #|      if (typeof rawGetEsmTransformJs !== 'function') throw Error('ESM transformer unavailable');
+  #|      _lazyTransformEsm = new Function(rawGetEsmTransformJs('') + '\nreturn transformEsm;')();
+  #|    }
+  #|    return _lazyTransformEsm(source, modUrl);
+  #|  }
   #|
   #|  const hostPlatform = (typeof rawPlatform === 'function' && rawPlatform('')) || 'linux';
   #|  const hostArch = (typeof rawArch === 'function' && rawArch('')) || 'x64';
@@ -599,20 +609,30 @@ fn heme_main_boot_entry_js() -> String {
 }
 
 ///|
+let heme_main_bootstrap_cache : Ref[String?] = { val: None }
+
+///|
 fn heme_main_bootstrap_js() -> String {
-  let head = heme_main_bootstrap_prologue_js() +
-    "\n" +
-    heme_main_node_builtins_js() +
-    "\n" +
-    heme_main_ipc_bridge_js() +
-    "\n" +
-    heme_main_esm_helpers_js()
-  let tail = heme_main_process_object_js() +
-    "\n" +
-    heme_main_module_loader_js() +
-    "\n" +
-    heme_main_base_builtins_js() +
-    "\n" +
-    heme_main_boot_entry_js()
-  head + "\n" + @heme_renderer.esm_transform_js() + "\n" + tail
+  match heme_main_bootstrap_cache.val {
+    Some(cached) => cached
+    None => {
+      let head = heme_main_bootstrap_prologue_js() +
+        "\n" +
+        heme_main_node_builtins_js() +
+        "\n" +
+        heme_main_ipc_bridge_js() +
+        "\n" +
+        heme_main_esm_helpers_js()
+      let tail = heme_main_process_object_js() +
+        "\n" +
+        heme_main_module_loader_js() +
+        "\n" +
+        heme_main_base_builtins_js() +
+        "\n" +
+        heme_main_boot_entry_js()
+      let compacted = @heme_renderer.compact_js_source(head + "\n" + tail)
+      heme_main_bootstrap_cache.val = Some(compacted)
+      compacted
+    }
+  }
 }

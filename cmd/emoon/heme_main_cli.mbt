@@ -24,6 +24,9 @@ fn run_heme_node_cli(args : Array[String]) -> Int {
     }
     ""
   }))
+  ignore((cli_realm.install_host_function)("__emoonGetEsmTransformJs", fn(_unused) {
+    @heme_renderer.esm_transform_js()
+  }))
   install_heme_os_host_functions(cli_realm, exit_code, true)
 
   match (cli_realm.eval_script)(heme_main_bootstrap_js(), "<heme-node-cli-bootstrap>") {

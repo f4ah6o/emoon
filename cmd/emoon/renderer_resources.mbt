@@ -909,14 +909,33 @@ fn renderer_resources_js() -> String {
     #|      globalThis.URL.revokeObjectURL = (url) => { objectUrls.delete(String(url)); };
     #|    }
     #|  }
-    #|  /* socket-client */
-    #|  if (typeof installSocketClient === 'function') installSocketClient(g, command => new Promise((resolve, reject) => {
-    #|    if (!enqueue('ws', JSON.stringify(command), 'GET', {resolve, reject})) reject(Error('Socket queue full'));
-    #|  }));
+    #|  const getWsClientJs = typeof g.__emoonGetWsClientJs === 'function'
+    #|    ? g.__emoonGetWsClientJs : null;
+    #|  delete g.__emoonGetWsClientJs;
+    #|  if (typeof g.WebSocket !== 'function' && getWsClientJs) {
+    #|    const wsRequest = command => new Promise((resolve, reject) => {
+    #|      if (!enqueue('ws', JSON.stringify(command), 'GET', {resolve, reject})) reject(Error('Socket queue full'));
+    #|    });
+    #|    Object.defineProperty(g, 'WebSocket', {
+    #|      configurable: true,
+    #|      enumerable: false,
+    #|      get() {
+    #|        delete g.WebSocket;
+    #|        const installSocketClient = (0, eval)('(' + getWsClientJs('') + ')');
+    #|        if (typeof installSocketClient === 'function') installSocketClient(g, wsRequest);
+    #|        return g.WebSocket;
+    #|      },
+    #|      set(v) {
+    #|        Object.defineProperty(g, 'WebSocket', {
+    #|          value: v, writable: true, enumerable: true, configurable: true,
+    #|        });
+    #|      },
+    #|    });
+    #|  }
     #|  return true;
     #|})();
     #|
-  s.replace_all(old="/* socket-client */", new=ws_client_js())
+  s
 }
 
 ///|
@@ -932,6 +951,9 @@ fn install_renderer_resources(win : @electron_v2.ManagedWindow) -> Unit {
     ignore(win.renderer_install_host_function("__emoonResOutboxDirty", fn(_unused) {
       renderer_res_dirty.set(win_id, true)
       ""
+    }))
+    ignore(win.renderer_install_host_function("__emoonGetWsClientJs", fn(_unused) {
+      ws_client_js()
     }))
   }
   ignore(win.renderer_eval_script(renderer_resources_js(), "<renderer-resources>"))

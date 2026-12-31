@@ -96,11 +96,47 @@
         if (cfg.mode === 'ipc-bench') {
           let result
           if (cfg.kind === 'send_on') {
-            result = await api.runSendOnBench(cfg.warmup, cfg.iters)
+            await api.runSendOnBench(cfg.warmup)
+            const t0 = nowMs()
+            const r = await api.runSendOnBench(cfg.iters)
+            const elapsed = nowMs() - t0
+            result = {
+              kind: 'send_on',
+              warmup: cfg.warmup,
+              iters: cfg.iters,
+              total_ms: elapsed,
+              us_per_op: cfg.iters > 0 ? (elapsed * 1000) / cfg.iters : 0,
+              ops_per_sec: elapsed > 0 ? (cfg.iters * 1000) / elapsed : 0,
+              checksum: r.checksum,
+            }
           } else if (cfg.kind === 'invoke_handle') {
-            result = await api.runInvokeBench(cfg.warmup, cfg.iters)
+            await api.runInvokeBench(cfg.warmup)
+            const t0 = nowMs()
+            const r = await api.runInvokeBench(cfg.iters)
+            const elapsed = nowMs() - t0
+            result = {
+              kind: 'invoke_handle',
+              warmup: cfg.warmup,
+              iters: cfg.iters,
+              total_ms: elapsed,
+              us_per_op: cfg.iters > 0 ? (elapsed * 1000) / cfg.iters : 0,
+              ops_per_sec: elapsed > 0 ? (cfg.iters * 1000) / elapsed : 0,
+              checksum: r.checksum,
+            }
           } else if (cfg.kind === 'send_sync') {
-            result = api.runSendSyncBench(cfg.warmup, cfg.iters)
+            api.runSendSyncBench(cfg.warmup)
+            const t0 = nowMs()
+            const r = api.runSendSyncBench(cfg.iters)
+            const elapsed = nowMs() - t0
+            result = {
+              kind: 'send_sync',
+              warmup: cfg.warmup,
+              iters: cfg.iters,
+              total_ms: elapsed,
+              us_per_op: cfg.iters > 0 ? (elapsed * 1000) / cfg.iters : 0,
+              ops_per_sec: elapsed > 0 ? (cfg.iters * 1000) / elapsed : 0,
+              checksum: r.checksum,
+            }
           } else if (cfg.kind === 'context_bridge') {
             const payload = { tag: 'pr3-cb', a: 17, b: 25 }
             let checksum = 0

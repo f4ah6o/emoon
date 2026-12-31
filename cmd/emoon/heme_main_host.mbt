@@ -185,6 +185,9 @@ fn run_heme_main_backend(
     }
     ""
   }))
+  ignore((main_realm.install_host_function)("__emoonGetEsmTransformJs", fn(_unused) {
+    @heme_renderer.esm_transform_js()
+  }))
   perf_trace("main.host_register.done", "")
   if profile {
     let dt = @heme_renderer.startup_profile_now_ms() - t_host0
@@ -358,7 +361,11 @@ fn run_heme_main_backend(
       }
     }
 
-    layouts.pump()
+    if pending_invokes.is_empty() &&
+      pending_replies.is_empty() &&
+      pending_notifications.is_empty() {
+      layouts.pump()
+    }
 
     if load_events.val - last_gc_loads >= 16 {
       last_gc_loads = load_events.val

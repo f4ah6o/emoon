@@ -324,13 +324,13 @@ fn run_preload(
     (if ipc_diagnostics_enabled() { "true" } else { "false" }) +
     ";\n"
   // Compile CommonJS separately in the isolated preload document realm.
-  // Share the exact static DOM+WebPrimitives+SVG bootstrap string with Renderer
-  // so CompiledScript AST caching eliminates repeated parsing.
+  // Evaluate only the shared DOM bootstrap here so CompiledScript AST caching
+  // hits 100% in Renderer without paying web_primitives/svg_parser parse cost
+  // in Preload.
   perf_trace("preload.dom_bootstrap.start", "")
   let t_dom0 = if profile { @host_ffi.now_ms() } else { 0UL }
   guard win.preload_eval_script(
-    renderer_dom_bootstrap() + ";" + @electron_v2.web_primitives_js() +
-    ";\n" + @electron_v2.svg_parser_js(),
+    renderer_dom_bootstrap(),
     "<dom-bootstrap>",
   ) is Ok(_) else { return -5 }
   perf_trace("preload.dom_bootstrap.done", "")

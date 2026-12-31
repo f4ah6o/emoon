@@ -2,6 +2,49 @@
 let renderer_timers_active : Map[UInt64, Bool] = {}
 
 ///|
+let window_first_frame_presented : Map[UInt64, Bool] = {}
+
+///|
+let renderer_web_primitives_cache : Ref[String?] = { val: None }
+
+///|
+fn renderer_web_primitives_js() -> String {
+  match renderer_web_primitives_cache.val {
+    Some(cached) => cached
+    None => {
+      let compacted = @heme_renderer.compact_js_source(@electron_v2.web_primitives_js())
+      renderer_web_primitives_cache.val = Some(compacted)
+      compacted
+    }
+  }
+}
+
+///|
+fn renderer_lazy_dom_parser_hook_js() -> String {
+  let s =
+    #|(() => {
+    #|  const loadSvg = globalThis.__emoonGetSvgParserJs;
+    #|  delete globalThis.__emoonGetSvgParserJs;
+    #|  if (typeof loadSvg !== 'function' || typeof globalThis.DOMParser === 'function') return;
+    #|  Object.defineProperty(globalThis, 'DOMParser', {
+    #|    configurable: true,
+    #|    enumerable: false,
+    #|    get() {
+    #|      delete globalThis.DOMParser;
+    #|      (0, eval)(loadSvg(''));
+    #|      return globalThis.DOMParser;
+    #|    },
+    #|    set(v) {
+    #|      Object.defineProperty(globalThis, 'DOMParser', {
+    #|        value: v, writable: true, enumerable: true, configurable: true,
+    #|      });
+    #|    },
+    #|  });
+    #|})();
+  s
+}
+
+///|
 fn hex_nibble(code : Int) -> Int {
   if code >= 48 && code <= 57 {
     code - 48
@@ -253,6 +296,7 @@ fn dispatch_window(rt : @electron_v2.ElectronV2Runtime, request : String, testin
           match rt.destroy_window(id) {
             Ok(_) => {
               renderer_timers_active.remove(id)
+              window_first_frame_presented.remove(id)
               preload_ipc_dirty.remove(id)
               renderer_res_dirty.remove(id)
               @electron_v2.clear_bridge_dirty(id)
@@ -640,6 +684,7 @@ fn begin_document_load(rt : @electron_v2.ElectronV2Runtime, id : UInt64) -> Bool
   guard rt.windows.get(id) is Some(win) else { return false }
   guard win.begin_document() is Ok(_) else { return false }
   renderer_timers_active.remove(id)
+  window_first_frame_presented.remove(id)
   preload_ipc_dirty.remove(id)
   renderer_res_dirty.remove(id)
   @electron_v2.clear_bridge_dirty(id)
@@ -656,6 +701,7 @@ fn finish_document_load(
 ) -> Int {
   if result != id.to_int() {
     renderer_timers_active.remove(id)
+    window_first_frame_presented.remove(id)
     preload_ipc_dirty.remove(id)
     renderer_res_dirty.remove(id)
     @electron_v2.clear_bridge_dirty(id)
@@ -809,17 +855,10 @@ fn load_document(
   if profile {
     println("EMOON_PROFILE document.html_css_init ms=" + (@host_ffi.now_ms() - t_html0).to_string())
   }
-  // Prepare Crater layout geometry without performing a redundant pre-script
-  // GPU present; sync_renderer_dom() performs the first frame submission once
-  // renderer scripts and DOMContentLoaded/load finish.
+  // Defer initial Crater layout until first_frame_sync (or on-demand if a
+  // renderer script queries live geometry before first frame).
   perf_trace("document.pre_script_layout.start", "")
-  let t_pre0 = if profile { @host_ffi.now_ms() } else { 0UL }
-  let commands = window.layout.ensure_layout().cmds.length()
-  perf_trace("document.pre_script_layout.done", "commands=" + commands.to_string())
-  if profile {
-    println("EMOON_PROFILE document.pre_script_render ms=" + (@host_ffi.now_ms() - t_pre0).to_string())
-  }
-  println("emoon: submitted document id=\{id} commands=\{commands}")
+  perf_trace("document.pre_script_layout.done", "deferred=true")
   let rendered = run_renderer(
     rt, id, input, path is Some(_), sheet_slots, parsed_root=Some(parsed_root),
   )
@@ -1384,6 +1423,9 @@ fn run_renderer(
   guard win.renderer_install_measure(fn(request) {
     let snapshot = try { @json.parse(request) } catch { _ => return "" }
     if snapshot is { "uid": Number(uid,..), .. } {
+      if live.dirty {
+        ignore(live.ensure_layout())
+      }
       guard live.committed_geometry(uid.to_int()) is Some(m) else {
         // A known live UID without a committed box is not a legacy host.
         return "[0,0,0,0,0,0,0,0,0,0]"
@@ -1398,6 +1440,9 @@ fn run_renderer(
       if snapshot is { "scratchRevision": Number(epoch, ..), .. } {
         guard epoch >= 0.0 && epoch == scratch_revision else { return "" }
         return point_targets(scratch, snapshot)
+      }
+      if live.dirty {
+        ignore(live.ensure_layout())
       }
       return point_targets(live, snapshot)
     }
@@ -1451,6 +1496,9 @@ fn run_renderer(
         None => ""
       }
     }))
+    ignore(win.renderer_install_host_function("__emoonGetSvgParserJs", fn(_unused) {
+      @electron_v2.svg_parser_js()
+    }))
   }
   match win.renderer_eval_script(
     input_diag_flag + "globalThis.__emoonMeasureSnapshot.viewport=true;" +
@@ -1464,8 +1512,7 @@ fn run_renderer(
     }
   }
   match win.renderer_eval_script(
-    renderer_dom_bootstrap() + ";" + @electron_v2.web_primitives_js() +
-    ";\n" + @electron_v2.svg_parser_js(),
+    renderer_dom_bootstrap(),
     "<dom-bootstrap>",
   ) {
     Ok(_) => ()
@@ -1473,6 +1520,21 @@ fn run_renderer(
       if diag { println("emoon: renderer setup error: " + e) }
       return -7
     }
+  }
+  match win.renderer_eval_script(
+    renderer_web_primitives_js(),
+    "<web-primitives>",
+  ) {
+    Ok(_) => ()
+    Err(e) => {
+      if diag { println("emoon: renderer web_primitives error: " + e) }
+      return -7
+    }
+  }
+  if win.has_custom_renderer_realm() {
+    ignore(win.renderer_eval_script(renderer_lazy_dom_parser_hook_js(), "<lazy-dom-parser>"))
+  } else {
+    ignore(win.renderer_eval_script(@electron_v2.svg_parser_js(), "<svg-parser>"))
   }
   match win.renderer_eval_script("document.readyState = 'loading';", "<renderer-ready-state>") {
     Ok(_) => ()
@@ -1615,6 +1677,8 @@ fn run_renderer(
   perf_trace("renderer.first_frame_sync.start", "")
   let t_sync0 = if profile { @host_ffi.now_ms() } else { 0UL }
   guard sync_renderer_dom(rt, id) else { return -3 }
+  let submitted_cmds = win.layout.ensure_layout().cmds.length()
+  println("emoon: submitted document id=\{id} commands=\{submitted_cmds}")
   perf_trace("renderer.first_frame_sync.done", "")
   if profile {
     println("EMOON_PROFILE renderer.first_frame_sync ms=" + (@host_ffi.now_ms() - t_sync0).to_string())
@@ -1715,7 +1779,8 @@ fn sync_renderer_dom(
   }
   win.layout.set_document(html, css~)
   apply_scroll_requests(win.layout, snapshot)
-  if win.layout.dirty && @env.get_env_var("EMOON_TEST_LAYOUT") == Some("1") {
+  let layout_dirty = win.layout.dirty
+  if layout_dirty && @env.get_env_var("EMOON_TEST_LAYOUT") == Some("1") {
     println("emoon: sheets initial=\{win.css.length()} live=\{styles.length()}")
     let suffixes = @env.get_env_var("EMOON_TEST_CLASS_SUFFIXES").unwrap_or("").split(",").filter(fn(s) { !s.is_empty() }).map(fn(s) { s.to_owned() }).to_array()
     write_layout_line(@utf8.encode("emoon: layout \{win.layout.prepare_diagnostic_layout(live=true, suffixes~, class_text=@env.get_env_var("EMOON_TEST_CLASS_TEXT") == Some("1"))}"))
@@ -1780,16 +1845,26 @@ fn sync_renderer_dom(
       rt, id, pointer_pending=false, check_timers~, timer_frame~,
     )
   }
+  if !layout_dirty &&
+    !changed &&
+    !moved &&
+    !win.redraw_pending &&
+    pass == 0 &&
+    window_first_frame_presented.get(id) == Some(true) {
+    return true
+  }
   match rt.window_render_to_gpui(id) {
     // Scene conversion and submission can also cross a deadline. Queue
     // the updated layout before a pending expose can redraw the old one.
     // Both checks use the same cutoff and at most one batch can run.
-    Ok(_) =>
+    Ok(_) => {
+      window_first_frame_presented.set(id, true)
       if run_frame_timers(win, eligible) {
         sync_renderer_dom(rt, id, check_timers=false)
       } else {
         true
       }
+    }
     Err(e) => {
       println("emoon: sync_renderer_dom id=\{id} failed: render_to_gpui: \{e}")
       false
