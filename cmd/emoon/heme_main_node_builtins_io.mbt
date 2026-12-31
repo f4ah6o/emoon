@@ -35,49 +35,6 @@ fn heme_main_node_builtins_io_js() -> String {
   #|      }, 0);
   #|      return r;
   #|    }
-  #|    static fromWeb(webStream) {
-  #|      const r = new Readable();
-  #|      r.readableEnded = false;
-  #|      if (!webStream || typeof webStream.getReader !== 'function') {
-  #|        setTimeout(() => { r.readableEnded = true; r.push(null); r.emit('close'); }, 0);
-  #|        return r;
-  #|      }
-  #|      const reader = webStream.getReader();
-  #|      let closed = false;
-  #|      const origDestroy = r.destroy.bind(r);
-  #|      r.destroy = (err) => {
-  #|        closed = true;
-  #|        if (typeof reader.cancel === 'function') {
-  #|          try { Promise.resolve(reader.cancel()).catch(() => {}); } catch {}
-  #|        }
-  #|        return origDestroy(err);
-  #|      };
-  #|      const pump = () => {
-  #|        if (closed) return;
-  #|        Promise.resolve(reader.read()).then(
-  #|          (step) => {
-  #|            if (closed) return;
-  #|            if (!step || step.done) {
-  #|              r.readableEnded = true;
-  #|              r.push(null);
-  #|              r.emit('close');
-  #|              return;
-  #|            }
-  #|            const val = step.value;
-  #|            const buf = BufferImpl.isBuffer(val)
-  #|              ? val
-  #|              : (val instanceof Uint8Array ? BufferImpl.from(val) : BufferImpl.from(String(val)));
-  #|            r.push(buf);
-  #|            pump();
-  #|          },
-  #|          (err) => {
-  #|            if (!closed) r.destroy(err);
-  #|          },
-  #|        );
-  #|      };
-  #|      setTimeout(pump, 0);
-  #|      return r;
-  #|    }
   #|  }
   #|  fsMod.ReadStream = Readable;
   #|  Object.defineProperty(fsMod, 'WriteStream', {
@@ -157,9 +114,6 @@ fn heme_main_node_builtins_io_js() -> String {
   #|    );
   #|    return _extraBuiltinsCache;
   #|  }
-  #|  const lazyHttpMod = new Proxy({}, {
-  #|    get(_target, prop) { return loadExtraBuiltins().http[prop]; },
-  #|  });
   #|  for (const fk of ['Headers', 'Request', 'Response', 'fetch']) {
   #|    if (typeof globalThis[fk] !== 'function') {
   #|      Object.defineProperty(globalThis, fk, {
@@ -347,6 +301,49 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|  }
         #|  class PassThrough extends Transform {}
         #|  Stream.Stream = Stream;
+        #|  Readable.fromWeb = function fromWeb(webStream) {
+        #|    const r = new Readable();
+        #|    r.readableEnded = false;
+        #|    if (!webStream || typeof webStream.getReader !== 'function') {
+        #|      setTimeout(() => { r.readableEnded = true; r.push(null); r.emit('close'); }, 0);
+        #|      return r;
+        #|    }
+        #|    const reader = webStream.getReader();
+        #|    let closed = false;
+        #|    const origDestroy = r.destroy.bind(r);
+        #|    r.destroy = (err) => {
+        #|      closed = true;
+        #|      if (typeof reader.cancel === 'function') {
+        #|        try { Promise.resolve(reader.cancel()).catch(() => {}); } catch {}
+        #|      }
+        #|      return origDestroy(err);
+        #|    };
+        #|    const pump = () => {
+        #|      if (closed) return;
+        #|      Promise.resolve(reader.read()).then(
+        #|        (step) => {
+        #|          if (closed) return;
+        #|          if (!step || step.done) {
+        #|            r.readableEnded = true;
+        #|            r.push(null);
+        #|            r.emit('close');
+        #|            return;
+        #|          }
+        #|          const val = step.value;
+        #|          const buf = BufferImpl.isBuffer(val)
+        #|            ? val
+        #|            : (val instanceof Uint8Array ? BufferImpl.from(val) : BufferImpl.from(String(val)));
+        #|          r.push(buf);
+        #|          pump();
+        #|        },
+        #|        (err) => {
+        #|          if (!closed) r.destroy(err);
+        #|        },
+        #|      );
+        #|    };
+        #|    setTimeout(pump, 0);
+        #|    return r;
+        #|  };
         #|  Stream.Readable = Readable;
         #|  Stream.Writable = Writable;
         #|  Stream.Duplex = Duplex;
