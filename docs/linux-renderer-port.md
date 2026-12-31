@@ -1,5 +1,7 @@
 # Linux 描画経路の移植範囲と回帰試験
 
+> **Historical Archive（`heme` 単体統一および `gpui.mbt` v0.11.0 移行前の記録）:** 本文書に記載された組み込み `libnode` / V8 shim / Rust X11 は既に廃止され、現行 `emoon` は純粋 MoonBit `f4ah6o/heme` と `gpui.mbt` v0.11.0（Linux X11 + ネイティブ Wayland / macOS AppKit・Metal）で動作します。以下の表と実測値は当時の移植記録として保存しています。
+
 基点 `6e2ade2`。比較元は `origin/main` の `9e11f1b`。旧 `electron/runtime_wbtest.mbt` の389行（React 19 DOM・イベント委譲と Web API）と538行（19.2.4 のコンストラクタ、select、ルート、アニメーション照会）を比較対象とした。旧ランタイムの一括取り込みではなく、組み込み libnode、MoonBit、Crater、Rust X11 の順を維持した。
 
 | 項目 | 実装箇所と確認方法 | 限界 |

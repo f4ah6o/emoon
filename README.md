@@ -41,7 +41,7 @@ flowchart TD
 
     renderer --> dom["DOM / CSS / Layout (crater-renderer)"]
     dom --> gpui["gpui.mbt (Native GPU Rendering)"]
-    gpui --> x11["Linux X11 / EGL & macOS AppKit / Metal"]
+    gpui --> x11["Linux X11 / Wayland (EGL) & macOS AppKit / Metal"]
 ```
 
 `emoon` turns an unmodified Electron app into a single binary through three layers.
@@ -59,7 +59,7 @@ The application's main process (supporting CommonJS and token-aware ESM), preloa
 
 - **DOM and layout:** `mizchi/crater-renderer` and related Crater packages handle DOM representation, CSS processing, and layout computation.
 - **Display list:** `emoon` converts layout and painting results into rendering commands.
-- **Native rendering:** `gpui.mbt` renders the UI into a native Linux X11 window (OpenGL ES / EGL) or macOS Apple Silicon window (AppKit / Metal) using system fonts.
+- **Native rendering:** `gpui.mbt` (`v0.11.0`) renders the UI into a native Linux X11 or Wayland window (OpenGL ES / EGL) or macOS Apple Silicon window (AppKit / Metal) using system fonts.
 
 This allows `emoon` to render application interfaces without embedding Chromium or relying on an OS WebView.
 
@@ -104,8 +104,9 @@ make -C native/packed all
 moon update
 moon build --target native --release cmd/emoon
 
-# 3. Verify zero libnode/V8/QuickJS linkage
+# 3. Verify zero libnode/V8/QuickJS and zero C++ runtime linkage
 node scripts/audit_no_libnode.mjs --binary _build/native/release/build/f4ah6o/emoon/cmd/emoon/emoon.exe
+node scripts/audit_no_cpp_runtime.mjs --binary _build/native/release/build/f4ah6o/emoon/cmd/emoon/emoon.exe
 ```
 
 On Apple Silicon macOS:
@@ -121,7 +122,7 @@ You do not need to install Node.js, Electron, MoonBit, or the application's sour
 
 Running a packed executable currently requires:
 
-- Linux on x86_64 (with an X11 display environment and standard desktop shared libraries: X11, EGL/GLESv2, xkbcommon, Pango, Fontconfig, OpenSSL, zstd, glibc) or macOS on Apple Silicon (`arm64`, system frameworks/dylibs only).
+- Linux on x86_64 (with an X11 or native Wayland display environment and standard desktop shared libraries: X11, Wayland, EGL/GLESv2, xkbcommon, Pango, Fontconfig, OpenSSL, zstd, glibc) or macOS on Apple Silicon (`arm64`, system frameworks/dylibs only).
 - A writable user cache directory (`~/.cache` or `$XDG_CACHE_HOME`) with sufficient free space for the extracted application.
 
 ## Comparing desktop behavior on Linux
@@ -137,13 +138,15 @@ node cli.mjs check --scenario examples/scroll.json
 
 ## Current Status
 
-`emoon` runs Main, Preload, Renderer, and `ELECTRON_RUN_AS_NODE=1` entirely on `f4ah6o/heme` with zero `libnode`, V8, or QuickJS linkage (and zero C++ runtime linkage in `host_ffi` and macOS arm64 builds):
+`emoon` runs Main, Preload, Renderer, and `ELECTRON_RUN_AS_NODE=1` entirely on `f4ah6o/heme` with zero `libnode`, V8, or QuickJS linkage, and zero C++ runtime linkage across all Linux x86_64 and macOS arm64 builds (`host_ffi`, C11 `native/packed` unpacker, and `emoon.exe`):
 
-- **Targets verified on `heme` standalone**: `app-dir-e0-vertical` (5/5 runs), unmodified `electron/minimal-repro` (`3a4fa9365b6278a7a4165295b1e667ddf479b53a`, 5/5 runs + single-binary zstd packed), and unmodified Electron Fiddle `v0.39.0` (5/5 runs on Linux x86_64).
-- **Zero-dependency audit**: `scripts/audit_no_libnode.mjs` enforces `0` prohibited `libnode`/V8/QuickJS findings on both Linux x86_64 and macOS arm64 standalone/packed binaries.
+- **Targets verified on `heme` standalone**: `app-dir-e0-vertical` (5/5 runs), unmodified `electron/minimal-repro` (`3a4fa9365b6278a7a4165295b1e667ddf479b53a`, 5/5 runs + single-binary zstd packed), unmodified Electron Fiddle `v0.39.0` (5/5 runs), unmodified Gitify `v8.3.0` (5/5 runs), and unmodified draw.io Desktop `v33.0.9` (5/5 runs on Linux x86_64).
+- **Display & stability verification**: Native Wayland verified under headless Weston (`wayland-weston-linux`), plus 1,000-reload convergence verification (`pr2-reload-convergence-linux`).
+- **Zero-dependency audit**: `scripts/audit_no_libnode.mjs` and `scripts/audit_no_cpp_runtime.mjs` enforce `0` prohibited `libnode`/V8/QuickJS and `0` C++ runtime findings (`libstdc++` / `libc++`) on both Linux x86_64 and macOS arm64 standalone/packed binaries.
 
 ## Known Limitations
 
+- **Native `.node` addons (standalone `heme` boundary)**: Compiled V8/N-API native addons (for example `desktopIdle.node` in Stretchly `v1.22.1` or `better-sqlite3` in `todometer`) cannot be loaded without V8/libnode and fail closed with `ERR_DLOPEN_FAILED`.
 - **Browser and Electron compatibility**: Custom DOM/CSS rendering pipeline (`crater-renderer` + `gpui.mbt`) does not cover all CSS Grid/Flexbox edge cases, rich `contenteditable`, Selection/Range, Canvas/WebGL, Web Workers, or full Electron API surface.
 - **Japanese IME**: Real desktop OS input method integration has not yet been verified beyond automated adapter and Xvfb tests.
 - **Everyday usage**: Full interactive day-to-day operation of large production Electron apps remains an ongoing goal.
@@ -154,6 +157,9 @@ node cli.mjs check --scenario examples/scroll.json
 - [CI Workflow](https://github.com/f4ah6o/emoon/actions/workflows/ci.yml) — Native C11 checks, MoonBit check/test across all 13 packages, `emoon-pack` v2, zero-`libnode` audit, and ESM/single-binary acceptance tests.
 - [Heme Standalone Verification Workflow](https://github.com/f4ah6o/emoon/actions/workflows/e1-heme-renderer.yml) — Zero-`libnode` Linux x86_64 & macOS arm64 standalone/single-binary, X11/Xvfb integration, and Electron Fiddle verification.
 - [Electron Fiddle Linux Verification Workflow](https://github.com/f4ah6o/emoon/actions/workflows/fiddle-linux-verify.yml) — X11 layout/pair regression suite and Electron Fiddle boot verification.
+- [Unmodified 3-App Verification Workflow](https://github.com/f4ah6o/emoon/actions/workflows/pr7-three-apps-verify.yml) — 5/5 reachability and stability verification for unmodified draw.io Desktop `v33.0.9`, Gitify `v8.3.0`, and Electron Fiddle `v0.39.0` with zero-C++ runtime audit.
+- [Native Wayland (Weston) CI Workflow](https://github.com/f4ah6o/emoon/actions/workflows/wayland-weston-ci.yml) — Headless Weston native Wayland launch and display verification on `gpui.mbt` `v0.11.0`.
+- [1,000-Reload Convergence CI Workflow](https://github.com/f4ah6o/emoon/actions/workflows/pr2-reload-convergence.yml) — 1,000-cycle document reload memory and handle convergence regression test.
 - [Target Application API Audit](docs/target-app-audit.md) — Electron API usage and compatibility analysis.
 - [Visual Comparison](docs/visual-comparison.md) — Rendering comparisons and visual verification.
 - [MoonBit Packaging Verification](docs/emoon-pack-linux-x64-verification.md) — The separately verified experimental MoonBit packaging implementation.

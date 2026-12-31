@@ -1,5 +1,14 @@
 # macOS arm64 runtime bring-up
 
+> **Current Status (Standalone `f4ah6o/heme`)**: `emoon` on macOS arm64 now builds and runs directly on standalone `f4ah6o/heme` with **zero `libnode`, zero V8, and zero C++ runtime linkage** (`scripts/build_macos_runtime.sh` + `scripts/audit_no_libnode.mjs` + `scripts/audit_no_cpp_runtime.mjs`, verified on `macos-15` arm64 in `e3-heme-standalone-macos-arm64` and `macos-appkit`). No `EMOON_LIBNODE_DIR` or stock Node.js source build is required:
+>
+> ```sh
+> bash scripts/bootstrap_workspace.sh --mode locked --lock "$PWD/integration.lock.json"
+> bash scripts/build_macos_runtime.sh _build/macos-runtime
+> ```
+>
+> The `EMOON_LIBNODE_DIR` / stock Node v24.22.3 sections and 104,441,240-byte Mach-O figures below are preserved strictly as a **historical pre-`heme`-unification archive**.
+
 The AppKit backend presents the existing RGBA raster output in a native window.
 The initial input contract is click, ASCII/special keys, Cmd+Q and window close.
 IME, accessibility and resizing are not part of this initial backend.
@@ -70,7 +79,9 @@ ID or notarized. Node mode alone does not verify the GUI.
 For real DeepSeek Harness verification, use a disposable profile and a
 loopback-only mock after network isolation has been verified.
 
-## Staging stock Node v24.22.3 (build required)
+## Historical Archive (pre-`heme` unification): Staging stock Node v24.22.3
+
+> Retained for historical comparison only; `libnode` / V8 was removed in PR #44.
 
 Use v24.22.3 for the first Darwin comparison to the existing Linux stock runtime.
 The selective CI baseline is v26.15.0 on Ubuntu x64 and is not a Darwin archive.
@@ -112,7 +123,7 @@ References: [Node v24.22.3 build prerequisites](https://github.com/nodejs/node/b
 [Node v24.22.3 configure.py](https://github.com/nodejs/node/blob/v24.22.3/configure.py),
 [emoon’s Linux nodecute CI recipe](https://github.com/f4ah6o/emoon/blob/main/.github/workflows/nodecute-libnode-verify.yml).
 
-## Verified macOS window smoke
+## Historical Archive (pre-`heme` unification): Verified macOS window smoke (Node v24.22.3)
 
 On an Apple M2 Mac mini with macOS 26.5 and Xcode 26.5, the complete
 Darwin arm64 executable linked against static Node v24.22.3 (V8
