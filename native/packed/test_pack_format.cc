@@ -475,6 +475,16 @@ void integration_tests(const fs::path& binary_dir, const fs::path& work) {
   check(second.exit_code == 0 && trim(second.output) == root,
         "verified existing cache is reused atomically");
 
+  const ProcessResult read_ok = run_process({packed.string(), "--read-entry", "assets/index.html"}, cache);
+  check(read_ok.exit_code == 0 && read_ok.output == "<html>emoon</html>\n",
+        "emoon_packed_read_entry reads a valid packed entry");
+  const ProcessResult read_missing = run_process({packed.string(), "--read-entry", "does/not/exist"}, cache);
+  check(read_missing.exit_code == 2,
+        "emoon_packed_read_entry reports missing entry as absent");
+  const ProcessResult read_traversal = run_process({packed.string(), "--read-entry", "../etc/passwd"}, cache);
+  check(read_traversal.exit_code == 2,
+        "emoon_packed_read_entry does not match traversal paths");
+
   Footer footer;
   check(read_packed_footer(packed, &footer) && footer.payload_length > 0,
         "packed footer and payload bounds can be decoded");
@@ -498,14 +508,19 @@ void integration_tests(const fs::path& binary_dir, const fs::path& work) {
   check(corrupt_payload_result.exit_code == 3, "corrupt zstd payload is rejected as invalid");
   check(run_process({corrupt_payload.string()}, cache).exit_code == 3,
         "warm cache does not mask a damaged payload");
-  fs::copy_file(packed, corrupt_footer, fs::copy_options::overwrite_existing);
-  flip_byte(corrupt_footer, packed_size.st_size - emoon::packed::kFooterLength);
-  check(run_process({corrupt_footer.string()}, cache).exit_code == 3,
+  const fs::path corrupt_magic = basic / "corrupt-magic";
+  fs::copy_file(packed, corrupt_magic, fs::copy_options::overwrite_existing);
+  chmod(corrupt_magic.c_str(), 0755);
+  flip_byte(corrupt_magic, packed_size.st_size - emoon::packed::kFooterLength);
+  check(run_process({corrupt_magic.string()}, cache).exit_code == 3,
         "damaged magic cannot fall back to plain startup");
-  fs::copy_file(packed, corrupt_footer, fs::copy_options::overwrite_existing);
   for (const auto missing : {std::uint64_t{1}, emoon::packed::kFooterLength}) {
-    fs::resize_file(corrupt_footer, packed_size.st_size - missing);
-    check(run_process({corrupt_footer.string()}, cache).exit_code == 3,
+    const fs::path truncated_footer =
+        basic / ("truncated-footer-" + std::to_string(missing));
+    fs::copy_file(packed, truncated_footer, fs::copy_options::overwrite_existing);
+    chmod(truncated_footer.c_str(), 0755);
+    fs::resize_file(truncated_footer, packed_size.st_size - missing);
+    check(run_process({truncated_footer.string()}, cache).exit_code == 3,
           "truncated footer is invalid even on warm startup");
   }
 
