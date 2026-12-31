@@ -154,7 +154,8 @@ test "split heme_main bootstrap and electron factory execute cleanly in heme rea
     #|  `;
     #|  const rc = globalThis.__emoonNodeCliRun(JSON.stringify({ cwd: '/tmp', execPath: 'emoon', args: ['-e', code] }));
     #|  if (rc !== 0) throw new Error('cli run rc=' + rc);
-    #|  for (let i = 0; i < 200; i++) {
+    #|  const deadline = Date.now() + 5000;
+    #|  while (Date.now() < deadline) {
     #|    globalThis.__emoonMainPollFds();
     #|    const st = globalThis.__wbSpawnState();
     #|    if (st.closed !== null) {
