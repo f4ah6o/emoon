@@ -122,6 +122,7 @@ function runIteration({ binary, appDir, cycles, outDir, label, timeoutMs }) {
     }
     let maxIpcPendingAfter = 0
     let maxActiveDocs = 0
+    let maxLatestDocs = 0
     let ipcReleaseEvents = 0
     const samples = new Map()
 
@@ -189,6 +190,7 @@ function runIteration({ binary, appDir, cycles, outDir, label, timeoutMs }) {
         const latestDocs = mLatest ? Number(mLatest[1]) : null
         const timers = mTimers ? Number(mTimers[1]) : null
         if (activeDocs !== null && activeDocs > maxActiveDocs) maxActiveDocs = activeDocs
+        if (latestDocs !== null && latestDocs > maxLatestDocs) maxLatestDocs = latestDocs
         const proc = readProcMetrics(child.pid)
         const elapsedMs = Number(process.hrtime.bigint() - t0) / 1e6
         samples.set(cycle, {
@@ -235,6 +237,8 @@ function runIteration({ binary, appDir, cycles, outDir, label, timeoutMs }) {
       const rows = [header]
       const missingCycles = []
       const missingRssCycles = []
+      const missingActiveDocsCycles = []
+      const missingLatestDocsCycles = []
       for (let c = 0; c <= cycles; c += 1) {
         const s = samples.get(c)
         if (!s) {
@@ -242,6 +246,8 @@ function runIteration({ binary, appDir, cycles, outDir, label, timeoutMs }) {
           rows.push(`${c},,,,,,,,,,,,,`)
         } else {
           if (s.vmRssKiB === null) missingRssCycles.push(c)
+          if (c >= 1 && s.activeDocs === null) missingActiveDocsCycles.push(c)
+          if (c >= 1 && s.latestDocs === null) missingLatestDocsCycles.push(c)
           rows.push([
             s.cycle,
             s.elapsedMs,
@@ -317,6 +323,9 @@ function runIteration({ binary, appDir, cycles, outDir, label, timeoutMs }) {
         maxIpcPendingAfter,
         ipcReleaseEvents,
         maxActiveDocs,
+        maxLatestDocs,
+        missingActiveDocsCount: missingActiveDocsCycles.length,
+        missingLatestDocsCount: missingLatestDocsCycles.length,
       }
 
       const checks = {
@@ -334,7 +343,8 @@ function runIteration({ binary, appDir, cycles, outDir, label, timeoutMs }) {
         fdZeroAccum:
           resourceDeltas.fdDelta !== null && resourceDeltas.fdDelta <= 0,
         ipcPendingZeroAccum: maxIpcPendingAfter === 0,
-        activeDocsBounded: maxActiveDocs <= 1,
+        activeDocsBounded: missingActiveDocsCycles.length === 0 && maxActiveDocs <= 1,
+        latestDocsBounded: missingLatestDocsCycles.length === 0 && maxLatestDocs <= 1,
       }
 
       const passed = Object.values(checks).every(Boolean)

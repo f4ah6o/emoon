@@ -7,10 +7,10 @@
 test "heme_main_bootstrap_js preserves exact byte length and SHA-256" {
   let js = heme_main_bootstrap_js()
   let bytes = @utf8.encode(js)
-  assert_eq(bytes.length(), 116027)
+  assert_eq(bytes.length(), 115955)
   assert_eq(
     @host_ffi.sha256_hex(bytes),
-    "4a5223fec4214ed8b75fe982d00d936d8fb8fddbf151fd1c13269e224c186161",
+    "1fcb29bc99fc252d0049e2352f9e5c3d4bbb6bc57280dfd24fb0822b3f89120f",
   )
 }
 

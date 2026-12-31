@@ -26,6 +26,20 @@ test "Main bootstrap onLoadFile evicts superseded document keys from activeDocs"
   }
   defer (realm.dispose)()
 
+  let vfs = @assets.Vfs::new()
+  vfs.insert(
+    "main.js",
+    @utf8.encode(
+      "const { app, BrowserWindow, ipcMain } = require('electron');\n" +
+      "ipcMain.handle('ping', () => 'pong');\n" +
+      "app.whenReady().then(() => {\n" +
+      "  const win = new BrowserWindow({ width: 320, height: 240, show: false });\n" +
+      "  for (let i = 0; i < 25; i++) { win.loadFile('index.html'); }\n" +
+      "});\n",
+    ),
+  )
+  vfs.insert("index.html", @utf8.encode("<!doctype html><html><body>ok</body></html>"))
+
   let exit_code : Ref[Int?] = { val: None }
   let doc_seq : Ref[Int] = { val: 0 }
   ignore((realm.install_host_function)("__emoonMainWindowCall", fn(req) {
@@ -39,7 +53,7 @@ test "Main bootstrap onLoadFile evicts superseded document keys from activeDocs"
     }
   }))
   ignore((realm.install_host_function)("__emoonMainTimerWake", fn(_due) { "" }))
-  install_heme_os_host_functions(realm, exit_code, true)
+  install_heme_os_host_functions(realm, exit_code, true, vfs=Some(vfs))
 
   match (realm.eval_script)(heme_main_bootstrap_js(), "<pr2-bootstrap>") {
     Ok(_) => ()
@@ -52,12 +66,42 @@ test "Main bootstrap onLoadFile evicts superseded document keys from activeDocs"
     Ok(_) => ()
     Err(e) => fail("factory eval failed: " + e)
   }
-  // Verify resource counts helper is exposed and starts empty.
+  let cfg = Json::object(
+    Map([
+      ("appDir", Json::string("/@emoon-vfs")),
+      ("entry", Json::string("main.js")),
+      ("appName", Json::string("pr2-test")),
+      ("appVersion", Json::string("0.0.1")),
+      ("userDataDir", Json::string("/tmp/emoon-pr2-wbtest")),
+      ("resourcesPath", Json::string("/@emoon-vfs")),
+      ("execPath", Json::string("emoon")),
+      ("isPackaged", Json::boolean(false)),
+      ("appArgs", Json::array([])),
+      ("testDriver", Json::string("")),
+    ]),
+  ).stringify()
+  match (realm.call_global_str)("__emoonMainBoot", [cfg]) {
+    Ok(_) => ()
+    Err(e) => fail("__emoonMainBoot failed: " + e)
+  }
+  ignore((realm.drain_microtasks)())
+  assert_eq(doc_seq.val, 25)
   assert_eq(
     (realm.eval_json)(
-      "(() => { const c = globalThis.__emoonMainResourceCounts(); return c.activeDocs === 0 && c.latestDocByWindow === 0; })()",
-      "<pr2-counts-init>",
+      "(() => { const c = globalThis.__emoonMainResourceCounts(); return c.activeDocs === 1 && c.latestDocByWindow === 1; })()",
+      "<pr2-counts-after-25-loads>",
     ),
     Some("true"),
   )
+  // Stale document token (1) must be rejected while latest document token (25) is accepted.
+  assert_eq(
+    (realm.call_global_str)("__emoonMainDeliverInvoke", ["1", "1", "100", "ping", "[]"]),
+    Ok(Some("false")),
+  )
+  assert_eq(
+    (realm.call_global_str)("__emoonMainDeliverInvoke", ["1", "25", "101", "ping", "[]"]),
+    Ok(Some("true")),
+  )
+  ignore((realm.drain_microtasks)())
+  (realm.collect_garbage)()
 }

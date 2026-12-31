@@ -23,6 +23,8 @@ pub(all) struct HemeRealm {
   register_module : (String, String, String, String) -> Result[Unit, String]
   set_module_resolver : (((String, String) -> (String, String)?)?) -> Unit
   eval_json : (String, String) -> String?
+  call_global_str : (String, Array[String]) -> Result[String?, String]
+  collect_garbage : () -> Unit
   install_measure : ((String) -> String) -> Bool
   install_host_function : (String, (String) -> String) -> Bool
   drain_microtasks : () -> Result[Unit, String]
@@ -880,6 +882,7 @@ pub fn create_heme_renderer_realm() -> Result[HemeRealm, String] {
   let measure_installed : Ref[Bool] = { val: false }
   let esm_installed : Ref[Bool] = { val: false }
   let disposed : Ref[Bool] = { val: false }
+  let global_fn_handles : Map[String, @engine.JsHandle] = {}
   let installed_host_fn_names : Map[String, Bool] = {}
   let mod_sources : Map[String, String] = {}
   let mod_specifiers : Map[String, String] = {}
@@ -1069,6 +1072,51 @@ pub fn create_heme_renderer_realm() -> Result[HemeRealm, String] {
         _ => None
       }
     },
+    call_global_str: fn(name, args) {
+      if disposed.val || ctx.is_disposed() {
+        return Err("heme: renderer context disposed")
+      }
+      let fn_h = match global_fn_handles.get(name) {
+        Some(h) => h
+        None =>
+          try {
+            match ctx.get_global(name) {
+              Function(h) => {
+                global_fn_handles.set(name, h)
+                live_handles.val += 1
+                h
+              }
+              other => {
+                release_if_handle(ctx, other)
+                return Err("heme: global " + name + " is not a function")
+              }
+            }
+          } catch {
+            @engine.EngineError(e) => return Err(format_engine_error(e))
+          }
+      }
+      let js_args = args.map(fn(s) { @engine.JsValue::String(s) })
+      try {
+        match ctx.call_function(fn_h, js_args) {
+          Undefined => Ok(None)
+          Null => Ok(Some("null"))
+          Boolean(b) => Ok(Some(if b { "true" } else { "false" }))
+          Number(n) => Ok(Some(n.to_string()))
+          String(s) => Ok(Some(s))
+          other => {
+            release_if_handle(ctx, other)
+            Ok(None)
+          }
+        }
+      } catch {
+        @engine.EngineError(e) => Err(format_engine_error(e))
+      }
+    },
+    collect_garbage: fn() {
+      if !disposed.val && !ctx.is_disposed() {
+        ctx.collect_garbage()
+      }
+    },
     install_measure: fn(handler) {
       if measure_installed.val || disposed.val || ctx.is_disposed() {
         return false
@@ -1105,6 +1153,11 @@ pub fn create_heme_renderer_realm() -> Result[HemeRealm, String] {
           }
           None => ()
         }
+        for _, h in global_fn_handles {
+          ctx.release_handle(h)
+          live_handles.val -= 1
+        }
+        global_fn_handles.clear()
         let host_fn_count = installed_host_fn_names.length()
         if host_fn_count > 0 {
           live_host_functions.val -= host_fn_count

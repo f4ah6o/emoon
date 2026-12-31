@@ -46,6 +46,7 @@ fn run_heme_main_backend(
   let main_next_timer_due : Ref[UInt64?] = { val: None }
   let pending_closes : Array[UInt64] = []
   let pending_menu_quits : Array[UInt64] = []
+  let load_events : Ref[Int] = { val: 0 }
   let exit_code : Ref[Int?] = { val: None }
 
   let layouts = IpcLayouts::new(
@@ -83,20 +84,14 @@ fn run_heme_main_backend(
     },
     send_sync: fn(window, req_json) {
       match (try { @json.parse(req_json) } catch { _ => Json::null() }) {
-        Array([String(channel), String(args_json)]) => {
-          let call = "__emoonMainDeliverSendSync(" +
-            window.to_string() + "," +
-            Json::string(channel).stringify() + "," +
-            Json::string(args_json).stringify() + ")"
-          match (main_realm.eval_json)(call, "<main-ipc-sync>") {
-            Some(json_str) =>
-              match (try { @json.parse(json_str) } catch { _ => Json::null() }) {
-                String(s) => s
-                _ => "undefined"
-              }
-            None => "undefined"
+        Array([String(channel), String(args_json)]) =>
+          match (main_realm.call_global_str)(
+            "__emoonMainDeliverSendSync",
+            [window.to_string(), channel, args_json],
+          ) {
+            Ok(Some(s)) => s
+            _ => "undefined"
           }
-        }
         _ => "undefined"
       }
     },
@@ -143,6 +138,7 @@ fn run_heme_main_backend(
     if is_load {
       current_doc_token.val = 0UL
       current_load_window.val = 0
+      load_events.val += 1
     }
     Json::object(
       Map([
@@ -250,11 +246,12 @@ fn run_heme_main_backend(
     @heme_renderer.startup_profile_log("main.entry_eval", "ms=" + dt.to_string())
   }
 
+  let mut last_gc_loads = 0
   while exit_code.val is None {
     let mut did_work = false
 
     if test_driver != "" &&
-      (main_realm.eval_json)("__emoonMainPollFds()", "<main-fds>") == Some("true") {
+      (main_realm.call_global_str)("__emoonMainPollFds", []) == Ok(Some("true")) {
       did_work = true
       ignore((main_realm.drain_microtasks)())
     }
@@ -264,7 +261,7 @@ fn run_heme_main_backend(
       None => false
     }
     if main_timer_due &&
-      (main_realm.eval_json)("__emoonMainRunTimers()", "<main-timers>") == Some("true") {
+      (main_realm.call_global_str)("__emoonMainRunTimers", []) == Ok(Some("true")) {
       did_work = true
       ignore((main_realm.drain_microtasks)())
     }
@@ -275,13 +272,10 @@ fn run_heme_main_backend(
       pending_invokes.clear()
       for item in batch {
         let (win_id, doc, req_id, channel, args) = item
-        let call = "__emoonMainDeliverInvoke(" +
-          win_id.to_string() + "," +
-          Json::string(doc.to_string()).stringify() + "," +
-          Json::string(req_id.to_string()).stringify() + "," +
-          Json::string(channel).stringify() + "," +
-          Json::string(args).stringify() + ")"
-        ignore((main_realm.eval_script)(call, "<main-ipc-in>"))
+        ignore((main_realm.call_global_str)(
+          "__emoonMainDeliverInvoke",
+          [win_id.to_string(), doc.to_string(), req_id.to_string(), channel, args],
+        ))
       }
       ignore((main_realm.drain_microtasks)())
     }
@@ -291,10 +285,7 @@ fn run_heme_main_backend(
       let closes = pending_closes.copy()
       pending_closes.clear()
       for wid in closes {
-        ignore((main_realm.eval_script)(
-          "if (typeof __emoonCloseWindow === 'function') __emoonCloseWindow(" + wid.to_string() + ")",
-          "<main-close>",
-        ))
+        ignore((main_realm.call_global_str)("__emoonCloseWindow", [wid.to_string()]))
       }
       ignore((main_realm.drain_microtasks)())
     }
@@ -304,10 +295,7 @@ fn run_heme_main_backend(
       let quits = pending_menu_quits.copy()
       pending_menu_quits.clear()
       for wid in quits {
-        ignore((main_realm.eval_script)(
-          "if (typeof __emoonMenuQuit === 'function') __emoonMenuQuit(" + wid.to_string() + ")",
-          "<main-quit>",
-        ))
+        ignore((main_realm.call_global_str)("__emoonMenuQuit", [wid.to_string()]))
       }
       ignore((main_realm.drain_microtasks)())
     }
@@ -362,6 +350,11 @@ fn run_heme_main_backend(
 
     layouts.pump()
 
+    if load_events.val - last_gc_loads >= 16 {
+      last_gc_loads = load_events.val
+      (main_realm.collect_garbage)()
+    }
+
     if exit_code.val is Some(_) {
       break
     }
@@ -369,8 +362,8 @@ fn run_heme_main_backend(
       pending_invokes.is_empty() &&
       pending_replies.is_empty() &&
       pending_notifications.is_empty() {
-      let has_work = (main_realm.eval_json)("__emoonMainHasWork()", "<main-has-work>")
-      if has_work != Some("true") {
+      let has_work = (main_realm.call_global_str)("__emoonMainHasWork", [])
+      if has_work != Ok(Some("true")) {
         break
       }
     }

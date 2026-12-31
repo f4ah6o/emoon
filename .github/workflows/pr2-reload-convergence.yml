@@ -68,6 +68,20 @@ jobs:
           set -euo pipefail
           moon test --target native heme_renderer electron_v2 cmd/emoon
 
+      - name: Run Layer 3 headless 1,000 real reloads diagnostic (isolate render backend vs runtime)
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          BIN="$PWD/_build/native/release/build/f4ah6o/emoon/cmd/emoon/emoon.exe"
+          EMOON_DISPLAY_BACKEND=headless \
+            node scripts/verify_pr2_reload_convergence.mjs \
+              --binary "$BIN" \
+              --app-dir "$PWD/tests/fixtures/app-dir-e4-leak" \
+              --cycles 1000 \
+              --iterations 1 \
+              --extend-cycles 1000 \
+              --out _work/pr2-reload-convergence/headless-diag
+
       - name: Run Layer 3 & Layer 4 1,000 real reloads x 3 fresh processes (Xvfb, out-of-process /proc)
         run: |
           set -euo pipefail
@@ -91,3 +105,5 @@ jobs:
             _work/pr2-reload-convergence/summary.json
             _work/pr2-reload-convergence/*.csv
             _work/pr2-reload-convergence/*.log
+            _work/pr2-reload-convergence/headless-diag/summary.json
+            _work/pr2-reload-convergence/headless-diag/*.csv
