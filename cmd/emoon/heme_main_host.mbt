@@ -1,10 +1,11 @@
 ///|
-/// Pure MoonBit `f4ah6o/heme` Main process runtime host (E3).
+/// Pure MoonBit `f4ah6o/heme` Main & CLI runtime host.
 ///
-/// Staged into `cmd/emoon/heme_main_host.mbt` by `scripts/build_emoon_heme.mjs
-/// --standalone` so Main executes in a dedicated `heme` `@engine.Context`
-/// completely separate from Preload and Renderer, with ZERO `libnode`, ZERO V8,
-/// ZERO QuickJS, and ZERO external JS processes.
+/// Main executes in a dedicated `heme` `@engine.Context` completely separate
+/// from Preload and Renderer, with ZERO `libnode`, ZERO V8, ZERO QuickJS, and
+/// ZERO external JS processes. Supports token-aware ESM via
+/// `@heme_renderer.esm_transform_js()`, built-in VFS mounting at `/@emoon-vfs`
+/// when `app_dir == ""`, and synchronous `ipcRenderer.sendSync`.
 
 ///|
 fn parse_u64_decimal(s : String) -> UInt64 {
@@ -35,7 +36,7 @@ fn parse_int_decimal(s : String) -> Int {
 
 ///|
 fn heme_main_bootstrap_js() -> String {
-  let s =
+  let head =
     #|(() => {
     #|  const rawWindowCall = globalThis.__emoonMainWindowCall;
     #|  const rawFsRead = globalThis.__emoonMainFsRead;
@@ -1896,27 +1897,16 @@ fn heme_main_bootstrap_js() -> String {
     #|      cur = parent;
     #|    }
     #|  }
-    #|  function transformEsmToCjs(src) {
-    #|    if (!/^[ \t]*(import|export)\s/m.test(src)) return src;
-    #|    let out = src;
-    #|    out = out.replace(/^[ \t]*import\s*\{([^}]+)\}\s*from\s*['"]([^'"]+)['"][ \t]*;?[ \t]*$/gm, (_m, names, spec) => {
-    #|      const mapped = names.replace(/\s+as\s+/g, ': ');
-    #|      return `const {${mapped}} = require(${JSON.stringify(spec)});`;
-    #|    });
-    #|    out = out.replace(/^[ \t]*import\s+\*\s+as\s+([A-Za-z_$][\w$]*)\s+from\s*['"]([^'"]+)['"][ \t]*;?[ \t]*$/gm, (_m, id, spec) => {
-    #|      return `const ${id} = require(${JSON.stringify(spec)});`;
-    #|    });
-    #|    out = out.replace(/^[ \t]*import\s+([A-Za-z_$][\w$]*)\s+from\s*['"]([^'"]+)['"][ \t]*;?[ \t]*$/gm, (_m, id, spec) => {
-    #|      return `const ${id} = (() => { const m = require(${JSON.stringify(spec)}); return m && m.__esModule && 'default' in m ? m.default : m; })();`;
-    #|    });
-    #|    out = out.replace(/^[ \t]*import\s+['"]([^'"]+)['"][ \t]*;?[ \t]*$/gm, (_m, spec) => {
-    #|      return `require(${JSON.stringify(spec)});`;
-    #|    });
-    #|    out = out.replace(/^[ \t]*export\s+default\s+/gm, 'module.exports = ');
-    #|    out = out.replace(/^[ \t]*export\s+(const|let|var|function|async\s+function|class)\s+([A-Za-z_$][\w$]*)/gm, '$1 $2');
-    #|    return out;
+    #|  function wrapEsmNamespace(m) {
+    #|    if (m && typeof m === 'object' && m.__esModule) return m;
+    #|    const ns = Object.create(null);
+    #|    if (m && (typeof m === 'object' || typeof m === 'function')) {
+    #|      for (const k of Object.keys(m)) ns[k] = m[k];
+    #|    }
+    #|    if (!('default' in ns)) ns.default = m;
+    #|    return ns;
     #|  }
-    #|
+  let tail =
     #|  function createProcessObject(opts) {
     #|    const proc = new EventEmitter();
     #|    let currentCwd = opts.cwd;
@@ -2020,7 +2010,11 @@ fn heme_main_bootstrap_js() -> String {
     #|      return null;
     #|    }
     #|    function resolveFile(baseDir, spec) {
-    #|      if (spec.startsWith('/') || spec.startsWith('./') || spec.startsWith('../') || spec === '.' || spec === '..') {
+    #|      if (spec.startsWith('file://')) {
+    #|        const p = fileURLToPath(spec);
+    #|        const found = resolveAsFileOrDir(p);
+    #|        if (found) return found;
+    #|      } else if (spec.startsWith('/') || spec.startsWith('./') || spec.startsWith('../') || spec === '.' || spec === '..') {
     #|        const candBase = spec.startsWith('/') ? pathMod.normalize(spec) : pathMod.resolve(baseDir, spec);
     #|        const found = resolveAsFileOrDir(candBase);
     #|        if (found) return found;
@@ -2077,13 +2071,26 @@ fn heme_main_bootstrap_js() -> String {
     #|        const esm = isEsmFile(absPath);
     #|        const t1 = trace ? nowMs() : 0;
     #|        if (trace && (traceThis || src.length > 65536)) rawStderr(`EMOON_PROFILE module.read file=${absPath} bytes=${src.length} esm=${esm} ms=${Math.round(t1 - t0)}\n`);
-    #|        const code = esm ? transformEsmToCjs(src) : src;
-    #|        const fn = new Function('exports', 'require', 'module', '__filename', '__dirname', code);
-    #|        const t2 = trace ? nowMs() : 0;
-    #|        if (trace && (traceThis || src.length > 65536)) rawStderr(`EMOON_PROFILE module.compile file=${absPath} ms=${Math.round(t2 - t1)}\n`);
-    #|        fn(mod.exports, localReq, mod, absPath, dir);
-    #|        const t3 = trace ? nowMs() : 0;
-    #|        if (trace && (traceThis || src.length > 65536)) rawStderr(`EMOON_PROFILE module.exec file=${absPath} ms=${Math.round(t3 - t2)}\n`);
+    #|        if (esm) {
+    #|          const modUrl = pathToFileURL(absPath).href;
+    #|          const code = transformEsm(src, modUrl);
+    #|          Object.defineProperty(mod.exports, '__esModule', { value: true });
+    #|          const importSync = (_parentUrl, spec) => wrapEsmNamespace(localReq(spec));
+    #|          const importAsync = (_parentUrl, spec) => Promise.resolve().then(() => importSync(_parentUrl, spec));
+    #|          const fn = new Function('__exports', '__emoonImport', '__emoonDynImport', 'exports', 'require', 'module', '__filename', '__dirname', code);
+    #|          const t2 = trace ? nowMs() : 0;
+    #|          if (trace && (traceThis || src.length > 65536)) rawStderr(`EMOON_PROFILE module.compile file=${absPath} ms=${Math.round(t2 - t1)}\n`);
+    #|          fn(mod.exports, importSync, importAsync, mod.exports, localReq, mod, absPath, dir);
+    #|          const t3 = trace ? nowMs() : 0;
+    #|          if (trace && (traceThis || src.length > 65536)) rawStderr(`EMOON_PROFILE module.exec file=${absPath} ms=${Math.round(t3 - t2)}\n`);
+    #|        } else {
+    #|          const fn = new Function('exports', 'require', 'module', '__filename', '__dirname', src);
+    #|          const t2 = trace ? nowMs() : 0;
+    #|          if (trace && (traceThis || src.length > 65536)) rawStderr(`EMOON_PROFILE module.compile file=${absPath} ms=${Math.round(t2 - t1)}\n`);
+    #|          fn(mod.exports, localReq, mod, absPath, dir);
+    #|          const t3 = trace ? nowMs() : 0;
+    #|          if (trace && (traceThis || src.length > 65536)) rawStderr(`EMOON_PROFILE module.exec file=${absPath} ms=${Math.round(t3 - t2)}\n`);
+    #|        }
     #|        mod.loaded = true;
     #|        return mod.exports;
     #|      } catch (err) {
@@ -2290,6 +2297,12 @@ fn heme_main_bootstrap_js() -> String {
     #|      },
     #|    });
     #|
+    #|    globalThis.__emoonMainDeliverSendSync = (winId, channel, argsJson) => {
+    #|      if (!electronApi || !electronApi.ipcMain || typeof electronApi.ipcMain._sendSync !== 'function') {
+    #|        return 'undefined';
+    #|      }
+    #|      return electronApi.ipcMain._sendSync(winId, channel, argsJson);
+    #|    };
     #|    globalThis.__emoonCloseWindow = (id) => {
     #|      const win = electronApi.BrowserWindow.getAllWindows().find(w => w.id === id);
     #|      if (win && !win.isDestroyed()) win.close();
@@ -2359,14 +2372,18 @@ fn heme_main_bootstrap_js() -> String {
     #|
     #|    if (evalCode !== null) {
     #|      globalThis.require = rootReq;
-    #|      const code = transformEsmToCjs(evalCode);
+    #|      const evalUrl = pathToFileURL(pathMod.join(cwdPath, '[eval]')).href;
+    #|      const importSync = (_parentUrl, spec) => wrapEsmNamespace(rootReq(spec));
+    #|      const importAsync = (_parentUrl, spec) => Promise.resolve().then(() => importSync(_parentUrl, spec));
+    #|      const evalExports = Object.create(null);
+    #|      const code = transformEsm(evalCode, evalUrl);
     #|      if (printResult) {
-    #|        const fn = new Function('require', 'process', 'console', 'Buffer', '__dirname', '__filename', `return (\n${code}\n);`);
-    #|        const val = fn(rootReq, globalThis.process, globalThis.console, BufferImpl, cwdPath, '[eval]');
+    #|        const fn = new Function('__exports', '__emoonImport', '__emoonDynImport', 'require', 'process', 'console', 'Buffer', '__dirname', '__filename', `return (\n${code}\n);`);
+    #|        const val = fn(evalExports, importSync, importAsync, rootReq, globalThis.process, globalThis.console, BufferImpl, cwdPath, '[eval]');
     #|        rawStdout((typeof val === 'string' ? val : formatArg(val)) + '\n');
     #|      } else {
-    #|        const fn = new Function('require', 'process', 'console', 'Buffer', '__dirname', '__filename', code);
-    #|        fn(rootReq, globalThis.process, globalThis.console, BufferImpl, cwdPath, '[eval]');
+    #|        const fn = new Function('__exports', '__emoonImport', '__emoonDynImport', 'require', 'process', 'console', 'Buffer', '__dirname', '__filename', code);
+    #|        fn(evalExports, importSync, importAsync, rootReq, globalThis.process, globalThis.console, BufferImpl, cwdPath, '[eval]');
     #|      }
     #|      return Number(globalThis.process.exitCode) || 0;
     #|    }
@@ -2381,7 +2398,7 @@ fn heme_main_bootstrap_js() -> String {
     #|  };
     #|  return true;
     #|})()
-  s
+  head + "\n" + @heme_renderer.esm_transform_js() + "\n" + tail
 }
 
 ///|
@@ -2412,12 +2429,76 @@ fn prepare_electron_factory_js(raw : String) -> String {
 }
 
 ///|
+fn vfs_rel_path(path : String) -> String? {
+  if path == "/@emoon-vfs" {
+    Some("")
+  } else if path.has_prefix("/@emoon-vfs/") {
+    Some(path[12:].to_owned())
+  } else {
+    None
+  }
+}
+
+///|
+fn vfs_is_dir(vfs : @assets.Vfs, rel : String) -> Bool {
+  if rel == "" {
+    return true
+  }
+  if vfs.stat(rel) is Some(_) {
+    return false
+  }
+  let prefix = rel + "/"
+  for key, _ in vfs.entries {
+    if key.has_prefix(prefix) {
+      return true
+    }
+  }
+  false
+}
+
+///|
+fn vfs_exists(vfs : @assets.Vfs, rel : String) -> Bool {
+  rel == "" || vfs.stat(rel) is Some(_) || vfs_is_dir(vfs, rel)
+}
+
+///|
+fn vfs_readdir(vfs : @assets.Vfs, rel : String) -> Array[String]? {
+  if !vfs_is_dir(vfs, rel) {
+    return None
+  }
+  let prefix = if rel == "" { "" } else { rel + "/" }
+  let seen : Map[String, Bool] = {}
+  let items : Array[String] = []
+  for key, _ in vfs.entries {
+    if key.has_prefix(prefix) {
+      let rest = key[prefix.length():].to_owned()
+      let child = match rest.find("/") {
+        Some(idx) => rest[:idx].to_owned()
+        None => rest
+      }
+      if child != "" && !seen.contains(child) {
+        seen.set(child, true)
+        items.push(child)
+      }
+    }
+  }
+  Some(items)
+}
+
+///|
 fn install_heme_os_host_functions(
-  realm : @electron_v2.RendererRealm,
+  realm : @heme_renderer.HemeRealm,
   exit_code : Ref[Int?],
   use_stderr_stdout : Bool,
+  vfs? : @assets.Vfs? = None,
 ) -> Unit {
   ignore((realm.install_host_function)("__emoonMainFsRead", fn(path) {
+    if vfs is Some(v) && vfs_rel_path(path) is Some(rel) {
+      return match v.get_utf8(rel) {
+        Some(data) => "1" + data
+        None => "0"
+      }
+    }
     try {
       let data = @fs.read_file_to_string(path)
       "1" + data
@@ -2426,9 +2507,15 @@ fn install_heme_os_host_functions(
     }
   }))
   ignore((realm.install_host_function)("__emoonMainFsExists", fn(path) {
+    if vfs is Some(v) && vfs_rel_path(path) is Some(rel) {
+      return if vfs_exists(v, rel) { "true" } else { "false" }
+    }
     if @fs.path_exists(path) { "true" } else { "false" }
   }))
   ignore((realm.install_host_function)("__emoonMainFsIsDir", fn(path) {
+    if vfs is Some(v) && vfs_rel_path(path) is Some(rel) {
+      return if vfs_is_dir(v, rel) { "true" } else { "false" }
+    }
     try {
       if @fs.is_dir(path) { "true" } else { "false" }
     } catch {
@@ -2448,6 +2535,18 @@ fn install_heme_os_host_functions(
     }
   }))
   ignore((realm.install_host_function)("__emoonMainFsReaddir", fn(path) {
+    if vfs is Some(v) && vfs_rel_path(path) is Some(rel) {
+      return match vfs_readdir(v, rel) {
+        Some(items) =>
+          Json::object(
+            Map([
+              ("ok", Json::boolean(true)),
+              ("items", Json::array(items.map(fn(s) { Json::string(s) }))),
+            ]),
+          ).stringify()
+        None => "{\"ok\":false}"
+      }
+    }
     try {
       let items = @fs.read_dir(path)
       Json::object(
@@ -2461,27 +2560,59 @@ fn install_heme_os_host_functions(
     }
   }))
   ignore((realm.install_host_function)("__emoonMainFsMkdir", fn(path) {
-    if @libnode_ffi.mkdir_p(path) { "true" } else { "false" }
+    if @host_ffi.mkdir_p(path) { "true" } else { "false" }
   }))
   ignore((realm.install_host_function)("__emoonMainFsUnlink", fn(path) {
-    if @libnode_ffi.unlink_path(path) { "true" } else { "false" }
+    if @host_ffi.unlink_path(path) { "true" } else { "false" }
   }))
   ignore((realm.install_host_function)("__emoonMainFsRename", fn(req_json) {
     match (try { @json.parse(req_json) } catch { _ => Json::null() }) {
       Array([String(a), String(b)]) =>
-        if @libnode_ffi.rename_path(a, b) { "true" } else { "false" }
+        if @host_ffi.rename_path(a, b) { "true" } else { "false" }
       _ => "false"
     }
   }))
   ignore((realm.install_host_function)("__emoonMainFsStat", fn(req_json) {
     match (try { @json.parse(req_json) } catch { _ => Json::null() }) {
-      Array([String(path), follow_j]) =>
-        @libnode_ffi.stat_json(path, follow_symlinks=follow_j is True)
+      Array([String(path), follow_j]) => {
+        if vfs is Some(v) && vfs_rel_path(path) is Some(rel) {
+          return match v.stat(rel) {
+            Some(entry) =>
+              Json::object(
+                Map([
+                  ("ok", Json::boolean(true)),
+                  ("size", Json::number(entry.byte_length.to_double())),
+                  ("mtimeMs", Json::number(0.0)),
+                  ("mode", Json::number(33188.0)),
+                  ("isFile", Json::boolean(true)),
+                  ("isDirectory", Json::boolean(false)),
+                  ("isSymbolicLink", Json::boolean(false)),
+                ]),
+              ).stringify()
+            None =>
+              if vfs_is_dir(v, rel) {
+                "{\"ok\":true,\"size\":0,\"mtimeMs\":0,\"mode\":16877,\"isFile\":false,\"isDirectory\":true,\"isSymbolicLink\":false}"
+              } else {
+                "{\"ok\":false}"
+              }
+          }
+        }
+        @host_ffi.stat_json(path, follow_symlinks=follow_j is True)
+      }
       _ => "{\"ok\":false}"
     }
   }))
   ignore((realm.install_host_function)("__emoonMainFsRealpath", fn(path) {
-    match @libnode_ffi.real_path(path) {
+    if vfs is Some(v) && vfs_rel_path(path) is Some(rel) {
+      return if vfs_exists(v, rel) {
+        Json::object(
+          Map([("ok", Json::boolean(true)), ("path", Json::string(path))]),
+        ).stringify()
+      } else {
+        "{\"ok\":false}"
+      }
+    }
+    match @host_ffi.real_path(path) {
       Some(p) => Json::object(Map([("ok", Json::boolean(true)), ("path", Json::string(p))])).stringify()
       None => "{\"ok\":false}"
     }
@@ -2493,30 +2624,30 @@ fn install_heme_os_host_functions(
     }
   }))
   ignore((realm.install_host_function)("__emoonMainEnvAll", fn(_unused) {
-    @libnode_ffi.env_json()
+    @host_ffi.env_json()
   }))
   ignore((realm.install_host_function)("__emoonMainPlatform", fn(_unused) {
-    @libnode_ffi.platform_name()
+    @host_ffi.platform_name()
   }))
   ignore((realm.install_host_function)("__emoonMainArch", fn(_unused) {
-    @libnode_ffi.arch_name()
+    @host_ffi.arch_name()
   }))
   ignore((realm.install_host_function)("__emoonMainStdout", fn(text) {
-    @libnode_ffi.stdout_write(text)
+    @host_ffi.stdout_write(text)
     ""
   }))
   ignore((realm.install_host_function)("__emoonMainStderr", fn(text) {
-    @libnode_ffi.stderr_write(text)
+    @host_ffi.stderr_write(text)
     ""
   }))
   ignore((realm.install_host_function)("__emoonMainRandomHex", fn(count_str) {
-    match @libnode_ffi.random_bytes_hex(parse_int_decimal(count_str)) {
+    match @host_ffi.random_bytes_hex(parse_int_decimal(count_str)) {
       Some(h) => h
       None => ""
     }
   }))
   ignore((realm.install_host_function)("__emoonMainSha256Hex", fn(text) {
-    @libnode_ffi.sha256_hex(@utf8.encode(text))
+    @host_ffi.sha256_hex(@utf8.encode(text))
   }))
   ignore((realm.install_host_function)("__emoonMainSpawnSync", fn(req_json) {
     match (try { @json.parse(req_json) } catch { _ => Json::null() }) {
@@ -2553,25 +2684,25 @@ fn install_heme_os_host_functions(
           Some(Number(n, ..)) => n.to_int()
           _ => 0
         }
-        @libnode_ffi.spawn_sync_json(exe, argv, cwd, env_pairs, timeout_ms)
+        @host_ffi.spawn_sync_json(exe, argv, cwd, env_pairs, timeout_ms)
       }
       _ => "{\"status\":-1,\"error\":\"invalid spawnSync request\",\"stdoutB64\":\"\",\"stderrB64\":\"\"}"
     }
   }))
   ignore((realm.install_host_function)("__emoonMainNowMs", fn(_unused) {
-    @libnode_ffi.now_ms().to_string()
+    @host_ffi.now_ms().to_string()
   }))
   ignore((realm.install_host_function)("__emoonMainLog", fn(req_json) {
     match (try { @json.parse(req_json) } catch { _ => Json::null() }) {
       Array([String("err"), String(msg)]) =>
         if use_stderr_stdout {
-          @libnode_ffi.stderr_write(msg + "\n")
+          @host_ffi.stderr_write(msg + "\n")
         } else {
           write_layout_line(@utf8.encode(msg))
         }
       Array([_, String(msg)]) =>
         if use_stderr_stdout {
-          @libnode_ffi.stdout_write(msg + "\n")
+          @host_ffi.stdout_write(msg + "\n")
         } else {
           println(msg)
         }
@@ -2588,12 +2719,12 @@ fn install_heme_os_host_functions(
 ///|
 /// Execute `ELECTRON_RUN_AS_NODE=1` CLI mode purely on `f4ah6o/heme` without
 /// initializing GPUI/X11/AppKit or linking `libnode`.
-fn run_heme_node_cli(args : Array[String]) -> Int? {
+fn run_heme_node_cli(args : Array[String]) -> Int {
   let cli_realm = match @heme_renderer.create_heme_renderer_realm() {
     Ok(r) => r
     Err(e) => {
-      @libnode_ffi.stderr_write("emoon: failed to create heme CLI realm: " + e + "\n")
-      return Some(1)
+      @host_ffi.stderr_write("emoon: failed to create heme CLI realm: " + e + "\n")
+      return 1
     }
   }
   defer (cli_realm.dispose)()
@@ -2616,8 +2747,8 @@ fn run_heme_node_cli(args : Array[String]) -> Int? {
   match (cli_realm.eval_script)(heme_main_bootstrap_js(), "<heme-node-cli-bootstrap>") {
     Ok(_) => ()
     Err(e) => {
-      @libnode_ffi.stderr_write("emoon: heme CLI bootstrap error: " + e + "\n")
-      return Some(1)
+      @host_ffi.stderr_write("emoon: heme CLI bootstrap error: " + e + "\n")
+      return 1
     }
   }
 
@@ -2625,12 +2756,12 @@ fn run_heme_node_cli(args : Array[String]) -> Int? {
   let exec_path = if raw_exec.has_prefix("/") {
     raw_exec
   } else {
-    match @libnode_ffi.real_path(raw_exec) {
+    match @host_ffi.real_path(raw_exec) {
       Some(p) => p
       None => raw_exec
     }
   }
-  let cwd = match @libnode_ffi.real_path(".") {
+  let cwd = match @host_ffi.real_path(".") {
     Some(p) => p
     None => "/"
   }
@@ -2651,10 +2782,10 @@ fn run_heme_node_cli(args : Array[String]) -> Int? {
     Ok(_) => ()
     Err(e) => {
       if exit_code.val is Some(c) {
-        return Some(c)
+        return c
       }
-      @libnode_ffi.stderr_write("emoon: " + e + "\n")
-      return Some(1)
+      @host_ffi.stderr_write("emoon: " + e + "\n")
+      return 1
     }
   }
   ignore((cli_realm.drain_microtasks)())
@@ -2662,7 +2793,7 @@ fn run_heme_node_cli(args : Array[String]) -> Int? {
   while exit_code.val is None {
     let mut ran = false
     let timer_due = match cli_next_timer_due.val {
-      Some(due) => due == 0UL || @libnode_ffi.now_ms() >= due
+      Some(due) => due == 0UL || @host_ffi.now_ms() >= due
       None => false
     }
     if timer_due {
@@ -2686,11 +2817,11 @@ fn run_heme_node_cli(args : Array[String]) -> Int? {
       }
     }
     if !ran {
-      @libnode_ffi.sleep_ms(4)
+      @host_ffi.sleep_ms(4)
     }
   }
 
-  let final_code = match exit_code.val {
+  match exit_code.val {
     Some(c) => c
     None =>
       match (cli_realm.eval_json)("Number(globalThis.process && globalThis.process.exitCode) || 0", "<cli-exit-code>") {
@@ -2698,7 +2829,6 @@ fn run_heme_node_cli(args : Array[String]) -> Int? {
         None => 0
       }
   }
-  Some(final_code)
 }
 
 ///|
@@ -2711,18 +2841,17 @@ fn run_heme_main_backend(
   packaged : Bool,
   app_args : Array[String],
   test_driver : String,
-) -> Int? {
-  if app_dir == "" {
-    println("emoon: heme standalone mode requires --app-dir")
-    return Some(1)
-  }
+) -> Int {
+  let effective_app_dir = if app_dir == "" { "/@emoon-vfs" } else { app_dir }
+  let resources_path = if app_dir == "" { "/@emoon-vfs" } else { parent_directory(app_dir) }
+  let vfs_mount = if app_dir == "" { Some(rt.vfs) } else { None }
   let profile = @heme_renderer.startup_profile_enabled()
   let t_main0 = if profile { @heme_renderer.startup_profile_now_ms() } else { 0UL }
   let main_realm = match @heme_renderer.create_heme_renderer_realm() {
     Ok(r) => r
     Err(e) => {
       println("emoon: failed to create heme main realm: " + e)
-      return Some(1)
+      return 1
     }
   }
   if profile {
@@ -2776,6 +2905,25 @@ fn run_heme_main_backend(
       pending_invokes.push((window, doc, req, channel, args))
       req
     },
+    send_sync: fn(window, req_json) {
+      match (try { @json.parse(req_json) } catch { _ => Json::null() }) {
+        Array([String(channel), String(args_json)]) => {
+          let call = "__emoonMainDeliverSendSync(" +
+            window.to_string() + "," +
+            Json::string(channel).stringify() + "," +
+            Json::string(args_json).stringify() + ")"
+          match (main_realm.eval_json)(call, "<main-ipc-sync>") {
+            Some(json_str) =>
+              match (try { @json.parse(json_str) } catch { _ => Json::null() }) {
+                String(s) => s
+                _ => "undefined"
+              }
+            None => "undefined"
+          }
+        }
+        _ => "undefined"
+      }
+    },
     post_window_close: fn(id) {
       pending_closes.push(id)
       true
@@ -2821,7 +2969,7 @@ fn run_heme_main_backend(
     ).stringify()
   }))
 
-  install_heme_os_host_functions(main_realm, exit_code, false)
+  install_heme_os_host_functions(main_realm, exit_code, false, vfs=vfs_mount)
   ignore((main_realm.install_host_function)("__emoonMainPushReply", fn(entry_json) {
     pending_replies.push(entry_json)
     ""
@@ -2848,7 +2996,7 @@ fn run_heme_main_backend(
     Ok(_) => ()
     Err(e) => {
       println("emoon: heme main bootstrap error: " + e)
-      return Some(1)
+      return 1
     }
   }
   if profile {
@@ -2864,7 +3012,7 @@ fn run_heme_main_backend(
     Ok(_) => ()
     Err(e) => {
       println("emoon: heme electron module error: " + e)
-      return Some(1)
+      return 1
     }
   }
   if profile {
@@ -2874,12 +3022,12 @@ fn run_heme_main_backend(
 
   let cfg_json = Json::object(
     Map([
-      ("appDir", Json::string(app_dir)),
+      ("appDir", Json::string(effective_app_dir)),
       ("entry", Json::string(manifest.main_entry)),
       ("appName", Json::string(manifest.name)),
       ("appVersion", Json::string(manifest.version)),
       ("userDataDir", Json::string(user_data_dir)),
-      ("resourcesPath", Json::string(parent_directory(app_dir))),
+      ("resourcesPath", Json::string(resources_path)),
       ("execPath", Json::string(exec_path)),
       ("isPackaged", Json::boolean(packaged)),
       ("appArgs", Json::array(app_args.map(fn(a) { Json::string(a) }))),
@@ -2891,8 +3039,8 @@ fn run_heme_main_backend(
   match (main_realm.eval_script)(boot_call, manifest.main_entry) {
     Ok(_) => ()
     Err(e) => {
-      @libnode_ffi.stderr_write("emoon: heme main entry error: " + e + "\n")
-      return Some(1)
+      @host_ffi.stderr_write("emoon: heme main entry error: " + e + "\n")
+      return 1
     }
   }
   ignore((main_realm.drain_microtasks)())
@@ -2905,7 +3053,7 @@ fn run_heme_main_backend(
     let mut did_work = false
 
     let main_timer_due = match main_next_timer_due.val {
-      Some(due) => due == 0UL || @libnode_ffi.now_ms() >= due
+      Some(due) => due == 0UL || @host_ffi.now_ms() >= due
       None => false
     }
     if main_timer_due &&
@@ -2968,7 +3116,7 @@ fn run_heme_main_backend(
             let doc_u = parse_u64_decimal(doc_s)
             let req_u = parse_u64_decimal(req_s)
             let success = ok_j is True
-            let reply : @libnode_ffi.InvokeReply = {
+            let reply : @host_ffi.InvokeReply = {
               window: win_i,
               document: doc_u,
               request: req_u,
@@ -2991,7 +3139,7 @@ fn run_heme_main_backend(
           Array([Number(win_n, ..), String(doc_s), Number(send_n, ..), String(channel), String(args)]) => {
             let win_i = win_n.to_int()
             let doc_u = parse_u64_decimal(doc_s)
-            let notif : @libnode_ffi.IpcNotification = {
+            let notif : @host_ffi.IpcNotification = {
               window: win_i,
               document: doc_u,
               send_id: send_n.to_int().to_uint64(),
@@ -3025,7 +3173,7 @@ fn run_heme_main_backend(
       pending_notifications.is_empty() {
       let sleep_dur = match main_next_timer_due.val {
         Some(due) => {
-          let now = @libnode_ffi.now_ms()
+          let now = @host_ffi.now_ms()
           if due <= now {
             0
           } else if due - now < 16UL {
@@ -3037,11 +3185,11 @@ fn run_heme_main_backend(
         None => 16
       }
       if sleep_dur > 0 {
-        @libnode_ffi.sleep_ms(sleep_dur)
+        @host_ffi.sleep_ms(sleep_dur)
       }
     }
   }
 
   layouts.flush()
-  Some(exit_code.val.unwrap_or(0))
+  exit_code.val.unwrap_or(0)
 }
