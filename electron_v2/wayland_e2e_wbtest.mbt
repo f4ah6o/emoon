@@ -2,7 +2,7 @@
 /// Unit tests for stale-generation / hidden / destroyed event filtering and
 /// separate hide-vs-destroy lifecycle semantics (run on every host).
 test "is_stale_window_event blocks destroyed, unknown, closed, and hidden input/focus events" {
-  let rt = match ElectronV2Runtime::start(@assets.Vfs::empty(), native_window=false) {
+  let rt = match ElectronV2Runtime::start(@assets.Vfs::new(), native_window=false) {
     Ok(r) => r
     Err(e) => fail(e)
   }
@@ -85,7 +85,7 @@ test "Wayland E2E 2-window hide/show/focus/close, scale 1/2, IME, and repeated o
     Some("2") => 2.0
     _ => 1.0
   }
-  let rt = match ElectronV2Runtime::start(@assets.Vfs::empty(), native_window=true) {
+  let rt = match ElectronV2Runtime::start(@assets.Vfs::new(), native_window=true) {
     Ok(r) => r
     Err(e) => fail("Wayland ElectronV2Runtime::start failed: " + e)
   }
