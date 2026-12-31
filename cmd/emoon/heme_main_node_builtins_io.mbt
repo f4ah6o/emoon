@@ -91,23 +91,25 @@ fn heme_main_node_builtins_io_js() -> String {
   #|    if (typeof rawGetNodeExtraBuiltinsJs !== 'function') throw Error('Node extra builtins unavailable');
   #|    const factory = new Function(
   #|      'EventEmitter', 'Stream', 'Readable', 'BufferImpl',
-  #|      'fsMod', 'osMod', 'envObj', 'formatArg', 'nowMs',
+  #|      'fsMod', 'osMod', 'envObj', 'formatArg', 'nowMs', 'fileURLToPath',
   #|      'rawSpawnSync', 'rawSpawnAsync', 'rawWaitpid', 'rawKill',
   #|      'rawFdRead', 'rawFdWrite', 'rawFdClose',
+  #|      'rawFdReadB64', 'rawFdWriteB64', 'rawFsReadB64', 'rawTcpConnect',
   #|      rawGetNodeExtraBuiltinsJs('')
   #|    );
   #|    _extraBuiltinsCache = factory(
   #|      EventEmitter, Stream, Readable, BufferImpl,
-  #|      fsMod, osMod, envObj, formatArg, nowMs,
+  #|      fsMod, osMod, envObj, formatArg, nowMs, fileURLToPath,
   #|      rawSpawnSync, rawSpawnAsync, rawWaitpid, rawKill,
-  #|      rawFdRead, rawFdWrite, rawFdClose
+  #|      rawFdRead, rawFdWrite, rawFdClose,
+  #|      rawFdReadB64, rawFdWriteB64, rawFsReadB64, rawTcpConnect
   #|    );
   #|    return _extraBuiltinsCache;
   #|  }
   #|  const lazyHttpMod = new Proxy({}, {
   #|    get(_target, prop) { return loadExtraBuiltins().http[prop]; },
   #|  });
-  #|  for (const fk of ['Headers', 'Request', 'Response']) {
+  #|  for (const fk of ['Headers', 'Request', 'Response', 'fetch']) {
   #|    if (typeof globalThis[fk] !== 'function') {
   #|      Object.defineProperty(globalThis, fk, {
   #|        configurable: true,
@@ -777,6 +779,29 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|    err.code = 'EMOON_UNIMPLEMENTED_API';
         #|    return err;
         #|  }
+        #|  const _b64Alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+        #|  function bytesToBase64(u8) {
+        #|    const len = u8.length;
+        #|    if (len === 0) return '';
+        #|    let out = '';
+        #|    for (let i = 0; i < len; i += 3) {
+        #|      const a = u8[i];
+        #|      const hasB = i + 1 < len;
+        #|      const b = hasB ? u8[i + 1] : 0;
+        #|      const hasC = i + 2 < len;
+        #|      const c = hasC ? u8[i + 2] : 0;
+        #|      const v = (a << 16) | (b << 8) | c;
+        #|      out += _b64Alphabet[(v >> 18) & 63] + _b64Alphabet[(v >> 12) & 63]
+        #|        + (hasB ? _b64Alphabet[(v >> 6) & 63] : '=')
+        #|        + (hasC ? _b64Alphabet[v & 63] : '=');
+        #|    }
+        #|    return out;
+        #|  }
+        #|  function toByteBuf(chunk, enc) {
+        #|    if (BufferImpl.isBuffer(chunk)) return chunk;
+        #|    if (chunk instanceof Uint8Array) return BufferImpl.from(chunk);
+        #|    return BufferImpl.from(String(chunk), enc || 'utf8');
+        #|  }
         #|  const activeFdSockets = new Set();
         #|  class NetSocket extends Duplex {
         #|    constructor(opts = {}) {
@@ -784,22 +809,74 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|      this._handle = null;
         #|      this._fd = null;
         #|      this.destroyed = false;
+        #|      this.connecting = false;
         #|      this.remoteAddress = undefined;
         #|      this.remotePort = undefined;
         #|      this.localAddress = undefined;
         #|      this.localPort = undefined;
-        #|      if (opts && Number.isSafeInteger(opts.fd) && opts.fd >= 3 && typeof rawFdRead === 'function') {
+        #|      if (opts && Number.isSafeInteger(opts.fd) && opts.fd >= 3 && (typeof rawFdReadB64 === 'function' || typeof rawFdRead === 'function')) {
         #|        this._fd = opts.fd;
         #|        activeFdSockets.add(this);
         #|      }
         #|    }
+        #|    connect(portOrOpts, hostOrCb, cb) {
+        #|      let host = '127.0.0.1';
+        #|      let port = 0;
+        #|      let timeoutMs = 5000;
+        #|      let onConnect = null;
+        #|      if (portOrOpts && typeof portOrOpts === 'object') {
+        #|        host = String(portOrOpts.host || portOrOpts.hostname || '127.0.0.1');
+        #|        port = Number(portOrOpts.port || 0);
+        #|        if (Number(portOrOpts.timeout) > 0) timeoutMs = Number(portOrOpts.timeout);
+        #|        if (typeof hostOrCb === 'function') onConnect = hostOrCb;
+        #|      } else {
+        #|        port = Number(portOrOpts || 0);
+        #|        if (typeof hostOrCb === 'function') {
+        #|          onConnect = hostOrCb;
+        #|        } else {
+        #|          if (hostOrCb) host = String(hostOrCb);
+        #|          if (typeof cb === 'function') onConnect = cb;
+        #|        }
+        #|      }
+        #|      if (onConnect) this.once('connect', onConnect);
+        #|      if (typeof rawTcpConnect !== 'function') {
+        #|        setTimeout(() => this.destroy(unimplementedErr('node:net.connect')), 0);
+        #|        return this;
+        #|      }
+        #|      this.connecting = true;
+        #|      const res = JSON.parse(rawTcpConnect(JSON.stringify([host, port, timeoutMs])));
+        #|      this.connecting = false;
+        #|      if (!res || !res.ok || !Number.isSafeInteger(res.fd) || res.fd < 3) {
+        #|        const err = new Error(`connect ECONNREFUSED ${host}:${port}${res && res.error ? ' (' + res.error + ')' : ''}`);
+        #|        err.code = 'ECONNREFUSED';
+        #|        setTimeout(() => { this.destroy(err); }, 0);
+        #|        return this;
+        #|      }
+        #|      this._fd = res.fd;
+        #|      this.remoteAddress = host;
+        #|      this.remotePort = port;
+        #|      activeFdSockets.add(this);
+        #|      setTimeout(() => {
+        #|        if (!this.destroyed) {
+        #|          this.emit('connect');
+        #|          this.emit('ready');
+        #|        }
+        #|      }, 0);
+        #|      return this;
+        #|    }
         #|    _write(chunk, enc, cb) {
-        #|      if (this._fd === null || this.destroyed || typeof rawFdWrite !== 'function') {
+        #|      if (this._fd === null || this.destroyed) {
         #|        cb(new Error('Socket is not writable'));
         #|        return;
         #|      }
-        #|      const text = BufferImpl.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk);
-        #|      const ok = rawFdWrite(JSON.stringify([this._fd, text])) === 'true';
+        #|      let ok = false;
+        #|      if (typeof rawFdWriteB64 === 'function') {
+        #|        const buf = toByteBuf(chunk, enc);
+        #|        ok = rawFdWriteB64(JSON.stringify([this._fd, bytesToBase64(buf)])) === 'true';
+        #|      } else if (typeof rawFdWrite === 'function') {
+        #|        const text = BufferImpl.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk);
+        #|        ok = rawFdWrite(JSON.stringify([this._fd, text])) === 'true';
+        #|      }
         #|      cb(ok ? undefined : new Error('EPIPE: socket write failed'));
         #|    }
         #|    destroy(err) {
@@ -811,7 +888,7 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|        this._fd = null;
         #|      }
         #|      if (err) this.emit('error', err);
-        #|      this.emit('close');
+        #|      this.emit('close', Boolean(err));
         #|      return this;
         #|    }
         #|    setTimeout() { return this; }
@@ -819,7 +896,7 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|    setKeepAlive() { return this; }
         #|    ref() { return this; }
         #|    unref() { return this; }
-        #|    address() { return {}; }
+        #|    address() { return { address: this.localAddress || '127.0.0.1', family: 'IPv4', port: this.localPort || 0 }; }
         #|  }
         #|  globalThis.__emoonMainHasActiveFds = () => {
         #|    if (activeFdSockets.size > 0) return true;
@@ -829,20 +906,29 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|    return false;
         #|  };
         #|  globalThis.__emoonMainPollFds = () => {
-        #|    if ((activeFdSockets.size === 0 && activeChildProcs.size === 0) || typeof rawFdRead !== 'function') return false;
+        #|    if ((activeFdSockets.size === 0 && activeChildProcs.size === 0) || (typeof rawFdRead !== 'function' && typeof rawFdReadB64 !== 'function')) return false;
         #|    let did = false;
+        #|    const useB64Sock = typeof rawFdReadB64 === 'function';
         #|    for (const sock of [...activeFdSockets]) {
         #|      if (sock.destroyed || sock._fd === null) {
         #|        activeFdSockets.delete(sock);
         #|        continue;
         #|      }
         #|      for (let round = 0; round < 16; round++) {
-        #|        const res = rawFdRead(String(sock._fd));
+        #|        if (sock.destroyed || sock._fd === null) break;
+        #|        const res = useB64Sock ? rawFdReadB64(String(sock._fd)) : rawFdRead(String(sock._fd));
         #|        if (!res || res[0] === 'A') break;
         #|        did = true;
         #|        if (res[0] === 'D') {
-        #|          const chunk = res.slice(1);
-        #|          const payload = sock._encoding ? chunk : BufferImpl.from(chunk, 'utf8');
+        #|          const payload = useB64Sock
+        #|            ? (() => {
+        #|                const buf = BufferImpl.from(res.slice(1), 'base64');
+        #|                return sock._encoding ? buf.toString(sock._encoding) : buf;
+        #|              })()
+        #|            : (() => {
+        #|                const chunk = res.slice(1);
+        #|                return sock._encoding ? chunk : BufferImpl.from(chunk, 'utf8');
+        #|              })();
         #|          sock.emit('data', payload);
         #|        } else if (res[0] === 'E') {
         #|          sock.emit('end');
@@ -957,26 +1043,336 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|    createConnection() { throw unimplementedErr('node:http.Agent.createConnection'); }
         #|    destroy() {}
         #|  }
+        #|  function netConnect(portOrOpts, hostOrCb, cb) {
+        #|    const sock = new NetSocket();
+        #|    return sock.connect(portOrOpts, hostOrCb, cb);
+        #|  }
         #|  const netMod = {
         #|    isIPv4,
         #|    isIPv6,
         #|    isIP: (s) => (isIPv4(s) ? 4 : isIPv6(s) ? 6 : 0),
         #|    Socket: NetSocket,
         #|    Server: EventEmitter,
-        #|    connect: () => { throw unimplementedErr('node:net.connect'); },
-        #|    createConnection: () => { throw unimplementedErr('node:net.createConnection'); },
+        #|    connect: netConnect,
+        #|    createConnection: netConnect,
         #|    createServer: () => { throw unimplementedErr('node:net.createServer'); },
         #|  };
+        #|  function findHeaderEnd(buf) {
+        #|    for (let i = 0; i + 3 < buf.length; i++) {
+        #|      if (buf[i] === 13 && buf[i + 1] === 10 && buf[i + 2] === 13 && buf[i + 3] === 10) {
+        #|        return i;
+        #|      }
+        #|    }
+        #|    return -1;
+        #|  }
+        #|  function findCrlf(buf, start) {
+        #|    for (let i = start; i + 1 < buf.length; i++) {
+        #|      if (buf[i] === 13 && buf[i + 1] === 10) return i;
+        #|    }
+        #|    return -1;
+        #|  }
+        #|  function parseHttpRequestArgs(urlOrOpts, optsOrCb, cb) {
+        #|    let opts = {};
+        #|    let callback = null;
+        #|    if (typeof urlOrOpts === 'string' || urlOrOpts instanceof globalThis.URL) {
+        #|      const u = urlOrOpts instanceof globalThis.URL ? urlOrOpts : new globalThis.URL(urlOrOpts);
+        #|      opts = {
+        #|        protocol: u.protocol,
+        #|        hostname: u.hostname,
+        #|        port: u.port ? Number(u.port) : (u.protocol === 'https:' ? 443 : 80),
+        #|        path: (u.pathname || '/') + (u.search || ''),
+        #|      };
+        #|      if (typeof optsOrCb === 'function') callback = optsOrCb;
+        #|      else if (optsOrCb && typeof optsOrCb === 'object') {
+        #|        opts = { ...opts, ...optsOrCb };
+        #|        if (typeof cb === 'function') callback = cb;
+        #|      }
+        #|    } else if (urlOrOpts && typeof urlOrOpts === 'object') {
+        #|      opts = { ...urlOrOpts };
+        #|      if (typeof optsOrCb === 'function') callback = optsOrCb;
+        #|    }
+        #|    return { opts, callback };
+        #|  }
+        #|  class HttpClientRequest extends Writable {
+        #|    constructor(opts, callback) {
+        #|      super();
+        #|      this.method = String(opts.method || 'GET').toUpperCase();
+        #|      this.protocol = String(opts.protocol || 'http:');
+        #|      this.host = String(opts.hostname || opts.host || '127.0.0.1');
+        #|      this.port = Number(opts.port || (this.protocol === 'https:' ? 443 : 80));
+        #|      this.path = String(opts.path || '/');
+        #|      this._headers = Object.create(null);
+        #|      this._headerNames = Object.create(null);
+        #|      if (opts.headers && typeof opts.headers === 'object') {
+        #|        for (const [k, v] of Object.entries(opts.headers)) {
+        #|          if (v !== undefined) this.setHeader(k, v);
+        #|        }
+        #|      }
+        #|      this._bodyChunks = [];
+        #|      this._sent = false;
+        #|      this._aborted = false;
+        #|      this.destroyed = false;
+        #|      this.socket = null;
+        #|      this._timeoutTimer = null;
+        #|      if (typeof callback === 'function') this.once('response', callback);
+        #|      if (Number(opts.timeout) > 0) this.setTimeout(Number(opts.timeout));
+        #|    }
+        #|    setHeader(name, value) {
+        #|      const low = String(name).toLowerCase();
+        #|      this._headerNames[low] = String(name);
+        #|      this._headers[low] = value;
+        #|      return this;
+        #|    }
+        #|    getHeader(name) { return this._headers[String(name).toLowerCase()]; }
+        #|    removeHeader(name) {
+        #|      const low = String(name).toLowerCase();
+        #|      delete this._headers[low];
+        #|      delete this._headerNames[low];
+        #|    }
+        #|    setTimeout(ms, cb) {
+        #|      if (typeof cb === 'function') this.once('timeout', cb);
+        #|      if (this._timeoutTimer) { clearTimeout(this._timeoutTimer); this._timeoutTimer = null; }
+        #|      if (Number(ms) > 0) {
+        #|        this._timeoutTimer = setTimeout(() => {
+        #|          this.emit('timeout');
+        #|        }, Number(ms));
+        #|      }
+        #|      return this;
+        #|    }
+        #|    _clearTimeout() {
+        #|      if (this._timeoutTimer) { clearTimeout(this._timeoutTimer); this._timeoutTimer = null; }
+        #|    }
+        #|    _write(chunk, enc, cb) {
+        #|      if (this._aborted || this.destroyed) { cb(); return; }
+        #|      this._bodyChunks.push(toByteBuf(chunk, enc));
+        #|      cb();
+        #|    }
+        #|    _final(cb) {
+        #|      this._flushRequest();
+        #|      cb();
+        #|    }
+        #|    abort() { this.destroy(); }
+        #|    destroy(err) {
+        #|      if (this.destroyed) return this;
+        #|      this.destroyed = true;
+        #|      this._aborted = true;
+        #|      this._clearTimeout();
+        #|      if (this.socket && !this.socket.destroyed) this.socket.destroy();
+        #|      if (err) this.emit('error', err);
+        #|      this.emit('close');
+        #|      return this;
+        #|    }
+        #|    _flushRequest() {
+        #|      if (this._sent || this._aborted || this.destroyed) return;
+        #|      this._sent = true;
+        #|      const bodyBuf = this._bodyChunks.length > 0 ? BufferImpl.concat(this._bodyChunks) : BufferImpl.alloc(0);
+        #|      const hdrs = Object.create(null);
+        #|      const names = Object.create(null);
+        #|      for (const k of Object.keys(this._headers)) {
+        #|        hdrs[k] = this._headers[k];
+        #|        names[k] = this._headerNames[k] || k;
+        #|      }
+        #|      if (!hdrs['host']) {
+        #|        const defPort = this.protocol === 'https:' ? 443 : 80;
+        #|        hdrs['host'] = this.port === defPort ? this.host : `${this.host}:${this.port}`;
+        #|        names['host'] = 'Host';
+        #|      }
+        #|      if (!hdrs['connection']) {
+        #|        hdrs['connection'] = hdrs['upgrade'] ? 'Upgrade' : 'close';
+        #|        names['connection'] = 'Connection';
+        #|      }
+        #|      if (bodyBuf.length > 0 && !hdrs['content-length'] && !hdrs['transfer-encoding']) {
+        #|        hdrs['content-length'] = String(bodyBuf.length);
+        #|        names['content-length'] = 'Content-Length';
+        #|      }
+        #|      let head = `${this.method} ${this.path} HTTP/1.1\r\n`;
+        #|      for (const k of Object.keys(hdrs)) {
+        #|        const v = hdrs[k];
+        #|        if (Array.isArray(v)) {
+        #|          for (const item of v) head += `${names[k]}: ${String(item)}\r\n`;
+        #|        } else {
+        #|          head += `${names[k]}: ${String(v)}\r\n`;
+        #|        }
+        #|      }
+        #|      head += '\r\n';
+        #|      const headBuf = BufferImpl.from(head, 'utf8');
+        #|      const payload = bodyBuf.length > 0 ? BufferImpl.concat([headBuf, bodyBuf]) : headBuf;
+        #|      const sock = netConnect({ host: this.host, port: this.port });
+        #|      this.socket = sock;
+        #|      let rawBuf = BufferImpl.alloc(0);
+        #|      let headersParsed = false;
+        #|      let res = null;
+        #|      let isChunked = false;
+        #|      let contentLength = null;
+        #|      let bodyReceived = 0;
+        #|      let chunkBuf = BufferImpl.alloc(0);
+        #|      let responseEnded = false;
+        #|      const finishResponse = () => {
+        #|        if (responseEnded) return;
+        #|        responseEnded = true;
+        #|        this._clearTimeout();
+        #|        if (res) {
+        #|          res.complete = true;
+        #|          res.push(null);
+        #|        }
+        #|        if (!sock.destroyed) sock.destroy();
+        #|      };
+        #|      const feedChunked = (extra) => {
+        #|        if (extra && extra.length > 0) chunkBuf = chunkBuf.length > 0 ? BufferImpl.concat([chunkBuf, extra]) : extra;
+        #|        while (chunkBuf.length > 0) {
+        #|          const crlf = findCrlf(chunkBuf, 0);
+        #|          if (crlf < 0) break;
+        #|          const sizeLine = chunkBuf.slice(0, crlf).toString('utf8').split(';')[0].trim();
+        #|          const chunkSize = parseInt(sizeLine, 16);
+        #|          if (!Number.isFinite(chunkSize) || chunkSize < 0) {
+        #|            this.destroy(new Error('Invalid HTTP chunk size'));
+        #|            return;
+        #|          }
+        #|          if (chunkSize === 0) {
+        #|            finishResponse();
+        #|            return;
+        #|          }
+        #|          const need = crlf + 2 + chunkSize + 2;
+        #|          if (chunkBuf.length < need) break;
+        #|          const piece = chunkBuf.slice(crlf + 2, crlf + 2 + chunkSize);
+        #|          chunkBuf = chunkBuf.slice(need);
+        #|          if (piece.length > 0) res.push(piece);
+        #|        }
+        #|      };
+        #|      const feedBody = (piece) => {
+        #|        if (responseEnded || !res) return;
+        #|        if (isChunked) {
+        #|          feedChunked(piece);
+        #|          return;
+        #|        }
+        #|        if (piece && piece.length > 0) {
+        #|          if (contentLength !== null) {
+        #|            const rem = contentLength - bodyReceived;
+        #|            const take = piece.length > rem ? piece.slice(0, rem) : piece;
+        #|            if (take.length > 0) {
+        #|              bodyReceived += take.length;
+        #|              res.push(take);
+        #|            }
+        #|            if (bodyReceived >= contentLength) finishResponse();
+        #|          } else {
+        #|            bodyReceived += piece.length;
+        #|            res.push(piece);
+        #|          }
+        #|        }
+        #|      };
+        #|      const onSockData = (chunk) => {
+        #|        const buf = BufferImpl.isBuffer(chunk) ? chunk : BufferImpl.from(chunk);
+        #|        if (!headersParsed) {
+        #|          rawBuf = rawBuf.length > 0 ? BufferImpl.concat([rawBuf, buf]) : buf;
+        #|          const endIdx = findHeaderEnd(rawBuf);
+        #|          if (endIdx < 0) return;
+        #|          headersParsed = true;
+        #|          const headStr = rawBuf.slice(0, endIdx).toString('utf8');
+        #|          const rest = rawBuf.slice(endIdx + 4);
+        #|          rawBuf = BufferImpl.alloc(0);
+        #|          const lines = headStr.split('\r\n');
+        #|          const statusLine = lines[0] || '';
+        #|          const m = /^HTTP\/(\d+\.\d+)\s+(\d+)(?:\s+(.*))?$/.exec(statusLine);
+        #|          const httpVersion = m ? m[1] : '1.1';
+        #|          const statusCode = m ? Number(m[2]) : 200;
+        #|          const statusMessage = m && m[3] ? m[3] : '';
+        #|          const resHeaders = Object.create(null);
+        #|          const rawHeaders = [];
+        #|          for (let i = 1; i < lines.length; i++) {
+        #|            const line = lines[i];
+        #|            const colon = line.indexOf(':');
+        #|            if (colon <= 0) continue;
+        #|            const kRaw = line.slice(0, colon).trim();
+        #|            const vRaw = line.slice(colon + 1).trim();
+        #|            rawHeaders.push(kRaw, vRaw);
+        #|            const kLow = kRaw.toLowerCase();
+        #|            if (kLow === 'set-cookie') {
+        #|              if (Array.isArray(resHeaders[kLow])) resHeaders[kLow].push(vRaw);
+        #|              else resHeaders[kLow] = [vRaw];
+        #|            } else if (resHeaders[kLow] !== undefined) {
+        #|              resHeaders[kLow] = resHeaders[kLow] + ', ' + vRaw;
+        #|            } else {
+        #|              resHeaders[kLow] = vRaw;
+        #|            }
+        #|          }
+        #|          res = new Readable();
+        #|          res.httpVersion = httpVersion;
+        #|          res.statusCode = statusCode;
+        #|          res.statusMessage = statusMessage;
+        #|          res.headers = resHeaders;
+        #|          res.rawHeaders = rawHeaders;
+        #|          res.socket = sock;
+        #|          res.complete = false;
+        #|          if (statusCode === 101 && this.listenerCount('upgrade') > 0) {
+        #|            this._clearTimeout();
+        #|            sock.off('data', onSockData);
+        #|            sock.off('end', onSockEnd);
+        #|            sock.off('error', onSockErr);
+        #|            sock.off('close', onSockClose);
+        #|            this.emit('upgrade', res, sock, rest);
+        #|            return;
+        #|          }
+        #|          const te = String(resHeaders['transfer-encoding'] || '').toLowerCase();
+        #|          isChunked = te.includes('chunked');
+        #|          if (!isChunked && resHeaders['content-length'] !== undefined) {
+        #|            const cl = Number(resHeaders['content-length']);
+        #|            if (Number.isFinite(cl) && cl >= 0) contentLength = cl;
+        #|          }
+        #|          this.emit('response', res);
+        #|          if (this.method === 'HEAD' || statusCode === 204 || statusCode === 304 || contentLength === 0) {
+        #|            finishResponse();
+        #|            return;
+        #|          }
+        #|          if (rest.length > 0) feedBody(rest);
+        #|        } else {
+        #|          feedBody(buf);
+        #|        }
+        #|      };
+        #|      const onSockEnd = () => {
+        #|        if (headersParsed) finishResponse();
+        #|        else if (!this.destroyed) this.destroy(new Error('socket hang up'));
+        #|      };
+        #|      const onSockErr = (err) => {
+        #|        this._clearTimeout();
+        #|        if (!this.destroyed) {
+        #|          this.destroyed = true;
+        #|          this.emit('error', err);
+        #|          this.emit('close');
+        #|        }
+        #|      };
+        #|      const onSockClose = () => {
+        #|        if (headersParsed && !responseEnded) finishResponse();
+        #|      };
+        #|      sock.on('data', onSockData);
+        #|      sock.on('end', onSockEnd);
+        #|      sock.on('error', onSockErr);
+        #|      sock.on('close', onSockClose);
+        #|      sock.once('connect', () => {
+        #|        if (!this.destroyed && !sock.destroyed) {
+        #|          sock.write(payload);
+        #|        }
+        #|      });
+        #|    }
+        #|  }
+        #|  function httpRequest(urlOrOpts, optsOrCb, cb) {
+        #|    const { opts, callback } = parseHttpRequestArgs(urlOrOpts, optsOrCb, cb);
+        #|    return new HttpClientRequest(opts, callback);
+        #|  }
+        #|  function httpGet(urlOrOpts, optsOrCb, cb) {
+        #|    const req = httpRequest(urlOrOpts, optsOrCb, cb);
+        #|    req.end();
+        #|    return req;
+        #|  }
         #|  const httpMod = {
         #|    METHODS: ['GET', 'HEAD', 'POST', 'PUT', 'DELETE', 'CONNECT', 'OPTIONS', 'TRACE', 'PATCH'],
-        #|    STATUS_CODES: { 200: 'OK', 201: 'Created', 204: 'No Content', 301: 'Moved Permanently', 302: 'Found', 304: 'Not Modified', 400: 'Bad Request', 401: 'Unauthorized', 403: 'Forbidden', 404: 'Not Found', 500: 'Internal Server Error' },
+        #|    STATUS_CODES: { 101: 'Switching Protocols', 200: 'OK', 201: 'Created', 204: 'No Content', 301: 'Moved Permanently', 302: 'Found', 304: 'Not Modified', 400: 'Bad Request', 401: 'Unauthorized', 403: 'Forbidden', 404: 'Not Found', 500: 'Internal Server Error' },
         #|    Agent: HttpAgent,
         #|    globalAgent: new HttpAgent(),
         #|    Server: EventEmitter,
         #|    IncomingMessage: Readable,
-        #|    ClientRequest: Writable,
-        #|    request: () => { throw unimplementedErr('node:http.request'); },
-        #|    get: () => { throw unimplementedErr('node:http.get'); },
+        #|    ClientRequest: HttpClientRequest,
+        #|    request: httpRequest,
+        #|    get: httpGet,
         #|    createServer: () => { throw unimplementedErr('node:http.createServer'); },
         #|  };
         #|  const httpsMod = {
@@ -1375,8 +1771,134 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|      return r;
         #|    }
         #|  }
+        #|  const MIME_BY_EXT = {
+        #|    '.html': 'text/html; charset=utf-8',
+        #|    '.htm': 'text/html; charset=utf-8',
+        #|    '.js': 'text/javascript; charset=utf-8',
+        #|    '.mjs': 'text/javascript; charset=utf-8',
+        #|    '.cjs': 'text/javascript; charset=utf-8',
+        #|    '.css': 'text/css; charset=utf-8',
+        #|    '.json': 'application/json; charset=utf-8',
+        #|    '.svg': 'image/svg+xml',
+        #|    '.png': 'image/png',
+        #|    '.jpg': 'image/jpeg',
+        #|    '.jpeg': 'image/jpeg',
+        #|    '.gif': 'image/gif',
+        #|    '.webp': 'image/webp',
+        #|    '.ico': 'image/x-icon',
+        #|    '.woff': 'font/woff',
+        #|    '.woff2': 'font/woff2',
+        #|    '.ttf': 'font/ttf',
+        #|    '.otf': 'font/otf',
+        #|    '.wasm': 'application/wasm',
+        #|    '.txt': 'text/plain; charset=utf-8',
+        #|    '.map': 'application/json; charset=utf-8',
+        #|  };
+        #|  function mimeForPath(filePath) {
+        #|    const s = String(filePath || '');
+        #|    const dot = s.lastIndexOf('.');
+        #|    if (dot < 0) return 'application/octet-stream';
+        #|    const ext = s.slice(dot).toLowerCase();
+        #|    return MIME_BY_EXT[ext] || 'application/octet-stream';
+        #|  }
+        #|  async function fetchImpl(input, init = {}) {
+        #|    const req = new RequestImpl(input, init);
+        #|    let currentUrl = req.url;
+        #|    let currentMethod = req.method;
+        #|    const redirectMode = (init && init.redirect) || 'follow';
+        #|    let bodyBytes = null;
+        #|    if (req._body !== null && req._body !== undefined && currentMethod !== 'GET' && currentMethod !== 'HEAD') {
+        #|      bodyBytes = await fetchBodyToBytes(req._body);
+        #|    }
+        #|    for (let hop = 0; hop <= 5; hop++) {
+        #|      const u = new globalThis.URL(currentUrl);
+        #|      if (u.protocol === 'file:') {
+        #|        const filePath = fileURLToPath(u);
+        #|        let bytes = null;
+        #|        if (typeof rawFsReadB64 === 'function') {
+        #|          const res = rawFsReadB64(filePath);
+        #|          if (res && res[0] === '1') {
+        #|            const buf = BufferImpl.from(res.slice(1), 'base64');
+        #|            bytes = new Uint8Array(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength));
+        #|          }
+        #|        }
+        #|        if (bytes === null) {
+        #|          try {
+        #|            const buf = fsMod.readFileSync(filePath);
+        #|            bytes = new Uint8Array(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength));
+        #|          } catch {
+        #|            throw new TypeError(`Failed to fetch file URL: ${currentUrl}`);
+        #|          }
+        #|        }
+        #|        const resp = new ResponseImpl(bytes, {
+        #|          status: 200,
+        #|          statusText: 'OK',
+        #|          headers: {
+        #|            'content-type': mimeForPath(filePath),
+        #|            'content-length': String(bytes.length),
+        #|          },
+        #|        });
+        #|        resp.url = currentUrl;
+        #|        return resp;
+        #|      }
+        #|      if (u.protocol === 'http:') {
+        #|        const hdrObj = Object.create(null);
+        #|        for (const [k, v] of req.headers.entries()) hdrObj[k] = v;
+        #|        const resData = await new Promise((resolve, reject) => {
+        #|          const hreq = httpRequest({
+        #|            protocol: 'http:',
+        #|            hostname: u.hostname,
+        #|            port: u.port ? Number(u.port) : 80,
+        #|            path: (u.pathname || '/') + (u.search || ''),
+        #|            method: currentMethod,
+        #|            headers: hdrObj,
+        #|          }, (hres) => {
+        #|            const chunks = [];
+        #|            hres.on('data', (c) => chunks.push(BufferImpl.isBuffer(c) ? c : BufferImpl.from(c)));
+        #|            hres.on('end', () => {
+        #|              const full = chunks.length > 0 ? BufferImpl.concat(chunks) : BufferImpl.alloc(0);
+        #|              resolve({
+        #|                status: hres.statusCode || 200,
+        #|                statusText: hres.statusMessage || '',
+        #|                headers: hres.headers || {},
+        #|                body: new Uint8Array(full.buffer.slice(full.byteOffset, full.byteOffset + full.byteLength)),
+        #|              });
+        #|            });
+        #|            hres.on('error', reject);
+        #|          });
+        #|          hreq.on('error', reject);
+        #|          if (bodyBytes && bodyBytes.length > 0) hreq.write(BufferImpl.from(bodyBytes));
+        #|          hreq.end();
+        #|        });
+        #|        const loc = resData.headers && resData.headers.location;
+        #|        if (redirectMode === 'follow' && loc && (resData.status === 301 || resData.status === 302 || resData.status === 303 || resData.status === 307 || resData.status === 308)) {
+        #|          currentUrl = new globalThis.URL(String(loc), currentUrl).href;
+        #|          if (resData.status === 303) { currentMethod = 'GET'; bodyBytes = null; }
+        #|          continue;
+        #|        }
+        #|        const respHeaders = new HeadersImpl();
+        #|        for (const [k, v] of Object.entries(resData.headers || {})) {
+        #|          if (Array.isArray(v)) {
+        #|            for (const item of v) respHeaders.append(k, item);
+        #|          } else if (v !== undefined) {
+        #|            respHeaders.set(k, v);
+        #|          }
+        #|        }
+        #|        const resp = new ResponseImpl(resData.body, {
+        #|          status: resData.status,
+        #|          statusText: resData.statusText,
+        #|          headers: respHeaders,
+        #|        });
+        #|        resp.url = currentUrl;
+        #|        resp.redirected = hop > 0;
+        #|        return resp;
+        #|      }
+        #|      throw unimplementedErr(`fetch(${u.protocol})`);
+        #|    }
+        #|    throw new TypeError('Too many redirects');
+        #|  }
         #|  return {
-        #|    _fetch: { Headers: HeadersImpl, Request: RequestImpl, Response: ResponseImpl },
+        #|    _fetch: { Headers: HeadersImpl, Request: RequestImpl, Response: ResponseImpl, fetch: fetchImpl },
         #|    stream: streamMod,
         #|    querystring: querystringMod,
         #|    string_decoder: stringDecoderMod,

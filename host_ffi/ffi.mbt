@@ -350,6 +350,70 @@ pub fn kill_pid(pid : Int, sig : Int) -> Bool {
 }
 
 ///|
+extern "C" fn c_fd_read_b64(fd : Int, max_bytes : Int) -> Bytes = "emoon_ffi_fd_read_b64"
+
+///|
+#borrow(b64)
+extern "C" fn c_fd_write_b64(fd : Int, b64 : Bytes, len : Int) -> Int = "emoon_ffi_fd_write_b64"
+
+///|
+#borrow(path)
+extern "C" fn c_read_file_b64(path : Bytes, len : Int) -> Bytes = "emoon_ffi_read_file_b64"
+
+///|
+#borrow(host)
+extern "C" fn c_tcp_connect(
+  host : Bytes,
+  host_len : Int,
+  port : Int,
+  timeout_ms : Int,
+) -> Bytes = "emoon_ffi_tcp_connect"
+
+///|
+/// Binary-safe non-blocking read from a local FD >= 3.
+/// Returns `"D" + base64` on read, `"A"` on EAGAIN, `"E"` on EOF, `"X"` on error.
+pub fn fd_read_nonblock_b64(fd : Int, max_bytes? : Int = 65536) -> String {
+  let b = c_fd_read_b64(fd, max_bytes)
+  if b.length() == 0 {
+    "X"
+  } else {
+    @utf8.decode_lossy(b[:])
+  }
+}
+
+///|
+pub fn fd_write_all_b64(fd : Int, b64 : String) -> Bool {
+  let b = @utf8.encode(b64)
+  c_fd_write_b64(fd, b, b.length()) == 0
+}
+
+///|
+pub fn read_file_b64(path : String) -> String? {
+  let b = @utf8.encode(path)
+  let res = c_read_file_b64(b, b.length())
+  if res.length() == 0 {
+    return None
+  }
+  let s = @utf8.decode_lossy(res[:])
+  if s.has_prefix("1") {
+    Some(s[1:].to_string())
+  } else {
+    None
+  }
+}
+
+///|
+pub fn tcp_connect_json(
+  host : String,
+  port : Int,
+  timeout_ms? : Int = 5000,
+) -> String {
+  let hb = @utf8.encode(host)
+  let res = c_tcp_connect(hb, hb.length(), port, timeout_ms)
+  @utf8.decode_lossy(res[:])
+}
+
+///|
 /// Owned snapshot of a one-way Main notification delivered to the owner.
 pub(all) struct IpcNotification {
   window : Int
