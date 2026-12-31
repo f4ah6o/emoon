@@ -1,0 +1,600 @@
+///|
+/// Bootstrap assembly for the `f4ah6o/heme` Main & CLI JS runtime.
+/// Concatenates prologue, Node built-ins, IPC bridge, ESM helpers,
+/// `@heme_renderer.esm_transform_js()`, process object, module loader,
+/// base built-ins table, and Main/CLI boot entrypoints in exact byte order.
+
+///|
+fn heme_main_bootstrap_prologue_js() -> String {
+  #|(() => {
+  #|  const rawWindowCall = globalThis.__emoonMainWindowCall;
+  #|  const rawFsRead = globalThis.__emoonMainFsRead;
+  #|  const rawFsExists = globalThis.__emoonMainFsExists;
+  #|  const rawFsIsDir = globalThis.__emoonMainFsIsDir;
+  #|  const rawFsWrite = globalThis.__emoonMainFsWrite;
+  #|  const rawFsReaddir = globalThis.__emoonMainFsReaddir;
+  #|  const rawFsMkdir = globalThis.__emoonMainFsMkdir;
+  #|  const rawFsUnlink = globalThis.__emoonMainFsUnlink;
+  #|  const rawFsRename = globalThis.__emoonMainFsRename;
+  #|  const rawFsStat = globalThis.__emoonMainFsStat;
+  #|  const rawFsRealpath = globalThis.__emoonMainFsRealpath;
+  #|  const rawEnv = globalThis.__emoonMainEnv;
+  #|  const rawEnvAll = globalThis.__emoonMainEnvAll;
+  #|  const rawPlatform = globalThis.__emoonMainPlatform;
+  #|  const rawArch = globalThis.__emoonMainArch;
+  #|  const rawStdout = globalThis.__emoonMainStdout;
+  #|  const rawStderr = globalThis.__emoonMainStderr;
+  #|  const rawRandomHex = globalThis.__emoonMainRandomHex;
+  #|  const rawSha256Hex = globalThis.__emoonMainSha256Hex;
+  #|  const rawSpawnSync = globalThis.__emoonMainSpawnSync;
+  #|  const rawNowMs = globalThis.__emoonMainNowMs;
+  #|  const rawLog = globalThis.__emoonMainLog;
+  #|  const rawExit = globalThis.__emoonMainExit;
+  #|  const rawPushReply = globalThis.__emoonMainPushReply;
+  #|  const rawPushNotify = globalThis.__emoonMainPushNotify;
+  #|  const rawTimerWake = globalThis.__emoonMainTimerWake;
+  #|  const rawFdRead = globalThis.__emoonMainFdRead;
+  #|  const rawFdWrite = globalThis.__emoonMainFdWrite;
+  #|  const rawFdClose = globalThis.__emoonMainFdClose;
+  #|  const rawUtf8ByteLength = globalThis.__emoonMainUtf8ByteLength;
+  #|  delete globalThis.__emoonMainWindowCall;
+  #|  delete globalThis.__emoonMainFsRead;
+  #|  delete globalThis.__emoonMainFsExists;
+  #|  delete globalThis.__emoonMainFsIsDir;
+  #|  delete globalThis.__emoonMainFsWrite;
+  #|  delete globalThis.__emoonMainFsReaddir;
+  #|  delete globalThis.__emoonMainFsMkdir;
+  #|  delete globalThis.__emoonMainFsUnlink;
+  #|  delete globalThis.__emoonMainFsRename;
+  #|  delete globalThis.__emoonMainFsStat;
+  #|  delete globalThis.__emoonMainFsRealpath;
+  #|  delete globalThis.__emoonMainEnv;
+  #|  delete globalThis.__emoonMainEnvAll;
+  #|  delete globalThis.__emoonMainPlatform;
+  #|  delete globalThis.__emoonMainArch;
+  #|  delete globalThis.__emoonMainStdout;
+  #|  delete globalThis.__emoonMainStderr;
+  #|  delete globalThis.__emoonMainRandomHex;
+  #|  delete globalThis.__emoonMainSha256Hex;
+  #|  delete globalThis.__emoonMainSpawnSync;
+  #|  delete globalThis.__emoonMainNowMs;
+  #|  delete globalThis.__emoonMainLog;
+  #|  delete globalThis.__emoonMainExit;
+  #|  delete globalThis.__emoonMainPushReply;
+  #|  delete globalThis.__emoonMainPushNotify;
+  #|  delete globalThis.__emoonMainTimerWake;
+  #|  delete globalThis.__emoonMainFdRead;
+  #|  delete globalThis.__emoonMainFdWrite;
+  #|  delete globalThis.__emoonMainFdClose;
+  #|  delete globalThis.__emoonMainUtf8ByteLength;
+  #|
+  #|  const hostPlatform = (typeof rawPlatform === 'function' && rawPlatform('')) || 'linux';
+  #|  const hostArch = (typeof rawArch === 'function' && rawArch('')) || 'x64';
+  #|
+  #|  const nowMs = () => Number(rawNowMs(''));
+  #|  const bootWallMs = Date.now() || 1700000000000;
+  #|  const bootMonoMs = nowMs();
+  #|  Date.now = () => bootWallMs + (nowMs() - bootMonoMs);
+  #|
+  #|  function formatArg(v) {
+  #|    if (typeof v === 'string') return v;
+  #|    if (v instanceof Error) return v.stack || `${v.name}: ${v.message}`;
+  #|    try { return JSON.stringify(v); } catch { return String(v); }
+  #|  }
+  #|  globalThis.global = globalThis;
+  #|  globalThis.console = {
+  #|    log: (...a) => rawLog(JSON.stringify(['log', a.map(formatArg).join(' ')])),
+  #|    info: (...a) => rawLog(JSON.stringify(['log', a.map(formatArg).join(' ')])),
+  #|    warn: (...a) => rawLog(JSON.stringify(['err', a.map(formatArg).join(' ')])),
+  #|    error: (...a) => rawLog(JSON.stringify(['err', a.map(formatArg).join(' ')])),
+  #|    debug: (...a) => rawLog(JSON.stringify(['log', a.map(formatArg).join(' ')])),
+  #|    dir: (v) => rawLog(JSON.stringify(['log', formatArg(v)])),
+  #|    trace: (...a) => rawLog(JSON.stringify(['err', 'Trace: ' + a.map(formatArg).join(' ')])),
+  #|    assert: (cond, ...a) => { if (!cond) rawLog(JSON.stringify(['err', 'Assertion failed: ' + a.map(formatArg).join(' ')])); },
+  #|    time: () => {},
+  #|    timeEnd: () => {},
+  #|  };
+  #|
+  #|  // Timers backed by host monotonic clock.
+  #|  let nextTimerId = 1;
+  #|  const timers = new Map();
+  #|  const immediates = [];
+  #|  const cancelledImmediates = new Set();
+  #|  let nextImmediateId = 1;
+  #|  function syncTimerWake() {
+  #|    if (typeof rawTimerWake !== 'function') return;
+  #|    if (immediates.length > 0) {
+  #|      rawTimerWake('0');
+  #|      return;
+  #|    }
+  #|    let minDue = Infinity;
+  #|    for (const entry of timers.values()) {
+  #|      if (entry.due < minDue) minDue = entry.due;
+  #|    }
+  #|    rawTimerWake(minDue === Infinity ? '' : String(Math.floor(minDue)));
+  #|  }
+  #|  function makeTimerHandle(id, entry) {
+  #|    return {
+  #|      _id: id,
+  #|      ref() { entry.keepAlive = true; return this; },
+  #|      unref() { entry.keepAlive = false; return this; },
+  #|      hasRef() { return Boolean(entry.keepAlive); },
+  #|      refresh() { entry.due = nowMs() + entry.delay; syncTimerWake(); return this; },
+  #|      [Symbol.toPrimitive]() { return id; },
+  #|    };
+  #|  }
+  #|  function timerIdOf(id) {
+  #|    return id && typeof id === 'object' && typeof id._id === 'number' ? id._id : Number(id);
+  #|  }
+  #|  globalThis.setTimeout = (fn, delay = 0, ...args) => {
+  #|    const id = nextTimerId++;
+  #|    const ms = Math.max(0, Number(delay) || 0);
+  #|    const entry = { fn, args, delay: ms, due: nowMs() + ms, interval: 0, keepAlive: ms < 2147483000 };
+  #|    timers.set(id, entry);
+  #|    syncTimerWake();
+  #|    return makeTimerHandle(id, entry);
+  #|  };
+  #|  globalThis.clearTimeout = (id) => { timers.delete(timerIdOf(id)); syncTimerWake(); };
+  #|  globalThis.setInterval = (fn, delay = 0, ...args) => {
+  #|    const id = nextTimerId++;
+  #|    const ms = Math.max(1, Number(delay) || 1);
+  #|    const entry = { fn, args, delay: ms, due: nowMs() + ms, interval: ms, keepAlive: ms < 2147483000 };
+  #|    timers.set(id, entry);
+  #|    syncTimerWake();
+  #|    return makeTimerHandle(id, entry);
+  #|  };
+  #|  globalThis.clearInterval = (id) => { timers.delete(timerIdOf(id)); syncTimerWake(); };
+  #|  globalThis.setImmediate = (fn, ...args) => {
+  #|    const id = nextImmediateId++;
+  #|    immediates.push({ id, fn, args });
+  #|    syncTimerWake();
+  #|    return { _id: id, ref() { return this; }, unref() { return this; }, hasRef() { return true; }, [Symbol.toPrimitive]() { return id; } };
+  #|  };
+  #|  globalThis.clearImmediate = (id) => { cancelledImmediates.add(timerIdOf(id)); syncTimerWake(); };
+  #|  if (typeof globalThis.queueMicrotask !== 'function') {
+  #|    globalThis.queueMicrotask = (fn) => { Promise.resolve().then(fn); };
+  #|  }
+  #|
+  #|  globalThis.__emoonMainRunTimers = () => {
+  #|    let ran = false;
+  #|    if (immediates.length > 0) {
+  #|      const batch = immediates.splice(0, immediates.length);
+  #|      for (const item of batch) {
+  #|        if (cancelledImmediates.delete(item.id)) continue;
+  #|        ran = true;
+  #|        try { item.fn(...item.args); } catch (e) { console.error(e); }
+  #|      }
+  #|    }
+  #|    const t = nowMs();
+  #|    const due = [];
+  #|    for (const [id, entry] of timers.entries()) {
+  #|      if (entry.due <= t) due.push([id, entry]);
+  #|    }
+  #|    for (const [id, entry] of due) {
+  #|      if (!timers.has(id)) continue;
+  #|      if (entry.interval > 0) {
+  #|        entry.due = t + entry.interval;
+  #|      } else {
+  #|        timers.delete(id);
+  #|      }
+  #|      ran = true;
+  #|      try { entry.fn(...entry.args); } catch (e) { console.error(e); }
+  #|    }
+  #|    syncTimerWake();
+  #|    return ran;
+  #|  };
+  #|
+}
+
+///|
+fn heme_main_ipc_bridge_js() -> String {
+  #|  const activeDocs = new Map();
+  #|  const latestDocByWindow = new Map();
+  #|  const replyOutbox = [];
+  #|  const notifyOutbox = [];
+  #|
+  #|  function pushReply(entry) {
+  #|    if (typeof rawPushReply === 'function') rawPushReply(JSON.stringify(entry));
+  #|    else replyOutbox.push(entry);
+  #|  }
+  #|  globalThis.__emoonMainDeliverInvoke = (winId, docStr, reqIdStr, channel, argsJson) => {
+  #|    const key = `${winId}:${docStr}`;
+  #|    const enqueue = activeDocs.get(key);
+  #|    if (typeof enqueue !== 'function') {
+  #|      pushReply([winId, docStr, reqIdStr, false, '']);
+  #|      return false;
+  #|    }
+  #|    let p;
+  #|    try {
+  #|      p = enqueue(channel, argsJson, BigInt(docStr), BigInt(reqIdStr));
+  #|    } catch {
+  #|      pushReply([winId, docStr, reqIdStr, false, '']);
+  #|      return false;
+  #|    }
+  #|    Promise.resolve(p).then(
+  #|      (replyJson) => {
+  #|        pushReply([winId, docStr, reqIdStr, true, String(replyJson)]);
+  #|      },
+  #|      () => {
+  #|        pushReply([winId, docStr, reqIdStr, false, '']);
+  #|      },
+  #|    );
+  #|    return true;
+  #|  };
+  #|  globalThis.__emoonMainTakeReplies = () => {
+  #|    if (replyOutbox.length === 0) return [];
+  #|    return replyOutbox.splice(0, replyOutbox.length);
+  #|  };
+  #|  globalThis.__emoonMainTakeNotifications = () => {
+  #|    if (notifyOutbox.length === 0) return [];
+  #|    return notifyOutbox.splice(0, notifyOutbox.length);
+  #|  };
+  #|  globalThis.__emoonMainHasWork = () => {
+  #|    if (immediates.length > 0 || replyOutbox.length > 0 || notifyOutbox.length > 0) return true;
+  #|    for (const entry of timers.values()) {
+  #|      if (entry.keepAlive) return true;
+  #|    }
+  #|    return false;
+  #|  };
+  #|
+}
+
+///|
+fn heme_main_process_object_js() -> String {
+  #|  function createProcessObject(opts) {
+  #|    const proc = new EventEmitter();
+  #|    let currentCwd = opts.cwd;
+  #|    const bootMs = nowMs();
+  #|    const hrtime = (prev) => {
+  #|      const elapsedMs = nowMs() - bootMs;
+  #|      let sec = Math.floor(elapsedMs / 1000);
+  #|      let ns = Math.floor((elapsedMs - sec * 1000) * 1e6);
+  #|      if (Array.isArray(prev) && prev.length >= 2) {
+  #|        sec -= prev[0];
+  #|        ns -= prev[1];
+  #|        if (ns < 0) { sec -= 1; ns += 1e9; }
+  #|      }
+  #|      return [sec, ns];
+  #|    };
+  #|    hrtime.bigint = () => BigInt(Math.floor(nowMs() - bootMs)) * 1000000n;
+  #|    const stdout = new EventEmitter();
+  #|    stdout.write = (s) => { rawStdout(String(s)); return true; };
+  #|    stdout.isTTY = false;
+  #|    stdout.columns = 80;
+  #|    stdout.rows = 24;
+  #|    const stderr = new EventEmitter();
+  #|    stderr.write = (s) => { rawStderr(String(s)); return true; };
+  #|    stderr.isTTY = false;
+  #|    stderr.columns = 80;
+  #|    stderr.rows = 24;
+  #|    const stdin = new EventEmitter();
+  #|    stdin.isTTY = false;
+  #|    stdin.resume = () => stdin;
+  #|    stdin.pause = () => stdin;
+  #|    stdin.setEncoding = () => stdin;
+  #|    Object.assign(proc, {
+  #|      platform: hostPlatform,
+  #|      arch: hostArch,
+  #|      pid: 1000,
+  #|      ppid: 1,
+  #|      title: 'emoon',
+  #|      argv0: opts.execPath,
+  #|      execPath: opts.execPath,
+  #|      execArgv: [],
+  #|      argv: opts.argv,
+  #|      env: envObj,
+  #|      exitCode: 0,
+  #|      version: 'v26.15.0',
+  #|      versions: Object.freeze(opts.versions),
+  #|      stdout,
+  #|      stderr,
+  #|      stdin,
+  #|      cwd: () => currentCwd,
+  #|      chdir: (dir) => {
+  #|        const next = pathMod.resolve(currentCwd, String(dir));
+  #|        if (rawFsIsDir(next) !== 'true') {
+  #|          const e = new Error(`ENOENT: no such file or directory, chdir '${dir}'`);
+  #|          e.code = 'ENOENT';
+  #|          throw e;
+  #|        }
+  #|        currentCwd = next;
+  #|      },
+  #|      hrtime,
+  #|      uptime: () => (nowMs() - bootMs) / 1000,
+  #|      memoryUsage: () => ({ rss: 0, heapTotal: 0, heapUsed: 0, external: 0, arrayBuffers: 0 }),
+  #|      cpuUsage: () => ({ user: 0, system: 0 }),
+  #|      umask: () => 18,
+  #|      emitWarning: (w) => console.warn(String(w)),
+  #|      nextTick: (fn, ...a) => Promise.resolve().then(() => fn(...a)),
+  #|      exit: (code) => {
+  #|        const c = code === undefined ? (Number(proc.exitCode) || 0) : (Number(code) || 0);
+  #|        rawExit(String(c));
+  #|      },
+  #|    });
+  #|    if (opts.extra) Object.assign(proc, opts.extra);
+  #|    return proc;
+  #|  }
+  #|
+}
+
+///|
+fn heme_main_boot_entry_js() -> String {
+  #|  globalThis.__emoonMainBoot = (cfgJson) => {
+  #|    const cfg = JSON.parse(String(cfgJson));
+  #|    const appRoot = pathMod.resolve(cfg.appDir);
+  #|    globalThis.process = createProcessObject({
+  #|      cwd: appRoot,
+  #|      execPath: cfg.execPath,
+  #|      argv: [cfg.execPath, ...(cfg.isPackaged ? [] : [appRoot]), ...(cfg.appArgs || [])],
+  #|      versions: {
+  #|        electron: '40.0.0',
+  #|        chrome: '134.0.0.0',
+  #|        node: '26.15.0',
+  #|        heme: '0.1.0',
+  #|      },
+  #|      extra: {
+  #|        type: 'browser',
+  #|        defaultApp: !cfg.isPackaged,
+  #|        mas: false,
+  #|        windowsStore: false,
+  #|        noAsar: false,
+  #|        resourcesPath: cfg.resourcesPath,
+  #|      },
+  #|    });
+  #|
+  #|    const factoryFn = globalThis.__emoonCreateElectronModule;
+  #|    delete globalThis.__emoonCreateElectronModule;
+  #|    const createElectronModule = factoryFn(
+  #|      httpMod,
+  #|      cryptoMod,
+  #|      childProcessMod.execFile,
+  #|      EventEmitter,
+  #|      Readable,
+  #|      osMod.homedir,
+  #|      osMod.tmpdir,
+  #|      pathMod.dirname,
+  #|      pathMod.isAbsolute,
+  #|      pathMod.join,
+  #|      pathMod.resolve,
+  #|      fileURLToPath,
+  #|      pathToFileURL,
+  #|    );
+  #|
+  #|    function appRelative(value) {
+  #|      let rel = String(value);
+  #|      if (rel === appRoot) rel = '';
+  #|      else if (rel.startsWith(appRoot + '/')) rel = rel.slice(appRoot.length + 1);
+  #|      else if (rel.startsWith('file://')) rel = pathMod.relative(appRoot, fileURLToPath(rel));
+  #|      rel = rel.split('\\').join('/');
+  #|      if (rel.split('/').some(part => !part || part === '.' || part === '..')) {
+  #|        throw Error('Invalid application path');
+  #|      }
+  #|      return rel;
+  #|    }
+  #|    function preloadInput(preload, frames) {
+  #|      const script = preload === undefined ? null : appRelative(preload);
+  #|      if (!frames || !frames.length) return script;
+  #|      const sources = frames.map(file => fsMod.readFileSync(file, 'utf8'));
+  #|      return [script, sources];
+  #|    }
+  #|    const electronApi = createElectronModule({
+  #|      appName: cfg.appName,
+  #|      appVersion: cfg.appVersion,
+  #|      userDataDir: cfg.userDataDir,
+  #|      resourcesPath: cfg.resourcesPath,
+  #|      allowRegisteredHandlers: true,
+  #|      isPackaged: cfg.isPackaged,
+  #|      appPath: appRoot,
+  #|      onHandle() { console.error('emoon: ipcMain.handle registered'); },
+  #|      onExit(code) { process.exit(code); },
+  #|      onCreateWindow({ title, width, height, show }) {
+  #|        const resp = JSON.parse(rawWindowCall(JSON.stringify(['create', title, width, height, show !== false])));
+  #|        if (resp.rc > 0) return resp.rc;
+  #|        throw Error('BrowserWindow creation failed');
+  #|      },
+  #|      onWindowRaise(id) {
+  #|        const resp = JSON.parse(rawWindowCall(JSON.stringify(['raise', id])));
+  #|        if (resp.rc !== 0) throw Error('Cannot raise native window');
+  #|      },
+  #|      onWindowVisible(id, visible) {
+  #|        rawWindowCall(JSON.stringify(['setVisible', id, visible === true]));
+  #|      },
+  #|      onWindowDestroyed(id) {
+  #|        latestDocByWindow.delete(id);
+  #|        const prefix = `${id}:`;
+  #|        for (const k of [...activeDocs.keys()]) {
+  #|          if (k.startsWith(prefix)) activeDocs.delete(k);
+  #|        }
+  #|        rawWindowCall(JSON.stringify(['destroy', id]));
+  #|      },
+  #|      onIpcSend(windowId, channel, argsJson, sendId) {
+  #|        const docStr = latestDocByWindow.get(windowId);
+  #|        if (!docStr) return false;
+  #|        const entry = [windowId, docStr, sendId, channel, argsJson];
+  #|        if (typeof rawPushNotify === 'function') rawPushNotify(JSON.stringify(entry));
+  #|        else notifyOutbox.push(entry);
+  #|        return true;
+  #|      },
+  #|      onFileRevoked(id, enqueue) {
+  #|        const latestKey = latestDocByWindow.has(id) ? `${id}:${latestDocByWindow.get(id)}` : null;
+  #|        for (const [k, fn] of [...activeDocs.entries()]) {
+  #|          if (fn === enqueue) {
+  #|            activeDocs.delete(k);
+  #|            if (k === latestKey) latestDocByWindow.delete(id);
+  #|          }
+  #|        }
+  #|      },
+  #|      onLoadFile(id, file, preload, enqueue, current, extraArguments, location, frames) {
+  #|        const page = appRelative(file);
+  #|        if (preload !== undefined) {
+  #|          if (typeof preload !== 'string') throw Error('Invalid preload path');
+  #|          appRelative(preload);
+  #|        }
+  #|        const script = preloadInput(preload, frames);
+  #|        const args = Array.isArray(extraArguments)
+  #|          ? extraArguments.filter(v => typeof v === 'string') : [];
+  #|        const request = JSON.stringify(['loadFile', id, page, script, args, process.platform, location]);
+  #|        if (!current()) throw Error('Document revoked');
+  #|        const resp = JSON.parse(rawWindowCall(request));
+  #|        if (resp.rc === id && id > 0) {
+  #|          activeDocs.set(`${id}:${resp.doc}`, enqueue);
+  #|          latestDocByWindow.set(id, String(resp.doc));
+  #|          return;
+  #|        }
+  #|        throw Error(`loadFile failed (${resp.rc})`);
+  #|      },
+  #|      onLoadURL(id, generation, bundle, preload, enqueue, current, extraArguments, frames) {
+  #|        if (!bundle || typeof bundle !== 'object') throw Error('Invalid navigation bundle');
+  #|        if (preload !== undefined) appRelative(preload);
+  #|        const script = preloadInput(preload, frames);
+  #|        const args = Array.isArray(extraArguments)
+  #|          ? extraArguments.filter(v => typeof v === 'string') : [];
+  #|        const request = JSON.stringify(['loadURL', id, generation, bundle, script, args, process.platform]);
+  #|        if (!current()) throw Error('Document revoked');
+  #|        const resp = JSON.parse(rawWindowCall(request));
+  #|        if (resp.rc === id && id > 0) {
+  #|          activeDocs.set(`${id}:${resp.doc}`, enqueue);
+  #|          latestDocByWindow.set(id, String(resp.doc));
+  #|          return;
+  #|        }
+  #|        throw Error(`loadURL failed (${resp.rc})`);
+  #|      },
+  #|    });
+  #|
+  #|    globalThis.__emoonMainDeliverSendSync = (winId, channel, argsJson) => {
+  #|      if (!electronApi || !electronApi.ipcMain || typeof electronApi.ipcMain._sendSync !== 'function') {
+  #|        return 'undefined';
+  #|      }
+  #|      return electronApi.ipcMain._sendSync(winId, channel, argsJson);
+  #|    };
+  #|    globalThis.__emoonCloseWindow = (id) => {
+  #|      const win = electronApi.BrowserWindow.getAllWindows().find(w => w.id === id);
+  #|      if (win && !win.isDestroyed()) win.close();
+  #|    };
+  #|    globalThis.__emoonMenuQuit = (id) => {
+  #|      if (!electronApi.BrowserWindow.getAllWindows().some(w => w.id === id && !w.isDestroyed())) return;
+  #|      electronApi.app.quit();
+  #|    };
+  #|
+  #|    const builtins = createBaseBuiltins(globalThis.process);
+  #|    builtins.electron = electronApi;
+  #|    builtins['electron/main'] = electronApi;
+  #|    builtins['electron/common'] = electronApi;
+  #|    const { loadModule } = createModuleLoader(builtins, appRoot);
+  #|
+  #|    if (cfg.testDriver) {
+  #|      const evalJson = (windowId, source) => {
+  #|        const resp = JSON.parse(rawWindowCall(JSON.stringify(['test-eval', windowId, String(source)])));
+  #|        if (resp.rc !== 0) throw Error(`test-eval failed (${resp.rc})`);
+  #|        return JSON.parse(resp.reply);
+  #|      };
+  #|      const hitTest = (windowId, x, y) => {
+  #|        const resp = JSON.parse(rawWindowCall(JSON.stringify(['test-hit', windowId, x, y])));
+  #|        if (resp.rc !== 0) throw Error(`test-hit failed (${resp.rc})`);
+  #|        return JSON.parse(resp.reply);
+  #|      };
+  #|      const initDriver = loadModule(cfg.testDriver);
+  #|      if (typeof initDriver !== 'function') throw Error('Invalid test driver export');
+  #|      initDriver(electronApi, evalJson, hitTest);
+  #|    }
+  #|
+  #|    const entryPath = pathMod.resolve(appRoot, cfg.entry);
+  #|    loadModule(entryPath);
+  #|    return true;
+  #|  };
+  #|
+  #|  globalThis.__emoonNodeCliRun = (cfgJson) => {
+  #|    const cfg = JSON.parse(String(cfgJson));
+  #|    const cwdPath = cfg.cwd || '/';
+  #|    const rawArgs = Array.isArray(cfg.args) ? cfg.args : [];
+  #|    globalThis.process = createProcessObject({
+  #|      cwd: cwdPath,
+  #|      execPath: cfg.execPath,
+  #|      argv: [cfg.execPath, ...rawArgs],
+  #|      versions: {
+  #|        node: '26.15.0',
+  #|        heme: '0.1.0',
+  #|      },
+  #|    });
+  #|
+  #|    const builtins = createBaseBuiltins(globalThis.process);
+  #|    const { loadModule, makeRequire } = createModuleLoader(builtins, cwdPath);
+  #|    const rootReq = makeRequire(cwdPath);
+  #|
+  #|    let evalCode = null;
+  #|    let printResult = false;
+  #|    let scriptFile = null;
+  #|    const scriptArgs = [];
+  #|    for (let i = 0; i < rawArgs.length; i++) {
+  #|      const a = rawArgs[i];
+  #|      if (a === '-v' || a === '--version') {
+  #|        rawStdout(globalThis.process.version + '\n');
+  #|        return 0;
+  #|      } else if (a === '-e' || a === '--eval') {
+  #|        if (i + 1 >= rawArgs.length) throw new Error('emoon: -e requires an argument');
+  #|        evalCode = rawArgs[++i];
+  #|      } else if (a === '-p' || a === '--print') {
+  #|        if (i + 1 >= rawArgs.length) throw new Error('emoon: -p requires an argument');
+  #|        evalCode = rawArgs[++i];
+  #|        printResult = true;
+  #|      } else if (a === '--') {
+  #|        if (i + 1 < rawArgs.length) {
+  #|          scriptFile = rawArgs[++i];
+  #|          for (let j = i + 1; j < rawArgs.length; j++) scriptArgs.push(rawArgs[j]);
+  #|        }
+  #|        break;
+  #|      } else if (!a.startsWith('-')) {
+  #|        scriptFile = a;
+  #|        for (let j = i + 1; j < rawArgs.length; j++) scriptArgs.push(rawArgs[j]);
+  #|        break;
+  #|      }
+  #|    }
+  #|
+  #|    if (evalCode !== null) {
+  #|      globalThis.require = rootReq;
+  #|      const evalUrl = pathToFileURL(pathMod.join(cwdPath, '[eval]')).href;
+  #|      const importSync = (_parentUrl, spec) => wrapEsmNamespace(rootReq(spec));
+  #|      const importAsync = (_parentUrl, spec) => Promise.resolve().then(() => importSync(_parentUrl, spec));
+  #|      const evalExports = Object.create(null);
+  #|      const code = transformEsm(evalCode, evalUrl);
+  #|      if (printResult) {
+  #|        const fn = new Function('__exports', '__emoonImport', '__emoonDynImport', 'require', 'process', 'console', 'Buffer', '__dirname', '__filename', `return (\n${code}\n);`);
+  #|        const val = fn(evalExports, importSync, importAsync, rootReq, globalThis.process, globalThis.console, BufferImpl, cwdPath, '[eval]');
+  #|        rawStdout((typeof val === 'string' ? val : formatArg(val)) + '\n');
+  #|      } else {
+  #|        const fn = new Function('__exports', '__emoonImport', '__emoonDynImport', 'require', 'process', 'console', 'Buffer', '__dirname', '__filename', code);
+  #|        fn(evalExports, importSync, importAsync, rootReq, globalThis.process, globalThis.console, BufferImpl, cwdPath, '[eval]');
+  #|      }
+  #|      return Number(globalThis.process.exitCode) || 0;
+  #|    }
+  #|
+  #|    if (scriptFile !== null) {
+  #|      const abs = pathMod.resolve(cwdPath, scriptFile);
+  #|      globalThis.process.argv = [cfg.execPath, abs, ...scriptArgs];
+  #|      loadModule(abs);
+  #|      return Number(globalThis.process.exitCode) || 0;
+  #|    }
+  #|    return 0;
+  #|  };
+  #|  return true;
+  #|})()
+}
+
+///|
+fn heme_main_bootstrap_js() -> String {
+  let head = heme_main_bootstrap_prologue_js() +
+    "\n" +
+    heme_main_node_builtins_js() +
+    "\n" +
+    heme_main_ipc_bridge_js() +
+    "\n" +
+    heme_main_esm_helpers_js()
+  let tail = heme_main_process_object_js() +
+    "\n" +
+    heme_main_module_loader_js() +
+    "\n" +
+    heme_main_base_builtins_js() +
+    "\n" +
+    heme_main_boot_entry_js()
+  head + "\n" + @heme_renderer.esm_transform_js() + "\n" + tail
+}
