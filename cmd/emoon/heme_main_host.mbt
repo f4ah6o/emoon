@@ -67,6 +67,7 @@ fn heme_main_bootstrap_js() -> String {
     #|  const rawFdRead = globalThis.__emoonMainFdRead;
     #|  const rawFdWrite = globalThis.__emoonMainFdWrite;
     #|  const rawFdClose = globalThis.__emoonMainFdClose;
+    #|  const rawUtf8ByteLength = globalThis.__emoonMainUtf8ByteLength;
     #|  delete globalThis.__emoonMainWindowCall;
     #|  delete globalThis.__emoonMainFsRead;
     #|  delete globalThis.__emoonMainFsExists;
@@ -96,6 +97,7 @@ fn heme_main_bootstrap_js() -> String {
     #|  delete globalThis.__emoonMainFdRead;
     #|  delete globalThis.__emoonMainFdWrite;
     #|  delete globalThis.__emoonMainFdClose;
+    #|  delete globalThis.__emoonMainUtf8ByteLength;
     #|
     #|  const hostPlatform = (typeof rawPlatform === 'function' && rawPlatform('')) || 'linux';
     #|  const hostArch = (typeof rawArch === 'function' && rawArch('')) || 'x64';
@@ -735,7 +737,13 @@ fn heme_main_bootstrap_js() -> String {
     #|      return out;
     #|    }
     #|    static byteLength(input, enc = 'utf8') {
-    #|      if (typeof input === 'string') return BufferImpl.from(input, enc).length;
+    #|      if (typeof input === 'string') {
+    #|        const e = String(enc || 'utf8').toLowerCase();
+    #|        if ((e === 'utf8' || e === 'utf-8') && typeof rawUtf8ByteLength === 'function') {
+    #|          return Number(rawUtf8ByteLength(input)) || 0;
+    #|        }
+    #|        return BufferImpl.from(input, enc).length;
+    #|      }
     #|      return input ? (input.byteLength || input.length || 0) : 0;
     #|    }
     #|    toString(enc = 'utf8', start = 0, end = this.length) {
@@ -2730,6 +2738,9 @@ fn install_heme_os_host_functions(
   }))
   ignore((realm.install_host_function)("__emoonMainSha256Hex", fn(text) {
     @host_ffi.sha256_hex(@utf8.encode(text))
+  }))
+  ignore((realm.install_host_function)("__emoonMainUtf8ByteLength", fn(text) {
+    @utf8.encode(text).length().to_string()
   }))
   ignore((realm.install_host_function)("__emoonMainSpawnSync", fn(req_json) {
     match (try { @json.parse(req_json) } catch { _ => Json::null() }) {
