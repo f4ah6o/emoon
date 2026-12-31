@@ -312,22 +312,28 @@ fn GpuiBackendHost::present_and_capture(
     Headless(h) =>
       match h.present_and_capture(wid, snapshot) {
         Ok(frame) => Ok(frame)
-        Err(_) => Err("gpui headless_egl present_and_capture failed")
+        Err(err) =>
+          Err(
+            "gpui headless_egl present_and_capture failed: \{err.code().label()}",
+          )
       }
     X11(h) =>
       match h.present_and_capture(wid, snapshot) {
         Ok(frame) => Ok(frame)
-        Err(_) => Err("gpui x11 present_and_capture failed")
+        Err(err) =>
+          Err("gpui x11 present_and_capture failed: \{err.code().label()}")
       }
     Wayland(h) =>
       match h.present_and_capture(wid, snapshot) {
         Ok(frame) => Ok(frame)
-        Err(_) => Err("gpui wayland present_and_capture failed")
+        Err(err) =>
+          Err("gpui wayland present_and_capture failed: \{err.code().label()}")
       }
     Macos(h, _) =>
       match h.present_and_capture(wid, snapshot) {
         Ok(frame) => Ok(frame)
-        Err(_) => Err("gpui macos present_and_capture failed")
+        Err(err) =>
+          Err("gpui macos present_and_capture failed: \{err.code().label()}")
       }
   }
 }
@@ -1308,6 +1314,20 @@ fn x11_leave_coordinate(x : Double) -> Double? {
   }
 }
 
+fn ElectronV2Runtime::wait_frame_ready(
+  self : ElectronV2Runtime,
+  win : ManagedWindow,
+) -> Unit {
+  if !(self.gpui_host is Wayland(_)) {
+    return
+  }
+  let mut attempts = 0
+  while win.x11_frame_pending && !win.closed && attempts < 40 {
+    attempts = attempts + 1
+    ignore(self.poll_event_with_timeout(50))
+  }
+}
+
 ///|
 /// Capture the window's rendered RGBA8 framebuffer along with its physical
 /// pixel dimensions (accounting for HiDPI scale=2 on Wayland).
@@ -1322,7 +1342,8 @@ pub fn ElectronV2Runtime::window_capture_frame(
   }
   match self.windows.get(window_id) {
     None => Err("unknown BrowserWindow id")
-    Some(win) =>
+    Some(win) => {
+      self.wait_frame_ready(win)
       match self.render_window_scene(win, width, height, true) {
         Err(e) => Err(e)
         Ok(_) =>
@@ -1332,6 +1353,7 @@ pub fn ElectronV2Runtime::window_capture_frame(
             _ => Err("gpui capture produced empty frame")
           }
       }
+    }
   }
 }
 
@@ -1370,13 +1392,22 @@ fn is_stale_window_event(
 ///|
 /// Non-blocking poll for the next actionable native window/input event.
 pub fn ElectronV2Runtime::poll_event(self : ElectronV2Runtime) -> NativeEvent? {
+  self.poll_event_with_timeout(0)
+}
+
+///|
+fn ElectronV2Runtime::poll_event_with_timeout(
+  self : ElectronV2Runtime,
+  timeout_ms : Int32,
+) -> NativeEvent? {
   if self.shutting_down {
     return None
   }
   let mut steps = 0
   while steps < 64 {
     steps = steps + 1
-    match self.gpui_host.next_event(0) {
+    let wait_ms = if steps == 1 { timeout_ms } else { 0 }
+    match self.gpui_host.next_event(wait_ms) {
       Ok(Some(ev)) => {
         let gpui_id = ev.window().value()
         let gpui_destroyed = self.destroyed_gpui_windows.contains(gpui_id)

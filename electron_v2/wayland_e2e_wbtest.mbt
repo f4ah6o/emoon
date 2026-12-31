@@ -105,13 +105,8 @@ test "Wayland E2E 2-window hide/show/focus/close, scale 1/2, IME, and repeated o
   assert_true(rt.window_is_visible(w1))
   assert_true(rt.window_is_visible(w2))
 
-  // Verify expected Weston output scale (1.0 or 2.0)
-  let s1 = rt.window_scale_factor(w1)
-  let s2 = rt.window_scale_factor(w2)
-  assert_eq(s1, expect_scale)
-  assert_eq(s2, expect_scale)
-
-  // Render & capture distinct solid colors on both windows
+  // Render initial scenes and wait for Weston wl_surface.enter / FrameCompleted
+  // so output scale (1.0 or 2.0) is settled before capturing.
   assert_true(
     rt.window_set_html(
       w1,
@@ -134,6 +129,11 @@ test "Wayland E2E 2-window hide/show/focus/close, scale 1/2, IME, and repeated o
     Ok(frame) => frame
     Err(e) => fail("capture w2 failed: " + e)
   }
+  // Verify expected Weston output scale (1.0 or 2.0)
+  let s1 = rt.window_scale_factor(w1)
+  let s2 = rt.window_scale_factor(w2)
+  assert_eq(s1, expect_scale)
+  assert_eq(s2, expect_scale)
   assert_eq(c1w, (160.0 * expect_scale).to_int())
   assert_eq(c1h, (120.0 * expect_scale).to_int())
   assert_eq(c2w, (200.0 * expect_scale).to_int())
