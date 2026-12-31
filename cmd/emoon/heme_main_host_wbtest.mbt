@@ -222,4 +222,71 @@ test "split heme_main bootstrap and electron factory execute cleanly in heme rea
     ),
     Some("true"),
   )
+  let bin_path = "/tmp/emoon-fetch-bin-" + @host_ffi.now_ms().to_string() + ".png"
+  @fs.write_bytes_to_file(
+    bin_path,
+    Bytes::from_array([b'\x89', b'\x50', b'\x4e', b'\x47', b'\x00', b'\xff']),
+  )
+  defer (try { @fs.remove_file(bin_path) } catch { _ => () })
+  let file_fetch_test_js =
+    #|(() => {
+    #|  if (typeof globalThis.fetch !== 'function') throw new Error('globalThis.fetch missing');
+    #|  const code = `
+    #|    const fs = require('fs');
+    #|    const os = require('os');
+    #|    const path = require('path');
+    #|    const net = require('net');
+    #|    const http = require('http');
+    #|    if (typeof net.connect !== 'function' || typeof http.request !== 'function') {
+    #|      throw new Error('net.connect or http.request missing');
+    #|    }
+    #|    const htmlPath = path.join(os.tmpdir(), 'emoon-fetch-test-' + Date.now() + '.html');
+    #|    const binPath = __BIN_PATH__;
+    #|    fs.writeFileSync(htmlPath, '<h1>ok</h1>');
+    #|    let done = false;
+    #|    let err = null;
+    #|    Promise.all([
+    #|      globalThis.fetch('file://' + htmlPath).then(async (r) => {
+    #|        if (!r.ok || r.status !== 200 || !String(r.headers.get('content-type')).includes('text/html')) {
+    #|          throw new Error('html fetch meta mismatch');
+    #|        }
+    #|        const txt = await r.text();
+    #|        if (txt !== '<h1>ok</h1>') throw new Error('html body mismatch: ' + txt);
+    #|      }),
+    #|      globalThis.fetch('file://' + binPath).then(async (r) => {
+    #|        if (!r.ok || r.headers.get('content-type') !== 'image/png') {
+    #|          throw new Error('bin fetch meta mismatch');
+    #|        }
+    #|        const u8 = await r.bytes();
+    #|        if (u8.length !== 6 || u8[0] !== 0x89 || u8[4] !== 0x00 || u8[5] !== 0xff) {
+    #|          throw new Error('bin body corrupted: ' + Array.from(u8).join(','));
+    #|        }
+    #|      }),
+    #|    ]).then(() => { done = true; }, (e) => { err = String(e); done = true; }).finally(() => {
+    #|      try { fs.unlinkSync(htmlPath); } catch {}
+    #|    });
+    #|    globalThis.__wbFileFetchState = () => ({ done, err });
+    #|  `;
+    #|  return globalThis.__emoonNodeCliRun(JSON.stringify({ cwd: '/tmp', execPath: 'emoon', args: ['-e', code] }));
+    #|})()
+  let file_fetch_script = file_fetch_test_js.replace(
+    old="__BIN_PATH__",
+    new=Json::string(bin_path).stringify(),
+  )
+  match
+    (realm.eval_script)(
+      "if (" + file_fetch_script + " !== 0) throw new Error('nonzero');",
+      "<wbtest-file-fetch>",
+    ) {
+    Ok(_) => ()
+    Err(e) => fail("file fetch test failed: " + e)
+  }
+  ignore((realm.drain_microtasks)())
+  assert_eq(
+    (realm.eval_json)(
+      "globalThis.__wbFileFetchState()",
+      "<wbtest-file-fetch-check>",
+    ),
+    Some("{\"done\":true,\"err\":null}"),
+  )
 }
