@@ -2,7 +2,8 @@ const { app, BrowserWindow, ipcMain } = require('electron')
 const path = require('node:path')
 
 const TARGET = Number((typeof process !== 'undefined' && process.env && process.env.E4_CYCLES) || '100')
-const MILESTONES = new Set([1, 10, 25, 50, 75, 100, 250, 500, 750, 1000])
+const TRACE_ALL = typeof process !== 'undefined' && process.env && process.env.E4_TRACE_ALL === '1'
+const MILESTONES = new Set([1, 10, 25, 50, 75, 100, 250, 500, 750, 1000, 1500, 2000, 2500, 3000])
 let win = null
 let cycle = 0
 
@@ -31,8 +32,13 @@ app.whenReady().then(() => {
       app.exit(2)
       return false
     }
-    if (MILESTONES.has(cycle) || cycle === TARGET) {
-      console.log('E4_CYCLE ' + cycle + '/' + TARGET)
+    if (TRACE_ALL || MILESTONES.has(cycle) || cycle === TARGET) {
+      let countsSuffix = ''
+      if (typeof globalThis.__emoonMainResourceCounts === 'function') {
+        const c = globalThis.__emoonMainResourceCounts()
+        countsSuffix = ' activeDocs=' + c.activeDocs + ' latestDocs=' + c.latestDocByWindow + ' timers=' + c.timers
+      }
+      console.log('E4_CYCLE ' + cycle + '/' + TARGET + countsSuffix)
     }
     if (cycle >= TARGET) {
       setTimeout(() => app.quit(), 0)
