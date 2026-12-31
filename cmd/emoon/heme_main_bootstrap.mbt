@@ -93,6 +93,19 @@ fn heme_main_bootstrap_prologue_js() -> String {
   #|  const bootWallMs = Date.now() || 1700000000000;
   #|  const bootMonoMs = nowMs();
   #|  Date.now = () => bootWallMs + (nowMs() - bootMonoMs);
+  #|  if (typeof globalThis.performance !== 'object' || globalThis.performance === null) {
+  #|    globalThis.performance = {
+  #|      timeOrigin: bootWallMs,
+  #|      now: () => nowMs() - bootMonoMs,
+  #|      mark: () => {},
+  #|      measure: () => {},
+  #|      clearMarks: () => {},
+  #|      clearMeasures: () => {},
+  #|      getEntries: () => [],
+  #|      getEntriesByName: () => [],
+  #|      getEntriesByType: () => [],
+  #|    };
+  #|  }
   #|
   #|  function formatArg(v) {
   #|    if (typeof v === 'string') return v;

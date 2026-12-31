@@ -175,4 +175,49 @@ test "split heme_main bootstrap and electron factory execute cleanly in heme rea
     Ok(_) => ()
     Err(e) => fail("crypto & spawn test failed: " + e)
   }
+  let perf_fetch_test_js =
+    #|(() => {
+    #|  const t0 = globalThis.performance.now();
+    #|  if (typeof t0 !== 'number' || t0 < 0 || typeof globalThis.performance.timeOrigin !== 'number') {
+    #|    throw new Error('invalid performance global');
+    #|  }
+    #|  const h = new globalThis.Headers([['Content-Type', 'text/html'], ['X-Test', 'a']]);
+    #|  h.append('x-test', 'b');
+    #|  if (h.get('content-type') !== 'text/html' || h.get('x-test') !== 'a, b' || !h.has('X-Test')) {
+    #|    throw new Error('Headers mismatch');
+    #|  }
+    #|  const req = new globalThis.Request('app://dsh/index.html', { method: 'post', headers: h, body: 'hi' });
+    #|  if (req.url !== 'app://dsh/index.html' || req.method !== 'POST' || req.headers.get('content-type') !== 'text/html') {
+    #|    throw new Error('Request mismatch');
+    #|  }
+    #|  const res = globalThis.Response.json({ ok: true }, { status: 201 });
+    #|  if (!res.ok || res.status !== 201 || res.headers.get('content-type') !== 'application/json') {
+    #|    throw new Error('Response.json mismatch');
+    #|  }
+    #|  let done = false;
+    #|  let err = null;
+    #|  Promise.all([req.text(), res.json(), res.clone().arrayBuffer()]).then(([rt, rj, rab]) => {
+    #|    if (rt !== 'hi' || !rj || rj.ok !== true || rab.byteLength !== JSON.stringify({ ok: true }).length) {
+    #|      err = new Error('Fetch body decode mismatch');
+    #|    }
+    #|    done = true;
+    #|  }, (e) => { err = e; done = true; });
+    #|  globalThis.__wbPerfFetchState = () => ({ done, err: err ? String(err) : null });
+    #|  return 0;
+    #|})()
+  match
+    (realm.eval_script)(
+      "if (" + perf_fetch_test_js + " !== 0) throw new Error('nonzero');",
+      "<wbtest-perf-and-fetch>",
+    ) {
+    Ok(_) => ()
+    Err(e) => fail("perf & fetch test failed: " + e)
+  }
+  assert_eq(
+    (realm.eval_json)(
+      "globalThis.__wbPerfFetchState().done === true && globalThis.__wbPerfFetchState().err === null",
+      "<wbtest-perf-and-fetch-check>",
+    ),
+    Some("true"),
+  )
 }

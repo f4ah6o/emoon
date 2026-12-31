@@ -744,7 +744,7 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|    WriteStream: Writable,
         #|  };
         #|  const perfHooksMod = {
-        #|    performance: { now: () => nowMs(), timeOrigin: Date.now() },
+        #|    performance: globalThis.performance || { now: () => nowMs(), timeOrigin: Date.now() },
         #|  };
         #|  function isIPv4(s) {
         #|    const parts = String(s || '').split('.');

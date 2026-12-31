@@ -822,6 +822,188 @@ fn heme_main_node_builtins_core_js() -> String {
   #|  if (typeof globalThis.crypto !== 'object' || globalThis.crypto === null) {
   #|    globalThis.crypto = cryptoMod.webcrypto;
   #|  }
+  #|  async function fetchBodyToBytes(body) {
+  #|    if (body === undefined || body === null) return new Uint8Array(0);
+  #|    if (body instanceof Uint8Array) return new Uint8Array(body.buffer.slice(body.byteOffset, body.byteOffset + body.byteLength));
+  #|    if (body instanceof ArrayBuffer) return new Uint8Array(body.slice(0));
+  #|    if (ArrayBuffer.isView(body)) return new Uint8Array(body.buffer.slice(body.byteOffset, body.byteOffset + body.byteLength));
+  #|    if (typeof body === 'string') return _te.encode(body);
+  #|    if (typeof body.arrayBuffer === 'function') return new Uint8Array(await body.arrayBuffer());
+  #|    const chunks = [];
+  #|    let total = 0;
+  #|    const pushChunk = (c) => {
+  #|      let u8;
+  #|      if (c instanceof Uint8Array) u8 = new Uint8Array(c.buffer.slice(c.byteOffset, c.byteOffset + c.byteLength));
+  #|      else if (c instanceof ArrayBuffer) u8 = new Uint8Array(c.slice(0));
+  #|      else if (ArrayBuffer.isView(c)) u8 = new Uint8Array(c.buffer.slice(c.byteOffset, c.byteOffset + c.byteLength));
+  #|      else u8 = _te.encode(String(c));
+  #|      chunks.push(u8);
+  #|      total += u8.length;
+  #|    };
+  #|    if (typeof body.getReader === 'function') {
+  #|      const reader = body.getReader();
+  #|      while (true) {
+  #|        const part = await reader.read();
+  #|        if (part && part.done) break;
+  #|        if (part && part.value !== undefined) pushChunk(part.value);
+  #|      }
+  #|    } else if (typeof body[Symbol.asyncIterator] === 'function') {
+  #|      for await (const chunk of body) pushChunk(chunk);
+  #|    } else if (typeof body.on === 'function') {
+  #|      await new Promise((res, rej) => {
+  #|        body.on('data', (chunk) => pushChunk(chunk));
+  #|        body.on('end', () => res());
+  #|        body.on('error', (err) => rej(err));
+  #|      });
+  #|    } else {
+  #|      return _te.encode(String(body));
+  #|    }
+  #|    const out = new Uint8Array(total);
+  #|    let off = 0;
+  #|    for (const c of chunks) { out.set(c, off); off += c.length; }
+  #|    return out;
+  #|  }
+  #|  function makeWebReadableBody(rawBody) {
+  #|    if (rawBody === undefined || rawBody === null) return null;
+  #|    return {
+  #|      getReader() {
+  #|        let done = false;
+  #|        return {
+  #|          async read() {
+  #|            if (done) return { done: true, value: undefined };
+  #|            done = true;
+  #|            const value = await fetchBodyToBytes(rawBody);
+  #|            return value.length > 0 ? { done: false, value } : { done: true, value: undefined };
+  #|          },
+  #|          releaseLock() {},
+  #|          async cancel() { done = true; },
+  #|        };
+  #|      },
+  #|      async cancel() {},
+  #|      async *[Symbol.asyncIterator]() {
+  #|        const value = await fetchBodyToBytes(rawBody);
+  #|        if (value.length > 0) yield value;
+  #|      },
+  #|    };
+  #|  }
+  #|  if (typeof globalThis.Headers !== 'function') {
+  #|    class HeadersImpl {
+  #|      constructor(init) {
+  #|        this._map = new Map();
+  #|        this._setCookies = [];
+  #|        if (!init) return;
+  #|        if (init instanceof HeadersImpl) {
+  #|          for (const [k, v] of init._map.entries()) this._map.set(k, v);
+  #|          this._setCookies = [...init._setCookies];
+  #|        } else if (Array.isArray(init)) {
+  #|          for (const pair of init) {
+  #|            if (Array.isArray(pair) && pair.length >= 2) this.append(pair[0], pair[1]);
+  #|          }
+  #|        } else if (typeof init[Symbol.iterator] === 'function') {
+  #|          for (const pair of init) {
+  #|            if (Array.isArray(pair) && pair.length >= 2) this.append(pair[0], pair[1]);
+  #|          }
+  #|        } else if (typeof init === 'object') {
+  #|          for (const [k, v] of Object.entries(init)) this.append(k, v);
+  #|        }
+  #|      }
+  #|      append(name, value) {
+  #|        const k = String(name).toLowerCase();
+  #|        const v = String(value);
+  #|        if (k === 'set-cookie') this._setCookies.push(v);
+  #|        if (this._map.has(k)) this._map.set(k, this._map.get(k) + ', ' + v);
+  #|        else this._map.set(k, v);
+  #|      }
+  #|      set(name, value) {
+  #|        const k = String(name).toLowerCase();
+  #|        const v = String(value);
+  #|        if (k === 'set-cookie') this._setCookies = [v];
+  #|        this._map.set(k, v);
+  #|      }
+  #|      get(name) {
+  #|        const k = String(name).toLowerCase();
+  #|        return this._map.has(k) ? this._map.get(k) : null;
+  #|      }
+  #|      has(name) { return this._map.has(String(name).toLowerCase()); }
+  #|      delete(name) {
+  #|        const k = String(name).toLowerCase();
+  #|        if (k === 'set-cookie') this._setCookies = [];
+  #|        this._map.delete(k);
+  #|      }
+  #|      getSetCookie() { return [...this._setCookies]; }
+  #|      entries() { return this._map.entries(); }
+  #|      keys() { return this._map.keys(); }
+  #|      values() { return this._map.values(); }
+  #|      forEach(cb, thisArg) {
+  #|        for (const [k, v] of this._map.entries()) cb.call(thisArg, v, k, this);
+  #|      }
+  #|      [Symbol.iterator]() { return this._map.entries(); }
+  #|    }
+  #|    globalThis.Headers = HeadersImpl;
+  #|  }
+  #|  if (typeof globalThis.Request !== 'function') {
+  #|    class RequestImpl {
+  #|      constructor(input, init = {}) {
+  #|        const isReq = input instanceof RequestImpl;
+  #|        const opts = init && typeof init === 'object' ? init : {};
+  #|        this.url = isReq ? input.url : (input instanceof globalThis.URL ? input.href : String(input));
+  #|        this.method = String(opts.method !== undefined ? opts.method : (isReq ? input.method : 'GET')).toUpperCase();
+  #|        this.headers = new globalThis.Headers(opts.headers !== undefined ? opts.headers : (isReq ? input.headers : undefined));
+  #|        this.signal = opts.signal !== undefined ? opts.signal : (isReq ? input.signal : null);
+  #|        this._body = opts.body !== undefined ? opts.body : (isReq ? input._body : null);
+  #|        this.bodyUsed = false;
+  #|      }
+  #|      get body() { return makeWebReadableBody(this._body); }
+  #|      async bytes() { this.bodyUsed = true; return await fetchBodyToBytes(this._body); }
+  #|      async arrayBuffer() { const u8 = await this.bytes(); return u8.buffer.slice(u8.byteOffset, u8.byteOffset + u8.byteLength); }
+  #|      async text() { return _td.decode(await this.bytes()); }
+  #|      async json() { return JSON.parse(await this.text()); }
+  #|      clone() {
+  #|        return new RequestImpl(this.url, { method: this.method, headers: new globalThis.Headers(this.headers), body: this._body, signal: this.signal });
+  #|      }
+  #|    }
+  #|    globalThis.Request = RequestImpl;
+  #|  }
+  #|  if (typeof globalThis.Response !== 'function') {
+  #|    class ResponseImpl {
+  #|      constructor(body = null, init = {}) {
+  #|        const opts = init && typeof init === 'object' ? init : {};
+  #|        this.status = opts.status !== undefined ? Number(opts.status) : 200;
+  #|        this.statusText = opts.statusText !== undefined ? String(opts.statusText) : '';
+  #|        this.headers = new globalThis.Headers(opts.headers);
+  #|        this.url = '';
+  #|        this.type = 'default';
+  #|        this.redirected = false;
+  #|        this.bodyUsed = false;
+  #|        this._body = body === undefined ? null : body;
+  #|      }
+  #|      get ok() { return this.status >= 200 && this.status < 300; }
+  #|      get body() { return makeWebReadableBody(this._body); }
+  #|      async bytes() { this.bodyUsed = true; return await fetchBodyToBytes(this._body); }
+  #|      async arrayBuffer() { const u8 = await this.bytes(); return u8.buffer.slice(u8.byteOffset, u8.byteOffset + u8.byteLength); }
+  #|      async text() { return _td.decode(await this.bytes()); }
+  #|      async json() { return JSON.parse(await this.text()); }
+  #|      clone() {
+  #|        return new ResponseImpl(this._body, { status: this.status, statusText: this.statusText, headers: new globalThis.Headers(this.headers) });
+  #|      }
+  #|      static json(data, init = {}) {
+  #|        const opts = init && typeof init === 'object' ? { ...init } : {};
+  #|        const headers = new globalThis.Headers(opts.headers);
+  #|        if (!headers.has('content-type')) headers.set('content-type', 'application/json');
+  #|        opts.headers = headers;
+  #|        return new ResponseImpl(JSON.stringify(data), opts);
+  #|      }
+  #|      static redirect(url, status = 302) {
+  #|        return new ResponseImpl(null, { status: Number(status) || 302, headers: { location: String(url) } });
+  #|      }
+  #|      static error() {
+  #|        const r = new ResponseImpl(null, { status: 0, statusText: '' });
+  #|        r.type = 'error';
+  #|        return r;
+  #|      }
+  #|    }
+  #|    globalThis.Response = ResponseImpl;
+  #|  }
 }
 
 ///|
