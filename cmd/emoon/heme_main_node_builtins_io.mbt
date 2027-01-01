@@ -3146,6 +3146,15 @@ fn heme_main_base_builtins_js() -> String {
   #|      Object.defineProperty(builtins, k, { enumerable: true, configurable: true, get: getter });
   #|      Object.defineProperty(builtins, 'node:' + k, { enumerable: true, configurable: true, get: getter });
   #|    }
+  #|    if (proc && typeof proc.getBuiltinModule !== 'function') {
+  #|      proc.getBuiltinModule = (id) => {
+  #|        const key = String(id);
+  #|        if (key === 'node:sea' || key === 'sea') return { isSea: () => false };
+  #|        const bare = key.startsWith('node:') ? key.slice(5) : key;
+  #|        const mod = builtins['node:' + bare] !== undefined ? builtins['node:' + bare] : builtins[bare];
+  #|        return mod;
+  #|      };
+  #|    }
   #|    return builtins;
   #|  }
   #|

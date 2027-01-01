@@ -179,6 +179,9 @@ fn stage_renderer_resource_request(
   has_body : Bool,
 ) -> Unit {
   let base_url = win.current_url
+  if @env.get_env_var("EMOON_RENDERER_DIAGNOSTICS") == Some("1") {
+    println("emoon-resource: kind=" + kind + " ref=" + reference)
+  }
   if base_url == "" || base_url.length() > 4096 {
     renderer_resource_reject(win, resource_id)
     return

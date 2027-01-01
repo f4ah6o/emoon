@@ -3498,11 +3498,42 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    getEntriesByName: () => [],
     #|    getEntriesByType: () => [],
     #|  };
-    #|  g.console = g.console || {
-    #|    log() {}, info() {}, warn() {}, error() {}, debug() {}, trace() {},
+    #|  if (!g.console || typeof g.console !== 'object') {
+    #|    g.console = { log() {}, info() {}, warn() {}, error() {}, debug() {}, trace() {} };
+    #|  }
+    #|  const hostLog = typeof g.__emoonRendererLog === 'function' ? g.__emoonRendererLog : null;
+    #|  if (hostLog) {
+    #|    const fmtArg = (a) => {
+    #|      if (typeof a === 'string') return a;
+    #|      if (a && typeof a === 'object') {
+    #|        if (typeof a.stack === 'string' && a.stack) return a.stack;
+    #|        if (typeof a.message === 'string' && (typeof a.name === 'string' || a instanceof Error)) return (a.name ? a.name + ': ' : '') + a.message;
+    #|        try { const s = JSON.stringify(a); if (s !== undefined && s !== '{}') return s; } catch (_) {}
+    #|      }
+    #|      return String(a);
+    #|    };
+    #|    for (const level of ['log', 'info', 'warn', 'error', 'debug', 'trace']) {
+    #|      g.console[level] = function(...args) {
+    #|        try { hostLog(level + '\t' + args.map(fmtArg).join(' ')); } catch (_) {}
+    #|      };
+    #|    }
+    #|  }
+    #|  const rafTimers = new Map();
+    #|  let rafNextId = 1;
+    #|  g.requestAnimationFrame = (cb) => {
+    #|    if (typeof cb !== 'function') throw new TypeError('requestAnimationFrame callback must be a function');
+    #|    const rid = rafNextId++;
+    #|    const handle = setTimeout(() => {
+    #|      rafTimers.delete(rid);
+    #|      try { cb(Date.now()); } catch (e) { try { g.console.error(e); } catch (_) {} }
+    #|    }, 16);
+    #|    rafTimers.set(rid, handle);
+    #|    return rid;
     #|  };
-    #|  g.requestAnimationFrame = (cb) => { Promise.resolve().then(() => cb(Date.now())); return 1; };
-    #|  g.cancelAnimationFrame = () => {};
+    #|  g.cancelAnimationFrame = (rid) => {
+    #|    const handle = rafTimers.get(rid);
+    #|    if (handle !== undefined) { rafTimers.delete(rid); clearTimeout(handle); }
+    #|  };
     #|  g.__emoonDispatchKey = (key, flags) => dispatchKeyboardKey(key, flags);
     #|  g.__emoonImeUpdate = (text) => dispatchImeUpdate(text);
     #|  g.__emoonImeCommit = (text) => dispatchImeCommit(text);

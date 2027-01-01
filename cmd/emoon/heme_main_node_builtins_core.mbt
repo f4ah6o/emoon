@@ -404,6 +404,18 @@ fn heme_main_node_builtins_core_js() -> String {
   #|        if (t && typeof t.unref === 'function') t.unref();
   #|        return s;
   #|      }
+  #|      static any(signals) {
+  #|        if (arguments.length === 0) throw new TypeError('AbortSignal.any requires 1 argument');
+  #|        if (signals === null || signals === undefined || typeof signals[Symbol.iterator] !== 'function') throw new TypeError('AbortSignal.any requires an iterable of AbortSignal objects');
+  #|        const out = new AbortSignalImpl();
+  #|        for (const s of signals) {
+  #|          if (!s || typeof s.aborted !== 'boolean' || typeof s.addEventListener !== 'function') throw new TypeError('AbortSignal.any item is not an AbortSignal');
+  #|          if (out.aborted) continue;
+  #|          if (s.aborted) { out._abort(s.reason); continue; }
+  #|          s.addEventListener('abort', () => out._abort(s.reason), { once: true });
+  #|        }
+  #|        return out;
+  #|      }
   #|    }
   #|    globalThis.AbortSignal = AbortSignalImpl;
   #|  }
@@ -411,6 +423,21 @@ fn heme_main_node_builtins_core_js() -> String {
   #|    globalThis.AbortController = class AbortController {
   #|      constructor() { this.signal = new globalThis.AbortSignal(); }
   #|      abort(reason) { this.signal._abort(reason); }
+  #|    };
+  #|  }
+  #|  if (typeof globalThis.AbortSignal === 'function' && typeof globalThis.AbortSignal.any !== 'function') {
+  #|    globalThis.AbortSignal.any = function(signals) {
+  #|      if (arguments.length === 0) throw new TypeError('AbortSignal.any requires 1 argument');
+  #|      if (signals === null || signals === undefined || typeof signals[Symbol.iterator] !== 'function') throw new TypeError('AbortSignal.any requires an iterable of AbortSignal objects');
+  #|      const ctrl = new globalThis.AbortController();
+  #|      const abortWith = (reason) => { if (!ctrl.signal.aborted) { try { ctrl.abort(reason); } catch (_) { try { ctrl.abort(); } catch (_) {} } } };
+  #|      for (const s of signals) {
+  #|        if (!s || typeof s.aborted !== 'boolean' || typeof s.addEventListener !== 'function') throw new TypeError('AbortSignal.any item is not an AbortSignal');
+  #|        if (ctrl.signal.aborted) continue;
+  #|        if (s.aborted) { abortWith(s.reason); continue; }
+  #|        s.addEventListener('abort', () => abortWith(s.reason), { once: true });
+  #|      }
+  #|      return ctrl.signal;
   #|    };
   #|  }
   #|
