@@ -738,7 +738,21 @@ pub fn esm_transform_js() -> String {
     #|    let tmpId = 0;
     #|    const liveImports = inheritedLive || Object.create(null);
     #|    const shadowScopes = [[]];
+    #|    const patternStack = [];
+    #|    let exprKeyDepth = 0;
+    #|    let pendingCatchBody = false;
+    #|    let pendingForBody = false;
+    #|    function inBindingPosition() {
+    #|      if (bindingPatternDepth <= 0 || exprKeyDepth > 0) return false;
+    #|      const topP = patternStack[patternStack.length - 1];
+    #|      return !!(topP && !topP.expr);
+    #|    }
+    #|    function restoreShadowScope() {
+    #|      const shadowed = shadowScopes.pop() || [];
+    #|      for (const [nm, entry] of shadowed) { if (liveImports[nm] === undefined) liveImports[nm] = entry; }
+    #|    }
     #|    function recordShadow(name) {
+    #|      if (!inBindingPosition()) return;
     #|      const entry = liveImports[name];
     #|      if (!entry) return;
     #|      const scope = shadowScopes[shadowScopes.length - 1];
@@ -939,6 +953,21 @@ pub fn esm_transform_js() -> String {
     #|    let pendingBinding = false;
     #|    let pendingCatch = false;
     #|    let pendingFuncParams = false;
+    #|    function matchingCloseFollowedByEquals(openPos) {
+    #|      let p = openPos + 1, depth = 1;
+    #|      while (p < n) {
+    #|        const c = source[p];
+    #|        if (c === '\'' || c === '"') { p = skipString(source, p); continue; }
+    #|        if (c === '`') { p = skipTemplate(source, p); continue; }
+    #|        if (c === '/' && source[p + 1] === '/') { p += 2; while (p < n && source[p] !== '\n') p++; continue; }
+    #|        if (c === '/' && source[p + 1] === '*') { p += 2; while (p < n && !(source[p] === '*' && source[p + 1] === '/')) p++; p += 2; continue; }
+    #|        if (c === '{' || c === '[') depth++;
+    #|        else if (c === '}' || c === ']') { depth--; if (depth === 0) { p++; break; } }
+    #|        p++;
+    #|      }
+    #|      while (p < n && (source[p] === ' ' || source[p] === '\t' || source[p] === '\r' || source[p] === '\n')) p++;
+    #|      return source[p] === '=' && source[p + 1] !== '=' && source[p + 1] !== '>';
+    #|    }
     #|    function parenFollowedByArrow(openPos) {
     #|      let p = openPos + 1, depth = 1;
     #|      while (p < n) {
@@ -1231,11 +1260,12 @@ pub fn esm_transform_js() -> String {
     #|        if (bindingPatternDepth === 0) {
     #|          if (ident === 'const' || ident === 'let' || ident === 'var') pendingBinding = true;
     #|          else pendingBinding = false;
-    #|          if (ident === 'catch') pendingCatch = true;
+    #|          if (ident === 'catch') { pendingCatch = true; pendingCatchBody = true; shadowScopes.push([]); }
     #|          else if (ident !== 'function') pendingCatch = false;
+    #|          if (ident === 'for') { pendingForBody = true; shadowScopes.push([]); }
     #|          if (ident === 'function') pendingFuncParams = true;
     #|        }
-    #|        if (bindingPatternDepth > 0 && liveImports[ident]) {
+    #|        if (inBindingPosition() && liveImports[ident]) {
     #|          let q = j;
     #|          while (q < n && (source[q] === ' ' || source[q] === '\t' || source[q] === '\r' || source[q] === '\n')) q++;
     #|          const nc = q < n ? source[q] : '';
@@ -1250,8 +1280,9 @@ pub fn esm_transform_js() -> String {
     #|          const after = source.slice(k);
     #|          const assignOp = /^(?:>>>=|<<=|>>=|\*\*=|&&=|\|\|=|\?\?=|[+\-*/%&|^]=|=(?![=>])|\+\+|--)/.test(after);
     #|          const labelPos = nextCh === ':' && ['{', ',', ';', '}', ''].includes(prevTok);
-    #|          const bindingPos = bindingPatternDepth > 0 || pendingBinding || pendingCatch || assignOp || labelPos ||
+    #|          const bindingPos = inBindingPosition() || pendingBinding || pendingCatch || assignOp || labelPos ||
     #|            prevTok === 'break' || prevTok === 'continue' || prevTok === '++' || prevTok === '--' ||
+    #|            (prevTok === '(' && /^\s*(?:of|in)\b/.test(after)) ||
     #|            (prevTok === '=' && nextCh === '>');
     #|          if (bindingPos) {
     #|            out += ident;
@@ -1308,34 +1339,63 @@ pub fn esm_transform_js() -> String {
     #|        i += 2;
     #|        continue;
     #|      }
+    #|      if (ch === '=' && bindingPatternDepth > 0 && exprKeyDepth === 0) {
+    #|        const topP = patternStack[patternStack.length - 1];
+    #|        if (topP && !topP.expr) topP.expr = true;
+    #|      }
+    #|      if (ch === ',' && bindingPatternDepth > 0 && exprKeyDepth === 0) {
+    #|        const topP = patternStack[patternStack.length - 1];
+    #|        if (topP && topP.expr && braceStack.length === topP.baseLen) topP.expr = false;
+    #|      }
     #|      if (ch === '{' || ch === '[') {
-    #|        const atParamPosition = braceStack.length > 0 && braceStack[braceStack.length - 1] === '(param' && (prevTok === '(' || prevTok === ',');
-    #|        const startsPattern = pendingBinding || pendingCatch || atParamPosition;
-    #|        if (startsPattern) {
-    #|          braceStack.push(ch === '{' ? '{pattern' : '[pattern');
-    #|          bindingPatternDepth++;
-    #|          pendingBinding = false;
-    #|          pendingCatch = false;
-    #|        } else if (ch === '{') {
-    #|          const objectPrev = ['=', '(', '[', ',', ':', 'return', 'yield', 'await', '?', '||', '&&', '??', '+', '-', '!', '~', 'typeof', 'void', 'delete', 'throw'];
-    #|          braceStack.push(objectPrev.includes(prevTok) ? '{object' : '{block');
-    #|          shadowScopes.push([]);
+    #|        const topP = patternStack[patternStack.length - 1];
+    #|        const bindNow = inBindingPosition();
+    #|        const computedKey = ch === '[' && bindNow && topP && topP.kind === '{' && (prevTok === '{' || prevTok === ',');
+    #|        if (computedKey) {
+    #|          braceStack.push('[exprKey');
+    #|          exprKeyDepth++;
     #|        } else {
-    #|          braceStack.push('[');
+    #|          const atParamPosition = braceStack.length > 0 && braceStack[braceStack.length - 1] === '(param' && (prevTok === '(' || prevTok === ',');
+    #|          const startsAssignmentPattern = !pendingBinding && !pendingCatch && !bindNow && matchingCloseFollowedByEquals(i);
+    #|          const startsPattern = pendingBinding || pendingCatch || atParamPosition || bindNow || startsAssignmentPattern;
+    #|          if (startsPattern) {
+    #|            braceStack.push(ch === '{' ? '{pattern' : '[pattern');
+    #|            bindingPatternDepth++;
+    #|            patternStack.push({ expr: false, baseLen: braceStack.length, kind: ch });
+    #|            pendingBinding = false;
+    #|            pendingCatch = false;
+    #|          } else if (ch === '{') {
+    #|            const objectPrev = ['=', '(', '[', ',', ':', 'return', 'yield', 'await', '?', '||', '&&', '??', '+', '-', '!', '~', 'typeof', 'void', 'delete', 'throw'];
+    #|            let marker = objectPrev.includes(prevTok) ? '{object' : '{block';
+    #|            if (marker === '{block' && pendingCatchBody) { marker = '{catchBlock'; pendingCatchBody = false; }
+    #|            else if (marker === '{block' && pendingForBody) { marker = '{forBlock'; pendingForBody = false; }
+    #|            braceStack.push(marker);
+    #|            shadowScopes.push([]);
+    #|          } else {
+    #|            braceStack.push('[');
+    #|          }
     #|        }
     #|        if (ch === '{') braceDepth++;
     #|      } else if (ch === '}' || ch === ']') {
     #|        const top = braceStack.length > 0 ? braceStack[braceStack.length - 1] : '';
     #|        if (ch === '}' && top.startsWith('{')) {
-    #|          if (top === '{pattern') bindingPatternDepth = Math.max(0, bindingPatternDepth - 1);
-    #|          else {
-    #|            const shadowed = shadowScopes.pop() || [];
-    #|            for (const [nm, entry] of shadowed) { if (liveImports[nm] === undefined) liveImports[nm] = entry; }
+    #|          if (top === '{pattern') {
+    #|            bindingPatternDepth = Math.max(0, bindingPatternDepth - 1);
+    #|            patternStack.pop();
+    #|          } else {
+    #|            restoreShadowScope();
+    #|            if (top === '{catchBlock' || top === '{forBlock') restoreShadowScope();
     #|          }
     #|          braceStack.pop();
     #|          braceDepth = Math.max(0, braceDepth - 1);
+    #|        } else if (ch === ']' && top === '[exprKey') {
+    #|          braceStack.pop();
+    #|          exprKeyDepth = Math.max(0, exprKeyDepth - 1);
     #|        } else if (ch === ']' && (top === '[' || top === '[pattern')) {
-    #|          if (top === '[pattern') bindingPatternDepth = Math.max(0, bindingPatternDepth - 1);
+    #|          if (top === '[pattern') {
+    #|            bindingPatternDepth = Math.max(0, bindingPatternDepth - 1);
+    #|            patternStack.pop();
+    #|          }
     #|          braceStack.pop();
     #|        }
     #|      } else if (ch === '(') {

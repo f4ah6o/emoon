@@ -284,10 +284,47 @@ int32_t emoon_ffi_chmod_path(moonbit_bytes_t path, int32_t len, int32_t mode) {
   return rc == 0 ? 0 : -1;
 }
 
-int32_t emoon_ffi_get_umask(void) {
-  mode_t m = umask(0);
-  umask(m);
-  return (int32_t)m;
+int32_t emoon_ffi_write_file_mode(
+    moonbit_bytes_t path, int32_t path_len,
+    moonbit_bytes_t data, int32_t data_len,
+    int32_t mode) {
+  if (path == NULL || path_len <= 0) return -1;
+  char* s = copy_cstr(path, path_len);
+  if (!s) return -1;
+  int fd = open(s, O_WRONLY | O_CREAT | O_TRUNC, (mode_t)mode);
+  free(s);
+  if (fd < 0) return -1;
+  int32_t off = 0;
+  while (off < data_len) {
+    ssize_t n = write(fd, data + off, (size_t)(data_len - off));
+    if (n < 0) {
+      if (errno == EINTR) continue;
+      close(fd);
+      return -1;
+    }
+    off += (int32_t)n;
+  }
+  return close(fd) == 0 ? 0 : -1;
+}
+
+int32_t emoon_ffi_mkdir_mode(moonbit_bytes_t path, int32_t len, int32_t mode) {
+  if (path == NULL || len <= 0) return -1;
+  char* s = copy_cstr(path, len);
+  if (!s) return -1;
+  for (char* p = s + 1; *p; p++) {
+    if (*p == '/') {
+      *p = '\0';
+      if (mkdir(s, 0755) != 0 && errno != EEXIST) { free(s); return -1; }
+      *p = '/';
+    }
+  }
+  int rc = 0;
+  if (mkdir(s, (mode_t)mode) != 0) {
+    struct stat st;
+    if (!(errno == EEXIST && stat(s, &st) == 0 && S_ISDIR(st.st_mode))) rc = -1;
+  }
+  free(s);
+  return rc;
 }
 
 int32_t emoon_ffi_unlink_path(moonbit_bytes_t path, int32_t len) {

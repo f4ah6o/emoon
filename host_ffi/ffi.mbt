@@ -186,8 +186,16 @@ pub fn chmod_path(path : String, mode : Int) -> Bool {
 }
 
 ///|
-pub fn get_umask() -> Int {
-  c_get_umask()
+pub fn write_file_mode(path : String, data : String, mode : Int) -> Bool {
+  let p = @utf8.encode(path)
+  let d = @utf8.encode(data)
+  c_write_file_mode(p, p.length(), d, d.length(), mode) == 0
+}
+
+///|
+pub fn mkdir_mode(path : String, mode : Int) -> Bool {
+  let b = @utf8.encode(path)
+  c_mkdir_mode(b, b.length(), mode) == 0
 }
 
 ///|
@@ -277,7 +285,12 @@ extern "C" fn c_open_file(path : Bytes, len : Int, flags : Int, mode : Int) -> I
 extern "C" fn c_chmod_path(path : Bytes, len : Int, mode : Int) -> Int = "emoon_ffi_chmod_path"
 
 ///|
-extern "C" fn c_get_umask() -> Int = "emoon_ffi_get_umask"
+#borrow(path, data)
+extern "C" fn c_write_file_mode(path : Bytes, path_len : Int, data : Bytes, data_len : Int, mode : Int) -> Int = "emoon_ffi_write_file_mode"
+
+///|
+#borrow(path)
+extern "C" fn c_mkdir_mode(path : Bytes, len : Int, mode : Int) -> Int = "emoon_ffi_mkdir_mode"
 
 ///|
 extern "C" fn c_fd_sync(fd : Int) -> Int = "emoon_ffi_fd_sync"

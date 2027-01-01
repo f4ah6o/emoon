@@ -81,3 +81,40 @@ test('default value expressions inside patterns still read imports', () => {
   assert.equal(exports.f(), 11)
   assert.equal(exports.g(), 11)
 })
+
+test('default and computed key expressions in patterns read imports without other shadowing', () => {
+  const { out, exports } = mod("import { x, key, fn } from './m.js'; export function f(){ const { y = x, [key]: v = fn() } = {}; return [y, v]; } export function g(){ const [z = x] = []; return z; }", { './m.js': { x: 3, key: 'k', fn: () => 9 } })
+  assert.doesNotThrow(() => compile(out))
+  assert.deepEqual(exports.f(), [3, 9])
+  assert.equal(exports.g(), 3)
+})
+
+test('catch and for destructuring shadows are restored after their scope', () => {
+  const { out, exports } = mod("import { x } from './m.js'; export function f(){ try { throw { x: 1 }; } catch ({ x }) { if (x !== 1) throw new Error('catch'); } return x; } export function g(list){ let s = 0; for (const { x } of list) { s += x; } return s + x; }", { './m.js': { x: 5 } })
+  assert.doesNotThrow(() => compile(out))
+  assert.equal(exports.f(), 5)
+  assert.equal(exports.g([{ x: 1 }, { x: 2 }]), 8)
+})
+
+test('for-of assignment target to an imported binding throws and leaves export intact', () => {
+  const { out } = mod("import { x } from './m.js'; export function f(list){ for (x of list) {} }", { './m.js': { x: 5 } })
+  const fn = compile(out); const exports = {}; const imp = { x: 5 }; fn(exports, () => imp, () => {})
+  assert.throws(() => exports.f([1]))
+  assert.equal(imp.x, 5)
+})
+
+test('import remains usable after function and arrow parameter destructuring shadows', () => {
+  const { out, exports } = mod("import { x } from './m.js'; export function f({ x }){ return x; } export const a = ({ x }) => x; export function g(){ return x; }", { './m.js': { x: 5 } })
+  assert.doesNotThrow(() => compile(out))
+  assert.equal(exports.f({ x: 7 }), 7)
+  assert.equal(exports.a({ x: 8 }), 8)
+  assert.equal(exports.g(), 5)
+})
+
+test('destructuring assignment target to imported binding throws and leaves export intact', () => {
+  const { out } = mod("import { x } from './m.js'; export function f(o){ ({ x } = o); } export function g(o){ [x] = o; }", { './m.js': { x: 5 } })
+  const fn = compile(out); const exports = {}; const imp = { x: 5 }; fn(exports, () => imp, () => {})
+  assert.throws(() => exports.f({ x: 9 }))
+  assert.throws(() => exports.g([9]))
+  assert.equal(imp.x, 5)
+})

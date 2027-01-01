@@ -2256,8 +2256,8 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|      const clHeader = headers['content-length'];
         #|      if (teHeader !== undefined && clHeader !== undefined) { sock.write('HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n'); sock.destroy(); return; }
         #|      if (clHeader !== undefined) {
-        #|        const clParts = String(clHeader).split(',').map((s) => s.trim());
-        #|        if (clParts.some((v) => !/^[0-9]+$/.test(v)) || new Set(clParts).size !== 1) { sock.write('HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n'); sock.destroy(); return; }
+        #|        const clText = String(clHeader).trim();
+        #|        if (!/^[0-9]+$/.test(clText)) { sock.write('HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n'); sock.destroy(); return; }
         #|      }
         #|      if (teHeader !== undefined) {
         #|        const teParts = String(teHeader).toLowerCase().split(',').map((s) => s.trim()).filter((s) => s.length > 0);

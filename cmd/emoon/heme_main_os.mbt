@@ -405,8 +405,19 @@ fn install_heme_os_host_functions(
       _ => "false"
     }
   }))
-  ignore((realm.install_host_function)("__emoonMainGetUmask", fn(_unused) {
-    @host_ffi.get_umask().to_string()
+  ignore((realm.install_host_function)("__emoonMainFsWriteMode", fn(req_json) {
+    match (try { @json.parse(req_json) } catch { _ => Json::null() }) {
+      Array([String(path), String(data), Number(mode)]) =>
+        if @host_ffi.write_file_mode(path, data, mode.to_int()) { "true" } else { "false" }
+      _ => "false"
+    }
+  }))
+  ignore((realm.install_host_function)("__emoonMainFsMkdirMode", fn(req_json) {
+    match (try { @json.parse(req_json) } catch { _ => Json::null() }) {
+      Array([String(path), Number(mode)]) =>
+        if @host_ffi.mkdir_mode(path, mode.to_int()) { "true" } else { "false" }
+      _ => "false"
+    }
   }))
   ignore((realm.install_host_function)("__emoonMainFsUnlink", fn(path) {
     if @host_ffi.unlink_path(path) { "true" } else { "false" }
