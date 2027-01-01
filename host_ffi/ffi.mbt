@@ -490,6 +490,33 @@ pub fn tcp_connect_json(
 }
 
 ///|
+#borrow(host)
+extern "C" fn c_tcp_listen(host : Bytes, host_len : Int, port : Int, backlog : Int) -> Bytes = "emoon_ffi_tcp_listen"
+
+///|
+extern "C" fn c_tcp_accept(id : Int) -> Int = "emoon_ffi_tcp_accept"
+
+///|
+extern "C" fn c_tcp_listener_close(id : Int) -> Int = "emoon_ffi_tcp_listener_close"
+
+///|
+pub fn tcp_listen_json(host : String, port : Int, backlog : Int) -> String {
+  let hb = @utf8.encode(host)
+  let res = c_tcp_listen(hb, hb.length(), port, backlog)
+  @utf8.decode_lossy(res[:])
+}
+
+///|
+pub fn tcp_accept_fd(id : Int) -> Int {
+  c_tcp_accept(id)
+}
+
+///|
+pub fn tcp_listener_close(id : Int) -> Bool {
+  c_tcp_listener_close(id) == 0
+}
+
+///|
 #borrow(alg, data)
 extern "C" fn c_hash_hex(
   alg : Bytes,

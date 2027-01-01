@@ -100,6 +100,7 @@ fn heme_main_node_builtins_io_js() -> String {
   #|      'rawRandomHex', 'rawSha256Hex', 'rawHashHex', 'rawHmacHex', 'rawPbkdf2Hex',
   #|      'rawAesGcm', 'rawAesCbc',
   #|      'rawHttpStart', 'rawHttpPoll', 'rawHttpAbort',
+  #|      'rawTcpListen', 'rawTcpAccept', 'rawTcpListenerClose',
   #|      rawGetNodeExtraBuiltinsJs('')
   #|    );
   #|    _extraBuiltinsCache = factory(
@@ -110,7 +111,8 @@ fn heme_main_node_builtins_io_js() -> String {
   #|      rawFdReadB64, rawFdWriteB64, rawFsReadB64, rawTcpConnect,
   #|      rawRandomHex, rawSha256Hex, rawHashHex, rawHmacHex, rawPbkdf2Hex,
   #|      rawAesGcm, rawAesCbc,
-  #|      rawHttpStart, rawHttpPoll, rawHttpAbort
+  #|      rawHttpStart, rawHttpPoll, rawHttpAbort,
+  #|      rawTcpListen, rawTcpAccept, rawTcpListenerClose
   #|    );
   #|    return _extraBuiltinsCache;
   #|  }
@@ -1575,7 +1577,7 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|    ClientRequest: HttpClientRequest,
         #|    request: httpRequest,
         #|    get: httpGet,
-        #|    createServer: () => { throw unimplementedErr('node:http.createServer'); },
+        #|    createServer: (options, listener) => { if (typeof options === 'function') { listener = options; options = {}; } return new EmoonHttpServer(options, listener); },
         #|  };
         #|  function toCryptoBuf(data, enc) {
         #|    if (BufferImpl.isBuffer(data)) return data;
@@ -1791,26 +1793,401 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|    getRandomValues: (arr) => cryptoMod.getRandomValues(arr),
         #|    randomUUID: () => cryptoMod.randomUUID(),
         #|  };
-        #|  const activeHttpReqs = new Map();
-        #|  globalThis.__emoonMainHasAsyncWork = () => activeHttpReqs.size > 0;
-        #|  globalThis.__emoonMainPollAsync = () => {
-        #|    if (activeHttpReqs.size === 0 || typeof rawHttpPoll !== 'function') return false;
-        #|    let did = false;
-        #|    for (const [id, entry] of [...activeHttpReqs.entries()]) {
-        #|      const raw = JSON.parse(rawHttpPoll(String(id)));
-        #|      if (!raw || !raw.done) continue;
-        #|      did = true;
-        #|      activeHttpReqs.delete(id);
-        #|      if (entry.signal && entry.onAbort) {
-        #|        entry.signal.removeEventListener('abort', entry.onAbort);
+        #|  const emoonServers = new Map();
+        #|  const emoonServerSockets = new Map();
+        #|  const EMOON_STATUS_TEXT = { 101: 'Switching Protocols', 200: 'OK', 201: 'Created', 202: 'Accepted', 204: 'No Content', 206: 'Partial Content', 301: 'Moved Permanently', 302: 'Found', 303: 'See Other', 304: 'Not Modified', 307: 'Temporary Redirect', 308: 'Permanent Redirect', 400: 'Bad Request', 401: 'Unauthorized', 403: 'Forbidden', 404: 'Not Found', 405: 'Method Not Allowed', 408: 'Request Timeout', 409: 'Conflict', 413: 'Payload Too Large', 415: 'Unsupported Media Type', 422: 'Unprocessable Entity', 429: 'Too Many Requests', 500: 'Internal Server Error', 502: 'Bad Gateway', 503: 'Service Unavailable', 504: 'Gateway Timeout' };
+        #|  function emoonStatusText(code) { return EMOON_STATUS_TEXT[code] || 'Status'; }
+        #|  function emoonBuf(chunk, encoding) {
+        #|    if (chunk === undefined || chunk === null) return BufferImpl.alloc(0);
+        #|    if (BufferImpl.isBuffer(chunk)) return chunk;
+        #|    if (chunk instanceof Uint8Array) return BufferImpl.from(chunk);
+        #|    if (typeof chunk === 'string') return BufferImpl.from(chunk, typeof encoding === 'string' ? encoding : 'utf8');
+        #|    return BufferImpl.from(String(chunk), 'utf8');
+        #|  }
+        #|  function emoonFindBytes(buf, needle) {
+        #|    const pat = BufferImpl.from(needle, 'latin1');
+        #|    const limit = buf.length - pat.length;
+        #|    for (let i = 0; i <= limit; i++) {
+        #|      let ok = true;
+        #|      for (let j = 0; j < pat.length; j++) { if (buf[i + j] !== pat[j]) { ok = false; break; } }
+        #|      if (ok) return i;
+        #|    }
+        #|    return -1;
+        #|  }
+        #|  function emoonFdWrite(fd, buf) {
+        #|    if (!buf || buf.length === 0) return true;
+        #|    if (typeof rawFdWriteB64 !== 'function') return false;
+        #|    return rawFdWriteB64(JSON.stringify([Number(fd), BufferImpl.from(buf).toString('base64')])) === 'true';
+        #|  }
+        #|  class EmoonIncomingMessage extends Readable {
+        #|    constructor(socket) {
+        #|      super();
+        #|      this.socket = socket; this.connection = socket;
+        #|      this.httpVersion = '1.1'; this.httpVersionMajor = 1; this.httpVersionMinor = 1;
+        #|      this.method = null; this.url = ''; this.headers = {}; this.rawHeaders = [];
+        #|      this.trailers = {}; this.rawTrailers = [];
+        #|      this.complete = false; this.aborted = false;
+        #|      this._bodyQueue = []; this._bodyEnded = false; this._bodyError = null; this._bodyWaiters = []; this._paused = false;
+        #|    }
+        #|    _pushBody(chunk) {
+        #|      if (this._bodyEnded) return;
+        #|      if (chunk === null) { this.complete = true; this._bodyEnded = true; this._notifyBody(); this.emit('end'); return; }
+        #|      const value = this._encoding ? emoonBuf(chunk).toString(this._encoding) : emoonBuf(chunk);
+        #|      this._bodyQueue.push(value);
+        #|      this._notifyBody();
+        #|      this._drain();
+        #|    }
+        #|    _notifyBody() { const ws = this._bodyWaiters.splice(0); for (const w of ws) w(); }
+        #|    _drain() { if (!this._paused) { while (this._bodyQueue.length > 0 && this.listenerCount('data') > 0) this.emit('data', this._bodyQueue.shift()); } }
+        #|    on(ev, fn) { const r = super.on(ev, fn); if (ev === 'data') this._drain(); return r; }
+        #|    addListener(ev, fn) { return this.on(ev, fn); }
+        #|    pause() { this._paused = true; return this; }
+        #|    resume() { this._paused = false; this._drain(); return this; }
+        #|    setEncoding(enc) { this._encoding = enc; return this; }
+        #|    destroy(err) { if (err) this.emit('error', err); this._bodyEnded = true; this._notifyBody(); this.emit('close'); return this; }
+        #|    [Symbol.asyncIterator]() {
+        #|      const self = this;
+        #|      return {
+        #|        async next() {
+        #|          while (true) {
+        #|            if (self._bodyQueue.length > 0) return { value: self._bodyQueue.shift(), done: false };
+        #|            if (self._bodyError) throw self._bodyError;
+        #|            if (self._bodyEnded) return { value: undefined, done: true };
+        #|            await new Promise((resolve) => self._bodyWaiters.push(resolve));
+        #|          }
+        #|        },
+        #|        async return() { self.resume(); return { value: undefined, done: true }; },
+        #|        async throw(e) { throw e; },
+        #|      };
+        #|    }
+        #|  }
+        #|  class EmoonServerResponse extends Writable {
+        #|    constructor(req, socket) {
+        #|      super({});
+        #|      this.req = req; this.socket = socket; this.connection = socket;
+        #|      this.statusCode = 200; this.statusMessage = undefined;
+        #|      this.headersSent = false; this.sendDate = true; this.finished = false;
+        #|      this.writableEnded = false; this._headers = {}; this._headersWritten = false; this._chunked = false;
+        #|      this._endedFrames = false; this._isHead = req && req.method === 'HEAD';
+        #|      this._write = (chunk, enc, cb) => { try { this._writeBody(emoonBuf(chunk, enc)); cb(); } catch (e) { cb(e); } };
+        #|      this._final = (cb) => { try { this._finishResponse(); cb(); } catch (e) { cb(e); } };
+        #|    }
+        #|    setHeader(name, value) { this._headers[String(name).toLowerCase()] = value; return this; }
+        #|    appendHeader(name, value) {
+        #|      const key = String(name).toLowerCase();
+        #|      const prev = this._headers[key];
+        #|      const add = Array.isArray(value) ? value : [value];
+        #|      this._headers[key] = prev === undefined ? add : (Array.isArray(prev) ? prev.concat(add) : [prev].concat(add));
+        #|      return this;
+        #|    }
+        #|    getHeader(name) { return this._headers[String(name).toLowerCase()]; }
+        #|    getHeaders() { return Object.assign({}, this._headers); }
+        #|    hasHeader(name) { return Object.prototype.hasOwnProperty.call(this._headers, String(name).toLowerCase()); }
+        #|    removeHeader(name) { delete this._headers[String(name).toLowerCase()]; }
+        #|    flushHeaders() { this._ensureHeaders(); }
+        #|    writeHead(statusCode, statusMessage, headers) {
+        #|      this.statusCode = statusCode;
+        #|      if (typeof statusMessage === 'object' && statusMessage !== null) { headers = statusMessage; statusMessage = undefined; }
+        #|      if (typeof statusMessage === 'string') this.statusMessage = statusMessage;
+        #|      if (headers && typeof headers === 'object') {
+        #|        if (Array.isArray(headers)) { for (let i = 0; i + 1 < headers.length; i += 2) this.setHeader(headers[i], headers[i + 1]); }
+        #|        else { for (const k of Object.keys(headers)) this.setHeader(k, headers[k]); }
         #|      }
-        #|      if (entry.aborted) continue;
-        #|      if (raw.ok) {
-        #|        entry.resolve(raw);
-        #|      } else {
-        #|        entry.reject(new Error(String(raw.error || 'emoon: HTTP request failed')));
+        #|      this.headersSent = true;
+        #|      return this;
+        #|    }
+        #|    _ensureHeaders(knownLength) {
+        #|      if (this._headersWritten) return;
+        #|      this._headersWritten = true; this.headersSent = true;
+        #|      const headers = {};
+        #|      for (const k of Object.keys(this._headers)) headers[k] = this._headers[k];
+        #|      if (!('date' in headers) && this.sendDate) headers['date'] = new Date().toUTCString();
+        #|      if (!('connection' in headers)) headers['connection'] = 'close';
+        #|      let chunked = false;
+        #|      if (!('content-length' in headers) && !('transfer-encoding' in headers)) {
+        #|        if (knownLength !== undefined && knownLength !== null) headers['content-length'] = String(knownLength);
+        #|        else { headers['transfer-encoding'] = 'chunked'; chunked = true; }
+        #|      }
+        #|      this._chunked = chunked;
+        #|      const code = Number(this.statusCode) || 200;
+        #|      let head = 'HTTP/1.1 ' + code + ' ' + (this.statusMessage || emoonStatusText(code)) + '\r\n';
+        #|      for (const k of Object.keys(headers)) {
+        #|        const v = headers[k];
+        #|        if (Array.isArray(v)) { for (const item of v) head += k + ': ' + String(item) + '\r\n'; }
+        #|        else head += k + ': ' + String(v) + '\r\n';
+        #|      }
+        #|      head += '\r\n';
+        #|      const buf = BufferImpl.from(head, 'utf8');
+        #|      if (emoonFdWrite(this.socket.fd, buf)) this.socket.bytesWritten += buf.length; else this.socket.destroy(new Error('response write failed'));
+        #|    }
+        #|    _writeBody(buf) {
+        #|      if (this._endedFrames) return;
+        #|      if (!this._headersWritten) this._ensureHeaders();
+        #|      if (this._isHead || !buf || buf.length === 0) return;
+        #|      if (this._chunked) {
+        #|        const piece = BufferImpl.concat([BufferImpl.from(buf.length.toString(16) + '\r\n', 'utf8'), buf, BufferImpl.from('\r\n', 'utf8')]);
+        #|        if (emoonFdWrite(this.socket.fd, piece)) this.socket.bytesWritten += piece.length;
+        #|      } else if (emoonFdWrite(this.socket.fd, buf)) this.socket.bytesWritten += buf.length;
+        #|    }
+        #|    _finishResponse() {
+        #|      if (this._endedFrames) return;
+        #|      if (!this._headersWritten) this._ensureHeaders(0);
+        #|      if (this._chunked && !this._isHead) { const tail = BufferImpl.from('0\r\n\r\n', 'utf8'); if (emoonFdWrite(this.socket.fd, tail)) this.socket.bytesWritten += tail.length; }
+        #|      this._endedFrames = true; this.finished = true; this.headersSent = true; this.writableEnded = true;
+        #|      this.emit('close');
+        #|      this.socket.destroy();
+        #|    }
+        #|    end(chunk, enc, cb) {
+        #|      if (typeof chunk === 'function') { cb = chunk; chunk = undefined; enc = undefined; }
+        #|      else if (typeof enc === 'function') { cb = enc; enc = undefined; }
+        #|      this.writableEnded = true;
+        #|      return super.end(chunk, enc, cb);
+        #|    }
+        #|    addTrailers() {}
+        #|    writeContinue() {}
+        #|    setTimeout() { return this; }
+        #|    destroy(err) { if (err) this.emit('error', err); this.emit('close'); if (this.socket) this.socket.destroy(err); return this; }
+        #|  }
+        #|  class EmoonHttpSocket extends EventEmitter {
+        #|    constructor(server, fd) {
+        #|      super();
+        #|      this.server = server; this.fd = fd; this.destroyed = false;
+        #|      this.readable = true; this.writable = true; this.bytesRead = 0; this.bytesWritten = 0;
+        #|      this.remoteAddress = '127.0.0.1'; this.remotePort = 0; this.remoteFamily = 'IPv4';
+        #|      this._rawMode = false; this._paused = false; this._pending = []; this._parser = null;
+        #|      this._key = String(fd);
+        #|      server._connections.add(this);
+        #|      emoonServerSockets.set(this._key, this);
+        #|    }
+        #|    setNoDelay() { return this; } setKeepAlive() { return this; } setEncoding(enc) { this._encoding = enc; return this; } ref() { return this; } unref() { return this; }
+        #|    setTimeout(ms, cb) { if (typeof cb === 'function') this.once('timeout', cb); return this; }
+        #|    pause() { this._paused = true; return this; }
+        #|    resume() { this._paused = false; const list = this._pending.splice(0); for (const c of list) this._deliver(c); return this; }
+        #|    _deliver(chunk) {
+        #|      if (this.destroyed) return;
+        #|      if (this._paused) { this._pending.push(chunk); return; }
+        #|      if (this._rawMode) this.emit('data', this._encoding ? chunk.toString(this._encoding) : chunk);
+        #|      else if (this._parser) emoonFeedHttp(this, chunk);
+        #|    }
+        #|    write(chunk, encoding, cb) {
+        #|      if (typeof encoding === 'function') { cb = encoding; encoding = undefined; }
+        #|      if (this.destroyed) { if (typeof cb === 'function') cb(new Error('This socket has been ended')); return false; }
+        #|      const buf = emoonBuf(chunk, encoding);
+        #|      if (buf.length > 0) {
+        #|        if (!emoonFdWrite(this.fd, buf)) { this.destroy(new Error('write failed')); if (typeof cb === 'function') cb(new Error('write failed')); return false; }
+        #|        this.bytesWritten += buf.length;
+        #|      }
+        #|      if (typeof cb === 'function') setTimeout(cb, 0);
+        #|      return true;
+        #|    }
+        #|    end(chunk, encoding, cb) {
+        #|      if (typeof chunk === 'function') { cb = chunk; chunk = undefined; encoding = undefined; }
+        #|      else if (typeof encoding === 'function') { cb = encoding; encoding = undefined; }
+        #|      if (chunk !== undefined && chunk !== null) this.write(chunk, encoding);
+        #|      if (typeof cb === 'function') this.once('finish', cb);
+        #|      this.writable = false;
+        #|      const self = this;
+        #|      setTimeout(() => { if (!self.destroyed) { self.emit('finish'); self.destroy(); } }, 0);
+        #|      return this;
+        #|    }
+        #|    destroy(err) {
+        #|      if (this.destroyed) return this;
+        #|      this.destroyed = true; this.readable = false; this.writable = false;
+        #|      try { rawFdClose(String(this.fd)); } catch (_e) {}
+        #|      emoonServerSockets.delete(this._key);
+        #|      if (this.server) this.server._connections.delete(this);
+        #|      if (err) { try { this.emit('error', err); } catch (_e) {} }
+        #|      this.emit('close');
+        #|      return this;
+        #|    }
+        #|  }
+        #|  function emoonFeedChunkedBody(sock, p) {
+        #|    while (true) {
+        #|      if (p.chunkRemaining === undefined) {
+        #|        const idx = emoonFindBytes(p.buf, '\r\n');
+        #|        if (idx < 0) return;
+        #|        const line = p.buf.slice(0, idx).toString('utf8').split(';')[0].trim();
+        #|        p.buf = p.buf.slice(idx + 2);
+        #|        const size = parseInt(line, 16);
+        #|        if (!Number.isFinite(size) || size < 0) { sock.destroy(); return; }
+        #|        if (size === 0) {
+        #|          const endIdx = emoonFindBytes(p.buf, '\r\n');
+        #|          p.buf = endIdx >= 0 ? p.buf.slice(endIdx + 2) : BufferImpl.alloc(0);
+        #|          if (!p.reqComplete) { p.reqComplete = true; p.req._pushBody(null); }
+        #|          return;
+        #|        }
+        #|        p.chunkRemaining = size;
+        #|      }
+        #|      if (p.buf.length < p.chunkRemaining + 2) return;
+        #|      const part = p.buf.slice(0, p.chunkRemaining);
+        #|      p.buf = p.buf.slice(p.chunkRemaining + 2);
+        #|      p.req._pushBody(part);
+        #|      p.chunkRemaining = undefined;
+        #|    }
+        #|  }
+        #|  function emoonFeedHttp(sock, chunk) {
+        #|    const p = sock._parser;
+        #|    if (!p) return;
+        #|    if (p.upgraded) { sock.emit('data', chunk); return; }
+        #|    p.buf = BufferImpl.concat([p.buf, chunk]);
+        #|    if (!p.headerDone) {
+        #|      const idx = emoonFindBytes(p.buf, '\r\n\r\n');
+        #|      if (idx < 0) { if (p.buf.length > 131072) sock.destroy(new Error('header too large')); return; }
+        #|      const headText = p.buf.slice(0, idx).toString('utf8');
+        #|      const rest = p.buf.slice(idx + 4);
+        #|      const lines = headText.split('\r\n');
+        #|      const requestLine = lines.shift() || '';
+        #|      const m = /^([A-Z]+) ([^ ]+) HTTP\/(\d+)\.(\d+)$/.exec(requestLine);
+        #|      if (!m) { sock.write('HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n'); sock.destroy(); return; }
+        #|      const req = new EmoonIncomingMessage(sock);
+        #|      req.method = m[1]; req.url = m[2]; req.httpVersion = m[3] + '.' + m[4]; req.httpVersionMajor = Number(m[3]); req.httpVersionMinor = Number(m[4]);
+        #|      const headers = {}; const rawHeaders = [];
+        #|      for (const line of lines) {
+        #|        const c = line.indexOf(':'); if (c < 0) continue;
+        #|        const name = line.slice(0, c).trim(); const value = line.slice(c + 1).trim();
+        #|        rawHeaders.push(name, value);
+        #|        const lk = name.toLowerCase();
+        #|        if (headers[lk] === undefined) headers[lk] = value;
+        #|        else if (lk === 'cookie') headers[lk] += '; ' + value;
+        #|        else headers[lk] += ', ' + value;
+        #|      }
+        #|      req.headers = headers; req.rawHeaders = rawHeaders;
+        #|      p.headerDone = true; p.req = req; p.buf = rest; p.reqComplete = false;
+        #|      const te = String(headers['transfer-encoding'] || '').toLowerCase();
+        #|      p.chunked = te.includes('chunked');
+        #|      p.bodyRemaining = p.chunked ? 0 : (Number(headers['content-length']) || 0);
+        #|      const upgradeHeader = String(headers.upgrade || '').toLowerCase();
+        #|      const connectionHeader = String(headers.connection || '').toLowerCase();
+        #|      const isUpgrade = upgradeHeader !== '' && connectionHeader.split(',').map((s) => s.trim()).includes('upgrade');
+        #|      const server = sock.server;
+        #|      if (isUpgrade) {
+        #|        p.upgraded = true; sock._rawMode = true;
+        #|        const headChunk = p.buf; p.buf = BufferImpl.alloc(0);
+        #|        setTimeout(() => { if (sock.destroyed) return; if (server.listenerCount('upgrade') > 0) server.emit('upgrade', req, sock, headChunk); }, 0);
+        #|        return;
+        #|      }
+        #|      const res = new EmoonServerResponse(req, sock);
+        #|      p.res = res; sock._res = res;
+        #|      try {
+        #|        if (server.listenerCount('request') > 0) server.emit('request', req, res);
+        #|        else { res.writeHead(404); res.end(); }
+        #|      } catch (e) {
+        #|        try { if (!res.headersSent) res.writeHead(500); res.end(); } catch (_e) {}
+        #|        if (server.listenerCount('clientError') > 0) server.emit('clientError', e, sock);
         #|      }
         #|    }
+        #|    if (p.headerDone && p.req && !p.upgraded) {
+        #|      if (p.chunked) emoonFeedChunkedBody(sock, p);
+        #|      else if (p.bodyRemaining > 0) {
+        #|        const take = Math.min(p.bodyRemaining, p.buf.length);
+        #|        if (take > 0) { const part = p.buf.slice(0, take); p.buf = p.buf.slice(take); p.bodyRemaining -= take; p.req._pushBody(part); }
+        #|        if (p.bodyRemaining === 0 && !p.reqComplete) { p.reqComplete = true; p.req._pushBody(null); }
+        #|      } else if (!p.reqComplete) { p.reqComplete = true; p.req._pushBody(null); }
+        #|    }
+        #|  }
+        #|  class EmoonHttpServer extends EventEmitter {
+        #|    constructor(options, listener) {
+        #|      super();
+        #|      if (typeof options === 'function') { listener = options; options = {}; }
+        #|      this._options = options || {};
+        #|      if (typeof listener === 'function') this.on('request', listener);
+        #|      this._listenerId = null; this._address = null; this._connections = new Set(); this._closing = false;
+        #|    }
+        #|    listen(...args) {
+        #|      let port = 0, host = '127.0.0.1', backlog = 511, cb = null;
+        #|      if (args.length > 0 && typeof args[0] === 'object' && args[0] !== null) {
+        #|        const o = args[0]; port = o.port !== undefined ? o.port : 0; host = o.host || '127.0.0.1'; backlog = o.backlog || 511; cb = args[1];
+        #|      } else {
+        #|        let idx = 0;
+        #|        if (typeof args[idx] === 'number') { port = args[idx]; idx++; }
+        #|        if (typeof args[idx] === 'string') { host = args[idx]; idx++; }
+        #|        if (typeof args[idx] === 'number') { backlog = args[idx]; idx++; }
+        #|        if (typeof args[idx] === 'function') cb = args[idx];
+        #|      }
+        #|      if (host === 'localhost' || host === '::1' || host === '::' || host === '0:0:0:0:0:0:0:1') host = '127.0.0.1';
+        #|      if (typeof rawTcpListen !== 'function') { const err = new Error('emoon: TCP listen unavailable'); setTimeout(() => this.emit('error', err), 0); return this; }
+        #|      const res = JSON.parse(rawTcpListen(JSON.stringify({ host: String(host), port: Number(port) || 0, backlog: Number(backlog) || 511 })));
+        #|      if (!res || !res.ok) {
+        #|        const err = new Error('listen EADDRINUSE: address already in use ' + host + ':' + port + ' (' + (res && res.error ? res.error : 'error') + ')');
+        #|        err.code = 'EADDRINUSE';
+        #|        setTimeout(() => { if (this.listenerCount('error') > 0) this.emit('error', err); if (typeof cb === 'function') cb(err); }, 0);
+        #|        return this;
+        #|      }
+        #|      this._listenerId = res.id;
+        #|      this._address = { address: String(host), family: 'IPv4', port: Number(res.port) };
+        #|      emoonServers.set(res.id, this);
+        #|      setTimeout(() => { this.emit('listening'); if (typeof cb === 'function') cb(); }, 0);
+        #|      return this;
+        #|    }
+        #|    address() { return this._address ? { address: this._address.address, family: this._address.family, port: this._address.port } : null; }
+        #|    close(cb) {
+        #|      this._closing = true;
+        #|      if (this._listenerId !== null) { try { rawTcpListenerClose(String(this._listenerId)); } catch (_e) {} emoonServers.delete(this._listenerId); this._listenerId = null; }
+        #|      this.closeAllConnections();
+        #|      setTimeout(() => { this.emit('close'); if (typeof cb === 'function') cb(); }, 0);
+        #|      return this;
+        #|    }
+        #|    closeAllConnections() { for (const s of [...this._connections]) { try { s.destroy(); } catch (_e) {} } }
+        #|    closeIdleConnections() {}
+        #|    ref() { return this; } unref() { return this; }
+        #|  }
+        #|  function emoonPollTcpServers() {
+        #|    let did = false;
+        #|    for (const [id, server] of [...emoonServers.entries()]) {
+        #|      for (let n = 0; n < 32; n++) {
+        #|        const fd = Number(rawTcpAccept(String(id)));
+        #|        if (!Number.isFinite(fd) || fd <= 0) break;
+        #|        let sock;
+        #|        try { sock = new EmoonHttpSocket(server, fd); } catch (_e) { try { rawFdClose(String(fd)); } catch (_e2) {} continue; }
+        #|        sock._parser = { buf: BufferImpl.alloc(0), headerDone: false, req: null, res: null, reqComplete: false, bodyRemaining: 0, chunked: false, chunkRemaining: undefined, upgraded: false };
+        #|        try { server.emit('connection', sock); } catch (e) { if (server.listenerCount('clientError') > 0) server.emit('clientError', e, sock); sock.destroy(); }
+        #|        did = true;
+        #|      }
+        #|    }
+        #|    for (const [key, sock] of [...emoonServerSockets.entries()]) {
+        #|      if (sock.destroyed) continue;
+        #|      for (let reads = 0; reads < 16; reads++) {
+        #|        const res = typeof rawFdReadB64 === 'function' ? rawFdReadB64(String(sock.fd)) : 'E';
+        #|        if (typeof res !== 'string' || res.length === 0) break;
+        #|        if (res[0] === 'A') break;
+        #|        if (res[0] === 'E') { if (sock._rawMode) { sock.emit('end'); } sock.destroy(); did = true; break; }
+        #|        if (res[0] === 'X') { sock.destroy(); did = true; break; }
+        #|        if (res[0] === 'D') {
+        #|          const chunk = BufferImpl.from(res.slice(1), 'base64');
+        #|          sock.bytesRead += chunk.length;
+        #|          try { sock._deliver(chunk); } catch (e) { if (sock.server && sock.server.listenerCount('clientError') > 0) sock.server.emit('clientError', e, sock); sock.destroy(); }
+        #|          did = true;
+        #|          if (sock.destroyed) break;
+        #|        } else break;
+        #|      }
+        #|    }
+        #|    return did;
+        #|  }
+        #|  httpMod.Server = EmoonHttpServer;
+        #|  httpMod.ServerResponse = EmoonServerResponse;
+        #|  httpMod.IncomingMessage = EmoonIncomingMessage;
+        #|  const activeHttpReqs = new Map();
+        #|  globalThis.__emoonMainHasAsyncWork = () => activeHttpReqs.size > 0 || emoonServers.size > 0 || emoonServerSockets.size > 0;
+        #|  globalThis.__emoonMainPollAsync = () => {
+        #|    let did = false;
+        #|    if (activeHttpReqs.size > 0 && typeof rawHttpPoll === 'function') {
+        #|      for (const [id, entry] of [...activeHttpReqs.entries()]) {
+        #|        const raw = JSON.parse(rawHttpPoll(String(id)));
+        #|        if (!raw || !raw.done) continue;
+        #|        did = true;
+        #|        activeHttpReqs.delete(id);
+        #|        if (entry.signal && entry.onAbort) {
+        #|          entry.signal.removeEventListener('abort', entry.onAbort);
+        #|        }
+        #|        if (entry.aborted) continue;
+        #|        if (raw.ok) {
+        #|          entry.resolve(raw);
+        #|        } else {
+        #|          entry.reject(new Error(String(raw.error || 'emoon: HTTP request failed')));
+        #|        }
+        #|      }
+        #|    }
+        #|    if (emoonPollTcpServers()) did = true;
         #|    return did;
         #|  };
         #|  function startNativeHttp({ method = 'GET', url, headers = {}, body = null, timeoutMs = 30000, followRedirects = true, signal = null }) {

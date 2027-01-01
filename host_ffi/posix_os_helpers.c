@@ -1407,3 +1407,108 @@ moonbit_bytes_t emoon_ffi_tcp_connect(
   memcpy(out, buf, (size_t)n);
   return out;
 }
+
+typedef struct { int fd; int in_use; int id; } EmoonTcpListener;
+static EmoonTcpListener emoon_tcp_listeners[32];
+static int emoon_tcp_listener_next = 1;
+
+moonbit_bytes_t emoon_ffi_tcp_listen(moonbit_bytes_t host, int32_t host_len, int32_t port, int32_t backlog) {
+  signal(SIGPIPE, SIG_IGN);
+  char* hs = NULL;
+  if (host != NULL && host_len > 0) hs = copy_cstr(host, host_len);
+  const char* lookup = (hs && hs[0]) ? hs : "127.0.0.1";
+  char port_s[16];
+  snprintf(port_s, sizeof(port_s), "%d", (int)(port > 0 ? port : 0));
+  struct addrinfo hints;
+  memset(&hints, 0, sizeof(hints));
+  hints.ai_family = AF_UNSPEC;
+  hints.ai_socktype = SOCK_STREAM;
+  hints.ai_flags = AI_PASSIVE;
+  struct addrinfo* res = NULL;
+  int gai = getaddrinfo(lookup, port_s, &hints, &res);
+  if (hs) free(hs);
+  if (gai != 0 || res == NULL) {
+    static const char err_j[] = "{\"ok\":false,\"error\":\"getaddrinfo failed\"}";
+    moonbit_bytes_t out = moonbit_make_bytes((int32_t)(sizeof(err_j) - 1), 0);
+    memcpy(out, err_j, sizeof(err_j) - 1);
+    return out;
+  }
+  int lfd = -1;
+  int last_err = 0;
+  for (struct addrinfo* ai = res; ai != NULL; ai = ai->ai_next) {
+    int fd = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
+    if (fd < 0) { last_err = errno; continue; }
+    int yes = 1;
+    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
+    set_nonblock_cloexec(fd);
+    if (bind(fd, ai->ai_addr, ai->ai_addrlen) != 0) { last_err = errno; close(fd); continue; }
+    int bl = backlog > 0 ? backlog : 511;
+    if (listen(fd, bl) != 0) { last_err = errno; close(fd); continue; }
+    lfd = fd;
+    break;
+  }
+  freeaddrinfo(res);
+  if (lfd < 0) {
+    char errbuf[96];
+    int en = snprintf(errbuf, sizeof(errbuf), "{\"ok\":false,\"error\":\"listen failed errno=%d\"}", last_err);
+    moonbit_bytes_t out = moonbit_make_bytes(en, 0);
+    memcpy(out, errbuf, (size_t)en);
+    return out;
+  }
+  int assigned = 0;
+  struct sockaddr_storage ss;
+  socklen_t slen = sizeof(ss);
+  if (getsockname(lfd, (struct sockaddr*)&ss, &slen) == 0) {
+    if (ss.ss_family == AF_INET) assigned = (int)ntohs(((struct sockaddr_in*)&ss)->sin_port);
+    else if (ss.ss_family == AF_INET6) assigned = (int)ntohs(((struct sockaddr_in6*)&ss)->sin6_port);
+  }
+  int slot = -1;
+  for (int i = 0; i < 32; i++) { if (!emoon_tcp_listeners[i].in_use) { slot = i; break; } }
+  if (slot < 0) {
+    close(lfd);
+    static const char err_j[] = "{\"ok\":false,\"error\":\"listener table full\"}";
+    moonbit_bytes_t out = moonbit_make_bytes((int32_t)(sizeof(err_j) - 1), 0);
+    memcpy(out, err_j, sizeof(err_j) - 1);
+    return out;
+  }
+  int id = emoon_tcp_listener_next++;
+  if (emoon_tcp_listener_next < 1) emoon_tcp_listener_next = 1;
+  emoon_tcp_listeners[slot].fd = lfd;
+  emoon_tcp_listeners[slot].in_use = 1;
+  emoon_tcp_listeners[slot].id = id;
+  char buf2[128];
+  int bn = snprintf(buf2, sizeof(buf2), "{\"ok\":true,\"id\":%d,\"port\":%d}", id, assigned);
+  moonbit_bytes_t out2 = moonbit_make_bytes(bn, 0);
+  memcpy(out2, buf2, (size_t)bn);
+  return out2;
+}
+
+int32_t emoon_ffi_tcp_accept(int32_t id) {
+  for (int i = 0; i < 32; i++) {
+    if (emoon_tcp_listeners[i].in_use && emoon_tcp_listeners[i].id == id) {
+      for (;;) {
+        int cfd = accept(emoon_tcp_listeners[i].fd, NULL, NULL);
+        if (cfd < 0) {
+          if (errno == EINTR) continue;
+          return -1;
+        }
+        set_nonblock_cloexec(cfd);
+        return cfd;
+      }
+    }
+  }
+  return -1;
+}
+
+int32_t emoon_ffi_tcp_listener_close(int32_t id) {
+  for (int i = 0; i < 32; i++) {
+    if (emoon_tcp_listeners[i].in_use && emoon_tcp_listeners[i].id == id) {
+      close(emoon_tcp_listeners[i].fd);
+      emoon_tcp_listeners[i].fd = -1;
+      emoon_tcp_listeners[i].in_use = 0;
+      emoon_tcp_listeners[i].id = 0;
+      return 0;
+    }
+  }
+  return -1;
+}

@@ -788,6 +788,32 @@ fn install_heme_os_host_functions(
       _ => "X"
     }
   }))
+  ignore((realm.install_host_function)("__emoonMainTcpListen", fn(req_json) {
+    match (try { @json.parse(req_json) } catch { _ => Json::null() }) {
+      Object(obj) => {
+        let host = match obj.get("host") {
+          Some(String(s)) => s
+          _ => "127.0.0.1"
+        }
+        let port = match obj.get("port") {
+          Some(Number(n, ..)) => n.to_int()
+          _ => 0
+        }
+        let backlog = match obj.get("backlog") {
+          Some(Number(n, ..)) => n.to_int()
+          _ => 511
+        }
+        @host_ffi.tcp_listen_json(host, port, backlog)
+      }
+      _ => "{\"ok\":false,\"error\":\"invalid listen request\"}"
+    }
+  }))
+  ignore((realm.install_host_function)("__emoonMainTcpAccept", fn(id_str) {
+    @host_ffi.tcp_accept_fd(parse_int_decimal(id_str)).to_string()
+  }))
+  ignore((realm.install_host_function)("__emoonMainTcpListenerClose", fn(id_str) {
+    if @host_ffi.tcp_listener_close(parse_int_decimal(id_str)) { "true" } else { "false" }
+  }))
   ignore((realm.install_host_function)("__emoonMainFdReadB64", fn(fd_str) {
     @host_ffi.fd_read_nonblock_b64(parse_int_decimal(fd_str))
   }))
