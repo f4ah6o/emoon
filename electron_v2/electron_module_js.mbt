@@ -655,7 +655,7 @@ pub fn electron_virtual_module_js() -> String {
     #|      const result = await emoonSocketCommand(command, windowId, nativeDocument, wcId, origin).catch(error => {
     #|        if (ipcDiagnostics) {
     #|          const known = ["EMOON_WS_INVALID_COMMAND","EMOON_WS_REVOKED","EMOON_WS_UNKNOWN_SOCKET","EMOON_WS_DENIED","EMOON_WS_COMMAND_TOO_LARGE","EMOON_WS_HEADERS_DENIED","EMOON_WS_HOOK_FAILED","EMOON_WS_OPEN_FAILED","EMOON_WS_INVALID_STATE","EMOON_WS_SEND_FAILED","EMOON_WS_CLOSE_FAILED","EMOON_WS_POLL_PENDING","EMOON_WS_TIMER_UNAVAILABLE","EMOON_WS_DUPLICATE_SOCKET","EMOON_WS_TOO_MANY_SOCKETS"];
-    #|          console.error('emoon: transport ws-failure', known.includes(error?.code) ? error.code : 'unknown');
+    #|          console.error('emoon: transport ws-failure', known.includes(error?.code) ? error.code : 'unknown', 'code=' + String(error && error.code || '') + ' msg=' + String(error && error.message || error) + ' url=' + String(command && command.url || '') + ' base=' + String(baseUrl || ''));
     #|        }
     #|        throw error;
     #|      });

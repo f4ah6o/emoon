@@ -14,17 +14,126 @@ fn heme_main_node_builtins_io_js() -> String {
   #|    }
   #|  }
   #|  class Readable extends Stream {
-  #|    constructor(opts = {}) { super(); this._encoding = null; this.readable = true; if (opts && typeof opts.read === 'function') this._read = opts.read; }
+  #|    constructor(opts = {}) {
+  #|      super();
+  #|      this._encoding = null;
+  #|      this.readable = true;
+  #|      if (opts && typeof opts.read === 'function') this._read = opts.read;
+  #|      this._objectMode = Boolean(opts && opts.objectMode);
+  #|      this._highWaterMark = opts && opts.highWaterMark ? Number(opts.highWaterMark) : (this._objectMode ? 16 : 16384);
+  #|      this._buffer = [];
+  #|      this._ended = false;
+  #|      this._endEmitted = false;
+  #|      this._flowing = false;
+  #|      this._paused = false;
+  #|      this._reading = false;
+  #|      this._destroyed = false;
+  #|      this._autoDestroy = Boolean(opts && opts.autoDestroy);
+  #|      this._wantRead = false;
+  #|    }
   #|    setEncoding(enc) { this._encoding = enc; return this; }
   #|    push(chunk) {
-  #|      if (chunk === null) { this.emit('end'); return false; }
-  #|      const out = this._encoding && BufferImpl.isBuffer(chunk) ? chunk.toString(this._encoding) : chunk;
-  #|      this.emit('data', out);
-  #|      return true;
+  #|      if (this._destroyed) return false;
+  #|      if (this._ended) return false;
+  #|      if (chunk === null) { this._ended = true; if (this._buffer.length === 0) this._maybeEnd(); return false; }
+  #|      let out = chunk;
+  #|      if (this._encoding && BufferImpl.isBuffer(chunk)) out = chunk.toString(this._encoding);
+  #|      this._buffer.push(out);
+  #|      if (this._flowing && !this._paused) this._drain();
+  #|      if (this._buffer.length < this._highWaterMark) this._maybeRead();
+  #|      return this._buffer.length < this._highWaterMark;
   #|    }
-  #|    pause() { return this; }
-  #|    resume() { return this; }
-  #|    destroy(err) { if (err) this.emit('error', err); this.emit('close'); return this; }
+  #|    _maybeRead() {
+  #|      if (typeof this._read !== 'function' || this._reading || this._ended || this._destroyed) return;
+  #|      if (!this._flowing && !this._wantRead) return;
+  #|      this._reading = true;
+  #|      let result;
+  #|      try { result = this._read(this._highWaterMark); }
+  #|      catch (e) { this._reading = false; this.destroy(e); return; }
+  #|      if (result && typeof result.then === 'function') {
+  #|        result.then(() => { this._reading = false; this._maybeRead(); }, (e) => { this._reading = false; this.destroy(e); });
+  #|      } else {
+  #|        this._reading = false;
+  #|      }
+  #|    }
+  #|    _drain() {
+  #|      while (this._flowing && !this._paused && this._buffer.length > 0) {
+  #|        const chunk = this._buffer.shift();
+  #|        this.emit('data', chunk);
+  #|      }
+  #|      if (this._flowing && !this._paused && this._buffer.length === 0) this._maybeRead();
+  #|      if (this._buffer.length === 0) this._maybeEnd();
+  #|    }
+  #|    _maybeEnd() {
+  #|      if (this._ended && this._buffer.length === 0 && !this._endEmitted && !this._destroyed) {
+  #|        this._endEmitted = true;
+  #|        this.emit('end');
+  #|        if (this._autoDestroy) this.destroy();
+  #|      }
+  #|    }
+  #|    on(ev, fn) {
+  #|      const r = super.on(ev, fn);
+  #|      if (ev === 'data' && !this._flowing) {
+  #|        this._flowing = true;
+  #|        this._paused = false;
+  #|        const self = this;
+  #|        Promise.resolve().then(() => {
+  #|          if (self._destroyed) return;
+  #|          if (self._buffer.length > 0) self._drain();
+  #|          else self._maybeRead();
+  #|        });
+  #|      }
+  #|      return r;
+  #|    }
+  #|    addListener(ev, fn) { return this.on(ev, fn); }
+  #|    pause() { this._paused = true; return this; }
+  #|    resume() {
+  #|      this._paused = false;
+  #|      this._flowing = true;
+  #|      const self = this;
+  #|      Promise.resolve().then(() => { if (!self._destroyed) self._drain(); });
+  #|      return this;
+  #|    }
+  #|    isPaused() { return this._paused; }
+  #|    read() {
+  #|      this._wantRead = true;
+  #|      const v = this._buffer.length > 0 ? this._buffer.shift() : null;
+  #|      if (this._buffer.length === 0) this._maybeRead();
+  #|      if (this._buffer.length === 0) this._maybeEnd();
+  #|      return v;
+  #|    }
+  #|    destroy(err) {
+  #|      if (this._destroyed) return this;
+  #|      this._destroyed = true;
+  #|      this.readable = false;
+  #|      this._buffer = [];
+  #|      if (err) this.emit('error', err);
+  #|      this.emit('close');
+  #|      return this;
+  #|    }
+  #|    [Symbol.asyncIterator]() {
+  #|      const queue = [];
+  #|      let done = false;
+  #|      let error = null;
+  #|      let wake = null;
+  #|      const notify = () => { if (wake) { const w = wake; wake = null; w(); } };
+  #|      this.on('data', (chunk) => { queue.push({ value: chunk, done: false }); notify(); });
+  #|      this.on('end', () => { done = true; notify(); });
+  #|      this.on('error', (e) => { error = e || new Error('stream error'); notify(); });
+  #|      this.on('close', () => { done = true; notify(); });
+  #|      return {
+  #|        async next() {
+  #|          while (true) {
+  #|            if (error) throw error;
+  #|            if (queue.length > 0) return queue.shift();
+  #|            if (done) return { value: undefined, done: true };
+  #|            await new Promise((resolve) => { wake = resolve; });
+  #|          }
+  #|        },
+  #|        async return() { done = true; return { value: undefined, done: true }; },
+  #|        async throw(e) { throw e; },
+  #|      };
+  #|    }
   #|    static from(iterable) {
   #|      const r = new Readable();
   #|      setTimeout(() => {

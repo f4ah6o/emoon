@@ -151,8 +151,32 @@ fn renderer_crypto_digest_hook_js() -> String {
     #|(() => {
     #|  const hostSha256 = globalThis.__emoonRendererSha256Hex;
     #|  delete globalThis.__emoonRendererSha256Hex;
-    #|  if (typeof hostSha256 !== 'function') return;
+    #|  const hostRandomHex = globalThis.__emoonRendererRandomHex;
+    #|  delete globalThis.__emoonRendererRandomHex;
     #|  if (!globalThis.crypto || typeof globalThis.crypto !== 'object') globalThis.crypto = {};
+    #|  if (typeof hostRandomHex === 'function') {
+    #|    if (typeof globalThis.crypto.getRandomValues !== 'function') {
+    #|      globalThis.crypto.getRandomValues = (arr) => {
+    #|        if (!arr || !ArrayBuffer.isView(arr)) throw new TypeError('The "typedArray" argument must be an instance of TypedArray');
+    #|        if (arr instanceof DataView || arr instanceof Float32Array || arr instanceof Float64Array) throw new TypeError('The "typedArray" argument must be an integer TypedArray');
+    #|        const bytes = new Uint8Array(arr.buffer, arr.byteOffset, arr.byteLength);
+    #|        if (bytes.length === 0) return arr;
+    #|        const hex = String(hostRandomHex(String(bytes.length)) || '');
+    #|        if (hex.length !== bytes.length * 2) throw new Error('emoon: OS CSPRNG failed');
+    #|        for (let i = 0; i < bytes.length; i++) bytes[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16) & 0xff;
+    #|        return arr;
+    #|      };
+    #|    }
+    #|    if (typeof globalThis.crypto.randomUUID !== 'function') {
+    #|      globalThis.crypto.randomUUID = () => {
+    #|        const h = String(hostRandomHex('16') || '').toLowerCase();
+    #|        if (h.length !== 32) throw new Error('emoon: OS CSPRNG failed');
+    #|        const variant = ((parseInt(h.slice(16, 17), 16) & 3) | 8).toString(16);
+    #|        return h.slice(0, 8) + '-' + h.slice(8, 12) + '-4' + h.slice(13, 16) + '-' + variant + h.slice(17, 20) + '-' + h.slice(20, 32);
+    #|      };
+    #|    }
+    #|  }
+    #|  if (typeof hostSha256 !== 'function') return;
     #|  globalThis.crypto.__emoonDigest = (name, data) => {
     #|    if (name !== 'SHA-256') throw new Error('Unsupported digest algorithm: ' + name);
     #|    let view;
@@ -1556,6 +1580,12 @@ fn run_renderer(
     ignore(win.renderer_install_host_function("__emoonRendererSha256Hex", fn(hex) {
       match decode_hex_bytes(hex) {
         Some(bytes) => @host_ffi.sha256_hex(bytes)
+        None => ""
+      }
+    }))
+    ignore(win.renderer_install_host_function("__emoonRendererRandomHex", fn(count_str) {
+      match @host_ffi.random_bytes_hex(parse_int_decimal(count_str)) {
+        Some(h) => h
         None => ""
       }
     }))

@@ -39,8 +39,15 @@ fn heme_ws_owner_bundle_js() -> String {
   match ws_owner_bundle_cache.val {
     Some(cached) => cached
     None => {
+      let wire = @electron_v2.ws_wire_js()
+      let import_prefix = "import http from 'node:http';\nimport crypto from 'node:crypto';\n"
+      let wire_body = if wire.has_prefix(import_prefix) {
+        wire[import_prefix.length():].to_owned()
+      } else {
+        wire
+      }
       let compacted = @heme_renderer.compact_js_source(
-        @electron_v2.ws_wire_js() + "\n" + @electron_v2.ws_owner_js(),
+        wire_body + "\n" + @electron_v2.ws_owner_js(),
       )
       ws_owner_bundle_cache.val = Some(compacted)
       compacted
