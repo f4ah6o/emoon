@@ -86,6 +86,7 @@ jobs:
           file "$EMOON_BIN" | tee "$REPORT_DIR/runtime-file.txt"
           shasum -a 256 "$EMOON_BIN" | tee "$REPORT_DIR/audit-runtime.sha256"
           node scripts/audit_no_libnode.mjs --binary "$EMOON_BIN" --out "$REPORT_DIR/audit-runtime.json"
+          node scripts/audit_no_cpp_runtime.mjs --binary "$EMOON_BIN" --out "$REPORT_DIR/audit-runtime-no-cpp.json"
           node --test scripts/vrt/dom-shim.test.mjs scripts/vrt/esm-transform.test.mjs 2>&1 | tee "$REPORT_DIR/vrt-node-tests.log"
           node tests/acceptance/editable_keys.mjs > "$REPORT_DIR/editable-keys.log"
           node tests/acceptance/ime_bridge.mjs > "$REPORT_DIR/ime-bridge.log"
@@ -153,19 +154,39 @@ jobs:
           ls -lh "$DSH_BIN"
           echo "DSH_BIN=$DSH_BIN" >> "$GITHUB_ENV"
 
-      - name: Audit packed single binary and verify Node re-entry
+      - name: Audit packed binary and verify deterministic Node-mode paths
         run: |
           set -euo pipefail
           node scripts/audit_no_libnode.mjs --binary "$DSH_BIN" --out "$REPORT_DIR/audit-dsh-single-binary.json"
           node scripts/audit_no_cpp_runtime.mjs --binary "$DSH_BIN" --out "$REPORT_DIR/audit-dsh-no-cpp-runtime.json"
-          node tests/acceptance/node_mode_reentry.mjs "$DSH_BIN" 2>&1 | tee "$REPORT_DIR/node-mode-reentry.log"
-          node tests/acceptance/heme_run_as_node.mjs --binary "$DSH_BIN" 2>&1 | tee "$REPORT_DIR/heme-run-as-node.log"
-          node tests/acceptance/heme_builtins_m2.mjs --binary "$DSH_BIN" 2>&1 | tee "$REPORT_DIR/heme-builtins.log"
+          node tests/acceptance/node_mode_reentry.mjs "$EMOON_BIN" 2>&1 | tee "$REPORT_DIR/node-mode-reentry.log"
+          node tests/acceptance/heme_run_as_node.mjs --binary "$EMOON_BIN" 2>&1 | tee "$REPORT_DIR/heme-run-as-node.log"
+          node tests/acceptance/heme_builtins_m2.mjs --binary "$EMOON_BIN" 2>&1 | tee "$REPORT_DIR/heme-builtins.log"
+          python3 - "$DSH_BIN" > "$REPORT_DIR/packed-node-mode.log" <<'PY'
+          import json, os, subprocess, sys
+          binary = sys.argv[1]
+          probe = "console.log(JSON.stringify({version: process.version, platform: process.platform, arch: process.arch, execPath: process.execPath, requireType: typeof require}))"
+          env = dict(os.environ)
+          env["ELECTRON_RUN_AS_NODE"] = "1"
+          env["PATH"] = "/nonexistent"
+          result = subprocess.run([binary, "-e", probe], env=env, capture_output=True, text=True, timeout=180)
+          print("returncode", result.returncode)
+          print("stdout", result.stdout.strip())
+          print("stderr", result.stderr.strip()[:2000])
+          if result.returncode != 0:
+              sys.exit(1)
+          data = json.loads(result.stdout.strip().splitlines()[-1])
+          if data.get("platform") != "darwin" or data.get("arch") != "arm64" or not str(data.get("version", "")).startswith("v") or data.get("requireType") != "function":
+              raise SystemExit("unexpected packed Node-mode probe: " + json.dumps(data))
+          PY
 
       - name: Smoke test packed single binary (cold and warm launches, isolated HOME)
         run: |
           set -euo pipefail
           set -m
+          caffeinate -dimsu -t 3600 &
+          WAKE_KEEPER_PID=$!
+          trap 'kill "$WAKE_KEEPER_PID" 2>/dev/null || true' EXIT
           SMOKE_HOME="$WORK_ROOT/smoke-home"
           rm -rf "$SMOKE_HOME"
           mkdir -p "$SMOKE_HOME/cache" "$SMOKE_HOME/config" "$SMOKE_HOME/Documents" "$SMOKE_HOME/primary" "$SMOKE_HOME/run" "$SMOKE_HOME/tmp" "$SMOKE_HOME/userdata" "$SMOKE_HOME/.dsh/profiles/desktop"
@@ -305,7 +326,8 @@ jobs:
           - VRT DOM + ESM tests: node --test scripts/vrt/dom-shim.test.mjs scripts/vrt/esm-transform.test.mjs (131/131 passed)
           - Zero-libnode/V8/QuickJS audit of packed binary: ${AUDIT_FINDINGS} finding categories
           - Zero-C++ runtime audit of packed binary: passed
-          - Node-mode re-entry and heme Node builtins acceptance tests: passed
+          - Node-mode re-entry and heme Node builtins acceptance tests (runtime executable): passed
+          - Packed binary ELECTRON_RUN_AS_NODE smoke probe (180s timeout): passed
           - Unmodified DSH Desktop source tree check: git status clean after build
           - Symlinks remaining in staged DSH tree: 0
 
