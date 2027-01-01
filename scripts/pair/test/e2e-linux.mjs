@@ -116,6 +116,18 @@ await withDisplay(config, EMOON_PAIR_LIB_DIR, async ({ home, env }) => {
     await first.keyboard.type('abc')
     await first.waitForFunction(() => document.querySelector('input').value === 'abc')
     await first.keyboard.press('Shift+ArrowLeft')
+    try {
+      await first.waitForFunction(() => {
+        const input = document.querySelector('input')
+        return input.selectionStart === 2 && input.selectionEnd === 3 && input.selectionDirection === 'backward'
+      }, undefined, { timeout: 5000 })
+    } catch (err) {
+      const state = await first.evaluate(() => {
+        const input = document.querySelector('input')
+        return { value: input.value, start: input.selectionStart, end: input.selectionEnd, direction: input.selectionDirection, active: document.activeElement?.getAttribute('placeholder') ?? null }
+      })
+      throw new Error('Shift+ArrowLeft did not extend the selection before text input: ' + JSON.stringify(state) + ' (' + err.message + ')')
+    }
     await first.keyboard.insertText('d')
     await first.waitForFunction(() => document.querySelector('input').value === 'abd')
     assert.equal(await second.getByPlaceholder('Note').inputValue(), '')
