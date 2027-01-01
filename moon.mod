@@ -21,7 +21,7 @@ import {
   "mizchi/svg@0.2.3",
   "mizchi/css@0.8.2",
   "f4ah6o/gpui@0.11.1",
-  "f4ah6o/heme@0.1.1",
+  "f4ah6o/heme@0.1.2",
   "moonbitlang/x@0.5.9",
   "moonbit-community/normalization@0.5.0",
 }
