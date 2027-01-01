@@ -3572,7 +3572,7 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|      const reused = { ...liveSnapshot, scrolls: [], pageMoved: false };
     #|      if (__timerState.timers.size) reused.timerFrame = [started, __timerState.nextId - 1];
     #|      else delete reused.timerFrame;
-    #|      if (liveSnapshotCount < 3) { liveSnapshotCount++; try { g.console.debug('layoutSnapshot reuse ms=' + (Date.now() - started) + ' html=' + liveSnapshot.html.length + ' timers=' + __timerState.timers.size); } catch (_) {} }
+    #|      if (g.__emoonLayoutDiag === true && liveSnapshotCount < 3) { liveSnapshotCount++; try { g.console.debug('layoutSnapshot reuse ms=' + (Date.now() - started) + ' html=' + liveSnapshot.html.length + ' timers=' + __timerState.timers.size); } catch (_) {} }
     #|      return reused;
     #|    }
     #|    const snapshot = layoutSnapshot(null);
@@ -3580,7 +3580,7 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    liveSnapshot = snapshot;
     #|    liveSnapshotPointer = pointer;
     #|    liveSnapshotCount = 0;
-    #|    try { g.console.debug('layoutSnapshot full ms=' + (Date.now() - started) + ' html=' + snapshot.html.length + ' styles=' + snapshot.styles.length + ' measures=' + snapshot.measures.length + ' timers=' + __timerState.timers.size + ' queued=' + queuedSize); } catch (_) {}
+    #|    if (g.__emoonLayoutDiag === true) { try { g.console.debug('layoutSnapshot full ms=' + (Date.now() - started) + ' html=' + snapshot.html.length + ' styles=' + snapshot.styles.length + ' measures=' + snapshot.measures.length + ' timers=' + __timerState.timers.size + ' queued=' + queuedSize); } catch (_) {} }
     #|    return snapshot;
     #|  };
     #|  function layoutSnapshot(query, forceVisibility = true, uids = new Map()) {

@@ -1,0 +1,83 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {readFileSync} from 'node:fs'
+
+function loadTransform() {
+  const src = readFileSync(new URL('../../heme_renderer/heme_renderer.mbt', import.meta.url), 'utf8')
+  const lines = src.split('\n')
+  const start = lines.findIndex(l => l.startsWith('pub fn esm_transform_js()'))
+  assert.ok(start >= 0, 'esm_transform_js not found')
+  const body = []
+  for (let i = start + 1; i < lines.length; i++) {
+    const l = lines[i]
+    if (l.startsWith('}')) break
+    const m = /^\s*#\|\s?(.*)$/.exec(l)
+    if (m) body.push(m[1])
+  }
+  return new Function(body.join('\n') + '\nreturn transformEsm;')()
+}
+const transformEsm = loadTransform()
+const compile = (code) => new Function('__exports', '__emoonImport', '__emoonDynImport', code)
+const mod = (source, imp = {}) => {
+  const out = transformEsm(source, 'file:///test/entry.mjs', false, true)
+  const fn = compile(out)
+  const exports = {}
+  fn(exports, (_parent, spec) => imp[spec] ?? {}, () => {})
+  return { out, exports }
+}
+
+test('live binding is still rewritten for reads and object shorthand', () => {
+  const { out } = mod("import { x } from './m.js'; export function f(){ return [x, { x }]; }", { './m.js': { x: 7 } })
+  assert.match(out, /__emoonMod0\["x"\]/)
+  compile(out)
+})
+
+test('destructuring shadowing of an imported name compiles and stays local', () => {
+  const { out, exports } = mod("import { x } from './m.js'; export function f(o){ const { x } = o; return x; } export function g(a){ const [x] = a; return x; } export function h(o){ const { y: x } = o; return x; }", { './m.js': { x: 1 } })
+  assert.doesNotThrow(() => compile(out))
+  assert.equal(exports.f({ x: 2 }), 2)
+  assert.equal(exports.g([3]), 3)
+  assert.equal(exports.h({ y: 4 }), 4)
+})
+
+test('catch and for-of destructuring bindings compile', () => {
+  const { out } = mod("import { x } from './m.js'; try { throw { x: 1 }; } catch ({ x }) { x; } for (const { x } of []) { x; }", { './m.js': { x: 9 } })
+  assert.doesNotThrow(() => compile(out))
+})
+
+test('throw object literal containing imported shorthand stays object literal', () => {
+  const { out } = mod("import { x } from './m.js'; export function f(){ throw { x }; }", { './m.js': { x: 5 } })
+  assert.doesNotThrow(() => compile(out))
+  const fn = compile(out); const exports = {}; fn(exports, () => ({ x: 5 }), () => {})
+  assert.throws(() => exports.f(), (e) => e && e.x === 5)
+})
+
+test('assignment to an imported binding does not write a global or mutate the export object', () => {
+  const { out } = mod("import { x } from './m.js'; export function f(){ x = 2; } export function g(){ x += 1; }", { './m.js': { x: 5 } })
+  const fn = compile(out); const exports = {}; const imp = { x: 5 }; fn(exports, () => imp, () => {})
+  assert.throws(() => exports.f())
+  assert.throws(() => exports.g())
+  assert.equal(imp.x, 5)
+})
+
+test('labels are not rewritten', () => {
+  const { out } = mod("import { x } from './m.js'; export function f(){ let n = 0; x: for (;;) { n++; break x; } return n; }", { './m.js': { x: 5 } })
+  assert.doesNotThrow(() => compile(out))
+  const fn = compile(out); const exports = {}; fn(exports, () => ({ x: 5 }), () => {})
+  assert.equal(exports.f(), 1)
+})
+
+test('function and arrow parameter destructuring shadows imports', () => {
+  const { out, exports } = mod("import { x } from './m.js'; export function f({ x }){ return x; } export function h(a, { x }){ return x; } export const g = ({ x }) => x;", { './m.js': { x: 1 } })
+  assert.doesNotThrow(() => compile(out))
+  assert.equal(exports.f({ x: 7 }), 7)
+  assert.equal(exports.h(0, { x: 8 }), 8)
+  assert.equal(exports.g({ x: 9 }), 9)
+})
+
+test('default value expressions inside patterns still read imports', () => {
+  const { out, exports } = mod("import { x } from './m.js'; export function f(){ const { y = x } = {}; return y; } export const g = (o = { x }) => o.x;", { './m.js': { x: 11 } })
+  assert.doesNotThrow(() => compile(out))
+  assert.equal(exports.f(), 11)
+  assert.equal(exports.g(), 11)
+})

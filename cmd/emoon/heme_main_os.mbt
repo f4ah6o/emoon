@@ -405,6 +405,9 @@ fn install_heme_os_host_functions(
       _ => "false"
     }
   }))
+  ignore((realm.install_host_function)("__emoonMainGetUmask", fn(_unused) {
+    @host_ffi.get_umask().to_string()
+  }))
   ignore((realm.install_host_function)("__emoonMainFsUnlink", fn(path) {
     if @host_ffi.unlink_path(path) { "true" } else { "false" }
   }))

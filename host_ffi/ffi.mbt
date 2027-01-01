@@ -186,6 +186,11 @@ pub fn chmod_path(path : String, mode : Int) -> Bool {
 }
 
 ///|
+pub fn get_umask() -> Int {
+  c_get_umask()
+}
+
+///|
 pub fn rename_path(old_path : String, new_path : String) -> Bool {
   let a = @utf8.encode(old_path)
   let b = @utf8.encode(new_path)
@@ -270,6 +275,9 @@ extern "C" fn c_open_file(path : Bytes, len : Int, flags : Int, mode : Int) -> I
 ///|
 #borrow(path)
 extern "C" fn c_chmod_path(path : Bytes, len : Int, mode : Int) -> Int = "emoon_ffi_chmod_path"
+
+///|
+extern "C" fn c_get_umask() -> Int = "emoon_ffi_get_umask"
 
 ///|
 extern "C" fn c_fd_sync(fd : Int) -> Int = "emoon_ffi_fd_sync"

@@ -1613,6 +1613,17 @@ fn run_renderer(
     "globalThis.__emoonInputDiagEnabled=false;"
   }
   let diag = @env.get_env_var("EMOON_RENDERER_DIAGNOSTICS") == Some("1")
+  let renderer_console_enabled = @env.get_env_var("EMOON_RENDERER_CONSOLE") == Some("1")
+  let layout_diag_flag = if diag || renderer_console_enabled {
+    "globalThis.__emoonLayoutDiag=true;"
+  } else {
+    "globalThis.__emoonLayoutDiag=false;"
+  }
+  let ws_diag_flag = if @env.get_env_var("EMOON_IPC_DIAGNOSTICS") == Some("1") {
+    "globalThis.__emoonWsDiagEnabled=true;"
+  } else {
+    "globalThis.__emoonWsDiagEnabled=false;"
+  }
   // Advertise the extended page tuple only on a bridge that supplies it.
   // Keep the static DOM+WebPrimitives+SVG bootstrap identical to Preload so
   // CompiledScript AST caching eliminates repeated parsing across realms.
@@ -1631,13 +1642,12 @@ fn run_renderer(
         None => ""
       }
     }))
-    let renderer_console_enabled = @env.get_env_var("EMOON_RENDERER_CONSOLE") == Some("1")
-    ignore(win.renderer_install_host_function("__emoonRendererLog", fn(msg) {
-      if renderer_console_enabled {
+    if renderer_console_enabled {
+      ignore(win.renderer_install_host_function("__emoonRendererLog", fn(msg) {
         println("emoon-renderer: " + msg)
-      }
-      ""
-    }))
+        ""
+      }))
+    }
     ignore(win.renderer_install_host_function("__emoonGetSvgParserJs", fn(_unused) {
       @electron_v2.svg_parser_js()
     }))
@@ -1646,7 +1656,8 @@ fn run_renderer(
     }))
   }
   match win.renderer_eval_script(
-    input_diag_flag + "globalThis.__emoonMeasureSnapshot.viewport=true;" +
+    input_diag_flag + layout_diag_flag + ws_diag_flag +
+    "globalThis.__emoonMeasureSnapshot.viewport=true;" +
     renderer_crypto_digest_hook_js(),
     "<renderer-flags>",
   ) {

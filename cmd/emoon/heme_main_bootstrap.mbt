@@ -15,6 +15,7 @@ fn heme_main_bootstrap_prologue_js() -> String {
   #|  const rawFsReaddir = globalThis.__emoonMainFsReaddir;
   #|  const rawFsMkdir = globalThis.__emoonMainFsMkdir;
   #|  const rawFsChmod = globalThis.__emoonMainFsChmod;
+  #|  const rawFsGetUmask = globalThis.__emoonMainGetUmask;
   #|  const rawFsUnlink = globalThis.__emoonMainFsUnlink;
   #|  const rawFsRename = globalThis.__emoonMainFsRename;
   #|  const rawFsStat = globalThis.__emoonMainFsStat;
@@ -75,6 +76,7 @@ fn heme_main_bootstrap_prologue_js() -> String {
   #|  delete globalThis.__emoonMainFsReaddir;
   #|  delete globalThis.__emoonMainFsMkdir;
   #|  delete globalThis.__emoonMainFsChmod;
+  #|  delete globalThis.__emoonMainGetUmask;
   #|  delete globalThis.__emoonMainFsUnlink;
   #|  delete globalThis.__emoonMainFsRename;
   #|  delete globalThis.__emoonMainFsStat;
@@ -290,7 +292,7 @@ fn heme_main_bootstrap_prologue_js() -> String {
   #|  }
   #|  if (typeof globalThis.FormData !== 'function') {
   #|    globalThis.FormData = class FormData {
-  #|      constructor() { Object.defineProperty(this, '_entries', { value: [], enumerable: false }); }
+  #|      constructor() { Object.defineProperty(this, '_entries', { value: [], enumerable: false, writable: true }); }
   #|      append(name, value) { this._entries.push([String(name), value]); }
   #|      set(name, value) { const key = String(name); const rest = this._entries.filter((e) => e[0] !== key); rest.push([key, value]); this._entries = rest; }
   #|      get(name) { const key = String(name); const found = this._entries.find((e) => e[0] === key); return found ? found[1] : null; }

@@ -36,6 +36,12 @@ function makeEnv(home, lang) {
     mkdirSync(join(home, dir), { recursive: true, mode: 0o700 });
   }
   writeFileSync(join(home, 'config/user-dirs.dirs'), 'XDG_DOCUMENTS_DIR="$HOME/Documents"\n');
+  // Use the same disposable-profile patch as the verified macOS recordings:
+  // extend the gateway heartbeat for the slow pure-MoonBit engine and disable
+  // optional client plugins that are not part of the recorded flows.
+  const profileDir = join(home, '.dsh', 'profiles', 'desktop');
+  mkdirSync(profileDir, { recursive: true, mode: 0o700 });
+  writeFileSync(join(profileDir, 'cordis.patch.yml'), readFileSync(new URL('./dsh-heme-recording-profile.patch.yml', import.meta.url)));
   return {
     PATH: '/usr/local/bin:/usr/bin:/bin',
     HOME: home,

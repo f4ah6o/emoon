@@ -891,9 +891,12 @@ fn heme_main_node_builtins_core_js() -> String {
   #|      const r = JSON.parse(rawFsWrite(JSON.stringify([String(p), body])));
   #|      if (!r.ok) throw Error(`EIO: write failed: ${p}`);
   #|      const mode = opts && typeof opts === 'object' && opts.mode !== undefined ? opts.mode : null;
-  #|      if (mode !== null && typeof rawFsChmod === 'function') {
+  #|      if (!exists && mode !== null && typeof rawFsChmod === 'function') {
   #|        const m = typeof mode === 'string' ? parseInt(mode, 8) : Number(mode);
-  #|        if (Number.isFinite(m)) rawFsChmod(JSON.stringify([String(p), m & 0o7777]));
+  #|        if (Number.isFinite(m)) {
+  #|          const um = typeof rawFsGetUmask === 'function' ? Number(rawFsGetUmask('')) || 0 : 0;
+  #|          rawFsChmod(JSON.stringify([String(p), m & ~um & 0o7777]));
+  #|        }
   #|      }
   #|    },
   #|    appendFileSync: (p, data) => {
@@ -924,11 +927,15 @@ fn heme_main_node_builtins_core_js() -> String {
   #|      return r.items;
   #|    },
   #|    mkdirSync: (p, opts) => {
+  #|      const existed = rawFsExists(String(p)) === 'true';
   #|      if (rawFsMkdir(String(p)) !== 'true') throw Error(`EIO: mkdir failed: ${p}`);
   #|      const mode = opts && typeof opts === 'object' && opts.mode !== undefined ? opts.mode : null;
-  #|      if (mode !== null && typeof rawFsChmod === 'function') {
+  #|      if (!existed && mode !== null && typeof rawFsChmod === 'function') {
   #|        const m = typeof mode === 'string' ? parseInt(mode, 8) : Number(mode);
-  #|        if (Number.isFinite(m)) rawFsChmod(JSON.stringify([String(p), m & 0o7777]));
+  #|        if (Number.isFinite(m)) {
+  #|          const um = typeof rawFsGetUmask === 'function' ? Number(rawFsGetUmask('')) || 0 : 0;
+  #|          rawFsChmod(JSON.stringify([String(p), m & ~um & 0o7777]));
+  #|        }
   #|      }
   #|    },
   #|    unlinkSync: (p) => {

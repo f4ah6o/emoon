@@ -284,6 +284,12 @@ int32_t emoon_ffi_chmod_path(moonbit_bytes_t path, int32_t len, int32_t mode) {
   return rc == 0 ? 0 : -1;
 }
 
+int32_t emoon_ffi_get_umask(void) {
+  mode_t m = umask(0);
+  umask(m);
+  return (int32_t)m;
+}
+
 int32_t emoon_ffi_unlink_path(moonbit_bytes_t path, int32_t len) {
   if (path == NULL || len <= 0) return -1;
   char* s = copy_cstr(path, len);

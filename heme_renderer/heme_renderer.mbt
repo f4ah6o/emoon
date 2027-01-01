@@ -729,7 +729,7 @@ pub fn esm_transform_js() -> String {
     #|    return names;
     #|  }
     #|  function transformEsm(source, modUrl, isNested, isEntry, inheritedLive) {
-    #|    let out = '';
+    #|    let out = isNested ? '' : "'use strict';";
     #|    let i = 0;
     #|    const n = source.length;
     #|    if (!isNested && source.startsWith('#!')) {
@@ -737,6 +737,15 @@ pub fn esm_transform_js() -> String {
     #|    }
     #|    let tmpId = 0;
     #|    const liveImports = inheritedLive || Object.create(null);
+    #|    const shadowScopes = [[]];
+    #|    function recordShadow(name) {
+    #|      const entry = liveImports[name];
+    #|      if (!entry) return;
+    #|      const scope = shadowScopes[shadowScopes.length - 1];
+    #|      if (!scope) return;
+    #|      scope.push([name, entry]);
+    #|      delete liveImports[name];
+    #|    }
     #|    const deferredExports = [];
     #|    const urlLit = JSON.stringify(String(modUrl || ''));
     #|    function skipWs(pos) {
@@ -926,6 +935,25 @@ pub fn esm_transform_js() -> String {
     #|    let prevParenCtrl = false;
     #|    let braceDepth = 0;
     #|    const braceStack = [];
+    #|    let bindingPatternDepth = 0;
+    #|    let pendingBinding = false;
+    #|    let pendingCatch = false;
+    #|    let pendingFuncParams = false;
+    #|    function parenFollowedByArrow(openPos) {
+    #|      let p = openPos + 1, depth = 1;
+    #|      while (p < n) {
+    #|        const c = source[p];
+    #|        if (c === '\'' || c === '"') { p = skipString(source, p); continue; }
+    #|        if (c === '`') { p = skipTemplate(source, p); continue; }
+    #|        if (c === '/' && source[p + 1] === '/') { p += 2; while (p < n && source[p] !== '\n') p++; continue; }
+    #|        if (c === '/' && source[p + 1] === '*') { p += 2; while (p < n && !(source[p] === '*' && source[p + 1] === '/')) p++; p += 2; continue; }
+    #|        if (c === '(') depth++;
+    #|        else if (c === ')') { depth--; if (depth === 0) { p++; break; } }
+    #|        p++;
+    #|      }
+    #|      while (p < n && (source[p] === ' ' || source[p] === '\t' || source[p] === '\r' || source[p] === '\n')) p++;
+    #|      return source.startsWith('=>', p);
+    #|    }
     #|    const parenStack = [];
     #|    while (i < n) {
     #|      const ch = source[i];
@@ -1199,12 +1227,39 @@ pub fn esm_transform_js() -> String {
     #|        let j = i + 1;
     #|        while (j < n && isIdentChar(source[j])) j++;
     #|        const ident = source.slice(i, j);
+    #|        const wasPendingBinding = pendingBinding;
+    #|        if (bindingPatternDepth === 0) {
+    #|          if (ident === 'const' || ident === 'let' || ident === 'var') pendingBinding = true;
+    #|          else pendingBinding = false;
+    #|          if (ident === 'catch') pendingCatch = true;
+    #|          else if (ident !== 'function') pendingCatch = false;
+    #|          if (ident === 'function') pendingFuncParams = true;
+    #|        }
+    #|        if (bindingPatternDepth > 0 && liveImports[ident]) {
+    #|          let q = j;
+    #|          while (q < n && (source[q] === ' ' || source[q] === '\t' || source[q] === '\r' || source[q] === '\n')) q++;
+    #|          const nc = q < n ? source[q] : '';
+    #|          if (nc !== ':') recordShadow(ident);
+    #|        }
     #|        const liveEntry = liveImports[ident];
     #|        const spreadSpread = prevTok === '.' && source.slice(i - 3, i) === '...';
     #|        if (liveEntry && (prevTok !== '.' || spreadSpread) && prevTok !== '?.') {
     #|          let k = j;
     #|          while (k < n && (source[k] === ' ' || source[k] === '\t' || source[k] === '\r' || source[k] === '\n')) k++;
     #|          const nextCh = k < n ? source[k] : '';
+    #|          const after = source.slice(k);
+    #|          const assignOp = /^(?:>>>=|<<=|>>=|\*\*=|&&=|\|\|=|\?\?=|[+\-*/%&|^]=|=(?![=>])|\+\+|--)/.test(after);
+    #|          const labelPos = nextCh === ':' && ['{', ',', ';', '}', ''].includes(prevTok);
+    #|          const bindingPos = bindingPatternDepth > 0 || pendingBinding || pendingCatch || assignOp || labelPos ||
+    #|            prevTok === 'break' || prevTok === 'continue' || prevTok === '++' || prevTok === '--' ||
+    #|            (prevTok === '=' && nextCh === '>');
+    #|          if (bindingPos) {
+    #|            out += ident;
+    #|            prevTok = ident;
+    #|            prevParenCtrl = false;
+    #|            i = j;
+    #|            continue;
+    #|          }
     #|          const insideObject = braceStack.length > 0 && braceStack[braceStack.length - 1] === '{object';
     #|          const shorthand = insideObject && (nextCh === ',' || nextCh === '}') && (prevTok === '{' || prevTok === ',');
     #|          let methodDef = false;
@@ -1253,21 +1308,42 @@ pub fn esm_transform_js() -> String {
     #|        i += 2;
     #|        continue;
     #|      }
-    #|      if (ch === '{') {
-    #|        const objectPrev = ['=', '(', '[', ',', ':', 'return', 'yield', 'await', '?', '||', '&&', '??', '+', '-', '!', '~', 'typeof', 'void', 'delete'];
-    #|        braceStack.push(objectPrev.includes(prevTok) ? '{object' : '{block');
-    #|        braceDepth++;
-    #|      } else if (ch === '}') {
-    #|        if (braceStack.length > 0 && braceStack[braceStack.length - 1].startsWith('{')) braceStack.pop();
-    #|        braceDepth = Math.max(0, braceDepth - 1);
+    #|      if (ch === '{' || ch === '[') {
+    #|        const atParamPosition = braceStack.length > 0 && braceStack[braceStack.length - 1] === '(param' && (prevTok === '(' || prevTok === ',');
+    #|        const startsPattern = pendingBinding || pendingCatch || atParamPosition;
+    #|        if (startsPattern) {
+    #|          braceStack.push(ch === '{' ? '{pattern' : '[pattern');
+    #|          bindingPatternDepth++;
+    #|          pendingBinding = false;
+    #|          pendingCatch = false;
+    #|        } else if (ch === '{') {
+    #|          const objectPrev = ['=', '(', '[', ',', ':', 'return', 'yield', 'await', '?', '||', '&&', '??', '+', '-', '!', '~', 'typeof', 'void', 'delete', 'throw'];
+    #|          braceStack.push(objectPrev.includes(prevTok) ? '{object' : '{block');
+    #|          shadowScopes.push([]);
+    #|        } else {
+    #|          braceStack.push('[');
+    #|        }
+    #|        if (ch === '{') braceDepth++;
+    #|      } else if (ch === '}' || ch === ']') {
+    #|        const top = braceStack.length > 0 ? braceStack[braceStack.length - 1] : '';
+    #|        if (ch === '}' && top.startsWith('{')) {
+    #|          if (top === '{pattern') bindingPatternDepth = Math.max(0, bindingPatternDepth - 1);
+    #|          else {
+    #|            const shadowed = shadowScopes.pop() || [];
+    #|            for (const [nm, entry] of shadowed) { if (liveImports[nm] === undefined) liveImports[nm] = entry; }
+    #|          }
+    #|          braceStack.pop();
+    #|          braceDepth = Math.max(0, braceDepth - 1);
+    #|        } else if (ch === ']' && (top === '[' || top === '[pattern')) {
+    #|          if (top === '[pattern') bindingPatternDepth = Math.max(0, bindingPatternDepth - 1);
+    #|          braceStack.pop();
+    #|        }
     #|      } else if (ch === '(') {
-    #|        braceStack.push('(');
+    #|        if (pendingFuncParams) { braceStack.push('(param'); pendingFuncParams = false; }
+    #|        else if (parenFollowedByArrow(i)) braceStack.push('(param');
+    #|        else braceStack.push('(');
     #|      } else if (ch === ')') {
-    #|        if (braceStack.length > 0 && braceStack[braceStack.length - 1] === '(') braceStack.pop();
-    #|      } else if (ch === '[') {
-    #|        braceStack.push('[');
-    #|      } else if (ch === ']') {
-    #|        if (braceStack.length > 0 && braceStack[braceStack.length - 1] === '[') braceStack.pop();
+    #|        if (braceStack.length > 0 && braceStack[braceStack.length - 1].startsWith('(')) braceStack.pop();
     #|      }
     #|      if (ch === '(') { parenStack.push(CTRL_PAREN_KW.has(prevTok)); prevParenCtrl = false; }
     #|      else if (ch === ')') { prevParenCtrl = parenStack.length > 0 ? parenStack.pop() : false; }

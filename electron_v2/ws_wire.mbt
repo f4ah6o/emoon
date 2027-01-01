@@ -709,10 +709,10 @@ pub fn ws_wire_js() -> String {
     #|    }
     #|  }
     #|
-    #|  function emoonWsDiag(msg) { console.error('emoon-ws-client: ' + msg); }
+    #|  function emoonWsDiag(msg) { if (globalThis.__emoonWsDiagEnabled === true) console.error('emoon-ws-client: ' + msg); }
     #|  function handleSocketData(chunk) {
-    #|    if (state.terminal || !state.open) { emoonWsDiag('data ignored terminal=' + String(state.terminal) + ' open=' + String(state.open)); return; }
-    #|    emoonWsDiag('recv bytes=' + chunk.length);
+    #|    if (state.terminal || !state.open) { if (globalThis.__emoonWsDiagEnabled === true) emoonWsDiag('data ignored terminal=' + String(state.terminal) + ' open=' + String(state.open)); return; }
+    #|    if (globalThis.__emoonWsDiagEnabled === true) emoonWsDiag('recv bytes=' + chunk.length);
     #|    const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
     #|    state.receiveBuffer = state.receiveBuffer.length === 0
     #|      ? bytes

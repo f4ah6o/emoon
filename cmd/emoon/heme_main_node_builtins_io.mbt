@@ -1948,6 +1948,25 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|    }
         #|    return -1;
         #|  }
+        #|  const EMOON_HEADER_NAME_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+        #|  const EMOON_BAD_HEADER_VALUE_RE = /[\x00-\x08\x0a-\x1f\x7f]/;
+        #|  function emoonHeaderNameValid(name) { return typeof name === 'string' && EMOON_HEADER_NAME_RE.test(name); }
+        #|  function emoonValidateHeaderName(name) {
+        #|    if (!emoonHeaderNameValid(name)) { const e = new TypeError('Header name must be a valid HTTP token ["' + String(name) + '"]'); e.code = 'ERR_INVALID_HTTP_TOKEN'; throw e; }
+        #|  }
+        #|  function emoonValidateHeaderValue(name, value) {
+        #|    if (value === undefined) { const e = new TypeError('Header content for "' + String(name) + '" is undefined'); e.code = 'ERR_HTTP_INVALID_HEADER_VALUE'; throw e; }
+        #|    const values = Array.isArray(value) ? value : [value];
+        #|    for (const item of values) {
+        #|      if (typeof item !== 'string' && typeof item !== 'number') { const e = new TypeError('Header content for "' + String(name) + '" must be a string, number, or array of those'); e.code = 'ERR_INVALID_ARG_TYPE'; throw e; }
+        #|      if (EMOON_BAD_HEADER_VALUE_RE.test(String(item))) { const e = new TypeError('Invalid character in header content ["' + String(name) + '"]'); e.code = 'ERR_INVALID_CHAR'; throw e; }
+        #|    }
+        #|  }
+        #|  function emoonValidateStatusMessage(msg) {
+        #|    if (msg === undefined) return;
+        #|    if (typeof msg !== 'string') { const e = new TypeError('Status message must be a string'); e.code = 'ERR_INVALID_ARG_TYPE'; throw e; }
+        #|    if (EMOON_BAD_HEADER_VALUE_RE.test(msg)) { const e = new TypeError('Invalid character in statusMessage'); e.code = 'ERR_INVALID_CHAR'; throw e; }
+        #|  }
         #|  function emoonFdWrite(fd, buf) {
         #|    if (!buf || buf.length === 0) return true;
         #|    if (typeof rawFdWriteB64 !== 'function') return false;
@@ -2006,9 +2025,18 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|      this._write = (chunk, enc, cb) => { try { this._writeBody(emoonBuf(chunk, enc)); cb(); } catch (e) { cb(e); } };
         #|      this._final = (cb) => { try { this._finishResponse(); cb(); } catch (e) { cb(e); } };
         #|    }
-        #|    setHeader(name, value) { this._headers[String(name).toLowerCase()] = value; return this; }
+        #|    setHeader(name, value) {
+        #|      const rawName = String(name);
+        #|      emoonValidateHeaderName(rawName);
+        #|      emoonValidateHeaderValue(rawName, value);
+        #|      this._headers[rawName.toLowerCase()] = value;
+        #|      return this;
+        #|    }
         #|    appendHeader(name, value) {
-        #|      const key = String(name).toLowerCase();
+        #|      const rawName = String(name);
+        #|      emoonValidateHeaderName(rawName);
+        #|      emoonValidateHeaderValue(rawName, value);
+        #|      const key = rawName.toLowerCase();
         #|      const prev = this._headers[key];
         #|      const add = Array.isArray(value) ? value : [value];
         #|      this._headers[key] = prev === undefined ? add : (Array.isArray(prev) ? prev.concat(add) : [prev].concat(add));
@@ -2020,9 +2048,10 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|    removeHeader(name) { delete this._headers[String(name).toLowerCase()]; }
         #|    flushHeaders() { this._ensureHeaders(); }
         #|    writeHead(statusCode, statusMessage, headers) {
+        #|      if (!Number.isInteger(statusCode) || statusCode < 100 || statusCode > 999) { const e = new RangeError('Invalid status code: ' + String(statusCode)); e.code = 'ERR_HTTP_INVALID_STATUS_CODE'; throw e; }
         #|      this.statusCode = statusCode;
         #|      if (typeof statusMessage === 'object' && statusMessage !== null) { headers = statusMessage; statusMessage = undefined; }
-        #|      if (typeof statusMessage === 'string') this.statusMessage = statusMessage;
+        #|      if (typeof statusMessage === 'string') { emoonValidateStatusMessage(statusMessage); this.statusMessage = statusMessage; }
         #|      if (headers && typeof headers === 'object') {
         #|        if (Array.isArray(headers)) { for (let i = 0; i + 1 < headers.length; i += 2) this.setHeader(headers[i], headers[i + 1]); }
         #|        else { for (const k of Object.keys(headers)) this.setHeader(k, headers[k]); }
@@ -2033,8 +2062,13 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|    _ensureHeaders(knownLength) {
         #|      if (this._headersWritten) return;
         #|      this._headersWritten = true; this.headersSent = true;
+        #|      emoonValidateStatusMessage(this.statusMessage);
         #|      const headers = {};
-        #|      for (const k of Object.keys(this._headers)) headers[k] = this._headers[k];
+        #|      for (const k of Object.keys(this._headers)) {
+        #|        emoonValidateHeaderName(k);
+        #|        emoonValidateHeaderValue(k, this._headers[k]);
+        #|        headers[k] = this._headers[k];
+        #|      }
         #|      if (!('date' in headers) && this.sendDate) headers['date'] = new Date().toUTCString();
         #|      if (!('connection' in headers)) headers['connection'] = 'close';
         #|      let chunked = false;
@@ -2091,7 +2125,7 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|      this._writableState = { length: 0, needDrain: false, corked: 0, errored: null, destroyed: false, writable: true, finished: false };
         #|      this._readableState = { length: 0, flowing: true, paused: false, objectMode: false };
         #|      this.remoteAddress = '127.0.0.1'; this.remotePort = 0; this.remoteFamily = 'IPv4';
-        #|      this._rawMode = false; this._paused = false; this._pending = []; this._parser = null;
+        #|      this._rawMode = false; this._rawQueue = []; this._paused = false; this._pending = []; this._parser = null;
         #|      this._key = String(fd);
         #|      server._connections.add(this);
         #|      emoonServerSockets.set(this._key, this);
@@ -2115,12 +2149,18 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|        const self = this;
         #|        Promise.resolve().then(() => { if (!self.destroyed) self._deliver(pending); });
         #|      }
+        #|      if (ev === 'data' && this._rawMode && this._rawQueue.length > 0) {
+        #|        const queued = this._rawQueue.splice(0);
+        #|        const self = this;
+        #|        Promise.resolve().then(() => { for (const c of queued) { if (self.destroyed) break; self._deliver(c); } });
+        #|      }
         #|      return r;
         #|    }
         #|    _deliver(chunk) {
         #|      if (this.destroyed) return;
         #|      if (this._paused) { this._pending.push(chunk); return; }
         #|      if (this._rawMode) {
+        #|        if (this.listenerCount('data') === 0) { this._rawQueue.push(chunk); return; }
         #|        if (envObj.EMOON_IPC_DIAGNOSTICS === '1') console.log('emoon-host-ws: recv bytes=' + chunk.length);
         #|        this.emit('data', this._encoding ? chunk.toString(this._encoding) : chunk);
         #|      }
@@ -2202,8 +2242,9 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|      req.method = m[1]; req.url = m[2]; req.httpVersion = m[3] + '.' + m[4]; req.httpVersionMajor = Number(m[3]); req.httpVersionMinor = Number(m[4]);
         #|      const headers = {}; const rawHeaders = [];
         #|      for (const line of lines) {
-        #|        const c = line.indexOf(':'); if (c < 0) continue;
+        #|        const c = line.indexOf(':'); if (c <= 0) { sock.write('HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n'); sock.destroy(); return; }
         #|        const name = line.slice(0, c).trim(); const value = line.slice(c + 1).trim();
+        #|        if (!emoonHeaderNameValid(name)) { sock.write('HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n'); sock.destroy(); return; }
         #|        rawHeaders.push(name, value);
         #|        const lk = name.toLowerCase();
         #|        if (headers[lk] === undefined) headers[lk] = value;
@@ -2211,6 +2252,17 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|        else headers[lk] += ', ' + value;
         #|      }
         #|      req.headers = headers; req.rawHeaders = rawHeaders;
+        #|      const teHeader = headers['transfer-encoding'];
+        #|      const clHeader = headers['content-length'];
+        #|      if (teHeader !== undefined && clHeader !== undefined) { sock.write('HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n'); sock.destroy(); return; }
+        #|      if (clHeader !== undefined) {
+        #|        const clParts = String(clHeader).split(',').map((s) => s.trim());
+        #|        if (clParts.some((v) => !/^[0-9]+$/.test(v)) || new Set(clParts).size !== 1) { sock.write('HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n'); sock.destroy(); return; }
+        #|      }
+        #|      if (teHeader !== undefined) {
+        #|        const teParts = String(teHeader).toLowerCase().split(',').map((s) => s.trim()).filter((s) => s.length > 0);
+        #|        if (teParts.length === 0 || teParts[teParts.length - 1] !== 'chunked') { sock.write('HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n'); sock.destroy(); return; }
+        #|      }
         #|      p.headerDone = true; p.req = req; p.buf = rest; p.reqComplete = false;
         #|      const te = String(headers['transfer-encoding'] || '').toLowerCase();
         #|      p.chunked = te.includes('chunked');
