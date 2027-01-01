@@ -252,8 +252,39 @@ test "split heme_main bootstrap and electron factory execute cleanly in heme rea
     #|        if (!r.ok || r.status !== 200 || !String(r.headers.get('content-type')).includes('text/html')) {
     #|          throw new Error('html fetch meta mismatch');
     #|        }
-    #|        const txt = await r.text();
+    #|        if (typeof r._bodyB64 !== 'string' || r._bodyByteLength !== 11) {
+    #|          throw new Error('expected lazy _bodyB64 fast path');
+    #|        }
+    #|        const cloned = r.clone();
+    #|        const wrapped = new globalThis.Response(r.body, { status: r.status, headers: r.headers });
+    #|        if (wrapped._bodyB64 !== r._bodyB64 || wrapped._bodyByteLength !== 11) {
+    #|          throw new Error('Response(res.body) did not preserve _bodyB64 fast path');
+    #|        }
+    #|        const txt = await wrapped.text();
     #|        if (txt !== '<h1>ok</h1>') throw new Error('html body mismatch: ' + txt);
+    #|        if (!wrapped.bodyUsed || !r.bodyUsed) throw new Error('expected shared bodyUsed after wrapped.text()');
+    #|        if (cloned.bodyUsed) throw new Error('cloned response should remain unconsumed');
+    #|        if ((await cloned.text()) !== '<h1>ok</h1>') throw new Error('cloned html body mismatch');
+    #|        const big = '🚀a日本語'.repeat(700);
+    #|        const bigB64 = Buffer.from(big, 'utf8').toString('base64');
+    #|        if (Buffer.from(bigB64, 'base64').toString('utf8') !== big) {
+    #|          throw new Error('chunked base64/UTF-8 round-trip mismatch');
+    #|        }
+    #|        const invalidUtf8 = new globalThis.TextDecoder().decode(new Uint8Array([0xc0, 0xaf, 0xed, 0xa0, 0x80, 0xf4, 0x90, 0x80, 0x80, 0x41]));
+    #|        if (!invalidUtf8.includes('\ufffd') || !invalidUtf8.endsWith('A')) {
+    #|          throw new Error('expected replacement char for invalid UTF-8');
+    #|        }
+    #|        const rPlain = new globalThis.Response('hello');
+    #|        const rWrap = new globalThis.Response(rPlain.body);
+    #|        const rClone = rWrap.clone();
+    #|        if ((await rClone.text()) !== 'hello') throw new Error('stream clone text mismatch');
+    #|        if (!rClone.bodyUsed || rWrap.bodyUsed || rPlain.bodyUsed) throw new Error('stream clone must not consume parent');
+    #|        if ((await rWrap.text()) !== 'hello') throw new Error('stream wrap text mismatch');
+    #|        if (!rWrap.bodyUsed || !rPlain.bodyUsed) throw new Error('stream wrap must mark parent consumed');
+    #|        const rStream = new globalThis.Response('stream-ok');
+    #|        const rd = rStream.body.getReader();
+    #|        const rdChunk = await rd.read();
+    #|        if (rdChunk.done || !rStream.bodyUsed) throw new Error('getReader().read() must mark bodyUsed');
     #|      }),
     #|      globalThis.fetch('file://' + binPath).then(async (r) => {
     #|        if (!r.ok || r.headers.get('content-type') !== 'image/png') {
