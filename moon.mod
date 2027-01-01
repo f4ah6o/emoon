@@ -20,8 +20,8 @@ import {
   "mizchi/crater-painter@0.19.3",
   "mizchi/svg@0.2.3",
   "mizchi/css@0.8.2",
-  "f4ah6o/gpui@0.11.0",
-  "f4ah6o/heme@0.1.0",
+  "f4ah6o/gpui@0.11.1",
+  "f4ah6o/heme@0.1.1",
   "moonbitlang/x@0.5.9",
   "moonbit-community/normalization@0.5.0",
 }
