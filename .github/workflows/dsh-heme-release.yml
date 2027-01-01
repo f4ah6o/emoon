@@ -1,0 +1,406 @@
+name: Heme Standalone DSH Build, GIF Recording & Release (Linux x86_64)
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/dsh-heme-release.yml"
+      - "targets/deepseek-harness/**"
+      - "scripts/record_dsh_heme_gifs.mjs"
+  workflow_dispatch:
+    inputs:
+      dsh_ref:
+        description: "Unmodified deepseek-ai/deepseek-harness commit SHA"
+        required: false
+        default: "5cbf6b8d614020bb10f4c1343b0f26c61a40767f"
+      record_gifs:
+        description: "Record Linux X11/Xvfb operation GIFs on heme standalone"
+        required: false
+        type: boolean
+        default: true
+      publish_release:
+        description: "Publish GitHub Pre-release with Linux x86_64 DSH binary, SHA256SUMS.txt, and licenses"
+        required: false
+        type: boolean
+        default: false
+      tag_name:
+        description: "Release tag name (e.g. v0.1.0-rc.3)"
+        required: false
+        default: "v0.1.0-rc.3"
+      release_name:
+        description: "GitHub Release title"
+        required: false
+        default: "emoon v0.1.0-rc.3 — Heme Standalone DSH (Linux x86_64 Pre-release)"
+      prerelease:
+        description: "Publish as a GitHub Pre-release"
+        required: false
+        type: boolean
+        default: true
+      draft:
+        description: "Publish as a Draft release"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-verify-and-release-dsh:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      DSH_REF: ${{ github.event.inputs.dsh_ref || '5cbf6b8d614020bb10f4c1343b0f26c61a40767f' }}
+      RECORD_GIFS: ${{ github.event_name == 'pull_request' && 'true' || github.event.inputs.record_gifs || 'true' }}
+      PUBLISH_RELEASE: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.publish_release == 'true' && 'true' || 'false' }}
+      TAG_NAME: ${{ github.event.inputs.tag_name || 'v0.1.0-rc.3' }}
+      RELEASE_NAME: ${{ github.event.inputs.release_name || 'emoon v0.1.0-rc.3 — Heme Standalone DSH (Linux x86_64 Pre-release)' }}
+      IS_PRERELEASE: ${{ github.event.inputs.prerelease || 'true' }}
+      IS_DRAFT: ${{ github.event.inputs.draft || 'false' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.ref }}
+
+      - name: Verify release tag does not already exist (when publishing)
+        if: env.PUBLISH_RELEASE == 'true'
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG_NAME" >/dev/null 2>&1; then
+            echo "ERROR: Release $TAG_NAME already exists." >&2
+            exit 1
+          fi
+
+      - name: Install native X11/graphics, Xvfb, and ffmpeg dependencies (NO libnode/V8/QuickJS)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential binutils pkg-config \
+            libx11-dev libwayland-dev libssl-dev libzstd-dev \
+            libegl1-mesa-dev libgles2-mesa-dev libxkbcommon-dev \
+            libpango1.0-dev libfontconfig1-dev fontconfig \
+            fonts-dejavu-core fonts-noto-cjk fonts-liberation \
+            xvfb xauth xdotool x11-apps x11-utils mesa-utils ffmpeg
+
+      - name: Setup Node.js 24 & Corepack
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Enable Corepack (pnpm)
+        run: corepack enable
+
+      - name: Install MoonBit CLI
+        run: |
+          curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
+          echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
+          echo "MOON_HOME=$HOME/.moon" >> "$GITHUB_ENV"
+
+      - name: Bootstrap locked workspace & build standalone heme emoon + emoon-pack
+        run: |
+          set -euo pipefail
+          WORK_ROOT="${RUNNER_TEMP}/emoon-dsh-heme"
+          mkdir -p "$WORK_ROOT/reports" "$WORK_ROOT/stage" "$WORK_ROOT/gifs"
+          echo "WORK_ROOT=$WORK_ROOT" >> "$GITHUB_ENV"
+          echo "REPORT_DIR=$WORK_ROOT/reports" >> "$GITHUB_ENV"
+          echo "STAGE_DIR=$WORK_ROOT/stage" >> "$GITHUB_ENV"
+          echo "GIF_DIR=$WORK_ROOT/gifs" >> "$GITHUB_ENV"
+
+          bash scripts/bootstrap_workspace.sh --mode locked --lock "$PWD/integration.lock.json"
+          make -C native/packed all
+          moon update
+          if ! moon build --target native --release cmd/emoon >/tmp/moon-build.log 2>&1; then
+            awk '/^Warning: \[/{skip=1; next} skip && /^[[:space:]]*─+╯[[:space:]]*$/{skip=0; next} !skip' /tmp/moon-build.log | tail -n 300 >&2
+            exit 1
+          fi
+          EMOON_BIN="$PWD/_build/native/release/build/f4ah6o/emoon/cmd/emoon/emoon.exe"
+          test -x "$EMOON_BIN"
+          echo "EMOON_BIN=$EMOON_BIN" >> "$GITHUB_ENV"
+          node scripts/audit_no_libnode.mjs --binary "$EMOON_BIN" --out "$WORK_ROOT/reports/audit-runtime.json"
+
+      - name: Checkout & build unmodified DeepSeek Harness Desktop
+        run: |
+          set -euo pipefail
+          DSH_UPSTREAM_DIR="$WORK_ROOT/dsh-upstream"
+          rm -rf "$DSH_UPSTREAM_DIR"
+          mkdir -p "$DSH_UPSTREAM_DIR"
+          git -C "$DSH_UPSTREAM_DIR" init
+          git -C "$DSH_UPSTREAM_DIR" remote add origin https://github.com/deepseek-ai/deepseek-harness.git
+          git -C "$DSH_UPSTREAM_DIR" fetch --depth 1 origin "$DSH_REF"
+          git -C "$DSH_UPSTREAM_DIR" checkout --force FETCH_HEAD
+          DSH_HEAD="$(git -C "$DSH_UPSTREAM_DIR" rev-parse HEAD)"
+          echo "DSH_UPSTREAM_DIR=$DSH_UPSTREAM_DIR" >> "$GITHUB_ENV"
+          echo "DSH_HEAD=$DSH_HEAD" >> "$GITHUB_ENV"
+          (cd "$DSH_UPSTREAM_DIR" && \
+            pnpm install --frozen-lockfile && \
+            pnpm run build:artifacts && \
+            pnpm --filter ./apps/cli --filter ./apps/desktop-host --filter ./apps/desktop build)
+          test -z "$(git -C "$DSH_UPSTREAM_DIR" status --porcelain --untracked-files=no)"
+
+      - name: Stage unmodified DSH Desktop & pack single binary (emoon-pack zstd)
+        run: |
+          set -euo pipefail
+          export DSH_WORK_DIR="$WORK_ROOT/dsh-work"
+          export DSH_STAGED_RAW_DIR="$DSH_WORK_DIR/dsh-staged-raw"
+          export DSH_RUNTIME_RAW_DIR="$DSH_WORK_DIR/dsh-runtime-raw"
+          export DSH_STAGED_DIR="$DSH_WORK_DIR/dsh-staged"
+          export DSH_RUNTIME_NODE_VERSION="24.22.3"
+          rm -rf "$DSH_WORK_DIR"
+          mkdir -p "$DSH_STAGED_RAW_DIR/resources/app" "$DSH_STAGED_DIR/resources"
+
+          (cd "$DSH_UPSTREAM_DIR" && \
+            pnpm --config.allow-unused-patches=true \
+              --filter @deepseek-ai/dsh-desktop deploy --prod --legacy "$DSH_STAGED_RAW_DIR/resources/app")
+          cp -a "$DSH_UPSTREAM_DIR/apps/desktop/lib" "$DSH_STAGED_RAW_DIR/resources/app/"
+          if [ -d "$DSH_UPSTREAM_DIR/apps/desktop/dist" ]; then
+            cp -a "$DSH_UPSTREAM_DIR/apps/desktop/dist" "$DSH_STAGED_RAW_DIR/resources/app/"
+          fi
+          test -f "$DSH_STAGED_RAW_DIR/resources/app/package.json"
+          test -f "$DSH_STAGED_RAW_DIR/resources/app/lib/main.js"
+
+          node targets/deepseek-harness/materialize_staged_app.mjs \
+            --src "$DSH_STAGED_RAW_DIR/resources/app" \
+            --dst "$DSH_STAGED_DIR/resources/app" | tee "$REPORT_DIR/dsh-materialize-report.json"
+
+          "$DSH_UPSTREAM_DIR/node_modules/.bin/tsx" targets/deepseek-harness/select_runtime.mjs
+          node targets/deepseek-harness/materialize_staged_app.mjs --workspace-roots \
+            --src "$DSH_WORK_DIR/dsh-host-raw" \
+            --dst "$DSH_RUNTIME_RAW_DIR" | tee "$REPORT_DIR/dsh-runtime-materialize-report.json"
+          "$DSH_UPSTREAM_DIR/node_modules/.bin/tsx" targets/deepseek-harness/stage_runtime.mjs
+          test -f "$DSH_STAGED_DIR/resources/app/dsh/desktop-runtime.json"
+
+          REMAINING_SYMLINKS="$(find "$DSH_STAGED_DIR" -type l | wc -l)"
+          test "$REMAINING_SYMLINKS" -eq 0
+
+          DSH_BIN="$STAGE_DIR/emoon-dsh-heme-linux-x86_64"
+          native/packed/build/emoon-pack \
+            --runtime "$EMOON_BIN" \
+            --dir "$DSH_STAGED_DIR" \
+            --level 9 \
+            --out "$DSH_BIN"
+          chmod +x "$DSH_BIN"
+          ls -lh "$DSH_BIN"
+          echo "DSH_BIN=$DSH_BIN" >> "$GITHUB_ENV"
+
+      - name: Audit packed DSH single binary for zero libnode/V8/QuickJS linkage
+        run: |
+          set -euo pipefail
+          node scripts/audit_no_libnode.mjs \
+            --binary "$DSH_BIN" \
+            --out "$REPORT_DIR/audit-dsh-single-binary.json"
+          node tests/acceptance/node_mode_reentry.mjs "$DSH_BIN"
+
+      - name: Smoke test packed DSH single binary (cold + warm launch on Xvfb)
+        run: |
+          set -euo pipefail
+          SMOKE_HOME="$(mktemp -d)"
+          measure_launch() {
+            local phase="$1"
+            local display=":98"
+            Xvfb "$display" -screen 0 1366x900x24 -dpi 96 -nolisten tcp >/dev/null 2>&1 &
+            local xvfb_pid=$!
+            sleep 0.5
+
+            local t0 t1 mapped=0 extracted=0 early_exit=0 early_rc=0 pid win_id=""
+            t0="$(date +%s%3N)"
+            DISPLAY="$display" HOME="$SMOKE_HOME" XDG_CACHE_HOME="$SMOKE_HOME/.cache" \
+              EMOON_IPC_DIAGNOSTICS=1 EMOON_RENDERER_DIAGNOSTICS=1 \
+              LIBGL_ALWAYS_SOFTWARE=1 MESA_GL_VERSION_OVERRIDE=3.3 \
+              stdbuf -oL -eL "$DSH_BIN" > "$REPORT_DIR/smoke-${phase}.log" 2>&1 &
+            pid=$!
+
+            local cache="$SMOKE_HOME/.cache/emoon/packed-v1"
+            local deadline=$((SECONDS + 120))
+            while (( SECONDS < deadline )); do
+              if ! kill -0 "$pid" 2>/dev/null; then
+                early_exit=1
+                set +e
+                wait "$pid"
+                early_rc=$?
+                set -e
+                break
+              fi
+              if (( ! extracted )); then
+                for entry in "$cache"/*/resources/app/lib/main.js; do
+                  if [[ -f "$entry" ]]; then
+                    extracted=1
+                    break
+                  fi
+                done
+                if (( ! extracted )); then sleep 0.1; continue; fi
+              fi
+              win_id="$(DISPLAY="$display" xwininfo -root -tree 2>/dev/null | awk '/^[[:space:]]+0x[0-9a-fA-F]+/ {print $1; exit}' || true)"
+              if [ -n "$win_id" ] && kill -0 "$pid" 2>/dev/null; then
+                mapped=1
+                break
+              fi
+              sleep 0.2
+            done
+            t1="$(date +%s%3N)"
+            DISPLAY="$display" xwininfo -root -tree > "$REPORT_DIR/smoke-${phase}-xwininfo.txt" 2>&1 || true
+
+            if [ "$early_exit" -eq 0 ]; then
+              kill -TERM "$pid" 2>/dev/null || true
+              wait "$pid" 2>/dev/null || true
+            fi
+            kill -TERM "$xvfb_pid" 2>/dev/null || true
+            wait "$xvfb_pid" 2>/dev/null || true
+
+            echo "phase=${phase} elapsed_ms=$((t1 - t0)) extracted=${extracted} mapped=${mapped} win_id=${win_id:-none} early_exit=${early_exit} early_rc=${early_rc}" | tee -a "$REPORT_DIR/smoke-summary.txt"
+            if [ "$early_exit" -ne 0 ] || [ "$extracted" -ne 1 ] || [ "$mapped" -ne 1 ]; then
+              echo "ERROR: packed DSH ${phase} launch failed" >&2
+              tail -n 120 "$REPORT_DIR/smoke-${phase}.log" >&2 || true
+              return 1
+            fi
+            grep -Fq "backend=heme" "$REPORT_DIR/smoke-${phase}.log"
+          }
+          : > "$REPORT_DIR/smoke-summary.txt"
+          measure_launch cold
+          measure_launch warm
+          rm -rf "$SMOKE_HOME"
+
+      - name: Record Linux X11/Xvfb operation GIFs on heme standalone
+        if: env.RECORD_GIFS == 'true'
+        run: |
+          set -euo pipefail
+          node scripts/record_dsh_heme_gifs.mjs \
+            --binary "$DSH_BIN" \
+            --out-dir "$GIF_DIR"
+          cp "$GIF_DIR/gif-metadata.json" "$REPORT_DIR/gif-metadata.json"
+          ls -lh "$GIF_DIR"/emoon-dsh-*.gif
+
+      - name: Commit recorded heme Linux GIFs back to gemini/* PR branch (one-shot)
+        if: >-
+          github.event_name == 'pull_request' &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          startsWith(github.head_ref, 'gemini/') &&
+          env.RECORD_GIFS == 'true'
+        env:
+          HEAD_REF: ${{ github.head_ref }}
+        run: |
+          set -euo pipefail
+          cp "$GIF_DIR/emoon-dsh-settings-operation.gif" docs/assets/emoon-dsh-settings-operation.gif
+          cp "$GIF_DIR/emoon-dsh-plugins-exploration.gif" docs/assets/emoon-dsh-plugins-exploration.gif
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if ! git diff --quiet -- docs/assets/emoon-dsh-settings-operation.gif docs/assets/emoon-dsh-plugins-exploration.gif; then
+            git add docs/assets/emoon-dsh-settings-operation.gif docs/assets/emoon-dsh-plugins-exploration.gif
+            git commit -m "docs(assets): record Linux x86_64 heme standalone DSH operation GIFs"
+            git push origin "HEAD:${HEAD_REF}"
+          fi
+
+      - name: Prepare Release assets (licenses, Third-Party Notices, standalone tarball, SHA256SUMS.txt)
+        run: |
+          set -euo pipefail
+          cp "$DSH_UPSTREAM_DIR/LICENSE" "$STAGE_DIR/LICENSE-deepseek-harness.txt"
+          grep -qi "MIT License" "$STAGE_DIR/LICENSE-deepseek-harness.txt"
+
+          HEME_SHA="$(jq -r '.repositories.heme.sha' integration.lock.json)"
+          GPUI_SHA="$(jq -r '.repositories.gpui.sha' integration.lock.json)"
+
+          cat <<EOF > "$STAGE_DIR/THIRD_PARTY_NOTICES.txt"
+          emoon ${TAG_NAME} - Third-Party Notices
+
+          This experimental pre-release bundles or links the following components:
+
+          1. DeepSeek Harness Desktop (bundled in emoon-dsh-heme-linux-x86_64)
+             - Upstream: https://github.com/deepseek-ai/deepseek-harness
+             - Pinned commit: ${DSH_HEAD}
+             - License: MIT License (see LICENSE-deepseek-harness.txt)
+             - Redistribution note: Unmodified upstream DeepSeek Harness Desktop application files are packaged as a zstd-compressed payload inside the self-extracting executable.
+
+          2. f4ah6o/heme (Pure MoonBit JavaScript engine — ZERO libnode, ZERO V8, ZERO QuickJS)
+             - Repository: https://github.com/f4ah6o/heme (commit ${HEME_SHA})
+
+          3. gpui.mbt (Native GPU windowing and text rendering backend)
+             - Repository: https://github.com/gpui-mbt/gpui.mbt (commit ${GPUI_SHA})
+
+          4. System shared libraries (dynamically linked at runtime on Linux x86_64)
+             - X11, EGL/GLESv2, xkbcommon, Pango, Fontconfig, OpenSSL, zstd, and glibc.
+          EOF
+
+          STANDALONE_ROOT="$WORK_ROOT/standalone/emoon-standalone-heme-linux-x86_64"
+          mkdir -p "$STANDALONE_ROOT"
+          cp "$EMOON_BIN" "$STANDALONE_ROOT/emoon"
+          cp native/packed/build/emoon-pack "$STANDALONE_ROOT/emoon-pack"
+          cp "$STAGE_DIR/THIRD_PARTY_NOTICES.txt" "$STANDALONE_ROOT/THIRD_PARTY_NOTICES.txt"
+          chmod +x "$STANDALONE_ROOT/emoon" "$STANDALONE_ROOT/emoon-pack"
+          tar -C "$WORK_ROOT/standalone" -czf "$STAGE_DIR/emoon-standalone-heme-linux-x86_64.tar.gz" emoon-standalone-heme-linux-x86_64
+
+          (cd "$STAGE_DIR" && ls -1 | grep -v '^SHA256SUMS.txt$' | sort | xargs sha256sum) > "$STAGE_DIR/SHA256SUMS.txt"
+          cp "$STAGE_DIR/SHA256SUMS.txt" "$REPORT_DIR/SHA256SUMS.txt"
+          cat "$STAGE_DIR/SHA256SUMS.txt"
+
+      - name: Upload verification reports and recorded GIFs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dsh-heme-verification-evidence
+          if-no-files-found: warn
+          path: |
+            ${{ runner.temp }}/emoon-dsh-heme/reports
+            ${{ runner.temp }}/emoon-dsh-heme/gifs
+
+      - name: Publish GitHub Pre-release
+        if: env.PUBLISH_RELEASE == 'true'
+        run: |
+          set -euo pipefail
+          HEME_SHA="$(jq -r '.repositories.heme.sha' integration.lock.json)"
+          GPUI_SHA="$(jq -r '.repositories.gpui.sha' integration.lock.json)"
+          DSH_SIZE_MIB="$(jq -r '.sizeMiB' "$REPORT_DIR/audit-dsh-single-binary.json")"
+          DSH_AUDIT_FINDINGS="$(jq -r '.totalFindingCategories' "$REPORT_DIR/audit-dsh-single-binary.json")"
+          NOTES_FILE="$WORK_ROOT/release-notes.md"
+          cat <<EOF > "$NOTES_FILE"
+          > **Experimental Pre-release Disclaimer:** \`emoon\` is a personal hobby project, not a production-ready replacement for Electron.
+          > This release packages unmodified [DeepSeek Harness Desktop](https://github.com/deepseek-ai/deepseek-harness) on the Pure MoonBit \`f4ah6o/heme\` standalone \`emoon\` runtime (Linux \`x86_64\`) with **zero \`libnode\`, zero V8, and zero QuickJS linkage** (\`scripts/audit_no_libnode.mjs\`: \`${DSH_AUDIT_FINDINGS}\` findings).
+
+          ## Assets
+
+          - **\`emoon-dsh-heme-linux-x86_64\`** (~${DSH_SIZE_MIB} MiB) — Single self-extracting Linux \`x86_64\` executable containing unmodified DeepSeek Harness Desktop (\`${DSH_HEAD}\`, MIT License) running on \`f4ah6o/heme\` standalone.
+          - **\`emoon-standalone-heme-linux-x86_64.tar.gz\`** — Standalone \`emoon\` (\`heme\`) runtime binary, \`emoon-pack\` (zstd single-file packer), and \`THIRD_PARTY_NOTICES.txt\`.
+          - **\`LICENSE-deepseek-harness.txt\`**, **\`THIRD_PARTY_NOTICES.txt\`**, and **\`SHA256SUMS.txt\`**.
+
+          ## Quick Start (Linux x86_64)
+
+          \`\`\`bash
+          sha256sum -c --ignore-missing SHA256SUMS.txt
+          chmod +x emoon-dsh-heme-linux-x86_64
+          ./emoon-dsh-heme-linux-x86_64
+          \`\`\`
+
+          On first launch, the executable extracts the application payload into \`\$XDG_CACHE_HOME/emoon/packed-v1\` (or \`~/.cache/emoon/packed-v1\`) and verifies cached files with SHA-256 on subsequent launches.
+
+          ## Pinned Revisions & Verification
+
+          - \`f4ah6o/emoon\`: \`${GITHUB_SHA}\`
+          - \`f4ah6o/heme\`: \`${HEME_SHA}\`
+          - \`gpui-mbt/gpui.mbt\`: \`${GPUI_SHA}\`
+          - Upstream DSH: \`deepseek-ai/deepseek-harness@${DSH_HEAD}\` (MIT License)
+          - Release Pipeline Run: https://github.com/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}
+          - Zero-\`libnode\` audit (\`scripts/audit_no_libnode.mjs\`): \`${DSH_AUDIT_FINDINGS}\` findings
+          EOF
+
+          ARGS=(
+            "$TAG_NAME"
+            "$STAGE_DIR/emoon-dsh-heme-linux-x86_64"
+            "$STAGE_DIR/emoon-standalone-heme-linux-x86_64.tar.gz"
+            "$STAGE_DIR/LICENSE-deepseek-harness.txt"
+            "$STAGE_DIR/THIRD_PARTY_NOTICES.txt"
+            "$STAGE_DIR/SHA256SUMS.txt"
+            --target "$GITHUB_SHA"
+            --title "$RELEASE_NAME"
+            --notes-file "$NOTES_FILE"
+          )
+          if [ "$IS_PRERELEASE" = "true" ]; then
+            ARGS+=(--prerelease)
+          fi
+          if [ "$IS_DRAFT" = "true" ]; then
+            ARGS+=(--draft)
+          fi
+          gh release create "${ARGS[@]}"
