@@ -1358,7 +1358,7 @@ pub fn create_heme_renderer_realm() -> Result[HemeRealm, String] {
   } else {
     @engine.Context::new()
   }
-  ctx.set_heap_limit(2_147_483_648UL)
+  ctx.set_heap_limit(4_294_967_296UL)
   live_contexts.val += 1
   total_contexts_created.val += 1
   emit_resource_counters("create")
