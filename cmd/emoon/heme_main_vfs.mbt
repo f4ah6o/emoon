@@ -452,6 +452,7 @@ fn heme_main_module_loader_js() -> String {
   #|        if (esm) {
   #|          const modUrl = pathToFileURL(absPath).href;
   #|          const code = transformEsm(src, modUrl, isEntry);
+  #|          if (envObj.EMOON_ESM_DEBUG === '1') rawStderr(`EMOON_ESM_DEBUG ${absPath}\n${code}\n`);
   #|          Object.defineProperty(mod.exports, '__esModule', { value: true });
   #|          Object.defineProperty(mod.exports, ESM_NAMESPACE_TAG, { value: true });
   #|          const importSync = (_parentUrl, spec) => {

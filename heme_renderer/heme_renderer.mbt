@@ -1225,7 +1225,7 @@ pub fn esm_transform_js() -> String {
     #|            if (q < n && source[q] === '{') methodDef = true;
     #|          }
     #|          const fieldPosition = nextCh === '=' && (prevTok === ';' || prevTok === '{' || prevTok === '}');
-    #|          const keyColon = nextCh === ':' && insideObject && (prevTok === '{' || prevTok === ',');
+    #|          const keyColon = nextCh === ':' && (prevTok === '{' || prevTok === ',' || prevTok === ';');
     #|          const propertyKey = !shorthand && (keyColon || methodDef || fieldPosition);
     #|          if (shorthand) {
     #|            out += ident + ': ' + liveRef(liveEntry);
