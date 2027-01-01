@@ -2530,7 +2530,7 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|    postMessage(value) {
         #|      if (this._closed || !this._peer || this._peer._closed) return;
         #|      const peer = this._peer;
-        #|      Promise.resolve().then(() => { if (!peer._closed) peer.emit('message', value); });
+        #|      setTimeout(() => { if (!peer._closed) peer.emit('message', value); }, 0);
         #|    }
         #|    start() {}
         #|    close() {

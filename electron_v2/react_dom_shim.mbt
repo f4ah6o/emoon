@@ -2684,7 +2684,7 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    postMessage(data) {
     #|      const peer = this._peer;
     #|      if (peer && typeof peer.onmessage === 'function') {
-    #|        Promise.resolve().then(() => peer.onmessage({ data }));
+    #|        setTimeout(() => { if (typeof peer.onmessage === 'function') peer.onmessage({ data }); }, 0);
     #|      }
     #|    }
     #|  }
