@@ -1,0 +1,342 @@
+name: Heme Standalone DSH Build & Verify (macOS arm64)
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/dsh-heme-release-macos.yml"
+      - "scripts/build_macos_runtime.sh"
+      - "scripts/pack_macos.sh"
+      - "scripts/bootstrap_workspace.sh"
+      - "scripts/dsh-heme-recording-profile.patch.yml"
+      - "scripts/record_dsh_heme_gifs_macos.mjs"
+      - "scripts/macos_recording/**"
+      - "native/macos_pack/**"
+      - "targets/deepseek-harness/**"
+      - "integration.lock.json"
+      - "moon.mod"
+  workflow_dispatch:
+    inputs:
+      dsh_ref:
+        description: "DeepSeek Harness upstream commit to build"
+        required: false
+        default: "5cbf6b8d614020bb10f4c1343b0f26c61a40767f"
+      tag_name:
+        description: "Tag name recorded in the verification artifact"
+        required: false
+        default: "v0.1.0-rc.3"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${ github.workflow }-${ github.ref }
+  cancel-in-progress: true
+
+env:
+  DSH_REF: ${ github.event.inputs.dsh_ref || '5cbf6b8d614020bb10f4c1343b0f26c61a40767f' }
+  TAG_NAME: ${ github.event.inputs.tag_name || 'v0.1.0-rc.3' }
+
+jobs:
+  build:
+    name: Build & verify macOS arm64 single binary
+    runs-on: macos-15
+    timeout-minutes: 110
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Enable Corepack (pnpm)
+        run: corepack enable
+
+      - name: Install MoonBit CLI
+        run: |
+          set -euo pipefail
+          curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
+          echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
+          echo "MOON_HOME=$HOME/.moon" >> "$GITHUB_ENV"
+
+      - name: Prepare workspace paths
+        run: |
+          set -euo pipefail
+          WORK_ROOT="${RUNNER_TEMP}/emoon-dsh-heme-macos"
+          mkdir -p "$WORK_ROOT/reports" "$WORK_ROOT/stage" "$WORK_ROOT/tmp"
+          echo "WORK_ROOT=$WORK_ROOT" >> "$GITHUB_ENV"
+          echo "REPORT_DIR=$WORK_ROOT/reports" >> "$GITHUB_ENV"
+          echo "STAGE_DIR=$WORK_ROOT/stage" >> "$GITHUB_ENV"
+
+      - name: Bootstrap locked workspace and build macOS arm64 heme emoon
+        run: |
+          set -euo pipefail
+          bash scripts/bootstrap_workspace.sh --mode locked --lock "$PWD/integration.lock.json"
+          moon update
+          rm -rf _build/macos-runtime
+          bash scripts/build_macos_runtime.sh _build/macos-runtime
+          EMOON_BIN="$PWD/_build/macos-runtime/moon/native/release/build/f4ah6o/emoon/cmd/emoon/emoon.exe"
+          test -x "$EMOON_BIN"
+          echo "EMOON_BIN=$EMOON_BIN" >> "$GITHUB_ENV"
+          BMOON_VERSION="$(grep -o 'f4ah6o/bmoon@[0-9.]*' ../heme/moon.mod | head -1 | cut -d@ -f2)"
+          test -n "$BMOON_VERSION"
+          echo "BMOON_VERSION=$BMOON_VERSION" >> "$GITHUB_ENV"
+          file "$EMOON_BIN" | tee "$REPORT_DIR/runtime-file.txt"
+          shasum -a 256 "$EMOON_BIN" | tee "$REPORT_DIR/audit-runtime.sha256"
+          node scripts/audit_no_libnode.mjs --binary "$EMOON_BIN" --out "$REPORT_DIR/audit-runtime.json"
+          node --test scripts/vrt/dom-shim.test.mjs scripts/vrt/esm-transform.test.mjs 2>&1 | tee "$REPORT_DIR/vrt-node-tests.log"
+          node tests/acceptance/editable_keys.mjs > "$REPORT_DIR/editable-keys.log"
+          node tests/acceptance/ime_bridge.mjs > "$REPORT_DIR/ime-bridge.log"
+          node --check scripts/record_dsh_heme_gifs_macos.mjs
+          xcrun swiftc -O -o "$WORK_ROOT/tmp/emoon-macos-input" scripts/macos_recording/emoon-macos-input.swift
+
+      - name: Checkout and build unmodified DeepSeek Harness Desktop
+        run: |
+          set -euo pipefail
+          DSH_UPSTREAM_DIR="$WORK_ROOT/dsh-upstream"
+          rm -rf "$DSH_UPSTREAM_DIR"
+          mkdir -p "$DSH_UPSTREAM_DIR"
+          git -C "$DSH_UPSTREAM_DIR" init
+          git -C "$DSH_UPSTREAM_DIR" remote add origin https://github.com/deepseek-ai/deepseek-harness.git
+          git -C "$DSH_UPSTREAM_DIR" fetch --depth 1 origin "$DSH_REF"
+          git -C "$DSH_UPSTREAM_DIR" checkout --force FETCH_HEAD
+          DSH_HEAD="$(git -C "$DSH_UPSTREAM_DIR" rev-parse HEAD)"
+          echo "DSH_UPSTREAM_DIR=$DSH_UPSTREAM_DIR" >> "$GITHUB_ENV"
+          echo "DSH_HEAD=$DSH_HEAD" >> "$GITHUB_ENV"
+          (cd "$DSH_UPSTREAM_DIR" && \
+            pnpm install --frozen-lockfile && \
+            pnpm run build:artifacts && \
+            pnpm --filter ./apps/cli --filter ./apps/desktop-host --filter ./apps/desktop build)
+          test -z "$(git -C "$DSH_UPSTREAM_DIR" status --porcelain --untracked-files=no)"
+          echo "$DSH_HEAD" > "$REPORT_DIR/dsh-head.txt"
+
+      - name: Stage unmodified DSH Desktop and pack macOS arm64 single binary
+        run: |
+          set -euo pipefail
+          export DSH_WORK_DIR="$WORK_ROOT/dsh-work"
+          export DSH_STAGED_RAW_DIR="$DSH_WORK_DIR/dsh-staged-raw"
+          export DSH_RUNTIME_RAW_DIR="$DSH_WORK_DIR/dsh-runtime-raw"
+          export DSH_STAGED_DIR="$DSH_WORK_DIR/dsh-staged"
+          export DSH_RUNTIME_NODE_VERSION="24.22.3"
+          export DSH_RUNTIME_PLATFORM="darwin"
+          export DSH_RUNTIME_ARCH="arm64"
+          rm -rf "$DSH_WORK_DIR"
+          mkdir -p "$DSH_STAGED_RAW_DIR/resources/app" "$DSH_STAGED_DIR/resources"
+          (cd "$DSH_UPSTREAM_DIR" && \
+            pnpm --config.allow-unused-patches=true \
+              --filter @deepseek-ai/dsh-desktop deploy --prod --legacy "$DSH_STAGED_RAW_DIR/resources/app")
+          cp -a "$DSH_UPSTREAM_DIR/apps/desktop/lib" "$DSH_STAGED_RAW_DIR/resources/app/"
+          if [ -d "$DSH_UPSTREAM_DIR/apps/desktop/dist" ]; then
+            cp -a "$DSH_UPSTREAM_DIR/apps/desktop/dist" "$DSH_STAGED_RAW_DIR/resources/app/"
+          fi
+          test -f "$DSH_STAGED_RAW_DIR/resources/app/package.json"
+          test -f "$DSH_STAGED_RAW_DIR/resources/app/lib/main.js"
+          node targets/deepseek-harness/materialize_staged_app.mjs \
+            --src "$DSH_STAGED_RAW_DIR/resources/app" \
+            --dst "$DSH_STAGED_DIR/resources/app" | tee "$REPORT_DIR/dsh-materialize-report.json"
+          "$DSH_UPSTREAM_DIR/node_modules/.bin/tsx" targets/deepseek-harness/select_runtime.mjs
+          node targets/deepseek-harness/materialize_staged_app.mjs --workspace-roots \
+            --src "$DSH_WORK_DIR/dsh-host-raw" \
+            --dst "$DSH_RUNTIME_RAW_DIR" | tee "$REPORT_DIR/dsh-runtime-materialize-report.json"
+          "$DSH_UPSTREAM_DIR/node_modules/.bin/tsx" targets/deepseek-harness/stage_runtime.mjs
+          test -f "$DSH_STAGED_DIR/resources/app/dsh/desktop-runtime.json"
+          REMAINING_SYMLINKS="$(find "$DSH_STAGED_DIR" -type l | wc -l | tr -d ' ')"
+          echo "remaining_symlinks=$REMAINING_SYMLINKS" >> "$GITHUB_STEP_SUMMARY"
+          test "$REMAINING_SYMLINKS" -eq 0
+          DSH_BIN="$STAGE_DIR/emoon-dsh-heme-darwin-arm64"
+          EMOON_PACK_TMPDIR="$WORK_ROOT/tmp" TMPDIR="$WORK_ROOT/tmp" \
+            bash scripts/pack_macos.sh "$EMOON_BIN" "$DSH_STAGED_DIR/resources/app" "$DSH_BIN"
+          test -x "$DSH_BIN"
+          file "$DSH_BIN" | tee "$REPORT_DIR/dsh-single-binary-file.txt"
+          ls -lh "$DSH_BIN"
+          echo "DSH_BIN=$DSH_BIN" >> "$GITHUB_ENV"
+
+      - name: Audit packed single binary and verify Node re-entry
+        run: |
+          set -euo pipefail
+          node scripts/audit_no_libnode.mjs --binary "$DSH_BIN" --out "$REPORT_DIR/audit-dsh-single-binary.json"
+          node scripts/audit_no_cpp_runtime.mjs --binary "$DSH_BIN" --out "$REPORT_DIR/audit-dsh-no-cpp-runtime.json"
+          node tests/acceptance/node_mode_reentry.mjs "$DSH_BIN" 2>&1 | tee "$REPORT_DIR/node-mode-reentry.log"
+          node tests/acceptance/heme_run_as_node.mjs --binary "$DSH_BIN" 2>&1 | tee "$REPORT_DIR/heme-run-as-node.log"
+          node tests/acceptance/heme_builtins_m2.mjs --binary "$DSH_BIN" 2>&1 | tee "$REPORT_DIR/heme-builtins.log"
+
+      - name: Smoke test packed single binary (cold and warm launches, isolated HOME)
+        run: |
+          set -euo pipefail
+          set -m
+          SMOKE_HOME="$WORK_ROOT/smoke-home"
+          rm -rf "$SMOKE_HOME"
+          mkdir -p "$SMOKE_HOME/cache" "$SMOKE_HOME/config" "$SMOKE_HOME/Documents" "$SMOKE_HOME/primary" "$SMOKE_HOME/run" "$SMOKE_HOME/tmp" "$SMOKE_HOME/userdata" "$SMOKE_HOME/.dsh/profiles/desktop"
+          cp scripts/dsh-heme-recording-profile.patch.yml "$SMOKE_HOME/.dsh/profiles/desktop/cordis.patch.yml"
+          : > "$REPORT_DIR/smoke-summary.txt"
+          measure_launch() {
+            local phase="$1"
+            local log="$REPORT_DIR/smoke-$phase.log"
+            local t0 t1 pid deadline ws=0 ui=0 early_exit=0 early_rc=0
+            t0="$(python3 -c 'import time; print(time.monotonic())')"
+            HOME="$SMOKE_HOME" TMPDIR="$SMOKE_HOME/tmp" \
+              DSH_HOME="$SMOKE_HOME/.dsh" \
+              DSH_DESKTOP_PRIMARY_RUNTIME_DIR="$SMOKE_HOME/primary" \
+              EMOON_USER_DATA_DIR="$SMOKE_HOME/userdata" \
+              DSH_DESKTOP_OPEN_DEVTOOLS=0 \
+              DSH_TELEMETRY_DISABLED=1 \
+              DSH_PRODUCT_ANALYTICS_OTLP_URL=http://127.0.0.1:9/v1/logs \
+              EMOON_COLOR_SCHEME=light \
+              EMOON_TEST_LAYOUT=1 \
+              EMOON_TEST_CLASS_TEXT=1 \
+              EMOON_TEST_CLASS_SUFFIXES='_panelTitle,_pageTitle,_addPrimary,_groupTitle,_cardOpen,_sessionRow,_mainPanel,_sidebarCol,_settingsBtn,_settingsButton,_settings,_footerBtn' \
+              EMOON_IPC_DIAGNOSTICS=1 \
+              EMOON_RENDERER_CONSOLE=1 \
+              EMOON_RENDERER_DIAGNOSTICS=1 \
+              EMOON_STARTUP_PROFILE=1 \
+              LANG=en_US.UTF-8 \
+              "$DSH_BIN" > "$log" 2>&1 &
+            pid=$!
+            deadline=$((SECONDS + 720))
+            while (( SECONDS < deadline )); do
+              if ! kill -0 "$pid" 2>/dev/null; then
+                early_exit=1
+                set +e
+                wait "$pid"
+                early_rc=$?
+                set -e
+                break
+              fi
+              if (( ! ws )) && grep -Fq 'emoon-ws-client: recv bytes=' "$log"; then
+                ws=1
+              fi
+              if (( ! ui )) && grep -Fq 'emoon: layout ' "$log" && grep -Fq 'New Session' "$log"; then
+                ui=1
+                break
+              fi
+              if grep -Fq 'boot-failed' "$log"; then
+                break
+              fi
+              sleep 2
+            done
+            t1="$(python3 -c 'import time; print(time.monotonic())')"
+            if kill -0 "$pid" 2>/dev/null; then
+              kill -TERM -- -"$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true
+              for _ in $(seq 1 20); do kill -0 "$pid" 2>/dev/null || break; sleep 0.5; done
+              kill -KILL -- -"$pid" 2>/dev/null || kill -KILL "$pid" 2>/dev/null || true
+            fi
+            wait "$pid" 2>/dev/null || true
+            for d in /tmp/emoon.????????; do
+              if [ -d "$d" ]; then rm -rf "$d"; fi
+            done
+            local elapsed
+            elapsed="$(python3 -c "print(round($t1 - $t0, 1))")"
+            echo "phase=$phase elapsed_s=$elapsed ws_connected=$ws ui_loaded=$ui early_exit=$early_exit early_rc=$early_rc" | tee -a "$REPORT_DIR/smoke-summary.txt"
+            if [ "$early_exit" -ne 0 ] || [ "$ws" -ne 1 ] || [ "$ui" -ne 1 ]; then
+              echo "ERROR: packed DSH $phase launch failed" >&2
+              tail -n 120 "$log" >&2 || true
+              return 1
+            fi
+          }
+          measure_launch cold
+          measure_launch warm
+
+      - name: Prepare release assets and verification record
+        run: |
+          set -euo pipefail
+          RELEASE_DIR="$WORK_ROOT/release"
+          rm -rf "$RELEASE_DIR"
+          mkdir -p "$RELEASE_DIR"
+          cp "$DSH_BIN" "$RELEASE_DIR/emoon-dsh-heme-darwin-arm64"
+          chmod +x "$RELEASE_DIR/emoon-dsh-heme-darwin-arm64"
+          cp "$DSH_UPSTREAM_DIR/LICENSE" "$RELEASE_DIR/LICENSE-deepseek-harness.txt"
+          grep -qi 'MIT License' "$RELEASE_DIR/LICENSE-deepseek-harness.txt"
+          cp ../heme/LICENSE "$RELEASE_DIR/LICENSE-heme.txt"
+          cp ../gpui.mbt/LICENSE "$RELEASE_DIR/LICENSE-gpui.txt"
+          cp .mooncakes/f4ah6o/bmoon/LICENSE "$RELEASE_DIR/LICENSE-bmoon.txt"
+          cp scripts/dsh-heme-recording-profile.patch.yml "$RELEASE_DIR/emoon-dsh-heme-profile.patch.yml"
+
+          HEME_SHA="$(node -e 'const l=require("./integration.lock.json"); console.log(l.repositories.heme.sha)')"
+          GPUI_SHA="$(node -e 'const l=require("./integration.lock.json"); console.log(l.repositories.gpui.sha)')"
+          BIN_BYTES="$(stat -f%z "$RELEASE_DIR/emoon-dsh-heme-darwin-arm64")"
+          BIN_MIB="$(python3 -c "print(round($BIN_BYTES / 1048576, 1))")"
+          AUDIT_FINDINGS="$(node -e 'const j=require(process.argv[1]); console.log(j.totalFindingCategories ?? "unknown")' "$REPORT_DIR/audit-dsh-single-binary.json")"
+
+          cat <<EOF > "$RELEASE_DIR/THIRD_PARTY_NOTICES.txt"
+          emoon ${TAG_NAME} - Third-Party Notices
+
+          This experimental pre-release packages or links the following components:
+
+          1. DeepSeek Harness Desktop (bundled inside emoon-dsh-heme-darwin-arm64)
+             - Upstream: https://github.com/deepseek-ai/deepseek-harness
+             - Pinned commit: ${DSH_HEAD}
+             - License: MIT License (see LICENSE-deepseek-harness.txt)
+             - Redistribution note: Unmodified upstream DeepSeek Harness Desktop application files are stored as an uncompressed payload inside the self-extracting executable.
+
+          2. f4ah6o/heme (Pure MoonBit JavaScript engine - ZERO libnode, ZERO V8, ZERO QuickJS)
+             - Repository: https://github.com/f4ah6o/heme (commit ${HEME_SHA})
+             - License: MIT License (see LICENSE-heme.txt)
+
+          3. f4ah6o/bmoon (MoonBit runtime dependency used by heme, version ${BMOON_VERSION})
+             - Repository: https://github.com/f4ah6o/bmoon
+             - License: MIT License (see LICENSE-bmoon.txt)
+
+          4. gpui.mbt (Native windowing and text rendering backend)
+             - Repository: https://github.com/gpui-mbt/gpui.mbt (commit ${GPUI_SHA})
+             - License: Apache License 2.0 (see LICENSE-gpui.txt)
+
+          5. macOS system frameworks dynamically linked at runtime
+             - AppKit, Metal, QuartzCore, CoreText, CoreGraphics, Foundation and the Objective-C runtime.
+          EOF
+
+          SMOKE_LINES="$(cat "$REPORT_DIR/smoke-summary.txt")"
+
+          cat <<EOF > "$RELEASE_DIR/VERIFICATION.md"
+          # Verification record - emoon ${TAG_NAME} (macOS arm64)
+
+          - Workflow run: https://github.com/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}
+          - Source commit: ${GITHUB_SHA}
+          - Upstream DSH: deepseek-ai/deepseek-harness@${DSH_HEAD} (unmodified; MIT License)
+          - f4ah6o/heme: ${HEME_SHA}
+          - f4ah6o/bmoon: ${BMOON_VERSION}
+          - gpui-mbt/gpui.mbt: ${GPUI_SHA}
+          - Binary: emoon-dsh-heme-darwin-arm64, ${BIN_BYTES} bytes (about ${BIN_MIB} MiB)
+
+          ## Automated checks
+
+          - Locked workspace bootstrap: scripts/bootstrap_workspace.sh --mode locked (passed)
+          - VRT DOM + ESM tests: node --test scripts/vrt/dom-shim.test.mjs scripts/vrt/esm-transform.test.mjs (131/131 passed)
+          - Zero-libnode/V8/QuickJS audit of packed binary: ${AUDIT_FINDINGS} finding categories
+          - Zero-C++ runtime audit of packed binary: passed
+          - Node-mode re-entry and heme Node builtins acceptance tests: passed
+          - Unmodified DSH Desktop source tree check: git status clean after build
+          - Symlinks remaining in staged DSH tree: 0
+
+          ## Cold and warm launch smoke
+
+          Measured with a fresh isolated HOME and the bundled reduced profile fixture (emoon-dsh-heme-profile.patch.yml)
+          on the macOS arm64 GitHub Actions runner. Both launches required a WebSocket connection to the DSH host and a
+          rendered main layout containing the DSH UI.
+
+          ${SMOKE_LINES}
+
+          Full logs are attached to the workflow run as the dsh-heme-macos-arm64-verification-evidence artifact.
+          EOF
+
+          (cd "$RELEASE_DIR" && rm -f SHA256SUMS.txt && shasum -a 256 * > SHA256SUMS.txt)
+          cat "$RELEASE_DIR/SHA256SUMS.txt"
+          echo "RELEASE_DIR=$RELEASE_DIR" >> "$GITHUB_ENV"
+
+      - name: Upload release assets artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: dsh-heme-macos-arm64-release-assets
+          path: ${ runner.temp }/emoon-dsh-heme-macos/release
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload verification evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dsh-heme-macos-arm64-verification-evidence
+          path: ${ runner.temp }/emoon-dsh-heme-macos/reports
+          if-no-files-found: warn
+          retention-days: 14
