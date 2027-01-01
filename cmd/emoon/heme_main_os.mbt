@@ -82,6 +82,212 @@ fn decode_base64_bytes(s : String) -> Bytes {
 }
 
 ///|
+fn b64_std_val(ch : Int) -> Int {
+  if ch >= 65 && ch <= 90 {
+    ch - 65
+  } else if ch >= 97 && ch <= 122 {
+    ch - 97 + 26
+  } else if ch >= 48 && ch <= 57 {
+    ch - 48 + 52
+  } else if ch == 43 {
+    62
+  } else if ch == 47 {
+    63
+  } else {
+    -1
+  }
+}
+
+///|
+fn validate_base64_strict(s : String) -> Int {
+  let len = s.length()
+  if len % 4 != 0 {
+    return -1
+  }
+  let mut decoded_len = 0
+  let mut i = 0
+  while i < len {
+    let is_last = i + 4 == len
+    let c0 = s.code_unit_at(i).to_int()
+    let c1 = s.code_unit_at(i + 1).to_int()
+    let c2 = s.code_unit_at(i + 2).to_int()
+    let c3 = s.code_unit_at(i + 3).to_int()
+    if !is_last && (c2 == 61 || c3 == 61) {
+      return -1
+    }
+    if c2 == 61 && c3 != 61 {
+      return -1
+    }
+    let v0 = b64_std_val(c0)
+    let v1 = b64_std_val(c1)
+    let v2 = if c2 == 61 { 0 } else { b64_std_val(c2) }
+    let v3 = if c3 == 61 { 0 } else { b64_std_val(c3) }
+    if v0 < 0 || v1 < 0 || (c2 != 61 && v2 < 0) || (c3 != 61 && v3 < 0) {
+      return -1
+    }
+    if c2 == 61 && (v1 & 0x0f) != 0 {
+      return -1
+    }
+    if c3 == 61 && (v2 & 0x03) != 0 {
+      return -1
+    }
+    decoded_len += 1 + (if c2 != 61 { 1 } else { 0 }) + (if c3 != 61 { 1 } else { 0 })
+    i += 4
+  }
+  decoded_len
+}
+
+///|
+fn is_js_ws(c : Int) -> Bool {
+  c == 32 || c == 9 || c == 10 || c == 13 || c == 12 || c == 11
+}
+
+///|
+fn is_js_ident(c : Int) -> Bool {
+  (c >= 65 && c <= 90) ||
+  (c >= 97 && c <= 122) ||
+  (c >= 48 && c <= 57) ||
+  c == 95 ||
+  c == 36
+}
+
+///|
+fn match_ascii_word(s : String, pos : Int, w : String) -> Bool {
+  let wlen = w.length()
+  if pos + wlen > s.length() {
+    return false
+  }
+  let mut k = 0
+  while k < wlen {
+    if s.code_unit_at(pos + k) != w.code_unit_at(k) {
+      return false
+    }
+    k += 1
+  }
+  true
+}
+
+///|
+fn read_js_quoted(s : String, pos : Int) -> (String, Int)? {
+  let n = s.length()
+  if pos >= n {
+    return None
+  }
+  let q = s.code_unit_at(pos).to_int()
+  if q != 39 && q != 34 {
+    return None
+  }
+  let mut j = pos + 1
+  let buf = StringBuilder::new()
+  while j < n {
+    let c = s.code_unit_at(j).to_int()
+    if c == q {
+      if j > pos + 1 {
+        return Some((buf.to_string(), j + 1))
+      }
+      return None
+    }
+    if c == 39 || c == 34 || c == 10 || c == 13 || (c >= 0xd800 && c <= 0xdfff) {
+      return None
+    }
+    buf.write_char(Int::unsafe_to_char(c))
+    j += 1
+  }
+  None
+}
+
+///|
+fn scan_js_imports_json(src : String) -> String {
+  let n = src.length()
+  let out : Array[Json] = []
+  let seen : Map[String, Bool] = {}
+  let add = fn(spec : String) {
+    if spec.length() > 0 && !seen.contains(spec) {
+      seen.set(spec, true)
+      out.push(Json::string(spec))
+    }
+  }
+  let mut i = 0
+  while i + 6 <= n {
+    let c = src.code_unit_at(i).to_int()
+    let is_import = c == 105 && match_ascii_word(src, i, "import")
+    let is_export = !is_import && c == 101 && match_ascii_word(src, i, "export")
+    if is_import || is_export {
+      let prev_ws_or_semi = i == 0 ||
+        is_js_ws(src.code_unit_at(i - 1).to_int()) ||
+        src.code_unit_at(i - 1).to_int() == 59
+      let prev_word_boundary = i == 0 ||
+        !is_js_ident(src.code_unit_at(i - 1).to_int())
+      let k = i + 6
+      let after_ok = k >= n || !is_js_ident(src.code_unit_at(k).to_int())
+      if after_ok {
+        let mut p = k
+        while p < n && is_js_ws(src.code_unit_at(p).to_int()) {
+          p += 1
+        }
+        if is_import && prev_word_boundary && p < n && src.code_unit_at(p).to_int() == 40 {
+          let mut q = p + 1
+          while q < n && is_js_ws(src.code_unit_at(q).to_int()) {
+            q += 1
+          }
+          match read_js_quoted(src, q) {
+            Some((spec, after_q)) => {
+              let mut r = after_q
+              while r < n && is_js_ws(src.code_unit_at(r).to_int()) {
+                r += 1
+              }
+              if r < n && src.code_unit_at(r).to_int() == 41 {
+                add(spec)
+                i = r + 1
+                continue
+              }
+            }
+            None => ()
+          }
+        } else if is_import && prev_ws_or_semi && p < n &&
+          (src.code_unit_at(p).to_int() == 39 || src.code_unit_at(p).to_int() == 34) {
+          match read_js_quoted(src, p) {
+            Some((spec, after_q)) => {
+              add(spec)
+              i = after_q
+              continue
+            }
+            None => ()
+          }
+        } else if prev_ws_or_semi && p > k {
+          let limit = if p + 512 < n { p + 512 } else { n }
+          let mut j = p
+          while j < limit {
+            let ch = src.code_unit_at(j).to_int()
+            if ch == 59 || ch == 39 || ch == 34 {
+              break
+            }
+            if ch == 102 && j > p && is_js_ws(src.code_unit_at(j - 1).to_int()) &&
+              match_ascii_word(src, j, "from") {
+              let mut q = j + 4
+              while q < n && is_js_ws(src.code_unit_at(q).to_int()) {
+                q += 1
+              }
+              match read_js_quoted(src, q) {
+                Some((spec, after_q)) => {
+                  add(spec)
+                  i = after_q
+                  break
+                }
+                None => ()
+              }
+            }
+            j += 1
+          }
+        }
+      }
+    }
+    i += 1
+  }
+  Json::array(out).stringify()
+}
+
+///|
 fn decode_base64_to_utf8(b64 : String) -> String {
   let len = b64.length()
   let out : Array[Byte] = Array::new(capacity=(len / 4) * 3)
@@ -565,6 +771,12 @@ fn install_heme_os_host_functions(
   }))
   ignore((realm.install_host_function)("__emoonBase64ToUtf8", fn(b64) {
     decode_base64_to_utf8(b64)
+  }))
+  ignore((realm.install_host_function)("__emoonValidateBase64Strict", fn(b64) {
+    validate_base64_strict(b64).to_string()
+  }))
+  ignore((realm.install_host_function)("__emoonScanJsImports", fn(src) {
+    scan_js_imports_json(src)
   }))
   ignore((realm.install_host_function)("__emoonMainTcpConnect", fn(req_json) {
     match (try { @json.parse(req_json) } catch { _ => Json::null() }) {
