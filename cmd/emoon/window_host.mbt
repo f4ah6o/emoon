@@ -2049,17 +2049,28 @@ fn dispatch_pointer_click(
   x : Double,
   y : Double,
 ) -> Unit {
+  let input_diag = @env.get_env_var("EMOON_INPUT_DIAGNOSTICS") == Some("1")
   let target = match rt.window_hit_test_id(window_id, x, y) {
     Ok(Some(target_id)) => target_id
     Ok(None) => ""
-    Err(_) => return
+    Err(e) => {
+      if input_diag { println("emoon: click-hit-error window=\{window_id} x=\{x} y=\{y} err=\{e}") }
+      return
+    }
   }
-  guard rt.windows.get(window_id) is Some(win) else { return }
+  guard rt.windows.get(window_id) is Some(win) else {
+    if input_diag { println("emoon: click-no-window window=\{window_id}") }
+    return
+  }
   let uid = if target.is_empty() { win.layout.wheel_target(x, y) } else { -1 }
   let script = "__emoonPointerClick(" +
     Json::string(target).stringify() +
     ",\{x},\{y},\{uid})"
-  guard win.renderer_eval_json(script, "<input>") == Some("true") else {
+  let click_result = win.renderer_eval_json(script, "<input>")
+  if input_diag {
+    println("emoon: click-dispatch window=\{window_id} x=\{x} y=\{y} target=\{target} uid=\{uid} result=\{click_result.unwrap_or("none")}")
+  }
+  guard click_result == Some("true") else {
     return
   }
   // Drain the heme microtask queue recursively in one checkpoint.
@@ -2104,6 +2115,7 @@ fn pump_renderer_timers(rt : @electron_v2.ElectronV2Runtime) -> Unit {
 /// Non-blocking UI pump invoked by the owner wait loop while Main runs.
 /// Handles real pointer/keyboard events from the `gpui.mbt` backend.
 fn pump_ui(rt : @electron_v2.ElectronV2Runtime) -> Unit {
+  let input_diag = @env.get_env_var("EMOON_INPUT_DIAGNOSTICS") == Some("1")
   pump_renderer_timers(rt)
   // Dispatch every key and its microtasks in order, but paint a queued burst
   // together. Flush before hit testing, switching windows, or returning to Main.
@@ -2112,6 +2124,12 @@ fn pump_ui(rt : @electron_v2.ElectronV2Runtime) -> Unit {
   let mut running = true
   while running {
     let next = rt.poll_event()
+    if input_diag {
+      match next {
+        Some(e) => println("emoon: native-event kind=\{e.kind} window=\{e.window_id} x=\{e.x} y=\{e.y} button=\{e.button}")
+        None => ()
+      }
+    }
     if pending is Some(id) {
       let continues = match next {
         Some(e) => e.kind == 3 && e.window_id == id && batch_size < 32

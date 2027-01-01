@@ -3546,6 +3546,9 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|  // Initial sheets are already collected by the host. Only live style
     #|  // nodes are present here. Rebuild in tree order, including removals.
     #|  let measuredViewport = false, viewportPending = false;
+    #|  let liveSnapshot = null;
+    #|  let liveSnapshotPointer = null;
+    #|  let liveSnapshotCount = 0;
     #|  g.__emoonLayoutSnapshot = (width, height) => {
     #|    const started = Date.now();
     #|    if (Number.isFinite(width) && Number.isFinite(height)) {
@@ -3560,8 +3563,22 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|        g.dispatchEvent(new Event('resize'));
     #|      }
     #|    }
+    #|    const initNeeded = needsInitialSize();
+    #|    if (liveSnapshot && revision === published && !viewportPending && !initNeeded &&
+    #|        scrollRequests.size === 0 && pointer === liveSnapshotPointer &&
+    #|        (pendingMove === null || pendingMove === domRevision)) {
+    #|      pendingMove = null;
+    #|      if (__timerState.timers.size) liveSnapshot.timerFrame = [started, __timerState.nextId - 1];
+    #|      else delete liveSnapshot.timerFrame;
+    #|      if (liveSnapshotCount < 3) { liveSnapshotCount++; try { g.console.debug('layoutSnapshot reuse ms=' + (Date.now() - started) + ' html=' + liveSnapshot.html.length + ' timers=' + __timerState.timers.size); } catch (_) {} }
+    #|      return liveSnapshot;
+    #|    }
     #|    const snapshot = layoutSnapshot(null);
     #|    if (__timerState.timers.size) snapshot.timerFrame = [started, __timerState.nextId - 1];
+    #|    liveSnapshot = snapshot;
+    #|    liveSnapshotPointer = pointer;
+    #|    liveSnapshotCount = 0;
+    #|    try { g.console.debug('layoutSnapshot full ms=' + (Date.now() - started) + ' html=' + snapshot.html.length + ' styles=' + snapshot.styles.length + ' measures=' + snapshot.measures.length + ' timers=' + __timerState.timers.size + ' queued=' + queuedSize); } catch (_) {}
     #|    return snapshot;
     #|  };
     #|  function layoutSnapshot(query, forceVisibility = true, uids = new Map()) {
