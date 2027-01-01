@@ -29,6 +29,85 @@ fn parse_int_decimal(s : String) -> Int {
 }
 
 ///|
+fn b64_val(ch : Int) -> Int {
+  if ch >= 'A'.to_int() && ch <= 'Z'.to_int() {
+    ch - 'A'.to_int()
+  } else if ch >= 'a'.to_int() && ch <= 'z'.to_int() {
+    ch - 'a'.to_int() + 26
+  } else if ch >= '0'.to_int() && ch <= '9'.to_int() {
+    ch - '0'.to_int() + 52
+  } else if ch == '+'.to_int() || ch == '-'.to_int() {
+    62
+  } else if ch == '/'.to_int() || ch == '_'.to_int() {
+    63
+  } else {
+    -1
+  }
+}
+
+///|
+fn decode_base64_bytes(s : String) -> Bytes {
+  let clean : Array[Int] = []
+  for ch in s {
+    let code = ch.to_int()
+    if code == '='.to_int() || b64_val(code) >= 0 {
+      clean.push(code)
+    }
+  }
+  let out : Array[Byte] = []
+  let len = clean.length()
+  let mut i = 0
+  while i + 1 < len {
+    let a = b64_val(clean[i])
+    let b = b64_val(clean[i + 1])
+    if a < 0 || b < 0 {
+      break
+    }
+    out.push((((a << 2) | (b >> 4)) & 0xff).to_byte())
+    if i + 2 < len && clean[i + 2] != '='.to_int() {
+      let c = b64_val(clean[i + 2])
+      if c >= 0 {
+        out.push(((((b & 15) << 4) | (c >> 2)) & 0xff).to_byte())
+        if i + 3 < len && clean[i + 3] != '='.to_int() {
+          let d = b64_val(clean[i + 3])
+          if d >= 0 {
+            out.push(((((c & 3) << 6) | d) & 0xff).to_byte())
+          }
+        }
+      }
+    }
+    i = i + 4
+  }
+  Bytes::from_array(out)
+}
+
+///|
+fn decode_base64_to_utf8(b64 : String) -> String {
+  let len = b64.length()
+  let out : Array[Byte] = Array::new(capacity=(len / 4) * 3)
+  let mut acc = 0
+  let mut bits = 0
+  for i = 0; i < len; i = i + 1 {
+    let ch = b64.code_unit_at(i).to_int()
+    if ch == 61 {
+      break
+    }
+    let v = b64_val(ch)
+    if v < 0 {
+      continue
+    }
+    acc = (acc << 6) | v
+    bits += 6
+    if bits >= 8 {
+      bits -= 8
+      out.push(((acc >> bits) & 0xff).to_byte())
+      acc = acc & ((1 << bits) - 1)
+    }
+  }
+  @utf8.decode_lossy(Bytes::from_array(out))
+}
+
+///|
 fn install_heme_os_host_functions(
   realm : @heme_renderer.HemeRealm,
   exit_code : Ref[Int?],
@@ -89,6 +168,14 @@ fn install_heme_os_host_functions(
           ).stringify()
         None => "{\"ok\":false}"
       }
+    }
+    if !@fs.path_exists(path) {
+      return "{\"ok\":false}"
+    }
+    try {
+      if !@fs.is_dir(path) { return "{\"ok\":false}" }
+    } catch {
+      _ => return "{\"ok\":false}"
     }
     try {
       let items = @fs.read_dir(path)
@@ -191,6 +278,164 @@ fn install_heme_os_host_functions(
   }))
   ignore((realm.install_host_function)("__emoonMainSha256Hex", fn(text) {
     @host_ffi.sha256_hex(@utf8.encode(text))
+  }))
+  ignore((realm.install_host_function)("__emoonMainHashHex", fn(req_json) {
+    match (try { @json.parse(req_json) } catch { _ => Json::null() }) {
+      Array([String(alg), String(data_b64)]) =>
+        @host_ffi.hash_hex(alg, decode_base64_bytes(data_b64))
+      _ => ""
+    }
+  }))
+  ignore((realm.install_host_function)("__emoonMainHmacHex", fn(req_json) {
+    match (try { @json.parse(req_json) } catch { _ => Json::null() }) {
+      Array([String(alg), String(key_b64), String(data_b64)]) =>
+        @host_ffi.hmac_hex(
+          alg,
+          decode_base64_bytes(key_b64),
+          decode_base64_bytes(data_b64),
+        )
+      _ => ""
+    }
+  }))
+  ignore((realm.install_host_function)("__emoonMainPbkdf2Hex", fn(req_json) {
+    match (try { @json.parse(req_json) } catch { _ => Json::null() }) {
+      Array([
+        String(alg),
+        String(pass_b64),
+        String(salt_b64),
+        Number(iters, ..),
+        Number(keylen, ..),
+      ]) =>
+        @host_ffi.pbkdf2_hex(
+          alg,
+          decode_base64_bytes(pass_b64),
+          decode_base64_bytes(salt_b64),
+          iters.to_int(),
+          keylen.to_int(),
+        )
+      _ => ""
+    }
+  }))
+  ignore((realm.install_host_function)("__emoonMainAesGcm", fn(req_json) {
+    match (try { @json.parse(req_json) } catch { _ => Json::null() }) {
+      Object(obj) => {
+        let encrypt = obj.get("encrypt") is Some(True)
+        let key_b64 = match obj.get("keyB64") {
+          Some(String(s)) => s
+          _ => ""
+        }
+        let iv_b64 = match obj.get("ivB64") {
+          Some(String(s)) => s
+          _ => ""
+        }
+        let aad_b64 = match obj.get("aadB64") {
+          Some(String(s)) => s
+          _ => ""
+        }
+        let data_b64 = match obj.get("dataB64") {
+          Some(String(s)) => s
+          _ => ""
+        }
+        let tag_b64 = match obj.get("tagB64") {
+          Some(String(s)) => s
+          _ => ""
+        }
+        @host_ffi.aes_gcm_json(
+          encrypt,
+          decode_base64_bytes(key_b64),
+          decode_base64_bytes(iv_b64),
+          decode_base64_bytes(aad_b64),
+          decode_base64_bytes(data_b64),
+          decode_base64_bytes(tag_b64),
+        )
+      }
+      _ => "{\"ok\":false,\"error\":\"invalid aes-gcm request\"}"
+    }
+  }))
+  ignore((realm.install_host_function)("__emoonMainAesCbc", fn(req_json) {
+    match (try { @json.parse(req_json) } catch { _ => Json::null() }) {
+      Object(obj) => {
+        let encrypt = obj.get("encrypt") is Some(True)
+        let key_b64 = match obj.get("keyB64") {
+          Some(String(s)) => s
+          _ => ""
+        }
+        let iv_b64 = match obj.get("ivB64") {
+          Some(String(s)) => s
+          _ => ""
+        }
+        let data_b64 = match obj.get("dataB64") {
+          Some(String(s)) => s
+          _ => ""
+        }
+        @host_ffi.aes_cbc_json(
+          encrypt,
+          decode_base64_bytes(key_b64),
+          decode_base64_bytes(iv_b64),
+          decode_base64_bytes(data_b64),
+        )
+      }
+      _ => "{\"ok\":false,\"error\":\"invalid aes-cbc request\"}"
+    }
+  }))
+  ignore((realm.install_host_function)("__emoonMainSafeStorageStatus", fn(app_name) {
+    @host_ffi.safe_storage_status_json(app_name)
+  }))
+  ignore((realm.install_host_function)("__emoonMainSafeStorageEncrypt", fn(req_json) {
+    match (try { @json.parse(req_json) } catch { _ => Json::null() }) {
+      Array([String(app_name), String(plain_b64)]) =>
+        @host_ffi.safe_storage_encrypt_json(app_name, decode_base64_bytes(plain_b64))
+      _ => "{\"ok\":false,\"error\":\"invalid safeStorage encrypt request\"}"
+    }
+  }))
+  ignore((realm.install_host_function)("__emoonMainSafeStorageDecrypt", fn(req_json) {
+    match (try { @json.parse(req_json) } catch { _ => Json::null() }) {
+      Array([String(app_name), String(cipher_b64)]) =>
+        @host_ffi.safe_storage_decrypt_json(app_name, decode_base64_bytes(cipher_b64))
+      _ => "{\"ok\":false,\"error\":\"invalid safeStorage decrypt request\"}"
+    }
+  }))
+  ignore((realm.install_host_function)("__emoonMainHttpStart", fn(req_json) {
+    match (try { @json.parse(req_json) } catch { _ => Json::null() }) {
+      Object(obj) => {
+        let meth = match obj.get("method") {
+          Some(String(s)) => s
+          _ => "GET"
+        }
+        let url = match obj.get("url") {
+          Some(String(s)) => s
+          _ => ""
+        }
+        let headers_json = match obj.get("headersJson") {
+          Some(String(s)) => s
+          _ => "{}"
+        }
+        let body_b64 = match obj.get("bodyB64") {
+          Some(String(s)) => s
+          _ => ""
+        }
+        let timeout_ms = match obj.get("timeoutMs") {
+          Some(Number(n, ..)) => n.to_int()
+          _ => 30000
+        }
+        let follow = !(obj.get("followRedirects") is Some(False))
+        @host_ffi.http_start(
+          meth,
+          url,
+          headers_json,
+          decode_base64_bytes(body_b64),
+          timeout_ms,
+          follow,
+        ).to_string()
+      }
+      _ => "-1"
+    }
+  }))
+  ignore((realm.install_host_function)("__emoonMainHttpPoll", fn(id_str) {
+    @host_ffi.http_poll_json(parse_int_decimal(id_str))
+  }))
+  ignore((realm.install_host_function)("__emoonMainHttpAbort", fn(id_str) {
+    if @host_ffi.http_abort(parse_int_decimal(id_str)) { "true" } else { "false" }
   }))
   ignore((realm.install_host_function)("__emoonMainUtf8ByteLength", fn(text) {
     @utf8.encode(text).length().to_string()
@@ -317,6 +562,9 @@ fn install_heme_os_host_functions(
       Some(b64) => "1" + b64
       None => "0"
     }
+  }))
+  ignore((realm.install_host_function)("__emoonBase64ToUtf8", fn(b64) {
+    decode_base64_to_utf8(b64)
   }))
   ignore((realm.install_host_function)("__emoonMainTcpConnect", fn(req_json) {
     match (try { @json.parse(req_json) } catch { _ => Json::null() }) {

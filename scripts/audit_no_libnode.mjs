@@ -5,10 +5,11 @@
 // Supports `--expect-prohibited` (positive control against default libnode
 // binary) to prove the detector triggers on V8/libnode builds.
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
+import { createInterface } from 'node:readline'
 
 const args = process.argv.slice(2)
 function opt(name, fallback = '') {
@@ -91,9 +92,6 @@ if (isDarwin) {
   assert.notEqual(nmOut.status, null, `nm -C failed to execute: ${nmOut.stderr}`)
   symText = `${nmOut.stdout}\n${nmDynOut.stdout}`
 }
-const stringsOut = runCmd('strings', ['-n', '6', binary])
-assert.equal(stringsOut.status, 0, `strings failed: ${stringsOut.stderr}`)
-
 const symbolFindings = {}
 const stringFindings = {}
 for (const { id, re } of PROHIBITED_PATTERNS) {
@@ -101,13 +99,27 @@ for (const { id, re } of PROHIBITED_PATTERNS) {
   for (const line of symText.split('\n')) {
     if (re.test(line)) symHits++
   }
-  let strHits = 0
-  for (const line of stringsOut.stdout.split('\n')) {
-    if (re.test(line)) strHits++
-  }
   if (symHits > 0) symbolFindings[id] = symHits
-  if (strHits > 0) stringFindings[id] = strHits
 }
+
+// Packed single binaries can contain hundreds of megabytes of application
+// strings. Stream `strings` instead of buffering its entire stdout.
+const stringsProc = spawn('strings', ['-n', '6', binary], { stdio: ['ignore', 'pipe', 'pipe'] })
+let stringsStderr = ''
+stringsProc.stderr.setEncoding('utf8')
+stringsProc.stderr.on('data', (chunk) => { stringsStderr += chunk })
+const stringsExit = new Promise((resolveExit) => {
+  stringsProc.on('error', (err) => resolveExit({ status: null, error: err }))
+  stringsProc.on('close', (status) => resolveExit({ status }))
+})
+const stringLines = createInterface({ input: stringsProc.stdout, crlfDelay: Infinity })
+for await (const line of stringLines) {
+  for (const { id, re } of PROHIBITED_PATTERNS) {
+    if (re.test(line)) stringFindings[id] = (stringFindings[id] ?? 0) + 1
+  }
+}
+const stringsResult = await stringsExit
+assert.equal(stringsResult.status, 0, `strings failed: ${stringsStderr || stringsResult.error?.message || ''}`)
 
 const totalFindings =
   prohibitedLdd.length +

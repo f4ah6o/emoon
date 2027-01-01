@@ -1,8 +1,8 @@
 # Linux x86-64: 単体バイナリ構築と梱包ガイド（Pure MoonBit `heme`）
 
-## ランタイムの再ビルド（CMake / libnode / V8 不要）
+## ランタイムの再ビルド（CMake / C++ / libnode / V8 不要）
 
-リポジトリ直下で実行する。MoonBit、C/C++ コンパイラ（`cc` / `c++`、`native/packed` 展開器用）・binutils・`make`、X11 / EGL / GLESv2 / xkbcommon / Pango / Fontconfig / OpenSSL / zstd の開発ファイルが必要。`libnode` / V8 / QuickJS は不要（`host_ffi` は純粋 C11 POSIX のみ）。
+リポジトリ直下で実行する。MoonBit、C11 コンパイラ（`cc` のみ、`native/packed` 展開器も純粋 C11 で `c++` / `libstdc++` 不要）・binutils・`make`、X11 / Wayland (`libwayland-dev`) / EGL / GLESv2 / xkbcommon / Pango / Fontconfig / OpenSSL / zstd の開発ファイルが必要。`libnode` / V8 / QuickJS は不要（`host_ffi` と `native/packed` 展開器は純粋 C11 のみ）。
 
 ```sh
 bash scripts/bootstrap_workspace.sh --mode locked --lock "$PWD/integration.lock.json"
@@ -11,15 +11,16 @@ bash scripts/build_linux_runtime.sh "$BUILD"
 EMOON="$BUILD/moon/native/release/build/f4ah6o/emoon/cmd/emoon/emoon.exe"
 ldd "$EMOON"
 node scripts/audit_no_libnode.mjs --binary "$EMOON"
+node scripts/audit_no_cpp_runtime.mjs --binary "$EMOON"
 ```
 
 スクリプトは新規ディレクトリに MoonBit の成果物をビルドし、最小マニフェスト検証と `--self-test` を実行する。
 
 ## 実行環境
 
-- X11 に接続可能なユーザーセッションが必要（CI 検証は Xvfb 上の software EGL/GLESv2 を使用）。
-- ランタイム本体の動的リンクは標準的な Linux デスクトップ共有ライブラリ（glibc, X11, EGL/GLESv2, xkbcommon, Pango, Fontconfig, OpenSSL, zstd 等、`native/packed` 用 `libstdc++`）のみ。`libnode` / `libv8` / `libquickjs` はリンクしない。
-- 再ビルド時は `ldd` と `node scripts/audit_no_libnode.mjs --binary "$EMOON"` で禁止依存ゼロを確認する。
+- X11 またはネイティブ Wayland に接続可能なユーザーセッションが必要（CI 検証は Xvfb 上の software EGL/GLESv2 および headless Weston を使用）。
+- ランタイム本体の動的リンクは標準的な Linux デスクトップ共有ライブラリ（glibc, X11, Wayland, EGL/GLESv2, xkbcommon, Pango, Fontconfig, OpenSSL, zstd 等）のみ。`libnode` / `libv8` / `libquickjs` および C++ ランタイム（`libstdc++` / `libc++`）はリンクしない。
+- 再ビルド時は `ldd`、`node scripts/audit_no_libnode.mjs --binary "$EMOON"`、および `node scripts/audit_no_cpp_runtime.mjs --binary "$EMOON"` で禁止依存ゼロを確認する。
 
 ## アプリ配布ルートの梱包
 

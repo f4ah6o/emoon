@@ -496,7 +496,8 @@ pub fn esm_transform_js() -> String {
     #|  function isIdentChar(ch) {
     #|    if (!ch) return false;
     #|    const c = ch.charCodeAt(0);
-    #|    return (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95 || c === 36;
+    #|    if (c < 128) return (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95 || c === 36;
+    #|    return c !== 0xa0 && c !== 0xfeff && c !== 0x2028 && c !== 0x2029 && !(c >= 0x2000 && c <= 0x200b);
     #|  }
     #|  function skipTemplate(src, i) {
     #|    i++; // `
@@ -727,7 +728,7 @@ pub fn esm_transform_js() -> String {
     #|    }
     #|    return names;
     #|  }
-    #|  function transformEsm(source, modUrl, isNested) {
+    #|  function transformEsm(source, modUrl, isNested, isEntry) {
     #|    let out = '';
     #|    let i = 0;
     #|    const n = source.length;
@@ -962,7 +963,7 @@ pub fn esm_transform_js() -> String {
     #|        if (source.startsWith('import', i) && !isIdentChar(source[i + 6])) {
     #|          let p = skipWs(i + 6);
     #|          if (source[p] === '.' && source.startsWith('meta', p + 1) && !isIdentChar(source[p + 5])) {
-    #|            out += '({url:' + urlLit + '})';
+    #|            out += '({url:' + urlLit + ',main:' + (isEntry ? 'true' : 'false') + '})';
     #|            i = p + 5;
     #|            prevTok = ')';
     #|            prevParenCtrl = false;
@@ -1017,7 +1018,7 @@ pub fn esm_transform_js() -> String {
     #|                let repl = 'const ' + mvar + '=__emoonImport(' + urlLit + ',' + spec + ');';
     #|                let rest = clause;
     #|                if (rest.startsWith('*')) {
-    #|                  const m = /^\*\s*as\s+([A-Za-z_$][\w$]*)$/.exec(rest);
+    #|                  const m = /^\*\s*as\s+([A-Za-z_$\u00a1-\uffff][\w$\u00a1-\uffff]*)$/.exec(rest);
     #|                  if (m) repl += 'const ' + m[1] + '=' + mvar + ';';
     #|                } else if (rest.startsWith('{')) {
     #|                  const inner = rest.slice(1, rest.lastIndexOf('}'));
@@ -1033,7 +1034,7 @@ pub fn esm_transform_js() -> String {
     #|                    repl += 'const ' + defName + '=' + mvar + '.default;';
     #|                    const tail = rest.slice(comma + 1).trim();
     #|                    if (tail.startsWith('*')) {
-    #|                      const m = /^\*\s*as\s+([A-Za-z_$][\w$]*)$/.exec(tail);
+    #|                      const m = /^\*\s*as\s+([A-Za-z_$\u00a1-\uffff][\w$\u00a1-\uffff]*)$/.exec(tail);
     #|                      if (m) repl += 'const ' + m[1] + '=' + mvar + ';';
     #|                    } else if (tail.startsWith('{')) {
     #|                      const inner = tail.slice(1, tail.lastIndexOf('}'));
@@ -1055,7 +1056,7 @@ pub fn esm_transform_js() -> String {
     #|          let p = skipWs(i + 6);
     #|          if (source.startsWith('default', p) && !isIdentChar(source[p + 7])) {
     #|            const afterDef = skipWs(p + 7);
-    #|            const fnM = /^(async\s+function\s*\*?|function\s*\*?|class)\s+([A-Za-z_$][\w$]*)/.exec(source.slice(afterDef, afterDef + 128));
+    #|            const fnM = /^(async\s+function\s*\*?|function\s*\*?|class)\s+([A-Za-z_$\u00a1-\uffff][\w$\u00a1-\uffff]*)/.exec(source.slice(afterDef, afterDef + 128));
     #|            if (fnM) {
     #|              deferredExports.push('__exports.default=' + fnM[2] + ';');
     #|              i = afterDef;
@@ -1148,7 +1149,7 @@ pub fn esm_transform_js() -> String {
     #|              }
     #|            }
     #|          }
-    #|          const fnClassM = /^(async\s+function\s*\*?|function\s*\*?|class)\s+([A-Za-z_$][\w$]*)/.exec(source.slice(p, p + 128));
+    #|          const fnClassM = /^(async\s+function\s*\*?|function\s*\*?|class)\s+([A-Za-z_$\u00a1-\uffff][\w$\u00a1-\uffff]*)/.exec(source.slice(p, p + 128));
     #|          if (fnClassM) {
     #|            deferredExports.push('__exports[' + JSON.stringify(fnClassM[2]) + ']=' + fnClassM[2] + ';');
     #|            i = p;
@@ -1215,6 +1216,7 @@ fn esm_runner_bootstrap_js() -> String {
     #|  delete globalThis.__emoonEsmResolve;
     #|  if (typeof rawResolve !== 'function') throw Error('Missing __emoonEsmResolve host hook');
     #|  const modCache = Object.create(null);
+    #|  let entryModuleUrl = null;
   let tail =
     #|  function runModule(url, source) {
     #|    const key = String(url || '<module>');
@@ -1223,7 +1225,8 @@ fn esm_runner_bootstrap_js() -> String {
     #|    }
     #|    const exportsObj = Object.create(null);
     #|    modCache[key] = exportsObj;
-    #|    const body = transformEsm(String(source || ''), key);
+    #|    if (entryModuleUrl === null) entryModuleUrl = key;
+    #|    const body = transformEsm(String(source || ''), key, false, entryModuleUrl === key);
     #|    const fn = new Function('__exports', '__emoonImport', '__emoonDynImport', body);
     #|    fn(exportsObj, importSync, importAsync);
     #|    return exportsObj;

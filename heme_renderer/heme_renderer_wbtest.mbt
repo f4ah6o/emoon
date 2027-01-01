@@ -114,7 +114,7 @@ test "heme renderer realm supports ES modules (named, default, namespace, re-exp
       "file:///app/index.js",
       "./math.js",
       "file:///app/math.js",
-      "export const base = 40; export function add(a, b) { return a + b; } export default 'math-default';",
+      "export const base = 40; export const mathMain = import.meta.main; export function add(a, b) { return a + b; } export default 'math-default';",
     )
       is Ok(_),
   )
@@ -132,7 +132,7 @@ test "heme renderer realm supports ES modules (named, default, namespace, re-exp
       "file:///app/reexport.js",
       "./math.js",
       "file:///app/math.js",
-      "export const base = 40; export function add(a, b) { return a + b; } export default 'math-default';",
+      "export const base = 40; export const mathMain = import.meta.main; export function add(a, b) { return a + b; } export default 'math-default';",
     )
       is Ok(_),
   )
@@ -146,13 +146,15 @@ test "heme renderer realm supports ES modules (named, default, namespace, re-exp
       is Ok(_),
   )
   let entry =
-    #|import defName, { add } from './math.js';
+    #|import defName, { add, mathMain } from './math.js';
     #|import * as re from './reexport.js';
     #|globalThis.__esmResult = {
     #|  defName,
     #|  sum: add(re.baseVal, 2),
     #|  tag: re.tag,
     #|  metaUrl: import.meta.url,
+    #|  metaMain: import.meta.main,
+    #|  depMain: mathMain,
     #|};
     #|import('./lazy.js').then(m => { globalThis.__esmLazy = m.loaded; });
   match (realm.eval_module)(entry, "file:///app/index.js") {
@@ -175,6 +177,14 @@ test "heme renderer realm supports ES modules (named, default, namespace, re-exp
   assert_eq(
     (realm.eval_json)("globalThis.__esmResult.metaUrl", "<check>"),
     Some("\"file:///app/index.js\""),
+  )
+  assert_eq(
+    (realm.eval_json)("globalThis.__esmResult.metaMain", "<check>"),
+    Some("true"),
+  )
+  assert_eq(
+    (realm.eval_json)("globalThis.__esmResult.depMain", "<check>"),
+    Some("false"),
   )
   assert_eq(
     (realm.eval_json)("globalThis.__esmLazy", "<check>"),

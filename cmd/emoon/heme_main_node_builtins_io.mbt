@@ -85,6 +85,8 @@ fn heme_main_node_builtins_io_js() -> String {
   #|
   #|  globalThis.__emoonMainPollFds = () => false;
   #|  globalThis.__emoonMainHasActiveFds = () => false;
+  #|  globalThis.__emoonMainPollAsync = () => false;
+  #|  globalThis.__emoonMainHasAsyncWork = () => false;
   #|  let _extraBuiltinsCache = null;
   #|  function loadExtraBuiltins() {
   #|    if (_extraBuiltinsCache) return _extraBuiltinsCache;
@@ -95,6 +97,9 @@ fn heme_main_node_builtins_io_js() -> String {
   #|      'rawSpawnSync', 'rawSpawnAsync', 'rawWaitpid', 'rawKill',
   #|      'rawFdRead', 'rawFdWrite', 'rawFdClose',
   #|      'rawFdReadB64', 'rawFdWriteB64', 'rawFsReadB64', 'rawTcpConnect',
+  #|      'rawRandomHex', 'rawSha256Hex', 'rawHashHex', 'rawHmacHex', 'rawPbkdf2Hex',
+  #|      'rawAesGcm', 'rawAesCbc',
+  #|      'rawHttpStart', 'rawHttpPoll', 'rawHttpAbort',
   #|      rawGetNodeExtraBuiltinsJs('')
   #|    );
   #|    _extraBuiltinsCache = factory(
@@ -102,7 +107,10 @@ fn heme_main_node_builtins_io_js() -> String {
   #|      fsMod, osMod, envObj, formatArg, nowMs, fileURLToPath,
   #|      rawSpawnSync, rawSpawnAsync, rawWaitpid, rawKill,
   #|      rawFdRead, rawFdWrite, rawFdClose,
-  #|      rawFdReadB64, rawFdWriteB64, rawFsReadB64, rawTcpConnect
+  #|      rawFdReadB64, rawFdWriteB64, rawFsReadB64, rawTcpConnect,
+  #|      rawRandomHex, rawSha256Hex, rawHashHex, rawHmacHex, rawPbkdf2Hex,
+  #|      rawAesGcm, rawAesCbc,
+  #|      rawHttpStart, rawHttpPoll, rawHttpAbort
   #|    );
   #|    return _extraBuiltinsCache;
   #|  }
@@ -296,6 +304,49 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|  }
         #|  class PassThrough extends Transform {}
         #|  Stream.Stream = Stream;
+        #|  Readable.fromWeb = function fromWeb(webStream) {
+        #|    const r = new Readable();
+        #|    r.readableEnded = false;
+        #|    if (!webStream || typeof webStream.getReader !== 'function') {
+        #|      setTimeout(() => { r.readableEnded = true; r.push(null); r.emit('close'); }, 0);
+        #|      return r;
+        #|    }
+        #|    const reader = webStream.getReader();
+        #|    let closed = false;
+        #|    const origDestroy = r.destroy.bind(r);
+        #|    r.destroy = (err) => {
+        #|      closed = true;
+        #|      if (typeof reader.cancel === 'function') {
+        #|        try { Promise.resolve(reader.cancel()).catch(() => {}); } catch {}
+        #|      }
+        #|      return origDestroy(err);
+        #|    };
+        #|    const pump = () => {
+        #|      if (closed) return;
+        #|      Promise.resolve(reader.read()).then(
+        #|        (step) => {
+        #|          if (closed) return;
+        #|          if (!step || step.done) {
+        #|            r.readableEnded = true;
+        #|            r.push(null);
+        #|            r.emit('close');
+        #|            return;
+        #|          }
+        #|          const val = step.value;
+        #|          const buf = BufferImpl.isBuffer(val)
+        #|            ? val
+        #|            : (val instanceof Uint8Array ? BufferImpl.from(val) : BufferImpl.from(String(val)));
+        #|          r.push(buf);
+        #|          pump();
+        #|        },
+        #|        (err) => {
+        #|          if (!closed) r.destroy(err);
+        #|        },
+        #|      );
+        #|    };
+        #|    setTimeout(pump, 0);
+        #|    return r;
+        #|  };
         #|  Stream.Readable = Readable;
         #|  Stream.Writable = Writable;
         #|  Stream.Duplex = Duplex;
@@ -480,18 +531,30 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|        o = args;
         #|        if (typeof opts === 'function') callback = opts;
         #|      }
-        #|      const child = new EventEmitter();
-        #|      setTimeout(() => {
-        #|        const r = runSpawnSync(exe, a, { encoding: 'utf8', ...o });
-        #|        let err = r.error || null;
-        #|        if (!err && r.status !== 0) {
-        #|          err = new Error(`Command failed: ${exe} (status=${r.status})`);
-        #|          err.code = r.status;
+        #|      const child = childProcessMod.spawn(exe, a, o);
+        #|      const outChunks = [];
+        #|      const errChunks = [];
+        #|      let spawnErr = null;
+        #|      let settled = false;
+        #|      const enc = o && o.encoding && o.encoding !== 'buffer' ? String(o.encoding) : 'utf8';
+        #|      child.stdout.on('data', (c) => outChunks.push(BufferImpl.isBuffer(c) ? c : BufferImpl.from(c)));
+        #|      child.stderr.on('data', (c) => errChunks.push(BufferImpl.isBuffer(c) ? c : BufferImpl.from(c)));
+        #|      child.on('error', (err) => { spawnErr = err; });
+        #|      child.on('close', (code, signal) => {
+        #|        if (settled) return;
+        #|        settled = true;
+        #|        const outBuf = BufferImpl.concat(outChunks);
+        #|        const errBuf = BufferImpl.concat(errChunks);
+        #|        const stdout = enc === 'buffer' ? outBuf : outBuf.toString(enc);
+        #|        const stderr = enc === 'buffer' ? errBuf : errBuf.toString(enc);
+        #|        let err = spawnErr;
+        #|        if (!err && (code !== 0 || signal)) {
+        #|          err = new Error(`Command failed: ${exe} (status=${code}, signal=${signal})`);
+        #|          err.code = code;
+        #|          err.signal = signal;
         #|        }
-        #|        if (typeof callback === 'function') callback(err, r.stdout, r.stderr);
-        #|        child.emit('exit', r.status, r.signal);
-        #|        child.emit('close', r.status, r.signal);
-        #|      }, 0);
+        #|        if (typeof callback === 'function') callback(err, stdout, stderr);
+        #|      });
         #|      return child;
         #|    },
         #|    spawn(exe, args, opts) {
@@ -547,9 +610,13 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|        useIpc,
         #|      })));
         #|      if (!raw || !raw.ok) {
+        #|        child.stdin = new Writable({ write(_c, _e, cb) { cb(); } });
+        #|        child.stdio[0] = child.stdin;
         #|        child.kill = () => false;
         #|        setTimeout(() => {
-        #|          child.emit('error', new Error(String((raw && raw.error) || `spawn ${exe} failed`)));
+        #|          const err = new Error(String((raw && raw.error) || `spawn ${exe} failed`));
+        #|          if (raw && raw.code) err.code = String(raw.code);
+        #|          child.emit('error', err);
         #|          child.emit('close', null, null);
         #|        }, 0);
         #|        return child;
@@ -697,10 +764,59 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|    return (...args) => new Promise((res, rej) => fn(...args, (e, v) => (e ? rej(e) : res(v))));
         #|  }
         #|  utilPromisify.custom = promisifyCustom;
+        #|  function utilParseArgs(config = {}) {
+        #|    const argv = Array.isArray(config.args) ? config.args.map(String) : (globalThis.process ? globalThis.process.argv.slice(2) : []);
+        #|    const options = config.options || {};
+        #|    const strict = config.strict !== false;
+        #|    const allowPositionals = Boolean(config.allowPositionals);
+        #|    const values = Object.create(null);
+        #|    const positionals = [];
+        #|    for (let i = 0; i < argv.length; i++) {
+        #|      const arg = argv[i];
+        #|      if (arg === '--') { positionals.push(...argv.slice(i + 1)); break; }
+        #|      if (arg.startsWith('--') && arg.length > 2) {
+        #|        const eq = arg.indexOf('=');
+        #|        const name = eq >= 0 ? arg.slice(2, eq) : arg.slice(2);
+        #|        const inline = eq >= 0 ? arg.slice(eq + 1) : undefined;
+        #|        const opt = options[name];
+        #|        if (!opt) {
+        #|          if (strict) { const e = new Error(`Unknown option '--${name}'`); e.code = 'ERR_PARSE_ARGS_UNKNOWN_OPTION'; throw e; }
+        #|          continue;
+        #|        }
+        #|        let value = inline;
+        #|        if (opt.type === 'boolean') value = inline === undefined ? true : inline !== 'false';
+        #|        else if (value === undefined) {
+        #|          if (i + 1 >= argv.length) { const e = new Error(`Option '--${name}' argument missing`); e.code = 'ERR_PARSE_ARGS_INVALID_OPTION_VALUE'; throw e; }
+        #|          value = argv[++i];
+        #|        }
+        #|        if (opt.multiple) { if (!Array.isArray(values[name])) values[name] = []; values[name].push(value); }
+        #|        else values[name] = value;
+        #|      } else if (arg.startsWith('-') && arg.length > 1 && arg !== '-') {
+        #|        const name = arg.slice(1);
+        #|        const opt = options[name];
+        #|        if (!opt) {
+        #|          if (strict) { const e = new Error(`Unknown option '${arg}'`); e.code = 'ERR_PARSE_ARGS_UNKNOWN_OPTION'; throw e; }
+        #|          continue;
+        #|        }
+        #|        let value = true;
+        #|        if (opt.type !== 'boolean') {
+        #|          if (i + 1 >= argv.length) { const e = new Error(`Option '${arg}' argument missing`); e.code = 'ERR_PARSE_ARGS_INVALID_OPTION_VALUE'; throw e; }
+        #|          value = argv[++i];
+        #|        }
+        #|        if (opt.multiple) { if (!Array.isArray(values[name])) values[name] = []; values[name].push(value); }
+        #|        else values[name] = value;
+        #|      } else {
+        #|        if (!allowPositionals && strict) { const e = new Error(`Unexpected argument '${arg}'`); e.code = 'ERR_PARSE_ARGS_UNEXPECTED_POSITIONAL'; throw e; }
+        #|        positionals.push(arg);
+        #|      }
+        #|    }
+        #|    return { values, positionals };
+        #|  }
         #|  const utilMod = {
         #|    format: (...a) => a.map(formatArg).join(' '),
         #|    inspect: utilInspect,
         #|    promisify: utilPromisify,
+        #|    parseArgs: utilParseArgs,
         #|    callbackify: (fn) => (...args) => {
         #|      const cb = args.pop();
         #|      Promise.resolve().then(() => fn(...args)).then((v) => cb(null, v), (e) => cb(e));
@@ -783,7 +899,8 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|  function bytesToBase64(u8) {
         #|    const len = u8.length;
         #|    if (len === 0) return '';
-        #|    let out = '';
+        #|    const parts = [];
+        #|    let chunk = '';
         #|    for (let i = 0; i < len; i += 3) {
         #|      const a = u8[i];
         #|      const hasB = i + 1 < len;
@@ -791,11 +908,13 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|      const hasC = i + 2 < len;
         #|      const c = hasC ? u8[i + 2] : 0;
         #|      const v = (a << 16) | (b << 8) | c;
-        #|      out += _b64Alphabet[(v >> 18) & 63] + _b64Alphabet[(v >> 12) & 63]
+        #|      chunk += _b64Alphabet[(v >> 18) & 63] + _b64Alphabet[(v >> 12) & 63]
         #|        + (hasB ? _b64Alphabet[(v >> 6) & 63] : '=')
         #|        + (hasC ? _b64Alphabet[v & 63] : '=');
+        #|      if (chunk.length >= 4096) { parts.push(chunk); chunk = ''; }
         #|    }
-        #|    return out;
+        #|    if (chunk.length > 0) parts.push(chunk);
+        #|    return parts.join('');
         #|  }
         #|  function toByteBuf(chunk, enc) {
         #|    if (BufferImpl.isBuffer(chunk)) return chunk;
@@ -987,8 +1106,10 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|              }
         #|              nl = p.ipcBuf.indexOf('\n');
         #|            }
-        #|          } else {
+        #|          } else if (res[0] === 'E') {
         #|            p.closeIpc();
+        #|            break;
+        #|          } else {
         #|            break;
         #|          }
         #|        }
@@ -1411,12 +1532,375 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|    get: httpGet,
         #|    createServer: () => { throw unimplementedErr('node:http.createServer'); },
         #|  };
+        #|  function toCryptoBuf(data, enc) {
+        #|    if (BufferImpl.isBuffer(data)) return data;
+        #|    if (data instanceof Uint8Array) return BufferImpl.from(data);
+        #|    if (ArrayBuffer.isView(data)) return BufferImpl.from(new Uint8Array(data.buffer, data.byteOffset, data.byteLength));
+        #|    if (data instanceof ArrayBuffer) return BufferImpl.from(new Uint8Array(data));
+        #|    return BufferImpl.from(String(data == null ? '' : data), enc || 'utf8');
+        #|  }
+        #|  function formatDigest(hex, enc) {
+        #|    if (enc === 'hex') return hex;
+        #|    if (enc === 'base64') return BufferImpl.from(hex, 'hex').toString('base64');
+        #|    if (enc === 'base64url') return BufferImpl.from(hex, 'hex').toString('base64url');
+        #|    return BufferImpl.from(hex, 'hex');
+        #|  }
+        #|  const cryptoMod = {
+        #|    randomBytes(size) {
+        #|      const n = Number(size) || 0;
+        #|      if (n <= 0) return BufferImpl.alloc(0);
+        #|      const hex = rawRandomHex(String(n));
+        #|      if (!hex || hex.length !== n * 2) throw new Error('emoon: OS CSPRNG failed');
+        #|      return BufferImpl.from(hex, 'hex');
+        #|    },
+        #|    getRandomValues(typedArray) {
+        #|      if (!typedArray || !ArrayBuffer.isView(typedArray)) {
+        #|        throw new TypeError('The "typedArray" argument must be an instance of TypedArray');
+        #|      }
+        #|      if (typedArray instanceof DataView || typedArray instanceof Float32Array || typedArray instanceof Float64Array) {
+        #|        throw new TypeError('The "typedArray" argument must be an integer TypedArray');
+        #|      }
+        #|      const byteLen = typedArray.byteLength;
+        #|      if (byteLen > 65536) throw new RangeError('The ArrayBufferView byte length exceeds 65536');
+        #|      if (byteLen > 0) {
+        #|        const bytes = cryptoMod.randomBytes(byteLen);
+        #|        new Uint8Array(typedArray.buffer, typedArray.byteOffset, byteLen).set(bytes);
+        #|      }
+        #|      return typedArray;
+        #|    },
+        #|    randomUUID() {
+        #|      const b = cryptoMod.randomBytes(16);
+        #|      b[6] = (b[6] & 0x0f) | 0x40;
+        #|      b[8] = (b[8] & 0x3f) | 0x80;
+        #|      const h = b.toString('hex');
+        #|      return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20, 32)}`;
+        #|    },
+        #|    createHash(alg) {
+        #|      const a = String(alg || '').toLowerCase();
+        #|      const chunks = [];
+        #|      return {
+        #|        update(data, enc) {
+        #|          chunks.push(toCryptoBuf(data, enc));
+        #|          return this;
+        #|        },
+        #|        digest(enc) {
+        #|          const all = BufferImpl.concat(chunks);
+        #|          let hex = '';
+        #|          if (typeof rawHashHex === 'function') {
+        #|            hex = rawHashHex(JSON.stringify([a, all.toString('base64')]));
+        #|          } else if (a === 'sha256' || a === 'sha-256') {
+        #|            hex = rawSha256Hex(all.toString('utf8'));
+        #|          }
+        #|          if (!hex) {
+        #|            const err = new Error(`emoon: unsupported hash algorithm '${alg}'`);
+        #|            err.code = 'EMOON_UNSUPPORTED_HASH';
+        #|            throw err;
+        #|          }
+        #|          return formatDigest(hex, enc);
+        #|        },
+        #|      };
+        #|    },
+        #|    createHmac(alg, key) {
+        #|      const a = String(alg || '').toLowerCase();
+        #|      const keyBuf = toCryptoBuf(key);
+        #|      const chunks = [];
+        #|      return {
+        #|        update(data, enc) {
+        #|          chunks.push(toCryptoBuf(data, enc));
+        #|          return this;
+        #|        },
+        #|        digest(enc) {
+        #|          const all = BufferImpl.concat(chunks);
+        #|          const hex = typeof rawHmacHex === 'function'
+        #|            ? rawHmacHex(JSON.stringify([a, keyBuf.toString('base64'), all.toString('base64')]))
+        #|            : '';
+        #|          if (!hex) {
+        #|            const err = new Error(`emoon: unsupported hmac algorithm '${alg}'`);
+        #|            err.code = 'EMOON_UNSUPPORTED_HMAC';
+        #|            throw err;
+        #|          }
+        #|          return formatDigest(hex, enc);
+        #|        },
+        #|      };
+        #|    },
+        #|    pbkdf2Sync(password, salt, iterations, keylen, digest = 'sha1') {
+        #|      const pBuf = toCryptoBuf(password);
+        #|      const sBuf = toCryptoBuf(salt);
+        #|      const hex = typeof rawPbkdf2Hex === 'function'
+        #|        ? rawPbkdf2Hex(JSON.stringify([String(digest || 'sha1').toLowerCase(), pBuf.toString('base64'), sBuf.toString('base64'), Number(iterations) || 1, Number(keylen) || 32]))
+        #|        : '';
+        #|      if (!hex) throw new Error(`emoon: pbkdf2 failed for digest '${digest}'`);
+        #|      return BufferImpl.from(hex, 'hex');
+        #|    },
+        #|    pbkdf2(password, salt, iterations, keylen, digest, cb) {
+        #|      if (typeof digest === 'function') { cb = digest; digest = 'sha1'; }
+        #|      setTimeout(() => {
+        #|        try {
+        #|          const out = cryptoMod.pbkdf2Sync(password, salt, iterations, keylen, digest);
+        #|          if (typeof cb === 'function') cb(null, out);
+        #|        } catch (err) {
+        #|          if (typeof cb === 'function') cb(err);
+        #|        }
+        #|      }, 0);
+        #|    },
+        #|    createCipheriv(alg, key, iv) {
+        #|      const a = String(alg || '').toLowerCase();
+        #|      const isGcm = a === 'aes-128-gcm' || a === 'aes-192-gcm' || a === 'aes-256-gcm';
+        #|      const isCbc = a === 'aes-128-cbc' || a === 'aes-192-cbc' || a === 'aes-256-cbc';
+        #|      if (!isGcm && !isCbc) throw new Error(`emoon: unsupported cipher '${alg}'`);
+        #|      const keyBuf = toCryptoBuf(key);
+        #|      const ivBuf = toCryptoBuf(iv);
+        #|      let aadBuf = BufferImpl.alloc(0);
+        #|      const chunks = [];
+        #|      let authTag = null;
+        #|      return {
+        #|        setAAD(buf) { aadBuf = toCryptoBuf(buf); return this; },
+        #|        update(data, inEnc, outEnc) {
+        #|          chunks.push(toCryptoBuf(data, inEnc));
+        #|          return outEnc ? '' : BufferImpl.alloc(0);
+        #|        },
+        #|        final(outEnc) {
+        #|          const plain = BufferImpl.concat(chunks);
+        #|          let res;
+        #|          if (isGcm) {
+        #|            res = JSON.parse(rawAesGcm(JSON.stringify({
+        #|              encrypt: true,
+        #|              keyB64: keyBuf.toString('base64'),
+        #|              ivB64: ivBuf.toString('base64'),
+        #|              aadB64: aadBuf.toString('base64'),
+        #|              dataB64: plain.toString('base64'),
+        #|              tagB64: '',
+        #|            })));
+        #|          } else {
+        #|            res = JSON.parse(rawAesCbc(JSON.stringify({
+        #|              encrypt: true,
+        #|              keyB64: keyBuf.toString('base64'),
+        #|              ivB64: ivBuf.toString('base64'),
+        #|              dataB64: plain.toString('base64'),
+        #|            })));
+        #|          }
+        #|          if (!res || !res.ok) throw new Error((res && res.error) || `emoon: cipher '${alg}' failed`);
+        #|          if (isGcm) authTag = BufferImpl.from(res.tagB64 || '', 'base64');
+        #|          const out = BufferImpl.from(res.dataB64 || '', 'base64');
+        #|          return outEnc ? out.toString(outEnc) : out;
+        #|        },
+        #|        getAuthTag() {
+        #|          if (!authTag) throw new Error('Attempting to get auth tag in unsupported state');
+        #|          return authTag;
+        #|        },
+        #|      };
+        #|    },
+        #|    createDecipheriv(alg, key, iv) {
+        #|      const a = String(alg || '').toLowerCase();
+        #|      const isGcm = a === 'aes-128-gcm' || a === 'aes-192-gcm' || a === 'aes-256-gcm';
+        #|      const isCbc = a === 'aes-128-cbc' || a === 'aes-192-cbc' || a === 'aes-256-cbc';
+        #|      if (!isGcm && !isCbc) throw new Error(`emoon: unsupported decipher '${alg}'`);
+        #|      const keyBuf = toCryptoBuf(key);
+        #|      const ivBuf = toCryptoBuf(iv);
+        #|      let aadBuf = BufferImpl.alloc(0);
+        #|      let tagBuf = BufferImpl.alloc(0);
+        #|      const chunks = [];
+        #|      return {
+        #|        setAAD(buf) { aadBuf = toCryptoBuf(buf); return this; },
+        #|        setAuthTag(buf) { tagBuf = toCryptoBuf(buf); return this; },
+        #|        update(data, inEnc, outEnc) {
+        #|          chunks.push(toCryptoBuf(data, inEnc));
+        #|          return outEnc ? '' : BufferImpl.alloc(0);
+        #|        },
+        #|        final(outEnc) {
+        #|          const cipher = BufferImpl.concat(chunks);
+        #|          let res;
+        #|          if (isGcm) {
+        #|            res = JSON.parse(rawAesGcm(JSON.stringify({
+        #|              encrypt: false,
+        #|              keyB64: keyBuf.toString('base64'),
+        #|              ivB64: ivBuf.toString('base64'),
+        #|              aadB64: aadBuf.toString('base64'),
+        #|              dataB64: cipher.toString('base64'),
+        #|              tagB64: tagBuf.toString('base64'),
+        #|            })));
+        #|          } else {
+        #|            res = JSON.parse(rawAesCbc(JSON.stringify({
+        #|              encrypt: false,
+        #|              keyB64: keyBuf.toString('base64'),
+        #|              ivB64: ivBuf.toString('base64'),
+        #|              dataB64: cipher.toString('base64'),
+        #|            })));
+        #|          }
+        #|          if (!res || !res.ok) throw new Error((res && res.error) || `emoon: decipher '${alg}' failed`);
+        #|          const out = BufferImpl.from(res.dataB64 || '', 'base64');
+        #|          return outEnc ? out.toString(outEnc) : out;
+        #|        },
+        #|      };
+        #|    },
+        #|    timingSafeEqual(a, b) {
+        #|      const ba = toCryptoBuf(a);
+        #|      const bb = toCryptoBuf(b);
+        #|      if (ba.length !== bb.length) throw new RangeError('Input buffers must have the same byte length');
+        #|      let diff = 0;
+        #|      for (let i = 0; i < ba.length; i++) diff |= ba[i] ^ bb[i];
+        #|      return diff === 0;
+        #|    },
+        #|  };
+        #|  cryptoMod.webcrypto = {
+        #|    getRandomValues: (arr) => cryptoMod.getRandomValues(arr),
+        #|    randomUUID: () => cryptoMod.randomUUID(),
+        #|  };
+        #|  const activeHttpReqs = new Map();
+        #|  globalThis.__emoonMainHasAsyncWork = () => activeHttpReqs.size > 0;
+        #|  globalThis.__emoonMainPollAsync = () => {
+        #|    if (activeHttpReqs.size === 0 || typeof rawHttpPoll !== 'function') return false;
+        #|    let did = false;
+        #|    for (const [id, entry] of [...activeHttpReqs.entries()]) {
+        #|      const raw = JSON.parse(rawHttpPoll(String(id)));
+        #|      if (!raw || !raw.done) continue;
+        #|      did = true;
+        #|      activeHttpReqs.delete(id);
+        #|      if (entry.signal && entry.onAbort) {
+        #|        entry.signal.removeEventListener('abort', entry.onAbort);
+        #|      }
+        #|      if (entry.aborted) continue;
+        #|      if (raw.ok) {
+        #|        entry.resolve(raw);
+        #|      } else {
+        #|        entry.reject(new Error(String(raw.error || 'emoon: HTTP request failed')));
+        #|      }
+        #|    }
+        #|    return did;
+        #|  };
+        #|  function startNativeHttp({ method = 'GET', url, headers = {}, body = null, timeoutMs = 30000, followRedirects = true, signal = null }) {
+        #|    return new Promise((resolve, reject) => {
+        #|      if (typeof rawHttpStart !== 'function') {
+        #|        reject(unimplementedErr('native HTTP client'));
+        #|        return;
+        #|      }
+        #|      if (signal && signal.aborted) {
+        #|        reject(signal.reason || Object.assign(new Error('This operation was aborted'), { name: 'AbortError' }));
+        #|        return;
+        #|      }
+        #|      const hdrObj = {};
+        #|      if (headers && typeof headers.forEach === 'function') {
+        #|        headers.forEach((v, k) => { hdrObj[String(k)] = String(v); });
+        #|      } else if (Array.isArray(headers)) {
+        #|        for (const pair of headers) {
+        #|          if (Array.isArray(pair) && pair.length >= 2) hdrObj[String(pair[0])] = String(pair[1]);
+        #|        }
+        #|      } else if (headers && typeof headers === 'object') {
+        #|        for (const [k, v] of Object.entries(headers)) {
+        #|          if (v !== undefined && v !== null) hdrObj[String(k)] = Array.isArray(v) ? v.join(', ') : String(v);
+        #|        }
+        #|      }
+        #|      let bodyB64 = '';
+        #|      if (body !== null && body !== undefined) {
+        #|        const b = toCryptoBuf(body);
+        #|        bodyB64 = b.toString('base64');
+        #|      }
+        #|      const id = Number(rawHttpStart(JSON.stringify({
+        #|        method: String(method || 'GET').toUpperCase(),
+        #|        url: String(url),
+        #|        headersJson: JSON.stringify(hdrObj),
+        #|        bodyB64,
+        #|        timeoutMs: Number(timeoutMs) || 30000,
+        #|        followRedirects: followRedirects !== false,
+        #|      })));
+        #|      if (!Number.isFinite(id) || id <= 0) {
+        #|        reject(new Error(`emoon: failed to start HTTP request to ${url}`));
+        #|        return;
+        #|      }
+        #|      const entry = { resolve, reject, signal, aborted: false, onAbort: null };
+        #|      if (signal && typeof signal.addEventListener === 'function') {
+        #|        entry.onAbort = () => {
+        #|          entry.aborted = true;
+        #|          activeHttpReqs.delete(id);
+        #|          if (typeof rawHttpAbort === 'function') rawHttpAbort(String(id));
+        #|          reject(signal.reason || Object.assign(new Error('This operation was aborted'), { name: 'AbortError' }));
+        #|        };
+        #|        signal.addEventListener('abort', entry.onAbort, { once: true });
+        #|      }
+        #|      activeHttpReqs.set(id, entry);
+        #|    });
+        #|  }
+        #|  function makeNodeHttpRequest(defaultProtocol, urlOrOpts, maybeOpts, maybeCb) {
+        #|    let urlStr = '';
+        #|    let opts = {};
+        #|    let cb = null;
+        #|    if (typeof urlOrOpts === 'string' || urlOrOpts instanceof globalThis.URL) {
+        #|      urlStr = String(urlOrOpts);
+        #|      if (typeof maybeOpts === 'function') cb = maybeOpts;
+        #|      else { opts = maybeOpts || {}; cb = typeof maybeCb === 'function' ? maybeCb : null; }
+        #|    } else {
+        #|      opts = urlOrOpts || {};
+        #|      cb = typeof maybeOpts === 'function' ? maybeOpts : null;
+        #|      const proto = opts.protocol || defaultProtocol;
+        #|      const host = opts.hostname || opts.host || '127.0.0.1';
+        #|      const port = opts.port ? `:${opts.port}` : '';
+        #|      const path = opts.path || '/';
+        #|      urlStr = `${proto}//${host}${port}${path}`;
+        #|    }
+        #|    const method = String(opts.method || 'GET').toUpperCase();
+        #|    const headers = Object.assign({}, opts.headers || {});
+        #|    const chunks = [];
+        #|    const req = new Writable({
+        #|      write(chunk, enc, done) {
+        #|        chunks.push(toCryptoBuf(chunk, enc));
+        #|        done();
+        #|      },
+        #|      final(done) {
+        #|        done();
+        #|        const body = chunks.length > 0 && method !== 'GET' && method !== 'HEAD' ? BufferImpl.concat(chunks) : null;
+        #|        startNativeHttp({
+        #|          method,
+        #|          url: urlStr,
+        #|          headers,
+        #|          body,
+        #|          timeoutMs: Number(opts.timeout) || 30000,
+        #|          followRedirects: false,
+        #|          signal: opts.signal || null,
+        #|        }).then(
+        #|          (raw) => {
+        #|            const res = new Readable();
+        #|            res.statusCode = Number(raw.status) || 0;
+        #|            res.statusMessage = String(raw.statusText || '');
+        #|            res.headers = {};
+        #|            res.rawHeaders = [];
+        #|            if (Array.isArray(raw.headers)) {
+        #|              for (const [k, v] of raw.headers) {
+        #|                res.rawHeaders.push(k, v);
+        #|                const lk = String(k).toLowerCase();
+        #|                if (lk === 'set-cookie') {
+        #|                  if (!Array.isArray(res.headers[lk])) res.headers[lk] = [];
+        #|                  res.headers[lk].push(v);
+        #|                } else {
+        #|                  res.headers[lk] = v;
+        #|                }
+        #|              }
+        #|            }
+        #|            const bodyBuf = BufferImpl.from(raw.bodyB64 || '', 'base64');
+        #|            req.emit('response', res);
+        #|            setTimeout(() => {
+        #|              if (bodyBuf.length > 0) res.push(bodyBuf);
+        #|              res.push(null);
+        #|              res.emit('close');
+        #|            }, 0);
+        #|          },
+        #|          (err) => { req.emit('error', err); },
+        #|        );
+        #|      },
+        #|    });
+        #|    req.setHeader = (k, v) => { headers[String(k)] = v; };
+        #|    req.getHeader = (k) => headers[String(k)];
+        #|    req.removeHeader = (k) => { delete headers[String(k)]; };
+        #|    req.setTimeout = (_ms, fn) => { if (typeof fn === 'function') req.once('timeout', fn); return req; };
+        #|    req.abort = () => { req.destroy(); };
+        #|    if (typeof cb === 'function') req.once('response', cb);
+        #|    return req;
+        #|  }
         #|  const httpsMod = {
         #|    Agent: HttpAgent,
         #|    globalAgent: new HttpAgent(),
         #|    Server: EventEmitter,
-        #|    request: () => { throw unimplementedErr('node:https.request'); },
-        #|    get: () => { throw unimplementedErr('node:https.get'); },
+        #|    request: (u, o, cb) => makeNodeHttpRequest('https:', u, o, cb),
+        #|    get: (u, o, cb) => { const r = makeNodeHttpRequest('https:', u, o, cb); r.end(); return r; },
         #|    createServer: () => { throw unimplementedErr('node:https.createServer'); },
         #|  };
         #|  const tlsMod = {
@@ -1649,19 +2133,26 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|    for (const c of chunks) { out.set(c, off); off += c.length; }
         #|    return out;
         #|  }
-        #|  function makeWebReadableBody(rawBody) {
+        #|  function makeWebReadableBody(rawBody, bodyState) {
         #|    if (rawBody === undefined || rawBody === null) return null;
+        #|    const resolveRaw = () => (typeof rawBody === 'function' ? rawBody() : rawBody);
+        #|    let locked = false;
         #|    return {
+        #|      get locked() { return locked; },
         #|      getReader() {
+        #|        if (locked) throw new TypeError('ReadableStream is locked');
+        #|        locked = true;
         #|        let done = false;
         #|        return {
         #|          async read() {
         #|            if (done) return { done: true, value: undefined };
+        #|            if (bodyState && bodyState.used) throw new TypeError('Body has already been consumed');
         #|            done = true;
-        #|            const value = await fetchBodyToBytes(rawBody);
+        #|            if (bodyState) bodyState.used = true;
+        #|            const value = await fetchBodyToBytes(resolveRaw());
         #|            return value.length > 0 ? { done: false, value } : { done: true, value: undefined };
         #|          },
-        #|          releaseLock() {},
+        #|          releaseLock() { locked = false; },
         #|          async cancel() { done = true; },
         #|        };
         #|      },
@@ -1671,8 +2162,10 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|        return {
         #|          async next() {
         #|            if (done) return { done: true, value: undefined };
+        #|            if (bodyState && bodyState.used) throw new TypeError('Body has already been consumed');
         #|            done = true;
-        #|            const value = await fetchBodyToBytes(rawBody);
+        #|            if (bodyState) bodyState.used = true;
+        #|            const value = await fetchBodyToBytes(resolveRaw());
         #|            return value.length > 0 ? { done: false, value } : { done: true, value: undefined };
         #|          },
         #|          async return() { done = true; return { done: true, value: undefined }; },
@@ -1767,25 +2260,78 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|      this.status = opts.status !== undefined ? Number(opts.status) : 200;
         #|      this.statusText = opts.statusText !== undefined ? String(opts.statusText) : '';
         #|      this.headers = new HeadersImpl(opts.headers);
-        #|      this.url = '';
+        #|      this.url = opts.url ? String(opts.url) : '';
         #|      this.type = 'default';
-        #|      this.redirected = false;
-        #|      this.bodyUsed = false;
-        #|      this._body = body === undefined ? null : body;
+        #|      this.redirected = Boolean(opts.redirected);
+        #|      this._bodyState = (body && typeof body === 'object' && body._emoonBodyState && typeof body._emoonBodyState === 'object')
+        #|        ? body._emoonBodyState
+        #|        : { used: false };
+        #|      if (body && typeof body === 'object' && typeof body._emoonBodyB64 === 'string' && typeof body._emoonByteLength === 'number') {
+        #|        this._body = null;
+        #|        this._bodyB64 = body._emoonBodyB64;
+        #|        this._bodyByteLength = body._emoonByteLength;
+        #|      } else if (body && typeof body === 'object' && body._emoonRawBody !== undefined) {
+        #|        this._body = body._emoonRawBody;
+        #|        this._bodyB64 = null;
+        #|        this._bodyByteLength = 0;
+        #|      } else {
+        #|        this._body = body === undefined ? null : body;
+        #|        this._bodyB64 = null;
+        #|        this._bodyByteLength = 0;
+        #|      }
         #|    }
+        #|    get bodyUsed() { return this._bodyState.used; }
+        #|    set bodyUsed(v) { this._bodyState.used = Boolean(v); }
+        #|    _markBodyUsed() { this._bodyState.used = true; }
         #|    get ok() { return this.status >= 200 && this.status < 300; }
-        #|    get body() { return makeWebReadableBody(this._body); }
+        #|    get body() {
+        #|      if (this._bodyB64 !== null) {
+        #|        const b64 = this._bodyB64;
+        #|        const byteLen = this._bodyByteLength;
+        #|        const stream = makeWebReadableBody(() => {
+        #|          const buf = BufferImpl.from(b64, 'base64');
+        #|          return new Uint8Array(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength));
+        #|        }, this._bodyState);
+        #|        if (stream) {
+        #|          stream._emoonBodyB64 = b64;
+        #|          stream._emoonByteLength = byteLen;
+        #|          stream._emoonBodyState = this._bodyState;
+        #|        }
+        #|        return stream;
+        #|      }
+        #|      const stream = makeWebReadableBody(this._body, this._bodyState);
+        #|      if (stream) {
+        #|        stream._emoonRawBody = this._body;
+        #|        stream._emoonBodyState = this._bodyState;
+        #|      }
+        #|      return stream;
+        #|    }
         #|    async bytes() {
         #|      if (this.bodyUsed) throw new TypeError('Body has already been consumed');
         #|      this.bodyUsed = true;
+        #|      if (this._bodyB64 !== null) {
+        #|        const buf = BufferImpl.from(this._bodyB64, 'base64');
+        #|        return new Uint8Array(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength));
+        #|      }
         #|      return await fetchBodyToBytes(this._body);
         #|    }
         #|    async arrayBuffer() { const u8 = await this.bytes(); return u8.buffer; }
-        #|    async text() { return _fetchTd.decode(await this.bytes()); }
+        #|    async text() {
+        #|      if (this._bodyB64 !== null && typeof globalThis.__emoonBase64ToUtf8 === 'function') {
+        #|        if (this.bodyUsed) throw new TypeError('Body has already been consumed');
+        #|        this.bodyUsed = true;
+        #|        return globalThis.__emoonBase64ToUtf8(this._bodyB64);
+        #|      }
+        #|      return _fetchTd.decode(await this.bytes());
+        #|    }
         #|    async json() { return JSON.parse(await this.text()); }
         #|    clone() {
         #|      if (this.bodyUsed) throw new TypeError('Body has already been consumed');
-        #|      return new ResponseImpl(this._body, { status: this.status, statusText: this.statusText, headers: new HeadersImpl(this.headers) });
+        #|      const copy = new ResponseImpl(this._body, { status: this.status, statusText: this.statusText, url: this.url, redirected: this.redirected, headers: new HeadersImpl(this.headers) });
+        #|      copy._bodyState = { used: false };
+        #|      copy._bodyB64 = this._bodyB64;
+        #|      copy._bodyByteLength = this._bodyByteLength;
+        #|      return copy;
         #|    }
         #|    static json(data, init = {}) {
         #|      const opts = init && typeof init === 'object' ? { ...init } : {};
@@ -1851,21 +2397,32 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|      const u = new globalThis.URL(currentUrl);
         #|      if (u.protocol === 'file:') {
         #|        const filePath = fileURLToPath(u);
-        #|        let bytes = null;
         #|        if (typeof rawFsReadB64 === 'function') {
         #|          const res = rawFsReadB64(filePath);
         #|          if (res && res[0] === '1') {
-        #|            const buf = BufferImpl.from(res.slice(1), 'base64');
-        #|            bytes = new Uint8Array(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength));
+        #|            const b64 = res.slice(1);
+        #|            const pad = b64.endsWith('==') ? 2 : (b64.endsWith('=') ? 1 : 0);
+        #|            const byteLen = Math.max(0, Math.floor((b64.length * 3) / 4) - pad);
+        #|            const resp = new ResponseImpl(null, {
+        #|              status: 200,
+        #|              statusText: 'OK',
+        #|              headers: {
+        #|                'content-type': mimeForPath(filePath),
+        #|                'content-length': String(byteLen),
+        #|              },
+        #|            });
+        #|            resp._bodyB64 = b64;
+        #|            resp._bodyByteLength = byteLen;
+        #|            resp.url = currentUrl;
+        #|            return resp;
         #|          }
         #|        }
-        #|        if (bytes === null) {
-        #|          try {
-        #|            const buf = fsMod.readFileSync(filePath);
-        #|            bytes = new Uint8Array(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength));
-        #|          } catch {
-        #|            throw new TypeError(`Failed to fetch file URL: ${currentUrl}`);
-        #|          }
+        #|        let bytes = null;
+        #|        try {
+        #|          const buf = fsMod.readFileSync(filePath);
+        #|          bytes = new Uint8Array(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength));
+        #|        } catch {
+        #|          throw new TypeError(`Failed to fetch file URL: ${currentUrl}`);
         #|        }
         #|        const resp = new ResponseImpl(bytes, {
         #|          status: 200,
@@ -1878,80 +2435,40 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|        resp.url = currentUrl;
         #|        return resp;
         #|      }
-        #|      if (u.protocol === 'http:') {
+        #|      if (u.protocol === 'http:' || u.protocol === 'https:') {
         #|        const hdrObj = Object.create(null);
         #|        for (const [k, v] of curHeaders.entries()) hdrObj[k] = v;
-        #|        const resData = await new Promise((resolve, reject) => {
-        #|          const hreq = httpRequest({
-        #|            protocol: 'http:',
-        #|            hostname: u.hostname,
-        #|            port: u.port ? Number(u.port) : 80,
-        #|            path: (u.pathname || '/') + (u.search || ''),
-        #|            method: currentMethod,
-        #|            headers: hdrObj,
-        #|          }, (hres) => {
-        #|            const chunks = [];
-        #|            hres.on('data', (c) => chunks.push(BufferImpl.isBuffer(c) ? c : BufferImpl.from(c)));
-        #|            hres.on('end', () => {
-        #|              const full = chunks.length > 0 ? BufferImpl.concat(chunks) : BufferImpl.alloc(0);
-        #|              resolve({
-        #|                status: hres.statusCode || 200,
-        #|                statusText: hres.statusMessage || '',
-        #|                headers: hres.headers || {},
-        #|                body: new Uint8Array(full.buffer.slice(full.byteOffset, full.byteOffset + full.byteLength)),
-        #|              });
-        #|            });
-        #|            hres.on('error', reject);
-        #|          });
-        #|          hreq.on('error', reject);
-        #|          if (bodyBytes && bodyBytes.length > 0) hreq.write(BufferImpl.from(bodyBytes));
-        #|          hreq.end();
+        #|        const raw = await startNativeHttp({
+        #|          method: currentMethod,
+        #|          url: currentUrl,
+        #|          headers: hdrObj,
+        #|          body: bodyBytes,
+        #|          followRedirects: redirectMode === 'follow',
+        #|          signal: req.signal,
         #|        });
-        #|        const loc = resData.headers && resData.headers.location;
-        #|        const isRedirect = loc && (resData.status === 301 || resData.status === 302 || resData.status === 303 || resData.status === 307 || resData.status === 308);
-        #|        if (isRedirect) {
-        #|          if (redirectMode === 'error') {
-        #|            throw new TypeError(`Unexpected redirect (${resData.status}) for ${currentUrl}`);
-        #|          }
-        #|          if (redirectMode === 'follow') {
-        #|            const nextU = new globalThis.URL(String(loc), currentUrl);
-        #|            if (nextU.origin !== u.origin) {
-        #|              curHeaders.delete('authorization');
-        #|              curHeaders.delete('cookie');
-        #|              curHeaders.delete('proxy-authorization');
-        #|            }
-        #|            currentUrl = nextU.href;
-        #|            if (resData.status === 303 || ((resData.status === 301 || resData.status === 302) && currentMethod === 'POST')) {
-        #|              currentMethod = 'GET';
-        #|              bodyBytes = null;
-        #|              curHeaders.delete('content-length');
-        #|              curHeaders.delete('content-type');
-        #|            }
-        #|            continue;
-        #|          }
+        #|        const status = Number(raw.status) || 0;
+        #|        const respHeaders = new HeadersImpl(Array.isArray(raw.headers) ? raw.headers : []);
+        #|        const loc = respHeaders.get('location');
+        #|        const isRedirect = Boolean(loc) && (status === 301 || status === 302 || status === 303 || status === 307 || status === 308);
+        #|        if (isRedirect && redirectMode === 'error') {
+        #|          throw new TypeError(`Unexpected redirect (${status}) for ${currentUrl}`);
         #|        }
-        #|        const respHeaders = new HeadersImpl();
-        #|        for (const [k, v] of Object.entries(resData.headers || {})) {
-        #|          if (Array.isArray(v)) {
-        #|            for (const item of v) respHeaders.append(k, item);
-        #|          } else if (v !== undefined) {
-        #|            respHeaders.set(k, v);
-        #|          }
-        #|        }
-        #|        const resp = new ResponseImpl(resData.body, {
-        #|          status: resData.status,
-        #|          statusText: resData.statusText,
+        #|        const respBytes = BufferImpl.from(raw.bodyB64 || '', 'base64');
+        #|        const finalUrl = raw.url ? String(raw.url) : currentUrl;
+        #|        return new ResponseImpl(respBytes.length > 0 ? respBytes : null, {
+        #|          status,
+        #|          statusText: String(raw.statusText || ''),
+        #|          url: finalUrl,
+        #|          redirected: Boolean(finalUrl && finalUrl !== currentUrl),
         #|          headers: respHeaders,
         #|        });
-        #|        resp.url = currentUrl;
-        #|        resp.redirected = hop > 0;
-        #|        return resp;
         #|      }
         #|      throw unimplementedErr(`fetch(${u.protocol})`);
         #|    }
         #|    throw new TypeError('Too many redirects');
         #|  }
         #|  return {
+        #|    crypto: cryptoMod,
         #|    _fetch: { Headers: HeadersImpl, Request: RequestImpl, Response: ResponseImpl, fetch: fetchImpl },
         #|    stream: streamMod,
         #|    querystring: querystringMod,

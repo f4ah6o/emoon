@@ -84,6 +84,10 @@ fn run_heme_node_cli(args : Array[String]) -> Int {
       ran = true
       ignore((cli_realm.drain_microtasks)())
     }
+    if (cli_realm.eval_json)("__emoonMainPollAsync()", "<cli-poll-async>") == Some("true") {
+      ran = true
+      ignore((cli_realm.drain_microtasks)())
+    }
     let timer_due = match cli_next_timer_due.val {
       Some(due) => due == 0UL || @host_ffi.now_ms() >= due
       None => false
