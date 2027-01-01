@@ -525,8 +525,11 @@ pub fn ws_wire_js() -> String {
     #|      return false;
     #|    }
     #|    try {
-    #|      return socket.write(frame) !== false;
-    #|    } catch (_) {
+    #|      const __wr = socket.write(frame);
+    #|      emoonWsDiag('writeFrame opcode=' + String(opcode) + ' bytes=' + frame.length + ' result=' + String(__wr));
+    #|      return __wr !== false;
+    #|    } catch (__e) {
+    #|      emoonWsDiag('writeFrame threw ' + String(__e && __e.message || __e));
     #|      transportFailed();
     #|      return false;
     #|    }
@@ -633,7 +636,9 @@ pub fn ws_wire_js() -> String {
     #|    } else if (opcode === 0x8) {
     #|      handleCloseFrame(payload);
     #|    } else if (opcode === 0x9) {
-    #|      writeFrame(0xA, payload);
+    #|      emoonWsDiag('ping received len=' + payload.length);
+    #|      const __ok = writeFrame(0xA, payload);
+    #|      emoonWsDiag('pong writeFrame=' + String(__ok));
     #|    }
     #|  }
     #|
@@ -704,8 +709,10 @@ pub fn ws_wire_js() -> String {
     #|    }
     #|  }
     #|
+    #|  function emoonWsDiag(msg) { console.error('emoon-ws-client: ' + msg); }
     #|  function handleSocketData(chunk) {
-    #|    if (state.terminal || !state.open) return;
+    #|    if (state.terminal || !state.open) { emoonWsDiag('data ignored terminal=' + String(state.terminal) + ' open=' + String(state.open)); return; }
+    #|    emoonWsDiag('recv bytes=' + chunk.length);
     #|    const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
     #|    state.receiveBuffer = state.receiveBuffer.length === 0
     #|      ? bytes
@@ -713,17 +720,20 @@ pub fn ws_wire_js() -> String {
     #|    processFrames();
     #|  }
     #|
-    #|  function handleSocketError() {
+    #|  function handleSocketError(e) {
+    #|    emoonWsDiag('socket error ' + String(e && e.message || e));
     #|    transportFailed();
     #|  }
     #|
     #|  function handleSocketEnd() {
+    #|    emoonWsDiag('socket end');
     #|    if (state.terminal) return;
     #|    emitError('connection-failed');
     #|    finishClose(1006, '', false, false);
     #|  }
     #|
     #|  function handleSocketClose() {
+    #|    emoonWsDiag('socket close');
     #|    if (state.terminal) return;
     #|    emitError('connection-failed');
     #|    finishClose(1006, '', false, false);
@@ -758,6 +768,7 @@ pub fn ws_wire_js() -> String {
     #|    }
     #|
     #|    state.open = true;
+    #|    emoonWsDiag('upgrade attached socket readable=' + String(socket && socket.readable) + ' writable=' + String(socket && socket.writable));
     #|    deliver({ type: 'open', protocol: selectedProtocol });
     #|    if (!state.terminal && head && head.length > 0) handleSocketData(head);
     #|  }
