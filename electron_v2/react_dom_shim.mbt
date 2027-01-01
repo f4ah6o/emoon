@@ -2715,6 +2715,7 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|  class ResizeObserver {
     #|    constructor(cb) { this._cb = cb; this._targets = new Map(); }
     #|    observe(el, options) {
+    #|      liveSnapshot = null;
     #|      const box = options?.box === 'border-box' ? 'border-box' : 'content-box';
     #|      observers.add(this);
     #|      if (this._targets.get(el)?.box !== box) {
@@ -2722,8 +2723,8 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|        if (el.isConnected) queuedSize = true;
     #|      }
     #|    }
-    #|    unobserve(el) { this._targets.delete(el); if (!this._targets.size) observers.delete(this); }
-    #|    disconnect() { this._targets.clear(); observers.delete(this); }
+    #|    unobserve(el) { liveSnapshot = null; this._targets.delete(el); if (!this._targets.size) observers.delete(this); }
+    #|    disconnect() { liveSnapshot = null; this._targets.clear(); observers.delete(this); }
     #|  }
     #|  g.__emoonDeliverSizes = rows => {
     #|    const measured = new Map();
@@ -3568,10 +3569,11 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|        scrollRequests.size === 0 && pointer === liveSnapshotPointer &&
     #|        (pendingMove === null || pendingMove === domRevision)) {
     #|      pendingMove = null;
-    #|      if (__timerState.timers.size) liveSnapshot.timerFrame = [started, __timerState.nextId - 1];
-    #|      else delete liveSnapshot.timerFrame;
+    #|      const reused = { ...liveSnapshot, scrolls: [], pageMoved: false };
+    #|      if (__timerState.timers.size) reused.timerFrame = [started, __timerState.nextId - 1];
+    #|      else delete reused.timerFrame;
     #|      if (liveSnapshotCount < 3) { liveSnapshotCount++; try { g.console.debug('layoutSnapshot reuse ms=' + (Date.now() - started) + ' html=' + liveSnapshot.html.length + ' timers=' + __timerState.timers.size); } catch (_) {} }
-    #|      return liveSnapshot;
+    #|      return reused;
     #|    }
     #|    const snapshot = layoutSnapshot(null);
     #|    if (__timerState.timers.size) snapshot.timerFrame = [started, __timerState.nextId - 1];
