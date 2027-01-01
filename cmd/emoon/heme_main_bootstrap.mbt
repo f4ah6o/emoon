@@ -885,7 +885,9 @@ fn heme_main_boot_entry_js() -> String {
   #|      const evalExports = Object.create(null);
   #|      const code = transformEsm(evalCode, evalUrl);
   #|      if (printResult) {
-  #|        const fn = new Function('__exports', '__emoonImport', '__emoonDynImport', 'require', 'process', 'console', 'Buffer', '__dirname', '__filename', `return (\n${code}\n);`);
+  #|        const strictPrefix = "'use strict';";
+  #|        const exprCode = code.startsWith(strictPrefix) ? code.slice(strictPrefix.length) : code;
+  #|        const fn = new Function('__exports', '__emoonImport', '__emoonDynImport', 'require', 'process', 'console', 'Buffer', '__dirname', '__filename', `'use strict';\nreturn (\n${exprCode}\n);`);
   #|        const val = fn(evalExports, importSync, importAsync, rootReq, globalThis.process, globalThis.console, BufferImpl, cwdPath, '[eval]');
   #|        rawStdout((typeof val === 'string' ? val : formatArg(val)) + '\n');
   #|      } else {
