@@ -863,7 +863,9 @@ pub fn esm_transform_js() -> String {
     #|      const decl = new RegExp('(?:^|[^\\w$])(?:const|let|var|function|class)\\s+' + esc + '(?![\\w$])');
     #|      if (decl.test(source)) return true;
     #|      const params = new RegExp('(?:function\\b[^(){]*\\([^)]*\\b' + esc + '\\b[^)]*\\)|\\([^)]*\\b' + esc + '\\b[^)]*\\)\\s*=>|\\bcatch\\s*\\(\\s*' + esc + '\\b|(?:^|[^\\w$.])' + esc + '\\s*=>)');
-    #|      return params.test(source);
+    #|      if (params.test(source)) return true;
+    #|      const methodParam = new RegExp('(?:^|[;{}])\\s*(?:(?:async|static|get|set)\\s+)?(?!(?:if|while|for|switch|catch|with|return|typeof|new|await|yield|throw|delete|void|do|else|case)\\b)[A-Za-z_$][\\w$]*\\s*\\([^()]*\\b' + esc + '\\b[^()]*\\)\\s*\\{');
+    #|      return methodParam.test(source);
     #|    }
     #|    function liveRef(entry) {
     #|      return entry.mvar + '[' + JSON.stringify(entry.orig) + ']';
@@ -1222,7 +1224,8 @@ pub fn esm_transform_js() -> String {
     #|            while (q < n && (source[q] === ' ' || source[q] === '\t' || source[q] === '\r' || source[q] === '\n')) q++;
     #|            if (q < n && source[q] === '{') methodDef = true;
     #|          }
-    #|          const propertyKey = !shorthand && (nextCh === ':' || methodDef);
+    #|          const fieldPosition = nextCh === '=' && (prevTok === ';' || prevTok === '{' || prevTok === '}');
+    #|          const propertyKey = !shorthand && (nextCh === ':' || methodDef || fieldPosition);
     #|          if (shorthand) {
     #|            out += ident + ': ' + liveRef(liveEntry);
     #|          } else if (!propertyKey) {

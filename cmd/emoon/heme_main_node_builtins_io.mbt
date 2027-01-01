@@ -412,6 +412,7 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|    Stream.finished(dest, finish);
         #|    return dest;
         #|  };
+        #|  if (typeof Stream.getDefaultHighWaterMark !== 'function') Stream.getDefaultHighWaterMark = () => 16384;
         #|  const streamMod = Stream;
         #|  const querystringMod = {
         #|    escape: (s) => encodeURIComponent(String(s == null ? '' : s)),
@@ -501,6 +502,7 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|    return 15;
         #|  }
         #|  const childProcessMod = {
+        #|    ChildProcess: EventEmitter,
         #|    spawnSync(exe, args, opts) {
         #|      if (args && !Array.isArray(args)) { opts = args; args = []; }
         #|      return runSpawnSync(exe, args || [], opts || {});
@@ -815,6 +817,7 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|  const utilMod = {
         #|    format: (...a) => a.map(formatArg).join(' '),
         #|    inspect: utilInspect,
+        #|    aborted: (signal, resource) => new Promise((resolve, reject) => { const fail = () => { const e = signal && signal.reason ? signal.reason : new Error('The operation was aborted'); if (resource && typeof resource.close === 'function') { try { resource.close(); } catch (_e) {} } reject(e); }; if (!signal) { resolve(); return; } if (signal.aborted) { fail(); return; } signal.addEventListener('abort', fail, { once: true }); }),
         #|    promisify: utilPromisify,
         #|    parseArgs: utilParseArgs,
         #|    callbackify: (fn) => (...args) => {
@@ -2073,6 +2076,7 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|  const diagnosticsChannelMod = {
         #|    Channel: DiagChannel,
         #|    channel: getDiagChannel,
+        #|    tracingChannel: (name) => ({ name: String(name), hasSubscribers: false, subscribe() {}, unsubscribe() {}, traceSync(fn, ctx, ...args) { return fn(...args); }, tracePromise(fn, ctx, ...args) { return Promise.resolve().then(() => fn(...args)); }, traceCallback(fn, ctx, ...args) { return fn(...args); } }),
         #|    hasSubscribers: (name) => Boolean(diagChannels.get(name) && diagChannels.get(name).hasSubscribers),
         #|    subscribe: (name, fn) => getDiagChannel(name).subscribe(fn),
         #|    unsubscribe: (name, fn) => Boolean(diagChannels.get(name) && diagChannels.get(name).unsubscribe(fn)),
@@ -2197,6 +2201,27 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|          releaseLock() { locked = false; },
         #|          async cancel() { done = true; },
         #|        };
+        #|      },
+        #|      pipeThrough(transform) {
+        #|        const reader = this.getReader();
+        #|        const writer = transform.writable.getWriter();
+        #|        (async () => {
+        #|          try {
+        #|            while (true) { const r = await reader.read(); if (r.done) break; await writer.write(r.value); }
+        #|            await writer.close();
+        #|          } catch (e) { try { await writer.abort(e); } catch (_e) {} }
+        #|        })();
+        #|        return transform.readable;
+        #|      },
+        #|      pipeTo(destination) {
+        #|        const reader = this.getReader();
+        #|        const writer = destination.getWriter();
+        #|        return (async () => {
+        #|          try {
+        #|            while (true) { const r = await reader.read(); if (r.done) break; await writer.write(r.value); }
+        #|            await writer.close();
+        #|          } catch (e) { try { await writer.abort(e); } catch (_e) {} throw e; }
+        #|        })();
         #|      },
         #|      async cancel() {},
         #|      [Symbol.asyncIterator]() {
@@ -2555,6 +2580,8 @@ fn heme_main_base_builtins_js() -> String {
   #|  function createBaseBuiltins(proc) {
   #|    const builtins = {
   #|      path: pathMod, 'node:path': pathMod,
+  #|      'path/win32': pathMod.win32, 'node:path/win32': pathMod.win32,
+  #|      'path/posix': pathMod.posix, 'node:path/posix': pathMod.posix,
   #|      os: osMod, 'node:os': osMod,
   #|      fs: fsMod, 'node:fs': fsMod,
   #|      'fs/promises': fsPromisesMod, 'node:fs/promises': fsPromisesMod,

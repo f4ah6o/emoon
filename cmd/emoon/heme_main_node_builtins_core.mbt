@@ -215,6 +215,151 @@ fn heme_main_node_builtins_core_js() -> String {
   #|      }
   #|    };
   #|  }
+  #|  function emoonBytesOfChunk(chunk) {
+  #|    if (chunk instanceof Uint8Array) return chunk;
+  #|    if (chunk instanceof ArrayBuffer) return new Uint8Array(chunk);
+  #|    if (ArrayBuffer.isView(chunk)) return new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength);
+  #|    if (typeof chunk === 'string') return new globalThis.TextEncoder().encode(chunk);
+  #|    return new Uint8Array(chunk || 0);
+  #|  }
+  #|  class EmoonReadableStream {
+  #|    constructor(source) {
+  #|      this._queue = [];
+  #|      this._waiters = [];
+  #|      this._closed = false;
+  #|      this._errored = null;
+  #|      this._locked = false;
+  #|      this._source = source || null;
+  #|      if (source && typeof source.start === 'function') {
+  #|        const controller = { enqueue: (chunk) => this._enqueue(chunk), close: () => this._close(), error: (e) => this._error(e), get desiredSize() { return 1; } };
+  #|        try { const p = source.start(controller); if (p && typeof p.then === 'function') p.catch((e) => this._error(e)); } catch (e) { this._error(e); }
+  #|      }
+  #|    }
+  #|    _enqueue(chunk) { if (this._closed || this._errored) return; this._queue.push(chunk); this._wake(); }
+  #|    _close() { if (this._closed || this._errored) return; this._closed = true; this._wake(); }
+  #|    _error(e) { if (this._errored) return; this._errored = e || new Error('ReadableStream error'); this._wake(); }
+  #|    _wake() { const list = this._waiters.splice(0); for (const w of list) w(); }
+  #|    get locked() { return this._locked; }
+  #|    getReader() {
+  #|      if (this._locked) throw new TypeError('ReadableStream is locked');
+  #|      this._locked = true;
+  #|      const self = this;
+  #|      let released = false;
+  #|      return {
+  #|        async read() {
+  #|          if (released) throw new TypeError('Reader has been released');
+  #|          while (true) {
+  #|            if (self._errored) throw self._errored;
+  #|            if (self._queue.length > 0) return { done: false, value: self._queue.shift() };
+  #|            if (self._closed) return { done: true, value: undefined };
+  #|            await new Promise((resolve) => self._waiters.push(resolve));
+  #|          }
+  #|        },
+  #|        releaseLock() { if (self._locked) self._locked = false; released = true; },
+  #|        async cancel(reason) { self._closed = true; self._queue = []; self._wake(); if (self._source && typeof self._source.cancel === 'function') await self._source.cancel(reason); },
+  #|      };
+  #|    }
+  #|    pipeThrough(transform) {
+  #|      const reader = this.getReader();
+  #|      const writer = transform.writable.getWriter();
+  #|      (async () => {
+  #|        try {
+  #|          while (true) { const r = await reader.read(); if (r.done) break; await writer.write(r.value); }
+  #|          await writer.close();
+  #|        } catch (e) { try { await writer.abort(e); } catch (_e) {} }
+  #|      })();
+  #|      return transform.readable;
+  #|    }
+  #|    pipeTo(destination) {
+  #|      const reader = this.getReader();
+  #|      const writer = destination.getWriter();
+  #|      return (async () => {
+  #|        try {
+  #|          while (true) { const r = await reader.read(); if (r.done) break; await writer.write(r.value); }
+  #|          await writer.close();
+  #|        } catch (e) { try { await writer.abort(e); } catch (_e) {} throw e; }
+  #|      })();
+  #|    }
+  #|    async cancel(reason) { this._closed = true; this._queue = []; this._wake(); if (this._source && typeof this._source.cancel === 'function') await this._source.cancel(reason); }
+  #|    [Symbol.asyncIterator]() {
+  #|      const reader = this.getReader();
+  #|      return { async next() { const r = await reader.read(); if (r.done) reader.releaseLock(); return r; }, async return() { reader.releaseLock(); return { done: true, value: undefined }; }, async throw(e) { reader.releaseLock(); throw e; } };
+  #|    }
+  #|  }
+  #|  class EmoonWritableStream {
+  #|    constructor(sink) {
+  #|      this._sink = sink || {};
+  #|      this._locked = false;
+  #|      this._closed = false;
+  #|      this._errored = null;
+  #|      if (typeof this._sink.start === 'function') { try { const p = this._sink.start({}); if (p && typeof p.then === 'function') p.catch((e) => { this._errored = e; }); } catch (e) { this._errored = e; } }
+  #|    }
+  #|    get locked() { return this._locked; }
+  #|    getWriter() {
+  #|      if (this._locked) throw new TypeError('WritableStream is locked');
+  #|      this._locked = true;
+  #|      const self = this;
+  #|      let released = false;
+  #|      return {
+  #|        async write(chunk) { if (released) throw new TypeError('Writer has been released'); if (self._errored) throw self._errored; if (self._closed) throw new TypeError('WritableStream is closed'); if (typeof self._sink.write === 'function') await self._sink.write(chunk, {}); },
+  #|        async close() { if (released) throw new TypeError('Writer has been released'); if (self._closed) return; self._closed = true; if (typeof self._sink.close === 'function') await self._sink.close(); },
+  #|        async abort(reason) { if (released) throw new TypeError('Writer has been released'); self._closed = true; if (typeof self._sink.abort === 'function') await self._sink.abort(reason); },
+  #|        releaseLock() { if (self._locked) self._locked = false; released = true; },
+  #|        get closed() { return Promise.resolve(); },
+  #|        get ready() { return Promise.resolve(); },
+  #|      };
+  #|    }
+  #|    async abort(reason) { const w = this.getWriter(); await w.abort(reason); w.releaseLock(); }
+  #|    async close() { const w = this.getWriter(); await w.close(); w.releaseLock(); }
+  #|  }
+  #|  class EmoonTransformStream {
+  #|    constructor(transformer) {
+  #|      const t = transformer || {};
+  #|      const readable = new EmoonReadableStream(null);
+  #|      readable._closed = false;
+  #|      const controller = {
+  #|        enqueue: (chunk) => readable._enqueue(chunk),
+  #|        close: () => readable._close(),
+  #|        error: (e) => readable._error(e),
+  #|        get desiredSize() { return 1; },
+  #|      };
+  #|      const sink = {
+  #|        start: () => (typeof t.start === 'function' ? t.start(controller) : undefined),
+  #|        write: async (chunk) => { if (typeof t.transform === 'function') await t.transform(chunk, controller); },
+  #|        close: async () => { if (typeof t.flush === 'function') await t.flush(controller); readable._close(); },
+  #|        abort: async (reason) => { readable._error(reason instanceof Error ? reason : new Error(String(reason))); if (typeof t.cancel === 'function') await t.cancel(reason); },
+  #|      };
+  #|      this.readable = readable;
+  #|      this.writable = new EmoonWritableStream(sink);
+  #|    }
+  #|  }
+  #|  class EmoonTextDecoderStream extends EmoonTransformStream {
+  #|    constructor(label, options) {
+  #|      const decoder = new globalThis.TextDecoder(label, options);
+  #|      super({
+  #|        transform(chunk, controller) {
+  #|          const bytes = emoonBytesOfChunk(chunk);
+  #|          if (bytes.length > 0) controller.enqueue(decoder.decode(bytes));
+  #|        },
+  #|        flush(controller) {
+  #|          try { const rest = decoder.decode(); if (rest) controller.enqueue(rest); } catch (_e) {}
+  #|        },
+  #|      });
+  #|      this.encoding = decoder.encoding || (label || 'utf-8');
+  #|    }
+  #|  }
+  #|  class EmoonTextEncoderStream extends EmoonTransformStream {
+  #|    constructor() {
+  #|      const encoder = new globalThis.TextEncoder();
+  #|      super({ transform(chunk, controller) { controller.enqueue(encoder.encode(String(chunk))); } });
+  #|      this.encoding = 'utf-8';
+  #|    }
+  #|  }
+  #|  if (typeof globalThis.ReadableStream !== 'function') globalThis.ReadableStream = EmoonReadableStream;
+  #|  if (typeof globalThis.WritableStream !== 'function') globalThis.WritableStream = EmoonWritableStream;
+  #|  if (typeof globalThis.TransformStream !== 'function') globalThis.TransformStream = EmoonTransformStream;
+  #|  if (typeof globalThis.TextDecoderStream !== 'function') globalThis.TextDecoderStream = EmoonTextDecoderStream;
+  #|  if (typeof globalThis.TextEncoderStream !== 'function') globalThis.TextEncoderStream = EmoonTextEncoderStream;
   #|  if (typeof globalThis.AbortSignal !== 'function') {
   #|    class AbortSignalImpl {
   #|      constructor() {
@@ -318,6 +463,12 @@ fn heme_main_node_builtins_core_js() -> String {
   #|    try { return new globalThis.URL(String(to), String(from)).href; }
   #|    catch { return String(to); }
   #|  }
+  #|  if (typeof globalThis.URL.canParse !== 'function') {
+  #|    globalThis.URL.canParse = function (input, base) { try { new globalThis.URL(String(input), base); return true; } catch (_e) { return false; } };
+  #|  }
+  #|  if (typeof globalThis.URL.parse !== 'function') {
+  #|    globalThis.URL.parse = function (input, base) { try { return new globalThis.URL(String(input), base); } catch (_e) { return null; } };
+  #|  }
   #|  function pathToFileURL(p) {
   #|    const abs = pathMod.resolve(p);
   #|    return new URL('file://' + encodeURI(abs).replace(/#/g, '%23').replace(/\?/g, '%3F'));
@@ -412,6 +563,29 @@ fn heme_main_node_builtins_core_js() -> String {
   #|    emitter.once(name, onEv);
   #|    if (name !== 'error') emitter.once('error', onErr);
   #|  });
+  #|  EventEmitter.on = async function* (emitter, event) {
+  #|    const queue = [];
+  #|    let wake = null;
+  #|    const listener = (...args) => { if (wake) { const w = wake; wake = null; w([args]); } else queue.push([args]); };
+  #|    emitter.on(event, listener);
+  #|    try {
+  #|      while (true) {
+  #|        if (queue.length > 0) { yield queue.shift(); continue; }
+  #|        const next = await new Promise((resolve) => { wake = resolve; });
+  #|        for (const item of next) yield item;
+  #|      }
+  #|    } finally {
+  #|      if (typeof emitter.off === 'function') emitter.off(event, listener);
+  #|      else if (typeof emitter.removeListener === 'function') emitter.removeListener(event, listener);
+  #|    }
+  #|  };
+  #|  EventEmitter.setMaxListeners = (n, ...emitters) => { for (const e of emitters) { if (e && typeof e.setMaxListeners === 'function') e.setMaxListeners(n); } };
+  #|  EventEmitter.addAbortListener = (signal, listener) => {
+  #|    if (!signal || typeof signal.addEventListener !== 'function') return () => {};
+  #|    const fn = () => listener();
+  #|    signal.addEventListener('abort', fn, { once: true });
+  #|    return () => { if (typeof signal.removeEventListener === 'function') signal.removeEventListener('abort', fn); };
+  #|  };
   #|  const eventsMod = EventEmitter;
   #|
   #|  const B64_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
