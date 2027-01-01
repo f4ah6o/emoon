@@ -438,7 +438,9 @@ jobs:
                 > "$RUN_DIR/fiddle.log" 2>&1 &
               APP_PID=$!
               XWIN_CHILDREN=0
-              for i in $(seq 1 45); do
+              # heme 0.1.1 regenerated from bmoon 0.1.1 takes longer to load the
+              # 2.88 MB Fiddle main bundle; allow up to 120 s for the window.
+              for i in $(seq 1 120); do
                 if ! kill -0 "$APP_PID" 2>/dev/null; then
                   break
                 fi
