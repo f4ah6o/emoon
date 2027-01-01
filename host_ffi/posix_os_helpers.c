@@ -275,6 +275,15 @@ int32_t emoon_ffi_mkdir_p(moonbit_bytes_t path, int32_t len) {
   return rc;
 }
 
+int32_t emoon_ffi_chmod_path(moonbit_bytes_t path, int32_t len, int32_t mode) {
+  if (path == NULL || len <= 0) return -1;
+  char* s = copy_cstr(path, len);
+  if (!s) return -1;
+  int rc = chmod(s, (mode_t)mode);
+  free(s);
+  return rc == 0 ? 0 : -1;
+}
+
 int32_t emoon_ffi_unlink_path(moonbit_bytes_t path, int32_t len) {
   if (path == NULL || len <= 0) return -1;
   char* s = copy_cstr(path, len);

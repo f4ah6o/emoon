@@ -879,6 +879,11 @@ fn heme_main_node_builtins_core_js() -> String {
   #|      }
   #|      const r = JSON.parse(rawFsWrite(JSON.stringify([String(p), body])));
   #|      if (!r.ok) throw Error(`EIO: write failed: ${p}`);
+  #|      const mode = opts && typeof opts === 'object' && opts.mode !== undefined ? opts.mode : null;
+  #|      if (mode !== null && typeof rawFsChmod === 'function') {
+  #|        const m = typeof mode === 'string' ? parseInt(mode, 8) : Number(mode);
+  #|        if (Number.isFinite(m)) rawFsChmod(JSON.stringify([String(p), m & 0o7777]));
+  #|      }
   #|    },
   #|    appendFileSync: (p, data) => {
   #|      let prev = '';
@@ -907,8 +912,13 @@ fn heme_main_node_builtins_core_js() -> String {
   #|      }
   #|      return r.items;
   #|    },
-  #|    mkdirSync: (p) => {
+  #|    mkdirSync: (p, opts) => {
   #|      if (rawFsMkdir(String(p)) !== 'true') throw Error(`EIO: mkdir failed: ${p}`);
+  #|      const mode = opts && typeof opts === 'object' && opts.mode !== undefined ? opts.mode : null;
+  #|      if (mode !== null && typeof rawFsChmod === 'function') {
+  #|        const m = typeof mode === 'string' ? parseInt(mode, 8) : Number(mode);
+  #|        if (Number.isFinite(m)) rawFsChmod(JSON.stringify([String(p), m & 0o7777]));
+  #|      }
   #|    },
   #|    unlinkSync: (p) => {
   #|      if (rawFsUnlink(String(p)) !== 'true') {
@@ -1013,7 +1023,14 @@ fn heme_main_node_builtins_core_js() -> String {
   #|        throw e;
   #|      }
   #|    },
-  #|    chmodSync: () => {},
+  #|    chmodSync: (p, mode) => {
+  #|      if (typeof rawFsChmod !== 'function') return;
+  #|      const m = typeof mode === 'string' ? parseInt(mode, 8) : Number(mode);
+  #|      if (!Number.isFinite(m)) throw new TypeError('mode must be a number or octal string');
+  #|      if (rawFsChmod(JSON.stringify([String(p), m & 0o7777])) !== 'true') {
+  #|        const e = new Error(`ENOENT: chmod failed: ${p}`); e.code = 'ENOENT'; throw e;
+  #|      }
+  #|    },
   #|    utimesSync: () => {},
   #|    constants: { F_OK: 0, R_OK: 4, W_OK: 2, X_OK: 1, COPYFILE_EXCL: 1, COPYFILE_FICLONE: 2, COPYFILE_FICLONE_FORCE: 4 },
   #|    F_OK: 0, R_OK: 4, W_OK: 2, X_OK: 1,

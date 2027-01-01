@@ -398,6 +398,13 @@ fn install_heme_os_host_functions(
   ignore((realm.install_host_function)("__emoonMainFsMkdir", fn(path) {
     if @host_ffi.mkdir_p(path) { "true" } else { "false" }
   }))
+  ignore((realm.install_host_function)("__emoonMainFsChmod", fn(req_json) {
+    match (try { @json.parse(req_json) } catch { _ => Json::null() }) {
+      Array([String(path), Number(mode)]) =>
+        if @host_ffi.chmod_path(path, mode.to_int()) { "true" } else { "false" }
+      _ => "false"
+    }
+  }))
   ignore((realm.install_host_function)("__emoonMainFsUnlink", fn(path) {
     if @host_ffi.unlink_path(path) { "true" } else { "false" }
   }))
