@@ -7,11 +7,12 @@
 test "heme_main_bootstrap_js is compacted and deterministically cached" {
   let js = heme_main_bootstrap_js()
   let bytes = @utf8.encode(js)
-  // Pre-PR3 uncompacted eager bootstrap was 115955 bytes; compaction + lazy
-  // ESM/extra-builtin loading must keep the cold bootstrap payload below that.
-  // The Node-mode child IPC channel, AbortSignal.any and getBuiltinModule add
-  // a small amount of process bootstrap code while extra builtins remain lazy.
-  assert_true(bytes.length() > 15000 && bytes.length() < 115000)
+  // Pre-PR3 uncompacted eager bootstrap was 115955 bytes. The Node-compat
+  // shims added for the DSH bring-up (fs modes/chmod, AbortSignal.any,
+  // getBuiltinModule, IPC/WS diagnostics) grew the compacted bootstrap to
+  // ~126 KB while the large extra builtins remain lazy-loaded. Keep a hard
+  // ceiling with headroom so accidental eager growth is still caught.
+  assert_true(bytes.length() > 15000 && bytes.length() < 130000)
   assert_eq(js, heme_main_bootstrap_js())
 }
 

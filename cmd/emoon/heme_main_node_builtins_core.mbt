@@ -425,22 +425,6 @@ fn heme_main_node_builtins_core_js() -> String {
   #|      abort(reason) { this.signal._abort(reason); }
   #|    };
   #|  }
-  #|  if (typeof globalThis.AbortSignal === 'function' && typeof globalThis.AbortSignal.any !== 'function') {
-  #|    globalThis.AbortSignal.any = function(signals) {
-  #|      if (arguments.length === 0) throw new TypeError('AbortSignal.any requires 1 argument');
-  #|      if (signals === null || signals === undefined || typeof signals[Symbol.iterator] !== 'function') throw new TypeError('AbortSignal.any requires an iterable of AbortSignal objects');
-  #|      const ctrl = new globalThis.AbortController();
-  #|      const abortWith = (reason) => { if (!ctrl.signal.aborted) { try { ctrl.abort(reason); } catch (_) { try { ctrl.abort(); } catch (_) {} } } };
-  #|      for (const s of signals) {
-  #|        if (!s || typeof s.aborted !== 'boolean' || typeof s.addEventListener !== 'function') throw new TypeError('AbortSignal.any item is not an AbortSignal');
-  #|        if (ctrl.signal.aborted) continue;
-  #|        if (s.aborted) { abortWith(s.reason); continue; }
-  #|        s.addEventListener('abort', () => abortWith(s.reason), { once: true });
-  #|      }
-  #|      return ctrl.signal;
-  #|    };
-  #|  }
-  #|
   #|  function parseLegacyUrl(input, parseQueryString = false) {
   #|    const raw = String(input || '');
   #|    const m = /^(?:([a-zA-Z][a-zA-Z0-9+.-]*):)?(\/\/([^/?#]*))?([^?#]*)(\?([^#]*))?(#.*)?$/.exec(raw);
