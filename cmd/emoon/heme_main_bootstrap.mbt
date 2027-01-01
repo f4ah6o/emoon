@@ -108,12 +108,12 @@ fn heme_main_bootstrap_prologue_js() -> String {
   #|  delete globalThis.__emoonGetEsmTransformJs;
   #|  delete globalThis.__emoonGetNodeExtraBuiltinsJs;
   #|  let _lazyTransformEsm = null;
-  #|  function transformEsm(source, modUrl) {
+  #|  function transformEsm(source, modUrl, isEntry) {
   #|    if (!_lazyTransformEsm) {
   #|      if (typeof rawGetEsmTransformJs !== 'function') throw Error('ESM transformer unavailable');
   #|      _lazyTransformEsm = new Function(rawGetEsmTransformJs('') + '\nreturn transformEsm;')();
   #|    }
-  #|    return _lazyTransformEsm(source, modUrl);
+    #|    return _lazyTransformEsm(source, modUrl, false, isEntry);
   #|  }
   #|
   #|  const hostPlatform = (typeof rawPlatform === 'function' && rawPlatform('')) || 'linux';
@@ -384,6 +384,57 @@ fn heme_main_process_object_js() -> String {
   #|        rawExit(String(c));
   #|      },
   #|    });
+  #|    const channelFd = Number(envObj.NODE_CHANNEL_FD || 0);
+  #|    if (channelFd >= 3) {
+  #|      let ipcConnected = true;
+  #|      let ipcBuf = '';
+  #|      let ipcTimer = null;
+  #|      proc.connected = true;
+  #|      proc.send = (message, sendHandle, options, callback) => {
+  #|        const done = typeof sendHandle === 'function' ? sendHandle : (typeof options === 'function' ? options : callback);
+  #|        if (!ipcConnected) {
+  #|          const err = new Error('Channel closed');
+  #|          err.code = 'ERR_IPC_CHANNEL_CLOSED';
+  #|          if (typeof done === 'function') done(err);
+  #|          return false;
+  #|        }
+  #|        const ok = rawFdWrite(JSON.stringify([channelFd, JSON.stringify(message) + '\n'])) === 'true';
+  #|        if (typeof done === 'function') done(ok ? null : new Error('EPIPE: ipc write failed'));
+  #|        return ok;
+  #|      };
+  #|      proc.disconnect = () => {
+  #|        if (!ipcConnected) return;
+  #|        ipcConnected = false;
+  #|        proc.connected = false;
+  #|        if (ipcTimer !== null) { clearInterval(ipcTimer); ipcTimer = null; }
+  #|        rawFdClose(String(channelFd));
+  #|        proc.emit('disconnect');
+  #|      };
+  #|      const pollIpc = () => {
+  #|        if (!ipcConnected) return;
+  #|        for (let round = 0; round < 16; round++) {
+  #|          const res = rawFdRead(String(channelFd));
+  #|          if (!res || res[0] === 'A') break;
+  #|          if (res[0] === 'D') {
+  #|            ipcBuf += res.slice(1);
+  #|            let nl = ipcBuf.indexOf('\n');
+  #|            while (nl >= 0) {
+  #|              const line = ipcBuf.slice(0, nl).trim();
+  #|              ipcBuf = ipcBuf.slice(nl + 1);
+  #|              if (line) { try { proc.emit('message', JSON.parse(line)); } catch {} }
+  #|              nl = ipcBuf.indexOf('\n');
+  #|            }
+  #|          } else if (res[0] === 'E') {
+  #|            proc.disconnect();
+  #|            break;
+  #|          } else {
+  #|            break;
+  #|          }
+  #|        }
+  #|      };
+  #|      ipcTimer = setInterval(pollIpc, 5);
+  #|      pollIpc();
+  #|    }
   #|    if (opts.extra) Object.assign(proc, opts.extra);
   #|    return proc;
   #|  }

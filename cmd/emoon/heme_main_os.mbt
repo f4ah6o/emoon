@@ -143,6 +143,14 @@ fn install_heme_os_host_functions(
         None => "{\"ok\":false}"
       }
     }
+    if !@fs.path_exists(path) {
+      return "{\"ok\":false}"
+    }
+    try {
+      if !@fs.is_dir(path) { return "{\"ok\":false}" }
+    } catch {
+      _ => return "{\"ok\":false}"
+    }
     try {
       let items = @fs.read_dir(path)
       Json::object(

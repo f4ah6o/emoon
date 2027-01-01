@@ -728,7 +728,7 @@ pub fn esm_transform_js() -> String {
     #|    }
     #|    return names;
     #|  }
-    #|  function transformEsm(source, modUrl, isNested) {
+    #|  function transformEsm(source, modUrl, isNested, isEntry) {
     #|    let out = '';
     #|    let i = 0;
     #|    const n = source.length;
@@ -963,7 +963,7 @@ pub fn esm_transform_js() -> String {
     #|        if (source.startsWith('import', i) && !isIdentChar(source[i + 6])) {
     #|          let p = skipWs(i + 6);
     #|          if (source[p] === '.' && source.startsWith('meta', p + 1) && !isIdentChar(source[p + 5])) {
-    #|            out += '({url:' + urlLit + '})';
+    #|            out += '({url:' + urlLit + ',main:' + (isEntry ? 'true' : 'false') + '})';
     #|            i = p + 5;
     #|            prevTok = ')';
     #|            prevParenCtrl = false;
@@ -1216,6 +1216,7 @@ fn esm_runner_bootstrap_js() -> String {
     #|  delete globalThis.__emoonEsmResolve;
     #|  if (typeof rawResolve !== 'function') throw Error('Missing __emoonEsmResolve host hook');
     #|  const modCache = Object.create(null);
+    #|  let entryModuleUrl = null;
   let tail =
     #|  function runModule(url, source) {
     #|    const key = String(url || '<module>');
@@ -1224,7 +1225,8 @@ fn esm_runner_bootstrap_js() -> String {
     #|    }
     #|    const exportsObj = Object.create(null);
     #|    modCache[key] = exportsObj;
-    #|    const body = transformEsm(String(source || ''), key);
+    #|    if (entryModuleUrl === null) entryModuleUrl = key;
+    #|    const body = transformEsm(String(source || ''), key, false, entryModuleUrl === key);
     #|    const fn = new Function('__exports', '__emoonImport', '__emoonDynImport', body);
     #|    fn(exportsObj, importSync, importAsync);
     #|    return exportsObj;

@@ -43,7 +43,36 @@ fn GpuiBackendHost::window_scale(
           scale
         _ => 1.0
       }
+    Macos(h, _) =>
+      match h.window_metrics(wid) {
+        Ok((_, _, scale)) if !scale.is_nan() && !scale.is_inf() && scale > 0.0 =>
+          scale
+        _ => 1.0
+      }
     _ => 1.0
+  }
+}
+
+///|
+/// Native content size and scale after window creation. AppKit can clamp a
+/// requested window to the visible screen, so the initial layout must use the
+/// real content bounds rather than the requested Electron dimensions.
+fn GpuiBackendHost::window_metrics(
+  self : GpuiBackendHost,
+  wid : @platform.WindowId,
+) -> (Double, Double, Double) {
+  match self {
+    Wayland(h) =>
+      match h.window_metrics(wid) {
+        Ok((width, height, scale)) => (width, height, scale)
+        Err(_) => (0.0, 0.0, 1.0)
+      }
+    Macos(h, _) =>
+      match h.window_metrics(wid) {
+        Ok((width, height, scale)) => (width, height, scale)
+        Err(_) => (0.0, 0.0, 1.0)
+      }
+    _ => (0.0, 0.0, 1.0)
   }
 }
 
@@ -903,15 +932,25 @@ pub fn ElectronV2Runtime::create_window(
       return Err(e)
     }
   }
-  let initial_scale = self.gpui_host.window_scale(gpui_window)
+  let (native_w, native_h, initial_scale) = self.gpui_host.window_metrics(gpui_window)
+  let actual_w = if native_w > 0.0 && !native_w.is_nan() && !native_w.is_inf() {
+    native_w
+  } else {
+    width
+  }
+  let actual_h = if native_h > 0.0 && !native_h.is_nan() && !native_h.is_inf() {
+    native_h
+  } else {
+    height
+  }
   let id = self.next_window_id
   self.next_window_id = id + 1UL
   self.gpui_to_window_id.set(gpui_window.value(), id)
   self.windows.set(id, {
     id,
     gpui_window,
-    surface_w,
-    surface_h,
+    surface_w: clamp_surface_dim(actual_w),
+    surface_h: clamp_surface_dim(actual_h),
     last_capture_w: 0,
     last_capture_h: 0,
     last_capture_rgba: None,
@@ -920,7 +959,7 @@ pub fn ElectronV2Runtime::create_window(
     bridge_installed: false,
     bridge_token: "",
     flushing_bridge: false,
-    layout: @display_list.LiveDomLayout::new(width, height),
+    layout: @display_list.LiveDomLayout::new(actual_w, actual_h),
     css: [],
     dom_ime: DomImeState::new(),
     document_started: false,
