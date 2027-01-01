@@ -3499,8 +3499,9 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    getEntriesByName: () => [],
     #|    getEntriesByType: () => [],
     #|  };
-    #|  if (!g.console || typeof g.console !== 'object') {
-    #|    g.console = { log() {}, info() {}, warn() {}, error() {}, debug() {}, trace() {} };
+    #|  if (!g.console || typeof g.console !== 'object') g.console = {};
+    #|  for (const __lvl of ['log', 'info', 'warn', 'error', 'debug', 'trace']) {
+    #|    if (typeof g.console[__lvl] !== 'function') g.console[__lvl] = function() {};
     #|  }
     #|  const hostLog = typeof g.__emoonRendererLog === 'function' ? g.__emoonRendererLog : null;
     #|  if (hostLog) {

@@ -45,7 +45,7 @@ fn renderer_abort_signal_hook_js() -> String {
     #|  const g = globalThis;
     #|  let AS, AC;
     #|  try { AS = g.AbortSignal; AC = g.AbortController; } catch (e) { try { g.console.error('AbortSignal load failed: ' + String(e && e.message || e)); } catch (_) {} return; }
-    #|  if (typeof g.console.error === 'function') g.console.debug('AbortSignal load: signal=' + typeof AS + ' any=' + (typeof AS === 'function' ? typeof AS.any : 'n/a') + ' controller=' + typeof AC);
+    #|  try { if (g.console && typeof g.console.debug === 'function') g.console.debug('AbortSignal load: signal=' + typeof AS + ' any=' + (typeof AS === 'function' ? typeof AS.any : 'n/a') + ' controller=' + typeof AC); } catch (_) {}
     #|  if (typeof AS !== 'function' || typeof AC !== 'function') return;
     #|  if (typeof AS.any !== 'function') {
     #|    AS.any = function(signals) {

@@ -133,3 +133,17 @@ test('for loop with blocks in iterable/body and if-else body uses loop bindings'
   assert.equal(exports.g([{ x: 3 }], true), 3)
   assert.equal(exports.g([{ x: 3 }], false), 4)
 })
+
+test('object and class method parameter destructuring shadows imports', async () => {
+  const source = "import { x } from './m.js'; const name = 'c'; export const o = { a() {}, m({ x }) { return x; }, async am({ x }) { return x; }, *g({ x }) { yield x; }, async *ag({ x }) { yield x; }, 'q'({ x }) { return x; }, [name]({ x }) { return x; } }; export class C { m({ x }) { return x; } static s({ x }) { return x; } }"
+  const { out, exports } = mod(source, { './m.js': { x: 5 } })
+  assert.doesNotThrow(() => compile(out))
+  assert.equal(exports.o.m({ x: 1 }), 1)
+  assert.equal(await exports.o.am({ x: 2 }), 2)
+  assert.equal(exports.o.g({ x: 3 }).next().value, 3)
+  assert.equal((await exports.o.ag({ x: 4 }).next()).value, 4)
+  assert.equal(exports.o.q({ x: 6 }), 6)
+  assert.equal(exports.o.c({ x: 7 }), 7)
+  assert.equal(new exports.C().m({ x: 8 }), 8)
+  assert.equal(exports.C.s({ x: 9 }), 9)
+})

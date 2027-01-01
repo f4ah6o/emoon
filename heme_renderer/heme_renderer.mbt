@@ -1025,6 +1025,15 @@ pub fn esm_transform_js() -> String {
     #|          let param = false;
     #|          if (funcPending) { funcPending = false; param = true; }
     #|          else if (parenFollowedByArrow(i)) param = true;
+    #|          else {
+    #|            let q = i - 1;
+    #|            while (q >= 0 && (src[q] === ' ' || src[q] === '\t' || src[q] === '\r' || src[q] === '\n')) q--;
+    #|            let ws = q;
+    #|            while (ws >= 0 && isIdentChar(src[ws])) ws--;
+    #|            const prevWord = q >= 0 ? src.slice(ws + 1, q + 1) : '';
+    #|            const control = prevWord === 'if' || prevWord === 'for' || prevWord === 'while' || prevWord === 'switch' || prevWord === 'catch' || prevWord === 'with' || prevWord === 'function';
+    #|            if (!control && parenFollowedByBrace(i)) param = true;
+    #|          }
     #|          afterParen.push(param ? 'P' : '(');
     #|          if (param) pending = true;
     #|          i++; continue;
@@ -1063,6 +1072,21 @@ pub fn esm_transform_js() -> String {
     #|      }
     #|      while (p < n && (source[p] === ' ' || source[p] === '\t' || source[p] === '\r' || source[p] === '\n')) p++;
     #|      return source.startsWith('=>', p);
+    #|    }
+    #|    function parenFollowedByBrace(openPos) {
+    #|      let p = openPos + 1, depth = 1;
+    #|      while (p < n) {
+    #|        const c = source[p];
+    #|        if (c === '\'' || c === '"') { p = skipString(source, p); continue; }
+    #|        if (c === '`') { p = skipTemplate(source, p); continue; }
+    #|        if (c === '/' && source[p + 1] === '/') { p += 2; while (p < n && source[p] !== '\n') p++; continue; }
+    #|        if (c === '/' && source[p + 1] === '*') { p += 2; while (p < n && !(source[p] === '*' && source[p + 1] === '/')) p++; p += 2; continue; }
+    #|        if (c === '(') depth++;
+    #|        else if (c === ')') { depth--; if (depth === 0) { p++; break; } }
+    #|        p++;
+    #|      }
+    #|      while (p < n && (source[p] === ' ' || source[p] === '\t' || source[p] === '\r' || source[p] === '\n')) p++;
+    #|      return source[p] === '{';
     #|    }
     #|    const parenStack = [];
     #|    while (i < n) {
