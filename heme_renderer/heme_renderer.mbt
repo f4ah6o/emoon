@@ -971,20 +971,86 @@ pub fn esm_transform_js() -> String {
     #|    function collectPatternBoundNames(src) {
     #|      const names = new Set();
     #|      const slen = src.length;
-    #|      function addRegionIds(start, end) {
-    #|        let q = start;
-    #|        while (q < end) {
+    #|      function findTopLevelChar(a, b, target) {
+    #|        let q = a, depth = 0;
+    #|        while (q < b) {
     #|          const c = src[q];
     #|          if (c === '\'' || c === '"') { q = skipString(src, q); continue; }
     #|          if (c === '`') { q = skipTemplate(src, q); continue; }
-    #|          if (c === '/' && src[q + 1] === '/') { q += 2; while (q < slen && src[q] !== '\n') q++; continue; }
-    #|          if (c === '/' && src[q + 1] === '*') { q += 2; while (q < slen && !(src[q] === '*' && src[q + 1] === '/')) q++; q += 2; continue; }
-    #|          if (isIdentChar(c) && !(c >= '0' && c <= '9')) {
-    #|            let e = q + 1; while (e < slen && isIdentChar(src[e])) e++;
-    #|            names.add(src.slice(q, e));
-    #|            q = e; continue;
-    #|          }
+    #|          if (c === '/' && src[q + 1] === '/') { q += 2; while (q < b && src[q] !== '\n') q++; continue; }
+    #|          if (c === '/' && src[q + 1] === '*') { q += 2; while (q < b && !(src[q] === '*' && src[q + 1] === '/')) q++; q += 2; continue; }
+    #|          if (c === '{' || c === '[' || c === '(') depth++;
+    #|          else if (c === '}' || c === ']' || c === ')') depth--;
+    #|          else if (c === target && depth === 0) return q;
     #|          q++;
+    #|        }
+    #|        return -1;
+    #|      }
+    #|      function collectPatternNames(start, end, isObject) {
+    #|        function collectBindingTarget(a, b) {
+    #|          while (a < b && (src[a] === ' ' || src[a] === '\t' || src[a] === '\r' || src[a] === '\n')) a++;
+    #|          while (b > a && (src[b - 1] === ' ' || src[b - 1] === '\t' || src[b - 1] === '\r' || src[b - 1] === '\n')) b--;
+    #|          if (a >= b) return;
+    #|          if (src.startsWith('...', a)) { collectBindingTarget(a + 3, b); return; }
+    #|          if (src[a] === '{' || src[a] === '[') {
+    #|            const open = src[a], close = open === '{' ? '}' : ']';
+    #|            let q = a + 1, depth = 1;
+    #|            while (q < b) {
+    #|              const c = src[q];
+    #|              if (c === '\'' || c === '"') { q = skipString(src, q); continue; }
+    #|              if (c === '`') { q = skipTemplate(src, q); continue; }
+    #|              if (c === open) depth++;
+    #|              else if (c === close) { depth--; if (depth === 0) break; }
+    #|              q++;
+    #|            }
+    #|            collectPatternNames(a + 1, q, open === '{');
+    #|            return;
+    #|          }
+    #|          let q = a;
+    #|          while (q < b) {
+    #|            const c = src[q];
+    #|            if (isIdentChar(c) && !(c >= '0' && c <= '9')) {
+    #|              let e = q + 1; while (e < b && isIdentChar(src[e])) e++;
+    #|              names.add(src.slice(q, e));
+    #|              q = e; continue;
+    #|            }
+    #|            q++;
+    #|          }
+    #|        }
+    #|        let q = start;
+    #|        while (q < end) {
+    #|          while (q < end && (src[q] === ' ' || src[q] === '\t' || src[q] === '\r' || src[q] === '\n' || src[q] === ',')) q++;
+    #|          if (q >= end) break;
+    #|          let j = q, depth = 0;
+    #|          while (j < end) {
+    #|            const c = src[j];
+    #|            if (c === '\'' || c === '"') { j = skipString(src, j); continue; }
+    #|            if (c === '`') { j = skipTemplate(src, j); continue; }
+    #|            if (c === '/' && src[j + 1] === '/') { j += 2; while (j < end && src[j] !== '\n') j++; continue; }
+    #|            if (c === '/' && src[j + 1] === '*') { j += 2; while (j < end && !(src[j] === '*' && src[j + 1] === '/')) j++; j += 2; continue; }
+    #|            if (c === '{' || c === '[' || c === '(') depth++;
+    #|            else if (c === '}' || c === ']' || c === ')') depth--;
+    #|            else if (c === ',' && depth === 0) break;
+    #|            j++;
+    #|          }
+    #|          let a = q, b = j;
+    #|          while (a < b && (src[a] === ' ' || src[a] === '\t' || src[a] === '\r' || src[a] === '\n')) a++;
+    #|          while (b > a && (src[b - 1] === ' ' || src[b - 1] === '\t' || src[b - 1] === '\r' || src[b - 1] === '\n')) b--;
+    #|          if (a < b) {
+    #|            if (src.startsWith('...', a)) {
+    #|              collectBindingTarget(a + 3, b);
+    #|            } else {
+    #|              const colon = isObject ? findTopLevelChar(a, b, ':') : -1;
+    #|              if (colon >= 0) {
+    #|                const eq2 = findTopLevelChar(colon + 1, b, '=');
+    #|                collectBindingTarget(colon + 1, eq2 >= 0 ? eq2 : b);
+    #|              } else {
+    #|                const eq = findTopLevelChar(a, b, '=');
+    #|                collectBindingTarget(a, eq >= 0 ? eq : b);
+    #|              }
+    #|            }
+    #|          }
+    #|          q = j + 1;
     #|        }
     #|      }
     #|      function regionEnd(openPos) {
@@ -1046,7 +1112,7 @@ pub fn esm_transform_js() -> String {
     #|        if (c === '{' || c === '[') {
     #|          if (pending || matchingCloseFollowedByEquals(i)) {
     #|            const end = regionEnd(i);
-    #|            addRegionIds(i + 1, end - 1);
+    #|            collectPatternNames(i + 1, end - 1, c === '{');
     #|            pending = false;
     #|            i = end; continue;
     #|          }

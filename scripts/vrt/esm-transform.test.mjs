@@ -147,3 +147,16 @@ test('object and class method parameter destructuring shadows imports', async ()
   assert.equal(new exports.C().m({ x: 8 }), 8)
   assert.equal(exports.C.s({ x: 9 }), 9)
 })
+
+test('live bindings stay live when imported names are only keys or default/computed expressions', () => {
+  const src = "import { x, key, fn } from './m.js'; const { x: local } = { x: 10 }; export function g(){ return x; } export function h(){ return local; } export function f(){ const { y = x, [key]: v = fn() } = {}; return [y, v]; }"
+  const { out, exports } = mod(src, { './m.js': { x: 1, key: 'k', fn: () => 9 } })
+  assert.doesNotThrow(() => compile(out))
+  assert.match(out, /__emoonMod0\["x"\]/)
+  assert.equal(exports.h(), 10)
+  assert.equal(exports.g(), 1)
+  const fn = compile(out); const live = {}; const imp = { x: 1, key: 'k', fn: () => 9 }; fn(live, () => imp, () => {})
+  imp.x = 2; imp.fn = () => 11
+  assert.equal(live.g(), 2)
+  assert.deepEqual(live.f(), [2, 11])
+})
