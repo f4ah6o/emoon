@@ -6,6 +6,8 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <netdb.h>
+#include <netinet/in.h>
 #include <poll.h>
 #include <signal.h>
 #include <stdint.h>
@@ -737,6 +739,25 @@ int32_t emoon_ffi_fd_close(int32_t fd) {
   return close(fd) == 0 ? 0 : -1;
 }
 
+static const char* spawn_errno_code(int e) {
+  switch (e) {
+    case ENOENT: return "ENOENT";
+    case EACCES: return "EACCES";
+    case EPERM: return "EPERM";
+    case EISDIR: return "EISDIR";
+    case ENOTDIR: return "ENOTDIR";
+    case ENOMEM: return "ENOMEM";
+    case E2BIG: return "E2BIG";
+    default: return "EIO";
+  }
+}
+
+static void set_cloexec_only(int fd) {
+  if (fd < 0) return;
+  int fdfl = fcntl(fd, F_GETFD, 0);
+  if (fdfl >= 0) fcntl(fd, F_SETFD, fdfl | FD_CLOEXEC);
+}
+
 static void set_nonblock_cloexec(int fd) {
   if (fd < 0) return;
   int fl = fcntl(fd, F_GETFL, 0);
@@ -765,11 +786,16 @@ moonbit_bytes_t emoon_ffi_spawn_async(
   int out_pipe[2] = {-1, -1};
   int err_pipe[2] = {-1, -1};
   int ipc_pair[2] = {-1, -1};
+  int exec_pipe[2] = {-1, -1};
   char** child_envp = NULL;
   char ipc_fd_env[64];
   static char ipc_ser_env[] = "NODE_CHANNEL_SERIALIZATION_MODE=json";
 
-  int setup_ok = (exe_s != NULL && argv != NULL && pipe(out_pipe) == 0 && pipe(err_pipe) == 0);
+  int setup_ok = (exe_s != NULL && argv != NULL && pipe(out_pipe) == 0 && pipe(err_pipe) == 0 && pipe(exec_pipe) == 0);
+  if (setup_ok) {
+    set_cloexec_only(exec_pipe[0]);
+    set_cloexec_only(exec_pipe[1]);
+  }
   if (setup_ok && use_stdin_pipe) {
     setup_ok = (pipe(in_pipe) == 0);
   }
@@ -817,6 +843,8 @@ moonbit_bytes_t emoon_ffi_spawn_async(
     if (err_pipe[1] >= 0) close(err_pipe[1]);
     if (ipc_pair[0] >= 0) close(ipc_pair[0]);
     if (ipc_pair[1] >= 0) close(ipc_pair[1]);
+    if (exec_pipe[0] >= 0) close(exec_pipe[0]);
+    if (exec_pipe[1] >= 0) close(exec_pipe[1]);
     free(child_envp);
     free(exe_s); free(cwd_s); free(argv); free(argv_backing); free(envp); free(env_backing);
     static const char err_json[] = "{\"ok\":false,\"error\":\"pipe or alloc failed\"}";
@@ -833,6 +861,7 @@ moonbit_bytes_t emoon_ffi_spawn_async(
     close(err_pipe[0]); close(err_pipe[1]);
     if (ipc_pair[0] >= 0) close(ipc_pair[0]);
     if (ipc_pair[1] >= 0) close(ipc_pair[1]);
+    close(exec_pipe[0]); close(exec_pipe[1]);
     free(child_envp);
     free(exe_s); free(cwd_s); free(argv); free(argv_backing); free(envp); free(env_backing);
     static const char err_json[] = "{\"ok\":false,\"error\":\"fork failed\"}";
@@ -842,6 +871,7 @@ moonbit_bytes_t emoon_ffi_spawn_async(
   }
 
   if (pid == 0) {
+    close(exec_pipe[0]);
     close(out_pipe[0]);
     close(err_pipe[0]);
     dup2(out_pipe[1], STDOUT_FILENO);
@@ -863,7 +893,12 @@ moonbit_bytes_t emoon_ffi_spawn_async(
       close(ipc_pair[0]);
       fcntl(ipc_pair[1], F_SETFD, 0);
     }
-    if (cwd_s && chdir(cwd_s) != 0) _exit(127);
+    if (cwd_s && chdir(cwd_s) != 0) {
+      int e = errno;
+      ssize_t w = write(exec_pipe[1], &e, sizeof(e));
+      (void)w;
+      _exit(127);
+    }
     char** exec_env = child_envp ? child_envp : envp;
     if (exec_env) {
 #ifdef __APPLE__
@@ -878,21 +913,49 @@ moonbit_bytes_t emoon_ffi_spawn_async(
     } else {
       execvp(exe_s, argv);
     }
+    int e = errno;
+    ssize_t w = write(exec_pipe[1], &e, sizeof(e));
+    (void)w;
     _exit(127);
   }
 
+  close(exec_pipe[1]);
   close(out_pipe[1]);
   close(err_pipe[1]);
   if (in_pipe[0] >= 0) close(in_pipe[0]);
   if (ipc_pair[1] >= 0) close(ipc_pair[1]);
 
+  free(child_envp);
+  free(exe_s); free(cwd_s); free(argv); free(argv_backing); free(envp); free(env_backing);
+
+  int exec_err = 0;
+  ssize_t er = read(exec_pipe[0], &exec_err, sizeof(exec_err));
+  close(exec_pipe[0]);
+  if (er > 0) {
+    close(out_pipe[0]);
+    close(err_pipe[0]);
+    if (in_pipe[1] >= 0) close(in_pipe[1]);
+    if (ipc_pair[0] >= 0) close(ipc_pair[0]);
+    int wst = 0;
+    while (waitpid(pid, &wst, 0) < 0 && errno == EINTR) {}
+    DynBuf b = {NULL, 0, 0};
+    const char* es = strerror(exec_err);
+    const char* cs = spawn_errno_code(exec_err);
+    db_append_cstr(&b, "{\"ok\":false,\"error\":");
+    db_append_json_str(&b, es ? es : "exec failed", es ? strlen(es) : 11);
+    db_append_cstr(&b, ",\"code\":");
+    db_append_json_str(&b, cs, strlen(cs));
+    db_append_cstr(&b, "}");
+    moonbit_bytes_t res = moonbit_make_bytes((int32_t)b.len, 0);
+    if (b.len > 0) memcpy(res, b.data, b.len);
+    free(b.data);
+    return res;
+  }
+
   set_nonblock_cloexec(out_pipe[0]);
   set_nonblock_cloexec(err_pipe[0]);
   if (in_pipe[1] >= 0) set_nonblock_cloexec(in_pipe[1]);
   if (ipc_pair[0] >= 0) set_nonblock_cloexec(ipc_pair[0]);
-
-  free(child_envp);
-  free(exe_s); free(cwd_s); free(argv); free(argv_backing); free(envp); free(env_backing);
 
   char buf[160];
   int n = snprintf(
@@ -936,4 +999,271 @@ moonbit_bytes_t emoon_ffi_waitpid_nonblock(int32_t pid) {
 int32_t emoon_ffi_kill_pid(int32_t pid, int32_t sig) {
   if (pid <= 0 || sig < 0) return -1;
   return kill((pid_t)pid, sig) == 0 ? 0 : -1;
+}
+
+static int b64_val(unsigned char c) {
+  if (c >= 'A' && c <= 'Z') return c - 'A';
+  if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+  if (c >= '0' && c <= '9') return c - '0' + 52;
+  if (c == '+') return 62;
+  if (c == '/') return 63;
+  return -1;
+}
+
+moonbit_bytes_t emoon_ffi_fd_read_b64(int32_t fd, int32_t max_bytes) {
+  if (fd < 3 || max_bytes <= 0) {
+    moonbit_bytes_t out = moonbit_make_bytes(1, 0);
+    out[0] = (uint8_t)'X';
+    return out;
+  }
+  if (max_bytes > 262144) max_bytes = 262144;
+  uint8_t* buf = (uint8_t*)malloc((size_t)max_bytes);
+  if (!buf) {
+    moonbit_bytes_t out = moonbit_make_bytes(1, 0);
+    out[0] = (uint8_t)'X';
+    return out;
+  }
+  ssize_t r = read(fd, buf, (size_t)max_bytes);
+  if (r > 0) {
+    DynBuf db = {NULL, 0, 0};
+    if (!db_append(&db, "D", 1) || !db_append_base64(&db, buf, (size_t)r)) {
+      free(db.data);
+      free(buf);
+      moonbit_bytes_t out = moonbit_make_bytes(1, 0);
+      out[0] = (uint8_t)'X';
+      return out;
+    }
+    free(buf);
+    moonbit_bytes_t out = moonbit_make_bytes((int32_t)db.len, 0);
+    memcpy(out, db.data, db.len);
+    free(db.data);
+    return out;
+  }
+  free(buf);
+  moonbit_bytes_t out = moonbit_make_bytes(1, 0);
+  if (r == 0) {
+    out[0] = (uint8_t)'E';
+  } else if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) {
+    out[0] = (uint8_t)'A';
+  } else {
+    out[0] = (uint8_t)'X';
+  }
+  return out;
+}
+
+int32_t emoon_ffi_fd_write_b64(int32_t fd, moonbit_bytes_t b64, int32_t len) {
+  if (fd < 3 || b64 == NULL || len < 0) return -1;
+  signal(SIGPIPE, SIG_IGN);
+  if (len == 0) return 0;
+  size_t cap = ((size_t)len * 3) / 4 + 4;
+  uint8_t* raw = (uint8_t*)malloc(cap);
+  if (!raw) return -1;
+  size_t out_len = 0;
+  int quad[4];
+  int qn = 0;
+  for (int32_t i = 0; i < len; i++) {
+    unsigned char ch = (unsigned char)b64[i];
+    if (ch == '=') break;
+    int v = b64_val(ch);
+    if (v < 0) continue;
+    quad[qn++] = v;
+    if (qn == 4) {
+      raw[out_len++] = (uint8_t)((quad[0] << 2) | (quad[1] >> 4));
+      raw[out_len++] = (uint8_t)(((quad[1] & 0x0f) << 4) | (quad[2] >> 2));
+      raw[out_len++] = (uint8_t)(((quad[2] & 0x03) << 6) | quad[3]);
+      qn = 0;
+    }
+  }
+  if (qn == 2) {
+    raw[out_len++] = (uint8_t)((quad[0] << 2) | (quad[1] >> 4));
+  } else if (qn == 3) {
+    raw[out_len++] = (uint8_t)((quad[0] << 2) | (quad[1] >> 4));
+    raw[out_len++] = (uint8_t)(((quad[1] & 0x0f) << 4) | (quad[2] >> 2));
+  }
+  size_t off = 0;
+  int rc = 0;
+  uint64_t deadline = monotonic_ms() + 5000ULL;
+  while (off < out_len) {
+    ssize_t w = write(fd, raw + off, out_len - off);
+    if (w > 0) {
+      off += (size_t)w;
+    } else if (w < 0 && errno == EINTR) {
+      continue;
+    } else if (w < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+      uint64_t now = monotonic_ms();
+      if (now >= deadline) {
+        rc = -1;
+        break;
+      }
+      int wait_ms = (int)(deadline - now);
+      if (wait_ms > 200) wait_ms = 200;
+      struct pollfd pfd;
+      pfd.fd = fd;
+      pfd.events = POLLOUT;
+      pfd.revents = 0;
+      int pr = poll(&pfd, 1, wait_ms);
+      if (pr < 0 && errno != EINTR) {
+        rc = -1;
+        break;
+      }
+    } else {
+      rc = -1;
+      break;
+    }
+  }
+  free(raw);
+  return rc;
+}
+
+moonbit_bytes_t emoon_ffi_read_file_b64(moonbit_bytes_t path, int32_t len) {
+  if (path == NULL || len <= 0) {
+    moonbit_bytes_t out = moonbit_make_bytes(1, 0);
+    out[0] = (uint8_t)'0';
+    return out;
+  }
+  char* s = copy_cstr(path, len);
+  if (!s) {
+    moonbit_bytes_t out = moonbit_make_bytes(1, 0);
+    out[0] = (uint8_t)'0';
+    return out;
+  }
+  FILE* f = fopen(s, "rb");
+  free(s);
+  if (!f) {
+    moonbit_bytes_t out = moonbit_make_bytes(1, 0);
+    out[0] = (uint8_t)'0';
+    return out;
+  }
+  const size_t MAX_FILE = 64 * 1024 * 1024;
+  DynBuf raw = {NULL, 0, 0};
+  char tmp[16384];
+  int ok = 1;
+  for (;;) {
+    size_t got = fread(tmp, 1, sizeof(tmp), f);
+    if (got > 0) {
+      if (raw.len + got > MAX_FILE || !db_append(&raw, tmp, got)) {
+        ok = 0;
+        break;
+      }
+    }
+    if (got < sizeof(tmp)) {
+      if (ferror(f)) ok = 0;
+      break;
+    }
+  }
+  fclose(f);
+  if (!ok) {
+    free(raw.data);
+    moonbit_bytes_t out = moonbit_make_bytes(1, 0);
+    out[0] = (uint8_t)'0';
+    return out;
+  }
+  DynBuf db = {NULL, 0, 0};
+  if (!db_append(&db, "1", 1) ||
+      (raw.len > 0 && !db_append_base64(&db, (const uint8_t*)raw.data, raw.len))) {
+    free(raw.data);
+    free(db.data);
+    moonbit_bytes_t out = moonbit_make_bytes(1, 0);
+    out[0] = (uint8_t)'0';
+    return out;
+  }
+  free(raw.data);
+  if (db.len > (size_t)INT32_MAX) {
+    free(db.data);
+    moonbit_bytes_t out = moonbit_make_bytes(1, 0);
+    out[0] = (uint8_t)'0';
+    return out;
+  }
+  moonbit_bytes_t out = moonbit_make_bytes((int32_t)db.len, 0);
+  memcpy(out, db.data, db.len);
+  free(db.data);
+  return out;
+}
+
+moonbit_bytes_t emoon_ffi_tcp_connect(
+    moonbit_bytes_t host, int32_t host_len, int32_t port, int32_t timeout_ms) {
+  signal(SIGPIPE, SIG_IGN);
+  if (host == NULL || host_len <= 0 || port <= 0 || port > 65535) {
+    static const char err_j[] = "{\"ok\":false,\"error\":\"invalid host or port\"}";
+    moonbit_bytes_t out = moonbit_make_bytes((int32_t)(sizeof(err_j) - 1), 0);
+    memcpy(out, err_j, sizeof(err_j) - 1);
+    return out;
+  }
+  if (timeout_ms <= 0) timeout_ms = 5000;
+  if (timeout_ms > 30000) timeout_ms = 30000;
+  char* host_s = copy_cstr(host, host_len);
+  if (!host_s) {
+    static const char err_j[] = "{\"ok\":false,\"error\":\"alloc failed\"}";
+    moonbit_bytes_t out = moonbit_make_bytes((int32_t)(sizeof(err_j) - 1), 0);
+    memcpy(out, err_j, sizeof(err_j) - 1);
+    return out;
+  }
+  const char* lookup_host = host_s;
+  size_t hlen = strlen(host_s);
+  if (hlen >= 2 && host_s[0] == '[' && host_s[hlen - 1] == ']') {
+    host_s[hlen - 1] = '\0';
+    lookup_host = host_s + 1;
+  }
+  char port_s[16];
+  snprintf(port_s, sizeof(port_s), "%d", (int)port);
+  struct addrinfo hints;
+  memset(&hints, 0, sizeof(hints));
+  hints.ai_family = AF_UNSPEC;
+  hints.ai_socktype = SOCK_STREAM;
+  struct addrinfo* res = NULL;
+  int gai = getaddrinfo(lookup_host, port_s, &hints, &res);
+  free(host_s);
+  if (gai != 0 || res == NULL) {
+    static const char err_j[] = "{\"ok\":false,\"error\":\"getaddrinfo failed\"}";
+    moonbit_bytes_t out = moonbit_make_bytes((int32_t)(sizeof(err_j) - 1), 0);
+    memcpy(out, err_j, sizeof(err_j) - 1);
+    return out;
+  }
+  int connected_fd = -1;
+  uint64_t deadline = monotonic_ms() + (uint64_t)timeout_ms;
+  for (struct addrinfo* ai = res; ai != NULL; ai = ai->ai_next) {
+    int fd = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
+    if (fd < 0) continue;
+    set_nonblock_cloexec(fd);
+    int cr = connect(fd, ai->ai_addr, ai->ai_addrlen);
+    if (cr == 0) {
+      connected_fd = fd;
+      break;
+    }
+    if (errno == EINPROGRESS) {
+      for (;;) {
+        uint64_t now = monotonic_ms();
+        if (now >= deadline) break;
+        int wait_ms = (int)(deadline - now);
+        struct pollfd pfd;
+        pfd.fd = fd;
+        pfd.events = POLLOUT;
+        pfd.revents = 0;
+        int pr = poll(&pfd, 1, wait_ms);
+        if (pr < 0 && errno == EINTR) continue;
+        if (pr > 0) {
+          int so_err = 0;
+          socklen_t slen = sizeof(so_err);
+          if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &so_err, &slen) == 0 && so_err == 0) {
+            connected_fd = fd;
+          }
+        }
+        break;
+      }
+      if (connected_fd >= 0) break;
+    }
+    close(fd);
+  }
+  freeaddrinfo(res);
+  char buf[96];
+  int n;
+  if (connected_fd >= 0) {
+    n = snprintf(buf, sizeof(buf), "{\"ok\":true,\"fd\":%d}", connected_fd);
+  } else {
+    n = snprintf(buf, sizeof(buf), "{\"ok\":false,\"error\":\"connect failed\"}");
+  }
+  if (n < 0 || (size_t)n >= sizeof(buf)) return moonbit_make_bytes(0, 0);
+  moonbit_bytes_t out = moonbit_make_bytes(n, 0);
+  memcpy(out, buf, (size_t)n);
+  return out;
 }
