@@ -14,16 +14,87 @@ fn heme_main_node_builtins_io_js() -> String {
   #|    }
   #|  }
   #|  class Readable extends Stream {
-  #|    constructor(opts = {}) { super(); this._encoding = null; this.readable = true; if (opts && typeof opts.read === 'function') this._read = opts.read; }
+  #|    constructor(opts = {}) {
+  #|      super();
+  #|      this._encoding = null;
+  #|      this.readable = true;
+  #|      this.readableEnded = false;
+  #|      this._buf = [];
+  #|      this._ended = false;
+  #|      this._endEmitted = false;
+  #|      this._flushScheduled = false;
+  #|      if (opts && typeof opts.read === 'function') this._read = opts.read;
+  #|    }
   #|    setEncoding(enc) { this._encoding = enc; return this; }
+  #|    _flushBuffered() {
+  #|      this._flushScheduled = false;
+  #|      if (this.listenerCount('data') > 0 && this._buf.length > 0) {
+  #|        const pending = this._buf.splice(0, this._buf.length);
+  #|        for (const item of pending) {
+  #|          const out = this._encoding && BufferImpl.isBuffer(item) ? item.toString(this._encoding) : item;
+  #|          this.emit('data', out);
+  #|        }
+  #|      }
+  #|      if (this._ended && this._buf.length === 0 && !this._endEmitted) {
+  #|        this._endEmitted = true;
+  #|        this.readableEnded = true;
+  #|        this.emit('end');
+  #|      }
+  #|    }
+  #|    _scheduleFlush() {
+  #|      if (this._flushScheduled) return;
+  #|      this._flushScheduled = true;
+  #|      queueMicrotask(() => this._flushBuffered());
+  #|    }
+  #|    on(ev, fn) {
+  #|      super.on(ev, fn);
+  #|      if (ev === 'data' && (this._buf.length > 0 || (this._ended && !this._endEmitted))) {
+  #|        this._scheduleFlush();
+  #|      } else if (ev === 'end' && this._ended && this._buf.length === 0 && !this._endEmitted) {
+  #|        this._scheduleFlush();
+  #|      }
+  #|      return this;
+  #|    }
+  #|    once(ev, fn) {
+  #|      super.once(ev, fn);
+  #|      if (ev === 'data' && (this._buf.length > 0 || (this._ended && !this._endEmitted))) {
+  #|        this._scheduleFlush();
+  #|      } else if (ev === 'end' && this._ended && this._buf.length === 0 && !this._endEmitted) {
+  #|        this._scheduleFlush();
+  #|      }
+  #|      return this;
+  #|    }
   #|    push(chunk) {
-  #|      if (chunk === null) { this.emit('end'); return false; }
-  #|      const out = this._encoding && BufferImpl.isBuffer(chunk) ? chunk.toString(this._encoding) : chunk;
-  #|      this.emit('data', out);
+  #|      if (chunk === null) {
+  #|        this._ended = true;
+  #|        if ((this.listenerCount('data') > 0 || this._buf.length === 0) && this.listenerCount('end') > 0) {
+  #|          if (!this._endEmitted) {
+  #|            this._endEmitted = true;
+  #|            this.readableEnded = true;
+  #|            this.emit('end');
+  #|          }
+  #|        } else if (this.listenerCount('data') > 0 && this._buf.length === 0) {
+  #|          if (!this._endEmitted) {
+  #|            this._endEmitted = true;
+  #|            this.readableEnded = true;
+  #|            this.emit('end');
+  #|          }
+  #|        }
+  #|        return false;
+  #|      }
+  #|      if (this.listenerCount('data') > 0) {
+  #|        const out = this._encoding && BufferImpl.isBuffer(chunk) ? chunk.toString(this._encoding) : chunk;
+  #|        this.emit('data', out);
+  #|      } else {
+  #|        this._buf.push(chunk);
+  #|      }
   #|      return true;
   #|    }
   #|    pause() { return this; }
-  #|    resume() { return this; }
+  #|    resume() {
+  #|      if (this._buf.length > 0 || (this._ended && !this._endEmitted)) this._scheduleFlush();
+  #|      return this;
+  #|    }
   #|    destroy(err) { if (err) this.emit('error', err); this.emit('close'); return this; }
   #|    static from(iterable) {
   #|      const r = new Readable();
@@ -346,6 +417,9 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|    };
         #|    setTimeout(pump, 0);
         #|    return r;
+        #|  };
+        #|  Readable.toWeb = function toWeb(nodeReadable) {
+        #|    return makeWebReadableBody(nodeReadable, { used: false });
         #|  };
         #|  Stream.Readable = Readable;
         #|  Stream.Writable = Writable;
@@ -2453,15 +2527,20 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|        if (isRedirect && redirectMode === 'error') {
         #|          throw new TypeError(`Unexpected redirect (${status}) for ${currentUrl}`);
         #|        }
-        #|        const respBytes = BufferImpl.from(raw.bodyB64 || '', 'base64');
+        #|        const b64 = raw.bodyB64 || '';
+        #|        const pad = b64.endsWith('==') ? 2 : (b64.endsWith('=') ? 1 : 0);
+        #|        const byteLen = Math.max(0, Math.floor((b64.length * 3) / 4) - pad);
         #|        const finalUrl = raw.url ? String(raw.url) : currentUrl;
-        #|        return new ResponseImpl(respBytes.length > 0 ? respBytes : null, {
+        #|        const resp = new ResponseImpl(null, {
         #|          status,
         #|          statusText: String(raw.statusText || ''),
         #|          url: finalUrl,
         #|          redirected: Boolean(finalUrl && finalUrl !== currentUrl),
         #|          headers: respHeaders,
         #|        });
+        #|        resp._bodyB64 = b64;
+        #|        resp._bodyByteLength = byteLen;
+        #|        return resp;
         #|      }
         #|      throw unimplementedErr(`fetch(${u.protocol})`);
         #|    }

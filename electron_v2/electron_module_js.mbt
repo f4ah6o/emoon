@@ -590,10 +590,21 @@ pub fn electron_virtual_module_js() -> String {
     #|    return out;
     #|  }
     #|  function scanCssImports(source) {
+    #|    const text = String(source);
+    #|    let hasImport = false;
+    #|    let idx = text.indexOf('@');
+    #|    while (idx >= 0 && idx + 7 <= text.length) {
+    #|      if (text.slice(idx + 1, idx + 7).toLowerCase() === 'import') {
+    #|        hasImport = true;
+    #|        break;
+    #|      }
+    #|      idx = text.indexOf('@', idx + 1);
+    #|    }
+    #|    if (!hasImport) return [];
     #|    const out = [];
     #|    const re = /@import\s+(?:url\(\s*)?["']?([^"')\s;]+)["']?\s*\)?\s*;/gi;
     #|    let match;
-    #|    while ((match = re.exec(String(source)))) {
+    #|    while ((match = re.exec(text))) {
     #|      if (!out.includes(match[1])) out.push(match[1]);
     #|    }
     #|    return out;
@@ -791,7 +802,13 @@ pub fn electron_virtual_module_js() -> String {
     #|  async function collectNavigationBundle(target) {
     #|    const t0 = Date.now();
     #|    const initial = navigationParts(target);
+    #|    if (ipcDiagnostics) {
+    #|      console.error(`emoon: navigation-bundle-start origin=${JSON.stringify(initial.origin)} path=${JSON.stringify(initial.pathname)}`);
+    #|    }
     #|    const main = await fetchProtocolResponse(initial.url);
+    #|    if (ipcDiagnostics) {
+    #|      console.error(`emoon: navigation-bundle-main status=${main.status} bytes=${main.byteLength} ms=${Date.now() - t0}`);
+    #|    }
     #|    const html = responseText(main);
     #|    const resources = [];
     #|    const seenEdges = new Set();
@@ -855,6 +872,9 @@ pub fn electron_virtual_module_js() -> String {
     #|        entry.imports = entry.kind === 'css' ? scanCssImports(text) : scanJsImports(text);
     #|        for (const specifier of entry.imports) {
     #|          enqueue(item.url, specifier, entry.kind === 'css' ? 'css' : 'script');
+    #|        }
+    #|        if (ipcDiagnostics) {
+    #|          console.error(`emoon: navigation-bundle-item idx=${index} kind=${item.kind} path=${JSON.stringify(navigationParts(item.url).pathname)} bytes=${entry.response.byteLength} imports=${entry.imports.length} ms=${Date.now() - t0}`);
     #|        }
     #|      }
     #|      resources.push({
