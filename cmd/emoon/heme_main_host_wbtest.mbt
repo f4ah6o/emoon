@@ -323,3 +323,21 @@ test "split heme_main bootstrap and electron factory execute cleanly in heme rea
     Some("{\"done\":true,\"err\":null}"),
   )
 }
+
+///|
+test "native base64 validation and js import scanner" {
+  assert_eq(validate_base64_strict(""), 0)
+  assert_eq(validate_base64_strict("YQ=="), 1)
+  assert_eq(validate_base64_strict("YWI="), 2)
+  assert_eq(validate_base64_strict("YWJj"), 3)
+  assert_eq(validate_base64_strict("YWJ"), -1)
+  assert_eq(validate_base64_strict("YR=="), -1)
+  assert_eq(validate_base64_strict("YWN="), -1)
+  assert_eq(validate_base64_strict("YQ==YWJj"), -1)
+  assert_eq(validate_base64_strict("Y-_j"), -1)
+  let js_sample = "import { a } from './a.js'; export * from \"./b.js\"; import './c.css'; const x = import('./d.js'); import('./a.js'); const notImp = fooimport('./no.js');"
+  assert_eq(
+    scan_js_imports_json(js_sample),
+    "[\"./a.js\",\"./b.js\",\"./c.css\",\"./d.js\"]",
+  )
+}

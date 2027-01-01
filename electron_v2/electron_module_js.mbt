@@ -599,11 +599,14 @@ pub fn electron_virtual_module_js() -> String {
     #|    return out;
     #|  }
     #|  function scanJsImports(source) {
+    #|    const text = String(source);
+    #|    if (typeof globalThis.__emoonScanJsImports === 'function') {
+    #|      return JSON.parse(globalThis.__emoonScanJsImports(text));
+    #|    }
     #|    const out = [];
     #|    const add = (specifier) => {
     #|      if (specifier && !out.includes(specifier)) out.push(specifier);
     #|    };
-    #|    const text = String(source);
     #|    let match;
     #|    const staticRe = /(?:^|[;\s])(?:import|export)\s+[^'";]+?\s+from\s*['"]([^'"]+)['"]/g;
     #|    while ((match = staticRe.exec(text))) add(match[1]);
@@ -718,6 +721,9 @@ pub fn electron_virtual_module_js() -> String {
     #|  }
     #|  function validateBase64Strict(clean) {
     #|    if (typeof clean !== 'string' || clean.length % 4 !== 0) return -1;
+    #|    if (typeof globalThis.__emoonValidateBase64Strict === 'function') {
+    #|      return Number(globalThis.__emoonValidateBase64Strict(clean));
+    #|    }
     #|    let decodedLen = 0;
     #|    for (let i = 0; i < clean.length; i += 4) {
     #|      const isLast = i + 4 === clean.length;
@@ -770,7 +776,11 @@ pub fn electron_virtual_module_js() -> String {
     #|  }
     #|  function responseText(response) {
     #|    if (typeof globalThis.__emoonBase64ToUtf8 === 'function') {
-    #|      const clean = String(response.bodyBase64).replace(/\s+/g, '');
+    #|      const raw = String(response.bodyBase64);
+    #|      if (validateBase64Strict(raw) >= 0) {
+    #|        return globalThis.__emoonBase64ToUtf8(raw);
+    #|      }
+    #|      const clean = raw.replace(/\s+/g, '');
     #|      if (validateBase64Strict(clean) < 0) {
     #|        throw navigationError('ERR_INVALID_RESPONSE', 'Invalid protocol body encoding');
     #|      }
@@ -779,6 +789,7 @@ pub fn electron_virtual_module_js() -> String {
     #|    return new TextDecoder('utf-8').decode(decodeBase64(response.bodyBase64));
     #|  }
     #|  async function collectNavigationBundle(target) {
+    #|    const t0 = Date.now();
     #|    const initial = navigationParts(target);
     #|    const main = await fetchProtocolResponse(initial.url);
     #|    const html = responseText(main);
@@ -856,6 +867,9 @@ pub fn electron_virtual_module_js() -> String {
     #|        byteLength: entry.response.byteLength,
     #|        imports: entry.imports,
     #|      });
+    #|    }
+    #|    if (ipcDiagnostics) {
+    #|      console.error(`emoon: navigation-bundle resources=${resources.length} total_bytes=${totalBytes} ms=${Date.now() - t0}`);
     #|    }
     #|    return {
     #|      url: initial.url,
