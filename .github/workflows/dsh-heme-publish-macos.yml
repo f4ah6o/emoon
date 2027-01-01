@@ -33,12 +33,12 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  GH_TOKEN: ${ github.token }
-  TAG_NAME: ${ github.event.inputs.tag_name || 'v0.1.0-rc.3' }
-  RELEASE_NAME: ${ github.event.inputs.release_name || 'emoon v0.1.0-rc.3 — Heme Standalone DSH (macOS arm64 Pre-release)' }
-  IS_PRERELEASE: ${ github.event.inputs.prerelease || 'true' }
-  IS_DRAFT: ${ github.event.inputs.draft || 'false' }
-  BUILD_RUN_ID: ${ github.event.inputs.build_run_id }
+  GH_TOKEN: ${{ github.token }}
+  TAG_NAME: ${{ github.event.inputs.tag_name || 'v0.1.0-rc.3' }}
+  RELEASE_NAME: ${{ github.event.inputs.release_name || 'emoon v0.1.0-rc.3 — Heme Standalone DSH (macOS arm64 Pre-release)' }}
+  IS_PRERELEASE: ${{ github.event.inputs.prerelease || 'true' }}
+  IS_DRAFT: ${{ github.event.inputs.draft || 'false' }}
+  BUILD_RUN_ID: ${{ github.event.inputs.build_run_id }}
 
 jobs:
   publish:

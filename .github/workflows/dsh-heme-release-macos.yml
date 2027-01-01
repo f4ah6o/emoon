@@ -29,12 +29,12 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${ github.workflow }-${ github.ref }
+  group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 env:
-  DSH_REF: ${ github.event.inputs.dsh_ref || '5cbf6b8d614020bb10f4c1343b0f26c61a40767f' }
-  TAG_NAME: ${ github.event.inputs.tag_name || 'v0.1.0-rc.3' }
+  DSH_REF: ${{ github.event.inputs.dsh_ref || '5cbf6b8d614020bb10f4c1343b0f26c61a40767f' }}
+  TAG_NAME: ${{ github.event.inputs.tag_name || 'v0.1.0-rc.3' }}
 
 jobs:
   build:
@@ -44,7 +44,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
 
       - name: Setup Node.js 24
         uses: actions/setup-node@v4
@@ -328,7 +328,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: dsh-heme-macos-arm64-release-assets
-          path: ${ runner.temp }/emoon-dsh-heme-macos/release
+          path: ${{ runner.temp }}/emoon-dsh-heme-macos/release
           if-no-files-found: error
           retention-days: 14
 
@@ -337,6 +337,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: dsh-heme-macos-arm64-verification-evidence
-          path: ${ runner.temp }/emoon-dsh-heme-macos/reports
+          path: ${{ runner.temp }}/emoon-dsh-heme-macos/reports
           if-no-files-found: warn
           retention-days: 14
