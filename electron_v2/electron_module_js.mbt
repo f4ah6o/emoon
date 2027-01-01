@@ -662,7 +662,7 @@ pub fn electron_virtual_module_js() -> String {
     #|      if (ipcDiagnostics) {
     #|        for (const event of result.events || []) {
     #|          if (['open','message','error','close'].includes(event.type)) {
-    #|            console.error(`emoon: transport ws-event ${event.type} code=${Number(event.code)||0} length=${event.data?.length||0}`);
+    #|            console.error(`emoon: transport ws-event ${event.type} code=${Number(event.code)||0} length=${event.data?.length||0} data=${event.type === 'error' ? String(event.data || '') : ''}`);
     #|          }
     #|        }
     #|      }

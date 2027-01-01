@@ -2087,6 +2087,9 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|      super();
         #|      this.server = server; this.fd = fd; this.destroyed = false;
         #|      this.readable = true; this.writable = true; this.bytesRead = 0; this.bytesWritten = 0;
+        #|      this.readableEnded = false; this.writableEnded = false; this.writableFinished = false; this.corked = 0;
+        #|      this._writableState = { length: 0, needDrain: false, corked: 0, errored: null, destroyed: false, writable: true, finished: false };
+        #|      this._readableState = { length: 0, flowing: true, paused: false, objectMode: false };
         #|      this.remoteAddress = '127.0.0.1'; this.remotePort = 0; this.remoteFamily = 'IPv4';
         #|      this._rawMode = false; this._paused = false; this._pending = []; this._parser = null;
         #|      this._key = String(fd);
@@ -2094,19 +2097,40 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|      emoonServerSockets.set(this._key, this);
         #|    }
         #|    setNoDelay() { return this; } setKeepAlive() { return this; } setEncoding(enc) { this._encoding = enc; return this; } ref() { return this; } unref() { return this; }
+        #|    cork() { this.corked++; this._writableState.corked++; }
+        #|    uncork() { if (this.corked > 0) this.corked--; if (this._writableState.corked > 0) this._writableState.corked--; }
         #|    setTimeout(ms, cb) { if (typeof cb === 'function') this.once('timeout', cb); return this; }
         #|    pause() { this._paused = true; return this; }
         #|    resume() { this._paused = false; const list = this._pending.splice(0); for (const c of list) this._deliver(c); return this; }
+        #|    unshift(chunk) {
+        #|      const buf = BufferImpl.from(chunk);
+        #|      this._unshifted = this._unshifted ? BufferImpl.concat([buf, this._unshifted]) : buf;
+        #|      return true;
+        #|    }
+        #|    on(ev, fn) {
+        #|      const r = super.on(ev, fn);
+        #|      if (ev === 'data' && this._unshifted) {
+        #|        const pending = this._unshifted;
+        #|        this._unshifted = null;
+        #|        const self = this;
+        #|        Promise.resolve().then(() => { if (!self.destroyed) self._deliver(pending); });
+        #|      }
+        #|      return r;
+        #|    }
         #|    _deliver(chunk) {
         #|      if (this.destroyed) return;
         #|      if (this._paused) { this._pending.push(chunk); return; }
-        #|      if (this._rawMode) this.emit('data', this._encoding ? chunk.toString(this._encoding) : chunk);
+        #|      if (this._rawMode) {
+        #|        if (envObj.EMOON_IPC_DIAGNOSTICS === '1') console.log('emoon-host-ws: recv bytes=' + chunk.length);
+        #|        this.emit('data', this._encoding ? chunk.toString(this._encoding) : chunk);
+        #|      }
         #|      else if (this._parser) emoonFeedHttp(this, chunk);
         #|    }
         #|    write(chunk, encoding, cb) {
         #|      if (typeof encoding === 'function') { cb = encoding; encoding = undefined; }
         #|      if (this.destroyed) { if (typeof cb === 'function') cb(new Error('This socket has been ended')); return false; }
         #|      const buf = emoonBuf(chunk, encoding);
+        #|      if (this._rawMode && envObj.EMOON_IPC_DIAGNOSTICS === '1') console.log('emoon-host-ws: send bytes=' + buf.length);
         #|      if (buf.length > 0) {
         #|        if (!emoonFdWrite(this.fd, buf)) { this.destroy(new Error('write failed')); if (typeof cb === 'function') cb(new Error('write failed')); return false; }
         #|        this.bytesWritten += buf.length;
@@ -2126,6 +2150,7 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|    }
         #|    destroy(err) {
         #|      if (this.destroyed) return this;
+        #|      if (this._rawMode && envObj.EMOON_IPC_DIAGNOSTICS === '1') { const __st = err && err.stack ? String(err.stack) : String(new Error('destroy-called').stack || ''); console.log('emoon-host-ws: destroy err=' + String(err && err.message || '') + ' stack=' + __st.split('\n').slice(0, 8).join(' | ')); }
         #|      this.destroyed = true; this.readable = false; this.writable = false;
         #|      try { rawFdClose(String(this.fd)); } catch (_e) {}
         #|      emoonServerSockets.delete(this._key);
