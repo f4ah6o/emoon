@@ -753,6 +753,41 @@ fn install_heme_os_host_functions(
   ignore((realm.install_host_function)("__emoonMainFdClose", fn(fd_str) {
     if @host_ffi.fd_close(parse_int_decimal(fd_str)) { "true" } else { "false" }
   }))
+  ignore((realm.install_host_function)("__emoonMainFsOpen", fn(req_json) {
+    match (try { @json.parse(req_json) } catch { _ => Json::null() }) {
+      Array([String(path), Number(flags_n, ..), Number(mode_n, ..)]) =>
+        @host_ffi.open_file_sync(path, flags_n.to_int(), mode_n.to_int())
+      _ => "err:EINVAL"
+    }
+  }))
+  ignore((realm.install_host_function)("__emoonMainFdSync", fn(fd_str) {
+    if @host_ffi.fd_sync(parse_int_decimal(fd_str)) { "true" } else { "false" }
+  }))
+  ignore((realm.install_host_function)("__emoonMainFsReadlink", fn(path) {
+    match @host_ffi.readlink_sync(path) {
+      Some(target) => "1" + target
+      None => "0"
+    }
+  }))
+  ignore((realm.install_host_function)("__emoonMainFdStat", fn(fd_str) {
+    @host_ffi.fd_stat_json(parse_int_decimal(fd_str))
+  }))
+  ignore((realm.install_host_function)("__emoonMainFdTruncate", fn(req_json) {
+    match (try { @json.parse(req_json) } catch { _ => Json::null() }) {
+      Array([Number(fd_n, ..), Number(size_n, ..)]) => {
+        let size = size_n.to_int64()
+        if @host_ffi.fd_truncate(fd_n.to_int(), size) { "true" } else { "false" }
+      }
+      _ => "false"
+    }
+  }))
+  ignore((realm.install_host_function)("__emoonMainFdPreadB64", fn(req_json) {
+    match (try { @json.parse(req_json) } catch { _ => Json::null() }) {
+      Array([Number(fd_n, ..), Number(pos_n, ..), Number(len_n, ..)]) =>
+        @host_ffi.fd_pread_b64(fd_n.to_int(), pos_n.to_int64(), len_n.to_int())
+      _ => "X"
+    }
+  }))
   ignore((realm.install_host_function)("__emoonMainFdReadB64", fn(fd_str) {
     @host_ffi.fd_read_nonblock_b64(parse_int_decimal(fd_str))
   }))

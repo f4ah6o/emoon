@@ -333,11 +333,13 @@ moonbit_bytes_t emoon_ffi_stat_json(
 #endif
     n = snprintf(
         buf, sizeof(buf),
-        "{\"ok\":true,\"size\":%lld,\"mtimeMs\":%.3f,\"mode\":%u,"
+        "{\"ok\":true,\"size\":%lld,\"mtimeMs\":%.3f,\"mode\":%u,\"dev\":%llu,\"ino\":%llu,"
         "\"isFile\":%s,\"isDirectory\":%s,\"isSymbolicLink\":%s}",
         (long long)st.st_size,
         mtime_ms,
         (unsigned int)st.st_mode,
+        (unsigned long long)st.st_dev,
+        (unsigned long long)st.st_ino,
         S_ISREG(st.st_mode) ? "true" : "false",
         S_ISDIR(st.st_mode) ? "true" : "false",
         S_ISLNK(st.st_mode) ? "true" : "false");
@@ -737,6 +739,144 @@ int32_t emoon_ffi_fd_write(int32_t fd, moonbit_bytes_t data, int32_t len) {
 int32_t emoon_ffi_fd_close(int32_t fd) {
   if (fd < 3) return -1;
   return close(fd) == 0 ? 0 : -1;
+}
+
+/*
+ * Portable open-sync bridge for the Node fs compatibility layer.
+ * flags is a portable bitmask:
+ *   1 write-only, 2 read-write, 4 create, 8 exclusive, 16 truncate, 32 append.
+ * Returns the descriptor >= 3 on success, or a negative code:
+ *   -1001 EEXIST, -1002 ENOENT, -1003 EACCES, -1004 EISDIR, -1000 other.
+ */
+int32_t emoon_ffi_open_file(moonbit_bytes_t path, int32_t len, int32_t flags, int32_t mode) {
+  if (path == NULL || len < 0) return -1000;
+  char* p = (char*)malloc((size_t)len + 1);
+  if (p == NULL) return -1000;
+  if (len > 0) memcpy(p, path, (size_t)len);
+  p[len] = 0;
+  int oflags = 0;
+#ifdef O_CLOEXEC
+  oflags |= O_CLOEXEC;
+#endif
+  if ((flags & 3) == 2) oflags |= O_RDWR;
+  else if ((flags & 3) == 1) oflags |= O_WRONLY;
+  else oflags |= O_RDONLY;
+  if (flags & 4) oflags |= O_CREAT;
+  if (flags & 8) oflags |= O_EXCL;
+  if (flags & 16) oflags |= O_TRUNC;
+  if (flags & 32) oflags |= O_APPEND;
+  int fd = open(p, oflags, (mode_t)mode);
+  int err = errno;
+  free(p);
+  if (fd < 0) {
+    switch (err) {
+      case EEXIST: return -1001;
+      case ENOENT: return -1002;
+      case EACCES: return -1003;
+      case EISDIR: return -1004;
+      default: return -1000;
+    }
+  }
+  return fd;
+}
+
+int32_t emoon_ffi_fd_sync(int32_t fd) {
+  if (fd < 3) return -1;
+  return fsync(fd) == 0 ? 0 : -1;
+}
+
+int32_t emoon_ffi_fd_truncate(int32_t fd, int64_t size) {
+  if (fd < 3 || size < 0) return -1;
+  return ftruncate(fd, (off_t)size) == 0 ? 0 : -1;
+}
+
+moonbit_bytes_t emoon_ffi_fd_stat_json(int32_t fd) {
+  struct stat st;
+  char buf[256];
+  int n;
+  if (fd < 3 || fstat(fd, &st) != 0) {
+    n = snprintf(buf, sizeof(buf), "{\"ok\":false}");
+  } else {
+    n = snprintf(
+        buf, sizeof(buf),
+        "{\"ok\":true,\"size\":%lld,\"mode\":%u,\"dev\":%llu,\"ino\":%llu,"
+        "\"isFile\":%s,\"isDirectory\":%s,\"isSymbolicLink\":%s}",
+        (long long)st.st_size,
+        (unsigned int)st.st_mode,
+        (unsigned long long)st.st_dev,
+        (unsigned long long)st.st_ino,
+        S_ISREG(st.st_mode) ? "true" : "false",
+        S_ISDIR(st.st_mode) ? "true" : "false",
+        S_ISLNK(st.st_mode) ? "true" : "false");
+  }
+  if (n < 0 || (size_t)n >= sizeof(buf)) return moonbit_make_bytes(0, 0);
+  moonbit_bytes_t out = moonbit_make_bytes(n, 0);
+  memcpy(out, buf, (size_t)n);
+  return out;
+}
+
+moonbit_bytes_t emoon_ffi_fd_pread_b64(int32_t fd, int64_t position, int32_t max_bytes) {
+  if (fd < 3 || position < 0 || max_bytes <= 0) {
+    moonbit_bytes_t out = moonbit_make_bytes(1, 0);
+    out[0] = (uint8_t)'X';
+    return out;
+  }
+  if (max_bytes > 262144) max_bytes = 262144;
+  uint8_t* buf = (uint8_t*)malloc((size_t)max_bytes);
+  if (!buf) {
+    moonbit_bytes_t out = moonbit_make_bytes(1, 0);
+    out[0] = (uint8_t)'X';
+    return out;
+  }
+  ssize_t r;
+  do {
+    r = pread(fd, buf, (size_t)max_bytes, (off_t)position);
+  } while (r < 0 && errno == EINTR);
+  if (r > 0) {
+    DynBuf db = {NULL, 0, 0};
+    if (!db_append(&db, "D", 1) || !db_append_base64(&db, buf, (size_t)r)) {
+      free(db.data);
+      free(buf);
+      moonbit_bytes_t out = moonbit_make_bytes(1, 0);
+      out[0] = (uint8_t)'X';
+      return out;
+    }
+    free(buf);
+    moonbit_bytes_t out = moonbit_make_bytes((int32_t)db.len, 0);
+    memcpy(out, db.data, db.len);
+    free(db.data);
+    return out;
+  }
+  free(buf);
+  moonbit_bytes_t out = moonbit_make_bytes(1, 0);
+  out[0] = r == 0 ? (uint8_t)'E' : (uint8_t)'X';
+  return out;
+}
+
+moonbit_bytes_t emoon_ffi_readlink_path(moonbit_bytes_t path, int32_t len) {
+  if (path == NULL || len <= 0) {
+    moonbit_bytes_t out = moonbit_make_bytes(1, 0);
+    out[0] = (uint8_t)'0';
+    return out;
+  }
+  char* s = copy_cstr(path, len);
+  if (!s) {
+    moonbit_bytes_t out = moonbit_make_bytes(1, 0);
+    out[0] = (uint8_t)'0';
+    return out;
+  }
+  char buf[PATH_MAX];
+  ssize_t n = readlink(s, buf, sizeof(buf) - 1);
+  free(s);
+  if (n < 0) {
+    moonbit_bytes_t out = moonbit_make_bytes(1, 0);
+    out[0] = (uint8_t)'0';
+    return out;
+  }
+  moonbit_bytes_t out = moonbit_make_bytes((int32_t)n + 1, 0);
+  out[0] = (uint8_t)'1';
+  memcpy(out + 1, buf, (size_t)n);
+  return out;
 }
 
 static const char* spawn_errno_code(int e) {

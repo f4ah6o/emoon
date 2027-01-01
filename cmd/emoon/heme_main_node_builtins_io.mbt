@@ -1520,12 +1520,54 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|    req.end();
         #|    return req;
         #|  }
+        #|  class ServerResponseShim extends Writable {
+        #|    constructor(req) {
+        #|      super();
+        #|      this.req = req;
+        #|      this.statusCode = 200;
+        #|      this.statusMessage = undefined;
+        #|      this.headersSent = false;
+        #|      this.finished = false;
+        #|      this.writableEnded = false;
+        #|      this._headers = {};
+        #|      this.sendDate = true;
+        #|      this.socket = req ? req.socket : null;
+        #|    }
+        #|    setHeader(name, value) { this._headers[String(name).toLowerCase()] = value; return this; }
+        #|    appendHeader(name, value) {
+        #|      const key = String(name).toLowerCase();
+        #|      const prev = this._headers[key];
+        #|      const add = Array.isArray(value) ? value : [value];
+        #|      this._headers[key] = prev === undefined ? add : (Array.isArray(prev) ? prev.concat(add) : [prev].concat(add));
+        #|      return this;
+        #|    }
+        #|    getHeader(name) { return this._headers[String(name).toLowerCase()]; }
+        #|    getHeaders() { return { ...this._headers }; }
+        #|    hasHeader(name) { return Object.prototype.hasOwnProperty.call(this._headers, String(name).toLowerCase()); }
+        #|    removeHeader(name) { delete this._headers[String(name).toLowerCase()]; }
+        #|    flushHeaders() { this.headersSent = true; }
+        #|    writeHead(statusCode, statusMessage, headers) {
+        #|      this.statusCode = statusCode;
+        #|      if (typeof statusMessage === 'object' && statusMessage !== null) { headers = statusMessage; statusMessage = undefined; }
+        #|      if (typeof statusMessage === 'string') this.statusMessage = statusMessage;
+        #|      if (headers && typeof headers === 'object') {
+        #|        if (Array.isArray(headers)) {
+        #|          for (let i = 0; i + 1 < headers.length; i += 2) this.setHeader(headers[i], headers[i + 1]);
+        #|        } else {
+        #|          for (const k of Object.keys(headers)) this.setHeader(k, headers[k]);
+        #|        }
+        #|      }
+        #|      this.headersSent = true;
+        #|      return this;
+        #|    }
+        #|  }
         #|  const httpMod = {
         #|    METHODS: ['GET', 'HEAD', 'POST', 'PUT', 'DELETE', 'CONNECT', 'OPTIONS', 'TRACE', 'PATCH'],
         #|    STATUS_CODES: { 101: 'Switching Protocols', 200: 'OK', 201: 'Created', 204: 'No Content', 301: 'Moved Permanently', 302: 'Found', 304: 'Not Modified', 400: 'Bad Request', 401: 'Unauthorized', 403: 'Forbidden', 404: 'Not Found', 500: 'Internal Server Error' },
         #|    Agent: HttpAgent,
         #|    globalAgent: new HttpAgent(),
         #|    Server: EventEmitter,
+        #|    ServerResponse: ServerResponseShim,
         #|    IncomingMessage: Readable,
         #|    ClientRequest: HttpClientRequest,
         #|    request: httpRequest,
@@ -2476,6 +2518,7 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|    assert: assertMod,
         #|    'assert/strict': assertMod,
         #|    util: utilMod,
+  #|    'util/types': utilMod.types,
         #|    timers: timersMod,
         #|    'timers/promises': timersPromisesMod,
         #|    child_process: childProcessMod,
@@ -2524,7 +2567,7 @@ fn heme_main_base_builtins_js() -> String {
   #|    };
   #|    const lazyKeys = [
   #|      'stream', 'querystring', 'string_decoder', 'assert', 'assert/strict',
-  #|      'util', 'timers', 'timers/promises', 'child_process',
+  #|      'util', 'util/types', 'timers', 'timers/promises', 'child_process',
   #|      'stream/promises', 'worker_threads', 'async_hooks', 'diagnostics_channel',
   #|      'cluster', 'v8', 'dgram', 'http2', 'punycode', 'tty', 'perf_hooks',
   #|      'constants', 'net', 'http', 'https', 'tls', 'dns', 'zlib', 'vm', 'readline',

@@ -426,3 +426,52 @@ test "heme renderer ESM transformer handles ASI regex after import/reexport, reg
     Some("\"[)]\""),
   )
 }
+
+///|
+test "heme renderer ESM transformer keeps named imports live across circular modules" {
+  let realm = match create_heme_renderer_realm() {
+    Ok(r) => r
+    Err(e) => fail(e)
+  }
+  defer {
+    (realm.dispose)()
+  }
+  let core_src =
+    #|import { members } from './util.js';
+    #|export const globalConfig = { jitless: false };
+    #|export function probe() { return members(); }
+  let util_src =
+    #|import { globalConfig } from './core.js';
+    #|export function members() { return globalConfig.jitless === false ? 'live' : 'stale'; }
+  assert_true(
+    (realm.register_module)(
+      "file:///app/live-entry.js",
+      "./core.js",
+      "file:///app/core.js",
+      core_src,
+    )
+      is Ok(_),
+  )
+  assert_true(
+    (realm.register_module)(
+      "file:///app/core.js",
+      "./util.js",
+      "file:///app/util.js",
+      util_src,
+    )
+      is Ok(_),
+  )
+  let entry =
+    #|import { probe, globalConfig } from './core.js';
+    #|const box = { globalConfig };
+    #|const keys = { globalConfig: 1 };
+    #|globalThis.__liveCycle = probe() === 'live' && box.globalConfig === globalConfig && keys.globalConfig === 1 && ({ ...globalConfig }).jitless === false;
+  match (realm.eval_module)(entry, "file:///app/live-entry.js") {
+    Ok(_) => ()
+    Err(e) => fail(e)
+  }
+  assert_eq(
+    (realm.eval_json)("globalThis.__liveCycle", "<check>"),
+    Some("true"),
+  )
+}

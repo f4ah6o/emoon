@@ -632,6 +632,8 @@ fn heme_main_node_builtins_core_js() -> String {
   #|      mtimeMs: Number(raw.mtimeMs) || 0,
   #|      mtime: new Date(Number(raw.mtimeMs) || 0),
   #|      mode: Number(raw.mode) || 0,
+  #|      dev: Number(raw.dev) || 0,
+  #|      ino: Number(raw.ino) || 0,
   #|      isFile: () => Boolean(raw.isFile),
   #|      isDirectory: () => Boolean(raw.isDirectory),
   #|      isSymbolicLink: () => Boolean(raw.isSymbolicLink),
@@ -670,9 +672,21 @@ fn heme_main_node_builtins_core_js() -> String {
   #|      if (enc) return data;
   #|      return BufferImpl.from(data, 'utf8');
   #|    },
-  #|    writeFileSync: (p, data) => {
-  #|      const str = data instanceof Uint8Array ? BufferImpl.from(data).toString('utf8') : String(data);
-  #|      const r = JSON.parse(rawFsWrite(JSON.stringify([String(p), str])));
+  #|    writeFileSync: (p, data, opts) => {
+  #|      const str = data instanceof Uint8Array ? BufferImpl.from(data).toString('utf8') : (typeof data === 'string' ? data : String(data));
+  #|      const flag = opts && typeof opts === 'object' && opts.flag ? String(opts.flag) : 'w';
+  #|      const exists = rawFsExists(String(p)) === 'true';
+  #|      if ((flag === 'wx' || flag === 'wx+') && exists) {
+  #|        const e = new Error(`EEXIST: file already exists, open '${p}'`); e.code = 'EEXIST'; throw e;
+  #|      }
+  #|      let body = str;
+  #|      if (flag === 'a' || flag === 'a+') {
+  #|        if (exists) {
+  #|          const rd = rawFsRead(String(p));
+  #|          if (rd && rd[0] === '1') body = rd.slice(1) + str;
+  #|        }
+  #|      }
+  #|      const r = JSON.parse(rawFsWrite(JSON.stringify([String(p), body])));
   #|      if (!r.ok) throw Error(`EIO: write failed: ${p}`);
   #|    },
   #|    appendFileSync: (p, data) => {
@@ -727,18 +741,20 @@ fn heme_main_node_builtins_core_js() -> String {
   #|      const content = fsMod.readFileSync(src, 'utf8');
   #|      fsMod.writeFileSync(dst, content);
   #|    },
-  #|    statSync: (p) => {
+  #|    statSync: (p, opts) => {
   #|      const r = JSON.parse(rawFsStat(JSON.stringify([String(p), true])));
   #|      if (!r.ok) {
+  #|        if (opts && typeof opts === 'object' && opts.throwIfNoEntry === false) return undefined;
   #|        const e = new Error(`ENOENT: no such file or directory, stat '${p}'`);
   #|        e.code = 'ENOENT';
   #|        throw e;
   #|      }
   #|      return makeStatObj(r);
   #|    },
-  #|    lstatSync: (p) => {
+  #|    lstatSync: (p, opts) => {
   #|      const r = JSON.parse(rawFsStat(JSON.stringify([String(p), false])));
   #|      if (!r.ok) {
+  #|        if (opts && typeof opts === 'object' && opts.throwIfNoEntry === false) return undefined;
   #|        const e = new Error(`ENOENT: no such file or directory, lstat '${p}'`);
   #|        e.code = 'ENOENT';
   #|        throw e;
@@ -753,6 +769,51 @@ fn heme_main_node_builtins_core_js() -> String {
   #|        throw e;
   #|      }
   #|      return r.path;
+  #|    },
+  #|    readlinkSync: (p) => {
+  #|      const r = typeof rawFsReadlink === 'function' ? rawFsReadlink(String(p)) : '0';
+  #|      if (typeof r !== 'string' || r[0] !== '1') { const e = new Error(`ENOENT: readlink failed: ${p}`); e.code = 'ENOENT'; throw e; }
+  #|      return r.slice(1);
+  #|    },
+  #|    openSync: (p, flags = 'r', mode = 0o666) => {
+  #|      const f = String(flags || 'r');
+  #|      let bits = 0;
+  #|      const base = f[0];
+  #|      const plus = f.includes('+');
+  #|      if (base === 'r') bits = plus ? 2 : 0;
+  #|      else if (base === 'w') bits = 4 | 16 | (plus ? 2 : 1);
+  #|      else if (base === 'a') bits = 4 | 32 | (plus ? 2 : 1);
+  #|      else { const e = new Error(`Invalid flags: ${f}`); e.code = 'EINVAL'; throw e; }
+  #|      if (f.includes('x')) bits |= 8;
+  #|      const r = typeof rawFsOpen === 'function' ? rawFsOpen(JSON.stringify([String(p), bits, Number(mode) || 0o666])) : 'err:EIO';
+  #|      if (typeof r !== 'string' || r.slice(0, 3) !== 'ok:') {
+  #|        const code = typeof r === 'string' && r.startsWith('err:') ? r.slice(4) : 'EIO';
+  #|        const prefix = code === 'EEXIST' ? `EEXIST: file already exists, open '${p}'` : code === 'ENOENT' ? `ENOENT: no such file or directory, open '${p}'` : code === 'EACCES' ? `EACCES: permission denied, open '${p}'` : code === 'EISDIR' ? `EISDIR: illegal operation on a directory, open '${p}'` : `EIO: open failed: ${p}`;
+  #|        const e = new Error(prefix); e.code = code; throw e;
+  #|      }
+  #|      return Number(r.slice(3));
+  #|    },
+  #|    writeSync: (fd, data) => {
+  #|      if (typeof data === 'string') {
+  #|        const r = rawFdWrite(JSON.stringify([Number(fd), data]));
+  #|        if (r !== 'true') { const e = new Error(`EIO: write failed: fd ${fd}`); e.code = 'EIO'; throw e; }
+  #|        return BufferImpl.byteLength(data);
+  #|      }
+  #|      if (data instanceof Uint8Array) {
+  #|        const r = rawFdWriteB64(JSON.stringify([Number(fd), encodeBase64Bytes(data)]));
+  #|        if (r !== 'true') { const e = new Error(`EIO: write failed: fd ${fd}`); e.code = 'EIO'; throw e; }
+  #|        return data.length;
+  #|      }
+  #|      throw new Error('writeSync: unsupported data');
+  #|    },
+  #|    fsyncSync: (fd) => {
+  #|      if (rawFdSync(String(Number(fd))) !== 'true') { const e = new Error(`EINVAL: fsync failed: fd ${fd}`); e.code = 'EINVAL'; throw e; }
+  #|    },
+  #|    fdatasyncSync: (fd) => {
+  #|      if (rawFdSync(String(Number(fd))) !== 'true') { const e = new Error(`EINVAL: fdatasync failed: fd ${fd}`); e.code = 'EINVAL'; throw e; }
+  #|    },
+  #|    closeSync: (fd) => {
+  #|      if (rawFdClose(String(Number(fd))) !== 'true') { const e = new Error(`EBADF: close failed: fd ${fd}`); e.code = 'EBADF'; throw e; }
   #|    },
   #|    accessSync: (p) => {
   #|      if (rawFsExists(String(p)) !== 'true') {
@@ -795,11 +856,61 @@ fn heme_main_node_builtins_core_js() -> String {
   #|  fsMod.stat = fsAsyncWrap(fsMod.statSync);
   #|  fsMod.lstat = fsAsyncWrap(fsMod.lstatSync);
   #|  fsMod.realpath = fsAsyncWrap(fsMod.realpathSync);
+  #|  fsMod.open = fsAsyncWrap(fsMod.openSync);
+  #|  fsMod.write = fsAsyncWrap(fsMod.writeSync);
+  #|  fsMod.fsync = fsAsyncWrap(fsMod.fsyncSync);
+  #|  fsMod.close = fsAsyncWrap(fsMod.closeSync);
   #|  fsMod.access = fsAsyncWrap(fsMod.accessSync);
   #|  fsMod.exists = (p, cb) => { setTimeout(() => { if (typeof cb === 'function') cb(fsMod.existsSync(p)); }, 0); };
+  #|  class FileHandleImpl {
+  #|    constructor(fd, path) { this.fd = fd; this._path = path; this._closed = false; this._position = 0; }
+  #|    _ensure() { if (this._closed) { const e = new Error('EBADF: file handle is closed'); e.code = 'EBADF'; throw e; } }
+  #|    async stat() {
+  #|      this._ensure();
+  #|      const raw = JSON.parse(rawFdStat(String(this.fd)));
+  #|      if (!raw.ok) { const e = new Error(`EBADF: fstat failed: ${this._path}`); e.code = 'EBADF'; throw e; }
+  #|      return makeStatObj(raw);
+  #|    }
+  #|    async read(buffer, offset = 0, length = undefined, position = null) {
+  #|      this._ensure();
+  #|      if (!(buffer instanceof Uint8Array)) throw new TypeError('buffer must be a Uint8Array');
+  #|      const off = Number(offset) || 0;
+  #|      const len = length === undefined || length === null ? buffer.byteLength - off : Number(length);
+  #|      const pos = (position === null || position === undefined) ? this._position : Number(position);
+  #|      const res = typeof rawFdPreadB64 === 'function' ? rawFdPreadB64(JSON.stringify([Number(this.fd), pos, len])) : 'X';
+  #|      if (typeof res !== 'string' || res.length === 0 || res[0] === 'X') { const e = new Error(`EIO: read failed: ${this._path}`); e.code = 'EIO'; throw e; }
+  #|      if (res[0] === 'E') return { bytesRead: 0, buffer };
+  #|      if (res[0] !== 'D') { const e = new Error(`EIO: read failed: ${this._path}`); e.code = 'EIO'; throw e; }
+  #|      const bytes = BufferImpl.from(res.slice(1), 'base64');
+  #|      const n = Math.min(bytes.length, len, buffer.byteLength - off);
+  #|      for (let i = 0; i < n; i++) buffer[off + i] = bytes[i];
+  #|      if (position === null || position === undefined) this._position = pos + n;
+  #|      return { bytesRead: n, buffer };
+  #|    }
+  #|    async write(data, position = null) {
+  #|      this._ensure();
+  #|      let bytes;
+  #|      if (typeof data === 'string') bytes = BufferImpl.from(data, 'utf8');
+  #|      else if (data instanceof Uint8Array) bytes = data;
+  #|      else throw new TypeError('write: unsupported data');
+  #|      const r = rawFdWriteB64(JSON.stringify([Number(this.fd), encodeBase64Bytes(bytes)]));
+  #|      if (r !== 'true') { const e = new Error(`EIO: write failed: ${this._path}`); e.code = 'EIO'; throw e; }
+  #|      if (position === null || position === undefined) this._position += bytes.length;
+  #|      return { bytesWritten: bytes.length, buffer: bytes };
+  #|    }
+  #|    async truncate(len = 0) {
+  #|      this._ensure();
+  #|      if (rawFdTruncate(JSON.stringify([Number(this.fd), Number(len) || 0])) !== 'true') { const e = new Error(`EIO: truncate failed: ${this._path}`); e.code = 'EIO'; throw e; }
+  #|    }
+  #|    async sync() { this._ensure(); if (rawFdSync(String(this.fd)) !== 'true') { const e = new Error(`EIO: sync failed: ${this._path}`); e.code = 'EIO'; throw e; } }
+  #|    async datasync() { return this.sync(); }
+  #|    async close() { if (this._closed) return; this._closed = true; rawFdClose(String(this.fd)); }
+  #|    [Symbol.asyncDispose]() { return this.close(); }
+  #|    [Symbol.dispose]() { this.close(); }
+  #|  }
   #|  const fsPromisesMod = {
   #|    readFile: async (p, opts) => fsMod.readFileSync(p, opts),
-  #|    writeFile: async (p, data) => fsMod.writeFileSync(p, data),
+  #|    writeFile: async (p, data, opts) => fsMod.writeFileSync(p, data, opts),
   #|    appendFile: async (p, data) => fsMod.appendFileSync(p, data),
   #|    readdir: async (p, opts) => fsMod.readdirSync(p, opts),
   #|    mkdir: async (p, opts) => fsMod.mkdirSync(p, opts),
@@ -810,12 +921,20 @@ fn heme_main_node_builtins_core_js() -> String {
   #|    stat: async (p) => fsMod.statSync(p),
   #|    lstat: async (p) => fsMod.lstatSync(p),
   #|    realpath: async (p) => fsMod.realpathSync(p),
+  #|    open: async (p, flags = 'r', mode = 0o666) => new FileHandleImpl(fsMod.openSync(p, flags, mode), String(p)),
   #|    access: async (p) => { if (!fsMod.existsSync(p)) { const e = new Error(`ENOENT: ${p}`); e.code = 'ENOENT'; throw e; } },
   #|  };
   #|  fsMod.promises = fsPromisesMod;
   #|
   #|  const cryptoMod = new Proxy({}, {
   #|    get(_target, prop) { return loadExtraBuiltins().crypto[prop]; },
+  #|    has(_target, prop) { return prop in loadExtraBuiltins().crypto; },
+  #|    ownKeys() { return Object.keys(loadExtraBuiltins().crypto); },
+  #|    getOwnPropertyDescriptor(_target, prop) {
+  #|      const real = loadExtraBuiltins().crypto;
+  #|      if (!Object.prototype.hasOwnProperty.call(real, prop)) return undefined;
+  #|      return { value: real[prop], writable: true, enumerable: true, configurable: true };
+  #|    },
   #|  });
   #|  if (typeof globalThis.crypto !== 'object' || globalThis.crypto === null) {
   #|    globalThis.crypto = {

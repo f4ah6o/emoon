@@ -728,7 +728,7 @@ pub fn esm_transform_js() -> String {
     #|    }
     #|    return names;
     #|  }
-    #|  function transformEsm(source, modUrl, isNested, isEntry) {
+    #|  function transformEsm(source, modUrl, isNested, isEntry, inheritedLive) {
     #|    let out = '';
     #|    let i = 0;
     #|    const n = source.length;
@@ -736,6 +736,7 @@ pub fn esm_transform_js() -> String {
     #|      while (i < n && source[i] !== '\n') i++;
     #|    }
     #|    let tmpId = 0;
+    #|    const liveImports = inheritedLive || Object.create(null);
     #|    const deferredExports = [];
     #|    const urlLit = JSON.stringify(String(modUrl || ''));
     #|    function skipWs(pos) {
@@ -857,6 +858,16 @@ pub fn esm_transform_js() -> String {
     #|      }
     #|      return items;
     #|    }
+    #|    function isShadowedName(name) {
+    #|      const esc = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    #|      const decl = new RegExp('(?:^|[^\\w$])(?:const|let|var|function|class)\\s+' + esc + '(?![\\w$])');
+    #|      if (decl.test(source)) return true;
+    #|      const params = new RegExp('(?:function\\b[^(){]*\\([^)]*\\b' + esc + '\\b[^)]*\\)|\\([^)]*\\b' + esc + '\\b[^)]*\\)\\s*=>|\\bcatch\\s*\\(\\s*' + esc + '\\b|(?:^|[^\\w$.])' + esc + '\\s*=>)');
+    #|      return params.test(source);
+    #|    }
+    #|    function liveRef(entry) {
+    #|      return entry.mvar + '[' + JSON.stringify(entry.orig) + ']';
+    #|    }
     #|    function transformTemplate(start) {
     #|      let p = start + 1;
     #|      let res = '`';
@@ -900,7 +911,7 @@ pub fn esm_transform_js() -> String {
     #|            p++;
     #|          }
     #|          const exprSrc = source.slice(exprStart, p);
-    #|          res += transformEsm(exprSrc, modUrl, true) + '}';
+    #|          res += transformEsm(exprSrc, modUrl, true, false, liveImports) + '}';
     #|          if (p < n && source[p] === '}') p++;
     #|          continue;
     #|        }
@@ -912,6 +923,7 @@ pub fn esm_transform_js() -> String {
     #|    let prevTok = '';
     #|    let prevParenCtrl = false;
     #|    let braceDepth = 0;
+    #|    const braceStack = [];
     #|    const parenStack = [];
     #|    while (i < n) {
     #|      const ch = source[i];
@@ -963,7 +975,7 @@ pub fn esm_transform_js() -> String {
     #|        if (source.startsWith('import', i) && !isIdentChar(source[i + 6])) {
     #|          let p = skipWs(i + 6);
     #|          if (source[p] === '.' && source.startsWith('meta', p + 1) && !isIdentChar(source[p + 5])) {
-    #|            out += '({url:' + urlLit + ',main:' + (isEntry ? 'true' : 'false') + '})';
+    #|            out += 'globalThis.__emoonMetaInfo(' + urlLit + ',' + (isEntry ? 'true' : 'false') + ')';
     #|            i = p + 5;
     #|            prevTok = ')';
     #|            prevParenCtrl = false;
@@ -1023,7 +1035,11 @@ pub fn esm_transform_js() -> String {
     #|                } else if (rest.startsWith('{')) {
     #|                  const inner = rest.slice(1, rest.lastIndexOf('}'));
     #|                  for (const [orig, local] of parseSpecList(inner)) {
-    #|                    repl += 'const ' + local + '=' + mvar + '[' + JSON.stringify(orig) + '];';
+    #|                    if (local !== 'default' && orig !== 'default' && !isShadowedName(local)) {
+    #|                      liveImports[local] = { mvar: mvar, orig: orig };
+    #|                    } else {
+    #|                      repl += 'const ' + local + '=' + mvar + '[' + JSON.stringify(orig) + '];';
+    #|                    }
     #|                  }
     #|                } else {
     #|                  const comma = rest.indexOf(',');
@@ -1039,7 +1055,11 @@ pub fn esm_transform_js() -> String {
     #|                    } else if (tail.startsWith('{')) {
     #|                      const inner = tail.slice(1, tail.lastIndexOf('}'));
     #|                      for (const [orig, local] of parseSpecList(inner)) {
-    #|                        repl += 'const ' + local + '=' + mvar + '[' + JSON.stringify(orig) + '];';
+    #|                        if (local !== 'default' && orig !== 'default' && !isShadowedName(local)) {
+    #|                          liveImports[local] = { mvar: mvar, orig: orig };
+    #|                        } else {
+    #|                          repl += 'const ' + local + '=' + mvar + '[' + JSON.stringify(orig) + '];';
+    #|                        }
     #|                      }
     #|                    }
     #|                  }
@@ -1140,7 +1160,8 @@ pub fn esm_transform_js() -> String {
     #|                }
     #|              } else {
     #|                for (const [local, expName] of parseSpecList(inner)) {
-    #|                  deferredExports.push('__exports[' + JSON.stringify(expName) + ']=' + local + ';');
+    #|                  const liveEntry = liveImports[local];
+    #|                  deferredExports.push('__exports[' + JSON.stringify(expName) + ']=' + (liveEntry ? liveRef(liveEntry) : local) + ';');
     #|                }
     #|                i = closeAfter;
     #|                prevTok = ';';
@@ -1176,6 +1197,44 @@ pub fn esm_transform_js() -> String {
     #|        let j = i + 1;
     #|        while (j < n && isIdentChar(source[j])) j++;
     #|        const ident = source.slice(i, j);
+    #|        const liveEntry = liveImports[ident];
+    #|        const spreadSpread = prevTok === '.' && source.slice(i - 3, i) === '...';
+    #|        if (liveEntry && (prevTok !== '.' || spreadSpread) && prevTok !== '?.') {
+    #|          let k = j;
+    #|          while (k < n && (source[k] === ' ' || source[k] === '\t' || source[k] === '\r' || source[k] === '\n')) k++;
+    #|          const nextCh = k < n ? source[k] : '';
+    #|          const insideObject = braceStack.length > 0 && braceStack[braceStack.length - 1] === '{object';
+    #|          const shorthand = insideObject && (nextCh === ',' || nextCh === '}') && (prevTok === '{' || prevTok === ',');
+    #|          let methodDef = false;
+    #|          if (nextCh === '(') {
+    #|            let d = 0;
+    #|            let q = k;
+    #|            while (q < n) {
+    #|              const c = source[q];
+    #|              if (c === '\'' || c === '"') { q = skipString(source, q); continue; }
+    #|              if (c === '`') { q = skipTemplate(source, q); continue; }
+    #|              if (c === '/' && source[q + 1] === '/') { q += 2; while (q < n && source[q] !== '\n') q++; continue; }
+    #|              if (c === '/' && source[q + 1] === '*') { q += 2; while (q < n && !(source[q] === '*' && source[q + 1] === '/')) q++; q += 2; continue; }
+    #|              if (c === '(') d++;
+    #|              else if (c === ')') { d--; if (d === 0) { q++; break; } }
+    #|              q++;
+    #|            }
+    #|            while (q < n && (source[q] === ' ' || source[q] === '\t' || source[q] === '\r' || source[q] === '\n')) q++;
+    #|            if (q < n && source[q] === '{') methodDef = true;
+    #|          }
+    #|          const propertyKey = !shorthand && (nextCh === ':' || methodDef);
+    #|          if (shorthand) {
+    #|            out += ident + ': ' + liveRef(liveEntry);
+    #|          } else if (!propertyKey) {
+    #|            out += liveRef(liveEntry);
+    #|          } else {
+    #|            out += ident;
+    #|          }
+    #|          prevTok = ident;
+    #|          prevParenCtrl = false;
+    #|          i = j;
+    #|          continue;
+    #|        }
     #|        out += ident;
     #|        prevTok = ident;
     #|        prevParenCtrl = false;
@@ -1190,8 +1249,22 @@ pub fn esm_transform_js() -> String {
     #|        i += 2;
     #|        continue;
     #|      }
-    #|      if (ch === '{') braceDepth++;
-    #|      else if (ch === '}') braceDepth = Math.max(0, braceDepth - 1);
+    #|      if (ch === '{') {
+    #|        const objectPrev = ['=', '(', '[', ',', ':', 'return', 'yield', 'await', '?', '||', '&&', '??', '+', '-', '!', '~', 'typeof', 'void', 'delete'];
+    #|        braceStack.push(objectPrev.includes(prevTok) ? '{object' : '{block');
+    #|        braceDepth++;
+    #|      } else if (ch === '}') {
+    #|        if (braceStack.length > 0 && braceStack[braceStack.length - 1].startsWith('{')) braceStack.pop();
+    #|        braceDepth = Math.max(0, braceDepth - 1);
+    #|      } else if (ch === '(') {
+    #|        braceStack.push('(');
+    #|      } else if (ch === ')') {
+    #|        if (braceStack.length > 0 && braceStack[braceStack.length - 1] === '(') braceStack.pop();
+    #|      } else if (ch === '[') {
+    #|        braceStack.push('[');
+    #|      } else if (ch === ']') {
+    #|        if (braceStack.length > 0 && braceStack[braceStack.length - 1] === '[') braceStack.pop();
+    #|      }
     #|      if (ch === '(') { parenStack.push(CTRL_PAREN_KW.has(prevTok)); prevParenCtrl = false; }
     #|      else if (ch === ')') { prevParenCtrl = parenStack.length > 0 ? parenStack.pop() : false; }
     #|      else { prevParenCtrl = false; }
@@ -1212,6 +1285,14 @@ fn esm_runner_bootstrap_js() -> String {
   let head =
     #|(() => {
     #|  if (globalThis.__emoonEsmRun) return true;
+    #|  if (typeof globalThis.__emoonMetaInfo !== 'function') {
+    #|    globalThis.__emoonMetaInfo = function (url, main) {
+    #|      const u = String(url || '');
+    #|      const filename = u.startsWith('file://') ? decodeURIComponent(u.slice(7)) : u;
+    #|      const dirname = filename.replace(/\/[^/]*$/, '') || '/';
+    #|      return { url: u, main: Boolean(main), filename: filename, dirname: dirname, resolve: function (spec) { return new URL(String(spec), u).href; } };
+    #|    };
+    #|  }
     #|  const rawResolve = globalThis.__emoonEsmResolve;
     #|  delete globalThis.__emoonEsmResolve;
     #|  if (typeof rawResolve !== 'function') throw Error('Missing __emoonEsmResolve host hook');

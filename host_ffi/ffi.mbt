@@ -258,6 +258,26 @@ extern "C" fn c_fd_write(fd : Int, data : Bytes, len : Int) -> Int = "emoon_ffi_
 extern "C" fn c_fd_close(fd : Int) -> Int = "emoon_ffi_fd_close"
 
 ///|
+#borrow(path)
+extern "C" fn c_open_file(path : Bytes, len : Int, flags : Int, mode : Int) -> Int = "emoon_ffi_open_file"
+
+///|
+extern "C" fn c_fd_sync(fd : Int) -> Int = "emoon_ffi_fd_sync"
+
+///|
+extern "C" fn c_fd_truncate(fd : Int, size : Int64) -> Int = "emoon_ffi_fd_truncate"
+
+///|
+extern "C" fn c_fd_stat_json(fd : Int) -> Bytes = "emoon_ffi_fd_stat_json"
+
+///|
+extern "C" fn c_fd_pread_b64(fd : Int, position : Int64, max_bytes : Int) -> Bytes = "emoon_ffi_fd_pread_b64"
+
+///|
+#borrow(path)
+extern "C" fn c_readlink_path(path : Bytes, len : Int) -> Bytes = "emoon_ffi_readlink_path"
+
+///|
 pub fn fd_set_nonblock(fd : Int) -> Bool {
   c_fd_set_nonblock(fd) == 0
 }
@@ -283,6 +303,62 @@ pub fn fd_write_all(fd : Int, text : String) -> Bool {
 ///|
 pub fn fd_close(fd : Int) -> Bool {
   c_fd_close(fd) == 0
+}
+
+///|
+/// Open a file synchronously. `flags` is the portable bitmask documented in
+/// `posix_os_helpers.c` (1 write, 2 read-write, 4 create, 8 exclusive,
+/// 16 truncate, 32 append). Returns `"ok:<fd>"` or `"err:<code>"`.
+pub fn open_file_sync(path : String, flags : Int, mode : Int) -> String {
+  let b = @utf8.encode(path)
+  let fd = c_open_file(b, b.length(), flags, mode)
+  if fd >= 0 {
+    "ok:" + fd.to_string()
+  } else if fd == -1001 {
+    "err:EEXIST"
+  } else if fd == -1002 {
+    "err:ENOENT"
+  } else if fd == -1003 {
+    "err:EACCES"
+  } else if fd == -1004 {
+    "err:EISDIR"
+  } else {
+    "err:EIO"
+  }
+}
+
+///|
+pub fn fd_sync(fd : Int) -> Bool {
+  c_fd_sync(fd) == 0
+}
+
+///|
+pub fn fd_truncate(fd : Int, size : Int64) -> Bool {
+  c_fd_truncate(fd, size) == 0
+}
+
+///|
+pub fn fd_stat_json(fd : Int) -> String {
+  let res = c_fd_stat_json(fd)
+  @utf8.decode_lossy(res[:])
+}
+
+///|
+pub fn fd_pread_b64(fd : Int, position : Int64, max_bytes : Int) -> String {
+  let res = c_fd_pread_b64(fd, position, max_bytes)
+  @utf8.decode_lossy(res[:])
+}
+
+///|
+pub fn readlink_sync(path : String) -> String? {
+  let b = @utf8.encode(path)
+  let res = c_readlink_path(b, b.length())
+  let s = @utf8.decode_lossy(res[:])
+  if s.length() > 1 && s.has_prefix("1") {
+    Some(s[1:].to_string())
+  } else {
+    None
+  }
 }
 
 ///|

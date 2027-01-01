@@ -50,6 +50,12 @@ fn heme_main_bootstrap_prologue_js() -> String {
   #|  const rawFdRead = globalThis.__emoonMainFdRead;
   #|  const rawFdWrite = globalThis.__emoonMainFdWrite;
   #|  const rawFdClose = globalThis.__emoonMainFdClose;
+  #|  const rawFsOpen = globalThis.__emoonMainFsOpen;
+  #|  const rawFdSync = globalThis.__emoonMainFdSync;
+  #|  const rawFsReadlink = globalThis.__emoonMainFsReadlink;
+  #|  const rawFdStat = globalThis.__emoonMainFdStat;
+  #|  const rawFdTruncate = globalThis.__emoonMainFdTruncate;
+  #|  const rawFdPreadB64 = globalThis.__emoonMainFdPreadB64;
   #|  const rawFdReadB64 = globalThis.__emoonMainFdReadB64;
   #|  const rawFdWriteB64 = globalThis.__emoonMainFdWriteB64;
   #|  const rawFsReadB64 = globalThis.__emoonMainFsReadB64;
@@ -100,6 +106,12 @@ fn heme_main_bootstrap_prologue_js() -> String {
   #|  delete globalThis.__emoonMainFdRead;
   #|  delete globalThis.__emoonMainFdWrite;
   #|  delete globalThis.__emoonMainFdClose;
+  #|  delete globalThis.__emoonMainFsOpen;
+  #|  delete globalThis.__emoonMainFdSync;
+  #|  delete globalThis.__emoonMainFsReadlink;
+  #|  delete globalThis.__emoonMainFdStat;
+  #|  delete globalThis.__emoonMainFdTruncate;
+  #|  delete globalThis.__emoonMainFdPreadB64;
   #|  delete globalThis.__emoonMainFdReadB64;
   #|  delete globalThis.__emoonMainFdWriteB64;
   #|  delete globalThis.__emoonMainFsReadB64;
@@ -143,6 +155,147 @@ fn heme_main_bootstrap_prologue_js() -> String {
   #|    try { return JSON.stringify(v); } catch { return String(v); }
   #|  }
   #|  globalThis.global = globalThis;
+  #|  if (typeof globalThis.EventTarget !== 'function') {
+  #|    class EmoonEvent {
+  #|      constructor(type, init) {
+  #|        this.type = String(type);
+  #|        this.bubbles = Boolean(init && init.bubbles);
+  #|        this.cancelable = Boolean(init && init.cancelable);
+  #|        this.composed = Boolean(init && init.composed);
+  #|        this.defaultPrevented = false;
+  #|        this.target = null;
+  #|        this.currentTarget = null;
+  #|        this.timeStamp = Date.now();
+  #|        this.isTrusted = false;
+  #|      }
+  #|      preventDefault() { if (this.cancelable) this.defaultPrevented = true; }
+  #|      stopPropagation() {}
+  #|      stopImmediatePropagation() {}
+  #|      composedPath() { return this.target ? [this.target] : []; }
+  #|    }
+  #|    class EmoonCustomEvent extends EmoonEvent {
+  #|      constructor(type, init) { super(type, init); this.detail = init && 'detail' in init ? init.detail : null; }
+  #|    }
+  #|    class EmoonMessageEvent extends EmoonEvent {
+  #|      constructor(type, init) {
+  #|        super(type, init);
+  #|        this.data = init && 'data' in init ? init.data : null;
+  #|        this.origin = (init && init.origin) || '';
+  #|        this.lastEventId = (init && init.lastEventId) || '';
+  #|        this.source = (init && init.source) || null;
+  #|        this.ports = (init && init.ports) || [];
+  #|      }
+  #|    }
+  #|    class EmoonCloseEvent extends EmoonEvent {
+  #|      constructor(type, init) {
+  #|        super(type, init);
+  #|        this.wasClean = Boolean(init && init.wasClean);
+  #|        this.code = (init && init.code) || 0;
+  #|        this.reason = (init && init.reason) || '';
+  #|      }
+  #|    }
+  #|    class EmoonErrorEvent extends EmoonEvent {
+  #|      constructor(type, init) {
+  #|        super(type, init);
+  #|        this.message = (init && init.message) || '';
+  #|        this.filename = (init && init.filename) || '';
+  #|        this.lineno = (init && init.lineno) || 0;
+  #|        this.colno = (init && init.colno) || 0;
+  #|        this.error = init && init.error;
+  #|      }
+  #|    }
+  #|    class EmoonEventTarget {
+  #|      constructor() {
+  #|        Object.defineProperty(this, '__emoonEvents', { value: Object.create(null), enumerable: false, configurable: true, writable: true });
+  #|      }
+  #|      addEventListener(type, listener, options) {
+  #|        if (!listener) return;
+  #|        const key = String(type);
+  #|        const list = this.__emoonEvents[key] || (this.__emoonEvents[key] = []);
+  #|        if (list.some((entry) => entry.listener === listener)) return;
+  #|        list.push({ listener: listener, once: Boolean(options && typeof options === 'object' && options.once) });
+  #|      }
+  #|      removeEventListener(type, listener) {
+  #|        const list = this.__emoonEvents[String(type)];
+  #|        if (!list) return;
+  #|        const index = list.findIndex((entry) => entry.listener === listener);
+  #|        if (index >= 0) list.splice(index, 1);
+  #|      }
+  #|      dispatchEvent(event) {
+  #|        if (!event || typeof event.type !== 'string') throw new TypeError('Event required');
+  #|        event.target = event.target || this;
+  #|        event.currentTarget = this;
+  #|        const handler = this['on' + event.type];
+  #|        if (typeof handler === 'function') handler.call(this, event);
+  #|        const list = (this.__emoonEvents[event.type] || []).slice();
+  #|        for (const entry of list) {
+  #|          if (entry.once) this.removeEventListener(event.type, entry.listener);
+  #|          if (typeof entry.listener === 'function') entry.listener.call(this, event);
+  #|          else if (entry.listener && typeof entry.listener.handleEvent === 'function') entry.listener.handleEvent(event);
+  #|        }
+  #|        event.currentTarget = null;
+  #|        return !event.defaultPrevented;
+  #|      }
+  #|    }
+  #|    globalThis.Event = EmoonEvent;
+  #|    globalThis.CustomEvent = EmoonCustomEvent;
+  #|    globalThis.MessageEvent = EmoonMessageEvent;
+  #|    globalThis.CloseEvent = EmoonCloseEvent;
+  #|    globalThis.ErrorEvent = EmoonErrorEvent;
+  #|    globalThis.EventTarget = EmoonEventTarget;
+  #|  }
+  #|  if (typeof globalThis.DOMException !== 'function') {
+  #|    globalThis.DOMException = class DOMException extends Error {
+  #|      constructor(message, name) { super(message === undefined ? '' : String(message)); this.name = name ? String(name) : 'Error'; }
+  #|    };
+  #|  }
+  #|  if (typeof globalThis.Blob !== 'function') {
+  #|    globalThis.Blob = class Blob {
+  #|      constructor(parts = [], options = {}) {
+  #|        const chunks = [];
+  #|        let size = 0;
+  #|        for (const part of Array.from(parts || [])) {
+  #|          let bytes;
+  #|          if (part instanceof Uint8Array) bytes = part;
+  #|          else if (part && part._bytes instanceof Uint8Array) bytes = part._bytes;
+  #|          else if (part instanceof ArrayBuffer) bytes = new Uint8Array(part);
+  #|          else bytes = new TextEncoder().encode(String(part));
+  #|          chunks.push(bytes); size += bytes.length;
+  #|        }
+  #|        const merged = new Uint8Array(size);
+  #|        let off = 0;
+  #|        for (const c of chunks) { merged.set(c, off); off += c.length; }
+  #|        Object.defineProperty(this, '_bytes', { value: merged, enumerable: false });
+  #|        this.type = String((options && options.type) || '').toLowerCase();
+  #|      }
+  #|      get size() { return this._bytes.length; }
+  #|      async text() { return new TextDecoder().decode(this._bytes); }
+  #|      async arrayBuffer() { return this._bytes.buffer.slice(this._bytes.byteOffset, this._bytes.byteOffset + this._bytes.byteLength); }
+  #|      async bytes() { return this._bytes.slice(); }
+  #|      slice(start = 0, end = this._bytes.length, contentType = '') {
+  #|        const s = start < 0 ? Math.max(this._bytes.length + start, 0) : Math.min(start, this._bytes.length);
+  #|        const e = end < 0 ? Math.max(this._bytes.length + end, 0) : Math.min(end, this._bytes.length);
+  #|        const b = new Blob([this._bytes.slice(s, Math.max(s, e))], { type: contentType });
+  #|        return b;
+  #|      }
+  #|    };
+  #|  }
+  #|  if (typeof globalThis.FormData !== 'function') {
+  #|    globalThis.FormData = class FormData {
+  #|      constructor() { Object.defineProperty(this, '_entries', { value: [], enumerable: false }); }
+  #|      append(name, value) { this._entries.push([String(name), value]); }
+  #|      set(name, value) { const key = String(name); const rest = this._entries.filter((e) => e[0] !== key); rest.push([key, value]); this._entries = rest; }
+  #|      get(name) { const key = String(name); const found = this._entries.find((e) => e[0] === key); return found ? found[1] : null; }
+  #|      getAll(name) { const key = String(name); return this._entries.filter((e) => e[0] === key).map((e) => e[1]); }
+  #|      has(name) { const key = String(name); return this._entries.some((e) => e[0] === key); }
+  #|      delete(name) { const key = String(name); this._entries = this._entries.filter((e) => e[0] !== key); }
+  #|      forEach(cb, thisArg) { for (const [k, v] of this._entries) cb.call(thisArg, v, k, this); }
+  #|      entries() { return this._entries[Symbol.iterator](); }
+  #|      keys() { return this._entries.map((e) => e[0])[Symbol.iterator](); }
+  #|      values() { return this._entries.map((e) => e[1])[Symbol.iterator](); }
+  #|      [Symbol.iterator]() { return this.entries(); }
+  #|    };
+  #|  }
   #|  globalThis.console = {
   #|    log: (...a) => rawLog(JSON.stringify(['log', a.map(formatArg).join(' ')])),
   #|    info: (...a) => rawLog(JSON.stringify(['log', a.map(formatArg).join(' ')])),

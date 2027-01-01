@@ -132,6 +132,36 @@ test "split heme_main bootstrap and electron factory execute cleanly in heme rea
     Ok(_) => ()
     Err(e) => fail("cjs-esm interop test failed: " + e)
   }
+  let fs_fd_test_js =
+    #|(() => {
+    #|  const code = `
+    #|    const fs = require('node:fs');
+    #|    const os = require('node:os');
+    #|    const path = require('node:path');
+    #|    const dir = path.join(os.tmpdir(), 'emoon-fs-fd-' + Date.now() + '-' + Math.random().toString(16).slice(2));
+    #|    fs.mkdirSync(dir);
+    #|    const lockPath = path.join(dir, 'lock');
+    #|    const fd = fs.openSync(lockPath, 'wx', 0o600);
+    #|    fs.writeSync(fd, 'pid=1\\n');
+    #|    fs.fsyncSync(fd);
+    #|    fs.closeSync(fd);
+    #|    if (fs.readFileSync(lockPath, 'utf8') !== 'pid=1\\n') throw new Error('readback mismatch');
+    #|    let code = '';
+    #|    try { fs.openSync(lockPath, 'wx', 0o600); } catch (e) { code = e.code; }
+    #|    if (code !== 'EEXIST') throw new Error('expected EEXIST, got ' + code);
+    #|    fs.unlinkSync(lockPath);
+    #|    fs.rmSync(dir, { recursive: true, force: true });
+    #|  `;
+    #|  return globalThis.__emoonNodeCliRun(JSON.stringify({ cwd: '/tmp', execPath: 'emoon', args: ['-e', code] }));
+    #|})()
+  match
+    (realm.eval_script)(
+      "if (" + fs_fd_test_js + " !== 0) throw new Error('nonzero');",
+      "<wbtest-fs-fd>",
+    ) {
+    Ok(_) => ()
+    Err(e) => fail("fs fd sync test failed: " + e)
+  }
   let crypto_spawn_test_js =
     #|(() => {
     #|  const arr = new Uint8Array(16);
