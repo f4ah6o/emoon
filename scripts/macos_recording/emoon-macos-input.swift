@@ -37,7 +37,8 @@ case "list":
     let onscreen = w[kCGWindowIsOnscreen as String] as? Bool ?? false
     let alpha = w[kCGWindowAlpha as String] as? Double ?? 0
     let bounds = w[kCGWindowBounds as String] as? [String: Any] ?? [:]
-    print("\(num)|\(owner)|\(name)|\(layer)|\(onscreen ? 1 : 0)|\(alpha)|\(bounds["X"] ?? 0),\(bounds["Y"] ?? 0),\(bounds["Width"] ?? 0),\(bounds["Height"] ?? 0)")
+    let ownerPid = w[kCGWindowOwnerPID as String] as? Int ?? 0
+    print("\(num)|\(owner)|\(name)|\(layer)|\(onscreen ? 1 : 0)|\(alpha)|\(bounds["X"] ?? 0),\(bounds["Y"] ?? 0),\(bounds["Width"] ?? 0),\(bounds["Height"] ?? 0)|\(ownerPid)")
   }
 case "activate":
   let pid = Int32(a[2])!
@@ -88,18 +89,20 @@ case "click":
 case "drag":
   let p1 = CGPoint(x: Double(a[2])!, y: Double(a[3])!)
   let p2 = CGPoint(x: Double(a[4])!, y: Double(a[5])!)
-  post(CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: p1, mouseButton: .left))
-  usleep(80000)
-  post(CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: p1, mouseButton: .left))
-  usleep(100000)
-  for i in 1...24 {
-    let t = Double(i) / 24.0
+  let src = CGEventSource(stateID: .hidSystemState)
+  post(CGEvent(mouseEventSource: src, mouseType: .mouseMoved, mouseCursorPosition: p1, mouseButton: .left))
+  usleep(150000)
+  post(CGEvent(mouseEventSource: src, mouseType: .leftMouseDown, mouseCursorPosition: p1, mouseButton: .left))
+  usleep(200000)
+  for i in 1...30 {
+    let t = Double(i) / 30.0
     let p = CGPoint(x: p1.x + (p2.x - p1.x) * t, y: p1.y + (p2.y - p1.y) * t)
-    post(CGEvent(mouseEventSource: nil, mouseType: .leftMouseDragged, mouseCursorPosition: p, mouseButton: .left))
-    usleep(18000)
+    post(CGEvent(mouseEventSource: src, mouseType: .leftMouseDragged, mouseCursorPosition: p, mouseButton: .left))
+    usleep(25000)
   }
-  post(CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: p2, mouseButton: .left))
-  usleep(80000)
+  usleep(120000)
+  post(CGEvent(mouseEventSource: src, mouseType: .leftMouseUp, mouseCursorPosition: p2, mouseButton: .left))
+  usleep(120000)
 case "type":
   let text = a[2]
   let delayMs = a.count > 3 ? UInt32(a[3])! : 40

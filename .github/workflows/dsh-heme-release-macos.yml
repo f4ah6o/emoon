@@ -225,16 +225,14 @@ jobs:
                 set -e
                 break
               fi
-              if (( ! ws )) && grep -Fq 'emoon-ws-client: recv bytes=' "$log"; then
+              if (( ! ws )) && grep -Fq 'emoon: transport ws-event open' "$log" && grep -Fq 'emoon-host-ws: recv bytes=' "$log" && grep -Fq 'emoon: transport ws-event message' "$log"; then
                 ws=1
               fi
               if (( ! ui )) && grep -Fq 'emoon: layout ' "$log" && grep -Fq 'New Session' "$log"; then
                 ui=1
-                break
               fi
-              if grep -Fq 'boot-failed' "$log"; then
-                break
-              fi
+              if (( ws && ui )); then break; fi
+              if grep -Fq 'boot-failed' "$log"; then break; fi
               sleep 2
             done
             t1="$(python3 -c 'import time; print(time.monotonic())')"

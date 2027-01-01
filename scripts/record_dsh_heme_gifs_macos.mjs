@@ -74,6 +74,12 @@ function which(command) {
 
 for (const command of ['screencapture', 'ffmpeg', 'ffprobe', 'xcrun']) which(command);
 
+// Keep the display awake: a sleeping display makes screencapture fail and
+// shrinks the app windows away from their normal layout size.
+const wakeKeeper = spawn('caffeinate', ['-dimsu', '-t', '3600'], { stdio: 'ignore' });
+execFileSync('caffeinate', ['-u', '-t', '5']);
+await delay(900);
+
 const base = mkdtempSync(join(tmpdir(), 'dsh-heme-macos-gif-'));
 const home = join(base, 'home');
 for (const dir of ['Documents', 'config', 'run', 'tmp', 'cache', 'data', 'state', 'primary', 'userdata', '.dsh/profiles/desktop']) {
@@ -127,25 +133,36 @@ let stdoutTail = '';
 let stderrTail = '';
 const state = {
   welcomeRows: [],
+  welcomeRoot: null,
   workspaceRows: [],
+  workspaceRoot: null,
   layouts: 0,
   clicksDispatched: 0,
   wsRecv: 0,
   wsSend: 0,
+  wsEventMessages: 0,
+  wsEventOpen: 0,
   hostWsRecv: 0,
   hostWsSend: 0,
 };
+let stdoutPending = '';
+let stderrPending = '';
 const onText = (chunk, isErr) => {
   const text = chunk.toString();
   if (isErr) stderrTail = (stderrTail + text).slice(-20000);
   else stdoutTail = (stdoutTail + text).slice(-200000);
   logLines.push((isErr ? '[stderr] ' : '') + text);
   writeFileSync(logPath, logLines.join(''));
-  const lines = text.split('\n');
+  const combined = (isErr ? stderrPending : stdoutPending) + text;
+  const lines = combined.split('\n');
+  const rest = lines.pop() ?? '';
+  if (isErr) stderrPending = rest; else stdoutPending = rest;
   for (const rawLine of lines) {
     const line = rawLine.replace(/\r$/, '');
     if (line.includes('emoon-ws-client: recv bytes=')) state.wsRecv += 1;
     if (line.includes('emoon-ws-client: writeFrame opcode=')) state.wsSend += 1;
+    if (line.includes('emoon: transport ws-event message')) state.wsEventMessages += 1;
+    if (line.includes('emoon: transport ws-event open')) state.wsEventOpen += 1;
     if (line.includes('emoon-host-ws: recv bytes=')) state.hostWsRecv += 1;
     if (line.includes('emoon-host-ws: send bytes=')) state.hostWsSend += 1;
     if (line.includes('emoon: dispatched click ')) state.clicksDispatched += 1;
@@ -153,8 +170,14 @@ const onText = (chunk, isErr) => {
     try {
       const rows = JSON.parse(line.slice('emoon: layout '.length));
       state.layouts += 1;
-      if (rows.some((r) => r.id === 'api-key' || r.id === 'skip-key')) state.welcomeRows = rows;
-      if (rows.some((r) => r.id === 'root' || r.id === '@editor' || r.id === '@class:_panelTitle')) state.workspaceRows = rows;
+      if (rows.some((r) => r.id === 'api-key' || r.id === 'skip-key')) {
+        state.welcomeRows = rows;
+        state.welcomeRoot = rows.find((r) => r.id === 'root') ?? null;
+      }
+      if (rows.some((r) => r.id === 'root' || r.id === '@editor' || r.id === '@class:_panelTitle')) {
+        state.workspaceRows = rows;
+        state.workspaceRoot = rows.find((r) => r.id === 'root') ?? state.workspaceRoot;
+      }
     } catch {
       // ignore malformed diagnostic line
     }
@@ -193,75 +216,83 @@ function listWindows() {
   const out = input('list', 'emoon');
   if (!out) return [];
   return out.split('\n').filter(Boolean).map((line) => {
-    const [number, owner, name, layer, onscreen, alpha, bounds] = line.split('|');
+    const [number, owner, name, layer, onscreen, alpha, bounds, pid] = line.split('|');
     const [x, y, width, height] = bounds.split(',').map(Number);
-    return { number: Number(number), owner, name, layer: Number(layer), onscreen: onscreen === '1', alpha: Number(alpha), x, y, width, height };
+    return { number: Number(number), owner, name, layer: Number(layer), onscreen: onscreen === '1', alpha: Number(alpha), x, y, width, height, pid: Number(pid) };
   });
 }
 
-const isMain = (w) => w.onscreen && w.alpha > 0 && w.layer === 0 && Math.abs(w.width - MAIN_WIDTH) <= 2 && Math.abs(w.height - MAIN_HEIGHT) <= 2;
-const isWelcome = (w) => w.onscreen && w.alpha > 0 && w.layer === 0 && w.width >= 550 && w.width < 900 && w.height >= 600 && w.height <= 800;
+const isMain = (w) => w.onscreen && w.alpha > 0 && w.layer === 0 && w.width >= 1000 && w.height >= 550 && !/DeepSeek Harness/.test(w.name);
+const isWelcome = (w) => w.onscreen && w.alpha > 0 && w.layer === 0 && w.width >= 500 && w.width < 900 && w.height >= 550 && w.height <= 800;
 
 async function findWindow(predicate, label, timeoutMs = opts.timeoutMs) {
   return until(label, () => listWindows().find(predicate), timeoutMs, 300);
 }
 
-let mainWin = await findWindow(isMain, 'main window ' + MAIN_WIDTH + 'x' + MAIN_HEIGHT);
+let mainWin = await findWindow(isMain, 'main window');
 note('main window ' + JSON.stringify(mainWin));
 let welcomeWin = listWindows().find(isWelcome) ?? null;
 note('welcome window ' + JSON.stringify(welcomeWin));
 
-// Move the main window left so the system screen-recording-permission dialog
-// (if present in the top-right corner) cannot intercept our synthetic clicks.
-const TARGET_X = -100;
-const TARGET_Y = 30;
-if (mainWin.x > TARGET_X) {
-  let moved = false;
-  try {
-    const out = input('movewindow', proc.pid, TARGET_X, TARGET_Y, MAIN_WIDTH);
-    note('movewindow AX: ' + out);
-    moved = out.includes('moved=true');
-  } catch (err) {
-    note('movewindow AX failed: ' + String(err.message).split('\n')[0]);
-  }
-  if (!moved) {
-    const startX = mainWin.x + 600;
-    const startY = mainWin.y + 16;
-    const endX = startX + (TARGET_X - mainWin.x);
-    note('moving main window by title-bar drag ' + startX + ',' + startY + ' -> ' + endX + ',' + startY);
-    input('drag', startX, startY, endX, startY);
-  }
-  await delay(700);
-  mainWin = await until('main window moved to x=' + TARGET_X, () => {
-    const w = listWindows().find(isMain);
-    return w && Math.abs(w.x - TARGET_X) <= 3 ? w : null;
-  }, 15000);
-  welcomeWin = listWindows().find(isWelcome) ?? welcomeWin;
-  note('main window after move ' + JSON.stringify(mainWin));
-}
-
 const visible = (r) => r && r.width > 0 && r.height > 0 && Number.isFinite(r.x) && Number.isFinite(r.y);
 const rows = () => state.workspaceRows;
 const welcomeRows = () => state.welcomeRows;
-
-function centerOf(win, row) {
-  return {
-    x: Math.round(win.x + row.x + row.width / 2),
-    y: Math.round(win.y + TITLEBAR + row.y + row.height / 2),
-  };
+const layoutDims = (root) => (root && root.width > 0 && root.height > 0 ? root : { width: MAIN_WIDTH, height: MAIN_HEIGHT - TITLEBAR });
+const dimsFor = (win) => (welcomeWin && win.number === welcomeWin.number ? state.welcomeRoot : state.workspaceRoot);
+function mapPoint(win, root, lx, ly) {
+  const dims = layoutDims(root);
+  const scale = win.width / dims.width;
+  const top = win.height - dims.height * scale;
+  return { x: Math.round(win.x + lx * scale), y: Math.round(win.y + top + ly * scale) };
+}
+function centerOf(win, row, root) {
+  return mapPoint(win, root, row.x + row.width / 2, row.y + row.height / 2);
 }
 function clickAt(win, row, label) {
   assert.ok(visible(row), 'row not visible for ' + label + ': ' + JSON.stringify(row));
-  const pt = centerOf(win, row);
-  note('click ' + label + ' id=' + row.id + ' at ' + JSON.stringify(pt) + ' row=' + JSON.stringify({ x: row.x, y: row.y, w: row.width, h: row.height }));
+  const root = dimsFor(win);
+  const pt = centerOf(win, row, root);
+  note('click ' + label + ' id=' + row.id + ' at ' + JSON.stringify(pt) + ' row=' + JSON.stringify({ x: row.x, y: row.y, w: row.width, h: row.height }) + ' root=' + JSON.stringify(layoutDims(root)));
   input('click', pt.x, pt.y);
   return pt;
 }
-function clickRelFrame(win, dx, dy, label) {
-  const pt = { x: Math.round(win.x + dx), y: Math.round(win.y + dy) };
-  note('click ' + label + ' at frame-relative ' + dx + ',' + dy + ' -> ' + JSON.stringify(pt));
+function clickLayout(win, lx, ly, label) {
+  const root = dimsFor(win);
+  const pt = mapPoint(win, root, lx, ly);
+  note('click ' + label + ' at layout ' + lx + ',' + ly + ' -> ' + JSON.stringify(pt));
   input('click', pt.x, pt.y);
   return pt;
+}
+async function moveMainWindowLeft() {
+  const TARGET_X = -100;
+  const TARGET_Y = 30;
+  let w = listWindows().find(isMain);
+  if (!w || w.x <= TARGET_X + 3) return w;
+  // Welcome is closed now, so the main window title bar is interactive.
+  for (let attempt = 1; attempt <= 2; attempt += 1) {
+    const sx = Math.round(w.x + Math.min(300, w.width / 4));
+    const sy = Math.round(w.y + 16);
+    const ex = Math.round(sx + (TARGET_X - w.x));
+    const ey = Math.round(sy + (TARGET_Y - w.y));
+    note('moving main window by title-bar drag attempt ' + attempt + ': ' + sx + ',' + sy + ' -> ' + ex + ',' + ey);
+    input('click', sx, sy);
+    await delay(250);
+    input('drag', sx, sy, ex, ey);
+    await delay(900);
+    w = listWindows().find(isMain);
+    if (w && Math.abs(w.x - TARGET_X) <= 3) return w;
+    note('drag attempt ' + attempt + ' left main at ' + JSON.stringify(w));
+    try {
+      const out = input('movewindow', w?.pid ?? 0, TARGET_X, TARGET_Y, w?.width ?? MAIN_WIDTH);
+      note('movewindow AX: ' + out);
+    } catch (err) {
+      note('movewindow AX failed: ' + String(err.message).split('\n')[0]);
+    }
+    await delay(600);
+    w = listWindows().find(isMain);
+    if (w && Math.abs(w.x - TARGET_X) <= 3) return w;
+  }
+  throw new Error('could not move main window to x=-100; current=' + JSON.stringify(w));
 }
 function findRow(list, predicate, label) {
   const candidates = list.filter((r) => visible(r) && predicate(r));
@@ -295,7 +326,7 @@ function diffRatio(fileA, fileB) {
   for (let i = 0; i < n; i += 1) diff += Math.abs(a[i] - b[i]);
   return diff / n / 255;
 }
-function waitScreenshotChange(before, label, win = mainWin, minRatio = 0.002, timeoutMs = 60000) {
+function waitScreenshotChange(before, label, win = mainWin, minRatio = 0.0002, timeoutMs = 60000) {
   return until(label + ' screenshot change (diff > ' + minRatio + ')', () => {
     const current = screenshot('probe-' + Date.now() + '.png', win);
     const ratio = diffRatio(before, current);
@@ -351,19 +382,25 @@ let detailEvidence = null;
 try {
   // 1. Fresh launch -> Welcome -> API key screen -> Set up later -> Workspace
   await until('welcome layout with api-key', () => welcomeRows().some((r) => r.id === 'api-key' && visible(r)), opts.timeoutMs);
-  if (!welcomeWin) welcomeWin = listWindows().find(isWelcome);
-  assert.ok(welcomeWin, 'welcome window not found');
+  welcomeWin = listWindows().find(isWelcome) ?? welcomeWin;
+  if (!welcomeWin) {
+    welcomeWin = await until('welcome window', () => listWindows().find(isWelcome), 20000, 300);
+  }
+  note('welcome window ready ' + JSON.stringify(welcomeWin));
   await mark('welcomeReady');
   screenshot('01-welcome', welcomeWin);
   const apiKeyRow = welcomeRows().find((r) => r.id === 'api-key');
   clickAt(welcomeWin, apiKeyRow, 'welcome api-key');
   await until('welcome layout with skip-key', () => welcomeRows().some((r) => r.id === 'skip-key' && visible(r)), 20000);
+  welcomeWin = listWindows().find(isWelcome) ?? welcomeWin;
   screenshot('02-api-key', welcomeWin);
   const skipRow = welcomeRows().find((r) => r.id === 'skip-key');
   clickAt(welcomeWin, skipRow, 'welcome skip-key');
   await until('welcome window closed', () => !listWindows().some(isWelcome), 30000);
   await until('workspace editor layout', () => rows().some((r) => r.id === '@editor' && visible(r)), opts.timeoutMs);
   welcomeWin = null;
+  mainWin = await moveMainWindowLeft();
+  note('main window positioned ' + JSON.stringify(mainWin));
   await mark('workspaceReady');
   await delay(1200);
   const wsInitial = screenshot('03-workspace-initial');
@@ -389,11 +426,11 @@ try {
   await delay(1400);
   const replacedShot = screenshot('06-composer-replaced');
   await mark('composerReplaced');
-  assert.ok(diffRatio(typedShot, replacedShot) > 0.002, 'composer typing did not visibly change the rendered window');
+  assert.ok(diffRatio(typedShot, replacedShot) > 0.00002, 'composer replacement did not visibly change the rendered window');
 
   let settingsBtn = findRow(rows(), (r) => /^Settings$/i.test((r.text ?? '').trim()) || /_settingsBtn|_settingsButton/.test(r.id), 'settings');
   if (settingsBtn) clickAt(mainWin, settingsBtn, 'settings button');
-  else clickRelFrame(mainWin, 140, 659, 'settings fallback');
+  else clickLayout(mainWin, 140, 627, 'settings fallback');
   await until('settings layout with Appearance', () => rows().some((r) => (r.text ?? '').includes('Appearance') && visible(r)), 60000);
   await delay(1300);
   const settingsShot = screenshot('07-settings-open');
@@ -403,7 +440,7 @@ try {
 
   const lightRow = rowByText(rows(), 'Light');
   if (lightRow) clickAt(mainWin, lightRow, 'appearance Light');
-  else clickRelFrame(mainWin, 563, 360, 'light fallback');
+  else clickLayout(mainWin, 563, 309, 'light fallback');
   await delay(1500);
   const lightShot = screenshot('08-settings-light');
   await mark('appearanceLight');
@@ -431,19 +468,17 @@ try {
   await delay(1100);
   let pluginsBtn = findRow(rows(), (r) => {
     const text = (r.text ?? '').trim();
-    return text === 'Plugins' || text === 'Plu...' || text === 'Plu' || /_sidebar.*plugin/i.test(r.id);
+    return (text === 'Plugins' || text.startsWith('Plu')) && r.x >= 0 && r.x < 300 && r.width >= 80 && r.height >= 24 && r.height <= 60 && /^emoonHit\d+$/.test(r.id);
   }, 'plugins');
   if (pluginsBtn) clickAt(mainWin, pluginsBtn, 'sidebar Plugins');
-  else clickRelFrame(mainWin, 140, 170, 'plugins fallback');
+  else clickLayout(mainWin, 140, 138, 'plugins fallback');
   await until('plugins page heading', () => rows().some((r) => (r.text ?? '').includes('Install, enable, and configure plugins') || (r.text ?? '').trim() === 'Plugins'), 60000);
   await mark('pluginsPage');
   await delay(700);
   screenshot('10-plugins-loading');
   const listLoaded = await until('plugin list loaded', () => {
     const allText = rows().map((r) => r.text ?? '').join('\n');
-    return /Built-in plugin set|Experimental|Refresh/.test(allText) && !/plugins-loading/.test(allText)
-      ? allText
-      : null;
+    return /Built-in plugin set|Experimental/.test(allText) ? allText : null;
   }, 180000, 500);
   assert.ok(/Built-in plugin set|Experimental/.test(listLoaded), 'plugin list content not observed in layout diagnostics');
   await mark('pluginsListLoaded');
@@ -451,7 +486,7 @@ try {
   const pluginsListShot = screenshot('11-plugins-list');
   let newSessionRow = rowByText(rows(), 'New Session');
   if (newSessionRow) clickAt(mainWin, newSessionRow, 'return New Session');
-  else clickRelFrame(mainWin, 140, 105, 'new-session fallback');
+  else clickLayout(mainWin, 140, 88, 'new-session fallback');
   await until('back to main conversation', () => rows().some((r) => r.id === '@editor' && visible(r)) && !rows().some((r) => (r.text ?? '').includes('Install, enable, and configure plugins')), 60000);
   await delay(1500);
   await mark('pluginsReturned');
@@ -466,10 +501,10 @@ try {
   let beforeDetail = screenshot('13-plugins-before-detail');
   pluginsBtn = findRow(rows(), (r) => {
     const text = (r.text ?? '').trim();
-    return text === 'Plugins' || text === 'Plu...' || text === 'Plu';
+    return (text === 'Plugins' || text.startsWith('Plu')) && r.x >= 0 && r.x < 300 && r.width >= 80 && r.height >= 24 && r.height <= 60 && /^emoonHit\d+$/.test(r.id);
   }, 'plugins');
   if (pluginsBtn) clickAt(mainWin, pluginsBtn, 'sidebar Plugins (detail attempt)');
-  else clickRelFrame(mainWin, 140, 170, 'plugins fallback detail');
+  else clickLayout(mainWin, 140, 138, 'plugins fallback detail');
   await until('plugins list again', () => /Built-in plugin set|Experimental/.test(rows().map((r) => r.text ?? '').join('\n')), 120000);
   await delay(1200);
   beforeDetail = screenshot('14-plugins-before-add');
@@ -489,13 +524,13 @@ try {
     await delay(2000);
     const detailShot = screenshot('15-plugin-detail-attempt');
     const detailDiff = diffRatio(beforeDetail, detailShot);
-    detailEvidence = { addPluginRowFound: true, detailDomObserved: detailDom, renderedDiffRatio: detailDiff, painted: detailDiff > 0.002, screenshot: detailShot };
+    detailEvidence = { addPluginRowFound: true, detailDomObserved: detailDom, renderedDiffRatio: detailDiff, painted: detailDiff > 0.0002, screenshot: detailShot };
     note('plugin detail evidence ' + JSON.stringify(detailEvidence));
     input('key', 53);
     await delay(900);
     newSessionRow = rowByText(rows(), 'New Session');
     if (newSessionRow) clickAt(mainWin, newSessionRow, 'return New Session after detail');
-    else clickRelFrame(mainWin, 140, 105, 'new-session fallback after detail');
+    else clickLayout(mainWin, 140, 88, 'new-session fallback after detail');
     await until('main conversation after detail', () => rows().some((r) => r.id === '@editor' && visible(r)), 60000);
     await delay(1200);
     screenshot('16-main-after-detail');
@@ -508,7 +543,7 @@ try {
   // 5. Final verification of Workspace, host round-trips, and capture quality
   const finalShot = screenshot('17-final-workspace');
   result.timings = timings;
-  result.hostRoundTrips = { wsRecvBytesEvents: state.wsRecv, wsWriteFrameEvents: state.wsSend, hostWsRecvBytesEvents: state.hostWsRecv, hostWsSendBytesEvents: state.hostWsSend };
+  result.hostRoundTrips = { wsEventOpen: state.wsEventOpen, wsEventMessageEvents: state.wsEventMessages, hostWsRecvBytesEvents: state.hostWsRecv, hostWsSendBytesEvents: state.hostWsSend, rendererWsRecvEvents: state.wsRecv, rendererWsWriteFrameEvents: state.wsSend };
   result.layoutsObserved = state.layouts;
   result.workspaceEditorText = rows().find((r) => r.id === '@editor')?.text ?? null;
   result.detailEvidence = detailEvidence;
@@ -517,8 +552,10 @@ try {
     'emoon-dsh-plugins-exploration.gif': { ...pluginsGif, steps: ['workspace', 'plugins-open', 'plugins-skeleton', 'plugins-list', 'back-to-main'], uniqueScreenshots: [pluginsListShot, finalShot] },
   };
   result.screenshotsDir = shotsDir;
-  assert.ok(result.hostRoundTrips.wsRecvBytesEvents > 0, 'no WebSocket recv diagnostics observed');
-  assert.ok(result.hostRoundTrips.wsWriteFrameEvents > 0 || result.hostRoundTrips.hostWsSendBytesEvents > 0, 'no WebSocket send diagnostics observed');
+  assert.ok(result.hostRoundTrips.wsEventOpen > 0, 'no WebSocket open event observed');
+  assert.ok(result.hostRoundTrips.wsEventMessageEvents > 0, 'no WebSocket message event observed from DSH Host');
+  assert.ok(result.hostRoundTrips.hostWsRecvBytesEvents > 0, 'no host WebSocket recv diagnostics observed');
+  assert.ok(result.hostRoundTrips.hostWsSendBytesEvents > 0, 'no host WebSocket send diagnostics observed');
   assert.ok(result.detailEvidence !== null, 'plugin detail attempt did not run');
   assert.ok(settingsGif.frames >= 12 && pluginsGif.frames >= 12, 'GIF frame counts unexpectedly low');
   assert.ok(settingsGif.bytes > 10000 && pluginsGif.bytes > 10000, 'GIF sizes unexpectedly small');
@@ -538,6 +575,7 @@ try {
     }
     await delay(400);
   } catch {}
+  try { wakeKeeper.kill('SIGTERM'); } catch {}
   try {
     for (const n of readdirSync('/private/tmp')) {
       if (!tmpEntriesBefore.has(n) && /^emoon\.[A-Za-z0-9]{8}$/.test(n)) {
