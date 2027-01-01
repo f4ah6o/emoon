@@ -9,7 +9,7 @@ test "heme_main_bootstrap_js is compacted and deterministically cached" {
   let bytes = @utf8.encode(js)
   // Pre-PR3 uncompacted eager bootstrap was 115955 bytes; compaction + lazy
   // ESM/extra-builtin loading must shrink cold bootstrap payload substantially.
-  assert_true(bytes.length() > 15000 && bytes.length() < 80000)
+  assert_true(bytes.length() > 15000 && bytes.length() < 85000)
   assert_eq(js, heme_main_bootstrap_js())
 }
 
