@@ -660,11 +660,13 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|            return false;
         #|          }
         #|          const line = JSON.stringify(msg) + '\n';
+        #|          if (envObj.EMOON_IPC_DIAGNOSTICS === '1') console.log('emoon: child-ipc send pid=' + String(child.pid) + ' kind=' + (msg && typeof msg === 'object' ? String(msg.type || msg.channel || 'message') : typeof msg));
         #|          const ok = rawFdWrite(JSON.stringify([ipcFd, line])) === 'true';
         #|          if (typeof done === 'function') done(ok ? null : new Error('EPIPE: ipc write failed'));
         #|          return ok;
         #|        };
         #|        child.disconnect = () => {
+        #|          if (envObj.EMOON_IPC_DIAGNOSTICS === '1') console.log('emoon: parent-ipc disconnect pid=' + String(child.pid));
         #|          if (ipcFd >= 3) {
         #|            rawFdClose(String(ipcFd));
         #|            ipcFd = -1;
@@ -816,6 +818,21 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|    }
         #|    return { values, positionals };
         #|  }
+        #|  function emoonDeepEqual(a, b) {
+        #|    if (Object.is(a, b)) return true;
+        #|    if (typeof a !== typeof b || a === null || b === null || typeof a !== 'object') return false;
+        #|    if (a instanceof Date && b instanceof Date) return a.getTime() === b.getTime();
+        #|    if (a instanceof RegExp && b instanceof RegExp) return String(a) === String(b);
+        #|    if (ArrayBuffer.isView(a) && ArrayBuffer.isView(b)) { if (a.byteLength !== b.byteLength) return false; for (let i = 0; i < a.byteLength; i++) if (a[i] !== b[i]) return false; return true; }
+        #|    if (Array.isArray(a) !== Array.isArray(b)) return false;
+        #|    if (Array.isArray(a)) { if (a.length !== b.length) return false; for (let i = 0; i < a.length; i++) if (!emoonDeepEqual(a[i], b[i])) return false; return true; }
+        #|    if (a instanceof Map && b instanceof Map) { if (a.size !== b.size) return false; for (const [k, v] of a.entries()) { if (!b.has(k) || !emoonDeepEqual(v, b.get(k))) return false; } return true; }
+        #|    if (a instanceof Set && b instanceof Set) { if (a.size !== b.size) return false; for (const v of a.values()) if (!b.has(v)) return false; return true; }
+        #|    const ka = Object.keys(a); const kb = Object.keys(b);
+        #|    if (ka.length !== kb.length) return false;
+        #|    for (const k of ka) { if (!Object.prototype.hasOwnProperty.call(b, k)) return false; if (!emoonDeepEqual(a[k], b[k])) return false; }
+        #|    return true;
+        #|  }
         #|  const utilMod = {
         #|    format: (...a) => a.map(formatArg).join(' '),
         #|    inspect: utilInspect,
@@ -841,6 +858,7 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|    isDate: (v) => v instanceof Date,
         #|    isError: (v) => v instanceof Error,
         #|    isFunction: (v) => typeof v === 'function',
+        #|    isDeepStrictEqual: (a, b) => emoonDeepEqual(a, b),
         #|    isNull: (v) => v === null,
         #|    isNullOrUndefined: (v) => v === null || v === undefined,
         #|    isObject: (v) => typeof v === 'object' && v !== null,
@@ -1107,7 +1125,11 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|              const line = p.ipcBuf.slice(0, nl).trim();
         #|              p.ipcBuf = p.ipcBuf.slice(nl + 1);
         #|              if (line) {
-        #|                try { p.child.emit('message', JSON.parse(line)); } catch {}
+        #|                try {
+        #|                  const parsedMsg = JSON.parse(line);
+        #|                  if (envObj.EMOON_IPC_DIAGNOSTICS === '1') console.log('emoon: child-ipc recv pid=' + p.pid + ' kind=' + (parsedMsg && typeof parsedMsg === 'object' ? String(parsedMsg.type || parsedMsg.channel || 'message') : typeof parsedMsg));
+        #|                  p.child.emit('message', parsedMsg);
+        #|                } catch {}
         #|              }
         #|              nl = p.ipcBuf.indexOf('\n');
         #|            }
@@ -1128,6 +1150,7 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|          p.signalCode = (typeof w.signal === 'number' && w.signal > 0) ? (SIG_NAME_BY_NUM[w.signal] || `SIG${w.signal}`) : null;
         #|          p.child.exitCode = p.exitCode;
         #|          p.child.signalCode = p.signalCode;
+        #|          if (envObj.EMOON_IPC_DIAGNOSTICS === '1') console.log('emoon: child-exit pid=' + p.pid + ' code=' + String(p.exitCode) + ' signal=' + String(p.signalCode));
         #|          p.child.emit('exit', p.exitCode, p.signalCode);
         #|        }
         #|      }
@@ -1578,6 +1601,8 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|    request: httpRequest,
         #|    get: httpGet,
         #|    createServer: (options, listener) => { if (typeof options === 'function') { listener = options; options = {}; } return new EmoonHttpServer(options, listener); },
+        #|    validateHeaderName: (name) => { if (typeof name !== 'string' || !/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(name)) { const e = new TypeError('Header name must be a valid HTTP token ["' + String(name) + '"]'); e.code = 'ERR_INVALID_HTTP_TOKEN'; throw e; } },
+        #|    validateHeaderValue: (name, value) => { if (value === undefined) { const e = new TypeError('Header content for "' + String(name) + '" is undefined'); e.code = 'ERR_HTTP_INVALID_HEADER_VALUE'; throw e; } const s = String(value); if (/[^\t\x20-\x7e\x80-\xff]/.test(s)) { const e = new TypeError('Invalid character in header content ["' + String(name) + '"]'); e.code = 'ERR_INVALID_CHAR'; throw e; } },
         #|  };
         #|  function toCryptoBuf(data, enc) {
         #|    if (BufferImpl.isBuffer(data)) return data;
@@ -2167,6 +2192,7 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|  httpMod.ServerResponse = EmoonServerResponse;
         #|  httpMod.IncomingMessage = EmoonIncomingMessage;
         #|  const activeHttpReqs = new Map();
+        #|  globalThis.__emoonDiagAsync = () => 'http=' + activeHttpReqs.size + ' servers=' + emoonServers.size + ' sockets=' + emoonServerSockets.size + ' children=' + activeChildProcs.size + ' fdSockets=' + activeFdSockets.size;
         #|  globalThis.__emoonMainHasAsyncWork = () => activeHttpReqs.size > 0 || emoonServers.size > 0 || emoonServerSockets.size > 0;
         #|  globalThis.__emoonMainPollAsync = () => {
         #|    let did = false;

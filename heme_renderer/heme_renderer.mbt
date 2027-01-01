@@ -1225,7 +1225,8 @@ pub fn esm_transform_js() -> String {
     #|            if (q < n && source[q] === '{') methodDef = true;
     #|          }
     #|          const fieldPosition = nextCh === '=' && (prevTok === ';' || prevTok === '{' || prevTok === '}');
-    #|          const propertyKey = !shorthand && (nextCh === ':' || methodDef || fieldPosition);
+    #|          const keyColon = nextCh === ':' && insideObject && (prevTok === '{' || prevTok === ',');
+    #|          const propertyKey = !shorthand && (keyColon || methodDef || fieldPosition);
     #|          if (shorthand) {
     #|            out += ident + ': ' + liveRef(liveEntry);
     #|          } else if (!propertyKey) {
@@ -1357,6 +1358,7 @@ pub fn create_heme_renderer_realm() -> Result[HemeRealm, String] {
   } else {
     @engine.Context::new()
   }
+  ctx.set_heap_limit(2_147_483_648UL)
   live_contexts.val += 1
   total_contexts_created.val += 1
   emit_resource_counters("create")
@@ -1387,6 +1389,13 @@ pub fn create_heme_renderer_realm() -> Result[HemeRealm, String] {
   let measure_installed : Ref[Bool] = { val: false }
   let esm_installed : Ref[Bool] = { val: false }
   let disposed : Ref[Bool] = { val: false }
+  let eval_json_diag_printed : Ref[Bool] = { val: false }
+  let eval_json_diag : (String) -> Unit = fn(stage) {
+    if !eval_json_diag_printed.val && @env.get_env_var("EMOON_IPC_DIAGNOSTICS") == Some("1") {
+      eval_json_diag_printed.val = true
+      @host_ffi.stderr_write("emoon-eval-json-fail " + stage + "\n")
+    }
+  }
   let global_fn_handles : Map[String, @engine.JsHandle] = {}
   let installed_host_fn_names : Map[String, Bool] = {}
   let mod_sources : Map[String, String] = {}
@@ -1530,12 +1539,17 @@ pub fn create_heme_renderer_realm() -> Result[HemeRealm, String] {
     set_module_resolver: fn(resolver) { module_resolver.val = resolver },
     eval_json: fn(source, filename) {
       if disposed.val || ctx.is_disposed() {
+        eval_json_diag("disposed")
         return None
       }
-      let stringify_h = match ensure_json_stringify() {
-        Some(h) => h
-        None => return None
+      let stringify_h = match resolve_json_stringify_handle(ctx) {
+        Ok(h) => h
+        Err(e) => {
+          eval_json_diag("resolve: " + e)
+          return None
+        }
       }
+      let diag_stage : Ref[String] = { val: "eval" }
       try {
         let v = if !disable_compiled_cache_enabled() &&
           source.length() <= eval_json_cache_max_bytes {
@@ -1554,28 +1568,44 @@ pub fn create_heme_renderer_realm() -> Result[HemeRealm, String] {
           ctx.eval(source, filename~)
         }
         match v {
-          Undefined => None
+          Undefined => {
+            ctx.release_handle(stringify_h)
+            eval_json_diag("undefined-result")
+            None
+          }
           _ => {
+            diag_stage.val = "stringify"
             let res = try {
               ctx.call_function(stringify_h, [v])
             } catch {
               _ => {
                 release_if_handle(ctx, v)
+                ctx.release_handle(stringify_h)
+                eval_json_diag("stringify-throw")
                 return None
               }
             }
             release_if_handle(ctx, v)
+            ctx.release_handle(stringify_h)
             match res {
               String(s) => Some(s)
               other => {
                 release_if_handle(ctx, other)
+                eval_json_diag("non-string-result")
                 None
               }
             }
           }
         }
       } catch {
-        _ => None
+        @engine.EngineError(e) => {
+          eval_json_diag("outer:" + diag_stage.val + ":" + format_engine_error(e))
+          None
+        }
+        _ => {
+          eval_json_diag("outer:" + diag_stage.val + ":unknown")
+          None
+        }
       }
     },
     call_global_str: fn(name, args) {

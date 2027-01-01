@@ -451,6 +451,17 @@ fn heme_main_ipc_bridge_js() -> String {
   #|    return notifyOutbox.splice(0, notifyOutbox.length);
   #|  };
   #|  globalThis.__emoonMainHasWork = () => {
+  #|    try {
+  #|    if (envObj.EMOON_IPC_DIAGNOSTICS === '1') {
+  #|      const __now = nowMs();
+  #|      if (!globalThis.__emoonHasWorkDiagAt || __now - globalThis.__emoonHasWorkDiagAt > 8000) {
+  #|        globalThis.__emoonHasWorkDiagAt = __now;
+  #|        const __t = [];
+  #|        for (const [__id, __e] of timers) __t.push(String(__id) + ':' + String(Math.round(__e.due - __now)) + (__e.keepAlive ? 'k' : 'u'));
+  #|        rawStdout('emoon-haswork-state timers=[' + __t.join(',') + '] connected=' + String(globalThis.process && globalThis.process.connected) + ' async=' + (typeof globalThis.__emoonDiagAsync === 'function' ? globalThis.__emoonDiagAsync() : 'na') + '\n');
+  #|      }
+  #|    }
+  #|    if (globalThis.process && globalThis.process.connected) return true;
   #|    if (immediates.length > 0 || replyOutbox.length > 0 || notifyOutbox.length > 0) return true;
   #|    if (typeof globalThis.__emoonMainHasActiveFds === 'function' && globalThis.__emoonMainHasActiveFds()) return true;
   #|    if (typeof globalThis.__emoonMainHasAsyncWork === 'function' && globalThis.__emoonMainHasAsyncWork()) return true;
@@ -458,7 +469,12 @@ fn heme_main_ipc_bridge_js() -> String {
   #|    for (const entry of timers.values()) {
   #|      if (entry.keepAlive) return true;
   #|    }
+  #|    if (envObj.EMOON_IPC_DIAGNOSTICS === '1') rawStdout('emoon-haswork-false connected=' + String(globalThis.process && globalThis.process.connected) + ' imm=' + immediates.length + ' timers=' + timers.size + ' async=' + (typeof globalThis.__emoonMainHasAsyncWork === 'function' ? String(globalThis.__emoonMainHasAsyncWork()) : 'na') + ' fds=' + (typeof globalThis.__emoonMainHasActiveFds === 'function' ? String(globalThis.__emoonMainHasActiveFds()) : 'na') + ' esm=' + (typeof globalThis.__emoonMainHasPendingEsm === 'function' ? String(globalThis.__emoonMainHasPendingEsm()) : 'na') + '\n');
   #|    return false;
+  #|    } catch (e) {
+  #|      if (envObj.EMOON_IPC_DIAGNOSTICS === '1') rawStdout('emoon-haswork-threw ' + (e && e.stack ? String(e.stack) : String(e)) + '\n');
+  #|      throw e;
+  #|    }
   #|  };
   #|  globalThis.__emoonMainResourceCounts = () => ({
   #|    activeDocs: activeDocs.size,
@@ -540,6 +556,7 @@ fn heme_main_process_object_js() -> String {
   #|      nextTick: (fn, ...a) => Promise.resolve().then(() => fn(...a)),
   #|      exit: (code) => {
   #|        const c = code === undefined ? (Number(proc.exitCode) || 0) : (Number(code) || 0);
+  #|        if (envObj.EMOON_IPC_DIAGNOSTICS === '1') rawStdout('emoon-child-process-exit code=' + c + ' stack=' + String(new Error().stack || '').split('\n').slice(1, 6).join(' | ') + '\n');
   #|        rawExit(String(c));
   #|      },
   #|    });
@@ -557,12 +574,14 @@ fn heme_main_process_object_js() -> String {
   #|          if (typeof done === 'function') done(err);
   #|          return false;
   #|        }
+  #|        if (envObj.EMOON_IPC_DIAGNOSTICS === '1') rawStdout('emoon-child-ipc: send ' + (message && typeof message === 'object' ? String(message.type || message.channel || 'message') : typeof message) + '\n');
   #|        const ok = rawFdWrite(JSON.stringify([channelFd, JSON.stringify(message) + '\n'])) === 'true';
   #|        if (typeof done === 'function') done(ok ? null : new Error('EPIPE: ipc write failed'));
   #|        return ok;
   #|      };
   #|      proc.disconnect = () => {
   #|        if (!ipcConnected) return;
+  #|        if (envObj.EMOON_IPC_DIAGNOSTICS === '1') rawStdout('emoon-child-ipc: disconnect\n');
   #|        ipcConnected = false;
   #|        proc.connected = false;
   #|        if (ipcTimer !== null) { clearInterval(ipcTimer); ipcTimer = null; }
@@ -580,10 +599,11 @@ fn heme_main_process_object_js() -> String {
   #|            while (nl >= 0) {
   #|              const line = ipcBuf.slice(0, nl).trim();
   #|              ipcBuf = ipcBuf.slice(nl + 1);
-  #|              if (line) { try { proc.emit('message', JSON.parse(line)); } catch {} }
+  #|              if (line) { try { const parsed = JSON.parse(line); if (envObj.EMOON_IPC_DIAGNOSTICS === '1') rawStdout('emoon-child-ipc: recv ' + (parsed && typeof parsed === 'object' ? String(parsed.type || parsed.channel || 'message') : typeof parsed) + '\n'); proc.emit('message', parsed); } catch {} }
   #|              nl = ipcBuf.indexOf('\n');
   #|            }
   #|          } else if (res[0] === 'E') {
+  #|            if (envObj.EMOON_IPC_DIAGNOSTICS === '1') rawStdout('emoon-child-ipc: EOF on channel fd=' + String(channelFd) + '\n');
   #|            proc.disconnect();
   #|            break;
   #|          } else {

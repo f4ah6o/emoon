@@ -756,6 +756,23 @@ fn heme_main_node_builtins_core_js() -> String {
   #|    readUInt16LE(off = 0) { return (this[off] | (this[off + 1] << 8)) >>> 0; }
   #|    readUInt32BE(off = 0) { return (((this[off] << 24) >>> 0) + ((this[off + 1] << 16) | (this[off + 2] << 8) | this[off + 3])) >>> 0; }
   #|    readUInt32LE(off = 0) { return ((this[off] | (this[off + 1] << 8) | (this[off + 2] << 16)) + ((this[off + 3] << 24) >>> 0)) >>> 0; }
+  #|    writeUInt8(v, off = 0) { this[off] = Number(v) & 0xff; return off + 1; }
+  #|    writeUInt16LE(v, off = 0) { const n = Number(v) >>> 0; this[off] = n & 0xff; this[off + 1] = (n >>> 8) & 0xff; return off + 2; }
+  #|    writeUInt16BE(v, off = 0) { const n = Number(v) >>> 0; this[off] = (n >>> 8) & 0xff; this[off + 1] = n & 0xff; return off + 2; }
+  #|    writeUInt32LE(v, off = 0) { const n = Number(v) >>> 0; this[off] = n & 0xff; this[off + 1] = (n >>> 8) & 0xff; this[off + 2] = (n >>> 16) & 0xff; this[off + 3] = (n >>> 24) & 0xff; return off + 4; }
+  #|    writeUInt32BE(v, off = 0) { const n = Number(v) >>> 0; this[off] = (n >>> 24) & 0xff; this[off + 1] = (n >>> 16) & 0xff; this[off + 2] = (n >>> 8) & 0xff; this[off + 3] = n & 0xff; return off + 4; }
+  #|    writeInt8(v, off = 0) { this[off] = Number(v) & 0xff; return off + 1; }
+  #|    writeInt16LE(v, off = 0) { return this.writeUInt16LE(Number(v) & 0xffff, off); }
+  #|    writeInt16BE(v, off = 0) { return this.writeUInt16BE(Number(v) & 0xffff, off); }
+  #|    writeInt32LE(v, off = 0) { return this.writeUInt32LE(Number(v) >>> 0, off); }
+  #|    writeInt32BE(v, off = 0) { return this.writeUInt32BE(Number(v) >>> 0, off); }
+  #|    readInt8(off = 0) { const v = this[off] & 0xff; return v >= 128 ? v - 256 : v; }
+  #|    readUInt16LE(off = 0) { return (this[off] | (this[off + 1] << 8)) >>> 0; }
+  #|    readUInt16BE(off = 0) { return ((this[off] << 8) | this[off + 1]) >>> 0; }
+  #|    readInt16LE(off = 0) { const v = this[off] | (this[off + 1] << 8); return v >= 32768 ? v - 65536 : v; }
+  #|    readInt16BE(off = 0) { const v = (this[off] << 8) | this[off + 1]; return v >= 32768 ? v - 65536 : v; }
+  #|    readInt32LE(off = 0) { return this.readUInt32LE(off) | 0; }
+  #|    readInt32BE(off = 0) { return this.readUInt32BE(off) | 0; }
   #|    toJSON() { return { type: 'Buffer', data: Array.from(this) }; }
   #|  }
   #|  globalThis.Buffer = BufferImpl;
@@ -1076,6 +1093,30 @@ fn heme_main_node_builtins_core_js() -> String {
   #|      this._ensure();
   #|      if (rawFdTruncate(JSON.stringify([Number(this.fd), Number(len) || 0])) !== 'true') { const e = new Error(`EIO: truncate failed: ${this._path}`); e.code = 'EIO'; throw e; }
   #|    }
+  #|    async writeFile(data, opts) {
+  #|      this._ensure();
+  #|      let bytes;
+  #|      if (typeof data === 'string') bytes = BufferImpl.from(data, (opts && typeof opts === 'object' && opts.encoding) || 'utf8');
+  #|      else if (data instanceof Uint8Array) bytes = data;
+  #|      else bytes = BufferImpl.from(String(data == null ? '' : data), 'utf8');
+  #|      const r = rawFdWriteB64(JSON.stringify([Number(this.fd), encodeBase64Bytes(bytes)]));
+  #|      if (r !== 'true') { const e = new Error(`EIO: write failed: ${this._path}`); e.code = 'EIO'; throw e; }
+  #|      this._position += bytes.length;
+  #|    }
+  #|    async appendFile(data, opts) { return this.writeFile(data, opts); }
+  #|    async readFile(opts) {
+  #|      this._ensure();
+  #|      const st = await this.stat();
+  #|      const buf = BufferImpl.alloc(st.size);
+  #|      let off = 0;
+  #|      while (off < st.size) {
+  #|        const r = await this.read(buf, off, st.size - off, off);
+  #|        if (!r || r.bytesRead <= 0) break;
+  #|        off += r.bytesRead;
+  #|      }
+  #|      const enc = typeof opts === 'string' ? opts : (opts && typeof opts === 'object' ? opts.encoding : null);
+  #|      return enc ? buf.toString(enc) : buf;
+  #|    }
   #|    async sync() { this._ensure(); if (rawFdSync(String(this.fd)) !== 'true') { const e = new Error(`EIO: sync failed: ${this._path}`); e.code = 'EIO'; throw e; } }
   #|    async datasync() { return this.sync(); }
   #|    async close() { if (this._closed) return; this._closed = true; rawFdClose(String(this.fd)); }
@@ -1097,6 +1138,15 @@ fn heme_main_node_builtins_core_js() -> String {
   #|    realpath: async (p) => fsMod.realpathSync(p),
   #|    open: async (p, flags = 'r', mode = 0o666) => new FileHandleImpl(fsMod.openSync(p, flags, mode), String(p)),
   #|    access: async (p) => { if (!fsMod.existsSync(p)) { const e = new Error(`ENOENT: ${p}`); e.code = 'ENOENT'; throw e; } },
+  #|    opendir: async (p) => {
+  #|      const items = fsMod.readdirSync(p);
+  #|      let idx = 0;
+  #|      return {
+  #|        async close() {},
+  #|        async read() { return idx < items.length ? { name: items[idx++] } : null; },
+  #|        [Symbol.asyncIterator]() { return { async next() { return idx < items.length ? { value: { name: items[idx++] }, done: false } : { value: undefined, done: true }; } }; },
+  #|      };
+  #|    },
   #|  };
   #|  fsMod.promises = fsPromisesMod;
   #|
