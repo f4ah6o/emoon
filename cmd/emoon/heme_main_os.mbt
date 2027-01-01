@@ -398,6 +398,27 @@ fn install_heme_os_host_functions(
   ignore((realm.install_host_function)("__emoonMainFsMkdir", fn(path) {
     if @host_ffi.mkdir_p(path) { "true" } else { "false" }
   }))
+  ignore((realm.install_host_function)("__emoonMainFsChmod", fn(req_json) {
+    match (try { @json.parse(req_json) } catch { _ => Json::null() }) {
+      Array([String(path), Number(mode)]) =>
+        if @host_ffi.chmod_path(path, mode.to_int()) { "true" } else { "false" }
+      _ => "false"
+    }
+  }))
+  ignore((realm.install_host_function)("__emoonMainFsWriteMode", fn(req_json) {
+    match (try { @json.parse(req_json) } catch { _ => Json::null() }) {
+      Array([String(path), String(data), Number(mode)]) =>
+        if @host_ffi.write_file_mode(path, data, mode.to_int()) { "true" } else { "false" }
+      _ => "false"
+    }
+  }))
+  ignore((realm.install_host_function)("__emoonMainFsMkdirMode", fn(req_json) {
+    match (try { @json.parse(req_json) } catch { _ => Json::null() }) {
+      Array([String(path), Number(mode)]) =>
+        if @host_ffi.mkdir_mode(path, mode.to_int()) { "true" } else { "false" }
+      _ => "false"
+    }
+  }))
   ignore((realm.install_host_function)("__emoonMainFsUnlink", fn(path) {
     if @host_ffi.unlink_path(path) { "true" } else { "false" }
   }))
@@ -752,6 +773,67 @@ fn install_heme_os_host_functions(
   }))
   ignore((realm.install_host_function)("__emoonMainFdClose", fn(fd_str) {
     if @host_ffi.fd_close(parse_int_decimal(fd_str)) { "true" } else { "false" }
+  }))
+  ignore((realm.install_host_function)("__emoonMainFsOpen", fn(req_json) {
+    match (try { @json.parse(req_json) } catch { _ => Json::null() }) {
+      Array([String(path), Number(flags_n, ..), Number(mode_n, ..)]) =>
+        @host_ffi.open_file_sync(path, flags_n.to_int(), mode_n.to_int())
+      _ => "err:EINVAL"
+    }
+  }))
+  ignore((realm.install_host_function)("__emoonMainFdSync", fn(fd_str) {
+    if @host_ffi.fd_sync(parse_int_decimal(fd_str)) { "true" } else { "false" }
+  }))
+  ignore((realm.install_host_function)("__emoonMainFsReadlink", fn(path) {
+    match @host_ffi.readlink_sync(path) {
+      Some(target) => "1" + target
+      None => "0"
+    }
+  }))
+  ignore((realm.install_host_function)("__emoonMainFdStat", fn(fd_str) {
+    @host_ffi.fd_stat_json(parse_int_decimal(fd_str))
+  }))
+  ignore((realm.install_host_function)("__emoonMainFdTruncate", fn(req_json) {
+    match (try { @json.parse(req_json) } catch { _ => Json::null() }) {
+      Array([Number(fd_n, ..), Number(size_n, ..)]) => {
+        let size = size_n.to_int64()
+        if @host_ffi.fd_truncate(fd_n.to_int(), size) { "true" } else { "false" }
+      }
+      _ => "false"
+    }
+  }))
+  ignore((realm.install_host_function)("__emoonMainFdPreadB64", fn(req_json) {
+    match (try { @json.parse(req_json) } catch { _ => Json::null() }) {
+      Array([Number(fd_n, ..), Number(pos_n, ..), Number(len_n, ..)]) =>
+        @host_ffi.fd_pread_b64(fd_n.to_int(), pos_n.to_int64(), len_n.to_int())
+      _ => "X"
+    }
+  }))
+  ignore((realm.install_host_function)("__emoonMainTcpListen", fn(req_json) {
+    match (try { @json.parse(req_json) } catch { _ => Json::null() }) {
+      Object(obj) => {
+        let host = match obj.get("host") {
+          Some(String(s)) => s
+          _ => "127.0.0.1"
+        }
+        let port = match obj.get("port") {
+          Some(Number(n, ..)) => n.to_int()
+          _ => 0
+        }
+        let backlog = match obj.get("backlog") {
+          Some(Number(n, ..)) => n.to_int()
+          _ => 511
+        }
+        @host_ffi.tcp_listen_json(host, port, backlog)
+      }
+      _ => "{\"ok\":false,\"error\":\"invalid listen request\"}"
+    }
+  }))
+  ignore((realm.install_host_function)("__emoonMainTcpAccept", fn(id_str) {
+    @host_ffi.tcp_accept_fd(parse_int_decimal(id_str)).to_string()
+  }))
+  ignore((realm.install_host_function)("__emoonMainTcpListenerClose", fn(id_str) {
+    if @host_ffi.tcp_listener_close(parse_int_decimal(id_str)) { "true" } else { "false" }
   }))
   ignore((realm.install_host_function)("__emoonMainFdReadB64", fn(fd_str) {
     @host_ffi.fd_read_nonblock_b64(parse_int_decimal(fd_str))

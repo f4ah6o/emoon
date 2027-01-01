@@ -7,11 +7,12 @@
 test "heme_main_bootstrap_js is compacted and deterministically cached" {
   let js = heme_main_bootstrap_js()
   let bytes = @utf8.encode(js)
-  // Pre-PR3 uncompacted eager bootstrap was 115955 bytes; compaction + lazy
-  // ESM/extra-builtin loading must shrink cold bootstrap payload substantially.
-  // The Node-mode child IPC channel adds a small amount of process bootstrap
-  // code while extra builtins remain lazy.
-  assert_true(bytes.length() > 15000 && bytes.length() < 90000)
+  // Pre-PR3 uncompacted eager bootstrap was 115955 bytes. The Node-compat
+  // shims added for the DSH bring-up (fs modes/chmod, AbortSignal.any,
+  // getBuiltinModule, IPC/WS diagnostics) grew the compacted bootstrap to
+  // ~126 KB while the large extra builtins remain lazy-loaded. Keep a hard
+  // ceiling with headroom so accidental eager growth is still caught.
+  assert_true(bytes.length() > 15000 && bytes.length() < 130000)
   assert_eq(js, heme_main_bootstrap_js())
 }
 
@@ -131,6 +132,36 @@ test "split heme_main bootstrap and electron factory execute cleanly in heme rea
     ) {
     Ok(_) => ()
     Err(e) => fail("cjs-esm interop test failed: " + e)
+  }
+  let fs_fd_test_js =
+    #|(() => {
+    #|  const code = `
+    #|    const fs = require('node:fs');
+    #|    const os = require('node:os');
+    #|    const path = require('node:path');
+    #|    const dir = path.join(os.tmpdir(), 'emoon-fs-fd-' + Date.now() + '-' + Math.random().toString(16).slice(2));
+    #|    fs.mkdirSync(dir);
+    #|    const lockPath = path.join(dir, 'lock');
+    #|    const fd = fs.openSync(lockPath, 'wx', 0o600);
+    #|    fs.writeSync(fd, 'pid=1\\n');
+    #|    fs.fsyncSync(fd);
+    #|    fs.closeSync(fd);
+    #|    if (fs.readFileSync(lockPath, 'utf8') !== 'pid=1\\n') throw new Error('readback mismatch');
+    #|    let code = '';
+    #|    try { fs.openSync(lockPath, 'wx', 0o600); } catch (e) { code = e.code; }
+    #|    if (code !== 'EEXIST') throw new Error('expected EEXIST, got ' + code);
+    #|    fs.unlinkSync(lockPath);
+    #|    fs.rmSync(dir, { recursive: true, force: true });
+    #|  `;
+    #|  return globalThis.__emoonNodeCliRun(JSON.stringify({ cwd: '/tmp', execPath: 'emoon', args: ['-e', code] }));
+    #|})()
+  match
+    (realm.eval_script)(
+      "if (" + fs_fd_test_js + " !== 0) throw new Error('nonzero');",
+      "<wbtest-fs-fd>",
+    ) {
+    Ok(_) => ()
+    Err(e) => fail("fs fd sync test failed: " + e)
   }
   let crypto_spawn_test_js =
     #|(() => {

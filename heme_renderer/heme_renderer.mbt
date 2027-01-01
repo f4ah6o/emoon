@@ -728,14 +728,38 @@ pub fn esm_transform_js() -> String {
     #|    }
     #|    return names;
     #|  }
-    #|  function transformEsm(source, modUrl, isNested, isEntry) {
-    #|    let out = '';
+    #|  function transformEsm(source, modUrl, isNested, isEntry, inheritedLive) {
+    #|    let out = isNested ? '' : "'use strict';";
     #|    let i = 0;
     #|    const n = source.length;
     #|    if (!isNested && source.startsWith('#!')) {
     #|      while (i < n && source[i] !== '\n') i++;
     #|    }
     #|    let tmpId = 0;
+    #|    const liveImports = inheritedLive || Object.create(null);
+    #|    const shadowScopes = [[]];
+    #|    const patternStack = [];
+    #|    let exprKeyDepth = 0;
+    #|    let pendingCatchBody = false;
+    #|    let pendingForBody = false;
+    #|    function inBindingPosition() {
+    #|      if (bindingPatternDepth <= 0 || exprKeyDepth > 0) return false;
+    #|      const topP = patternStack[patternStack.length - 1];
+    #|      return !!(topP && !topP.expr);
+    #|    }
+    #|    function restoreShadowScope() {
+    #|      const shadowed = shadowScopes.pop() || [];
+    #|      for (const [nm, entry] of shadowed) { if (liveImports[nm] === undefined) liveImports[nm] = entry; }
+    #|    }
+    #|    function recordShadow(name) {
+    #|      if (!inBindingPosition()) return;
+    #|      const entry = liveImports[name];
+    #|      if (!entry) return;
+    #|      const scope = shadowScopes[shadowScopes.length - 1];
+    #|      if (!scope) return;
+    #|      scope.push([name, entry]);
+    #|      delete liveImports[name];
+    #|    }
     #|    const deferredExports = [];
     #|    const urlLit = JSON.stringify(String(modUrl || ''));
     #|    function skipWs(pos) {
@@ -857,6 +881,18 @@ pub fn esm_transform_js() -> String {
     #|      }
     #|      return items;
     #|    }
+    #|    function isShadowedName(name) {
+    #|      const esc = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    #|      const decl = new RegExp('(?:^|[^\\w$])(?:const|let|var|function|class)\\s+' + esc + '(?![\\w$])');
+    #|      if (decl.test(source)) return true;
+    #|      const params = new RegExp('(?:function\\b[^(){]*\\([^)]*\\b' + esc + '\\b[^)]*\\)|\\([^)]*\\b' + esc + '\\b[^)]*\\)\\s*=>|\\bcatch\\s*\\(\\s*' + esc + '\\b|(?:^|[^\\w$.])' + esc + '\\s*=>)');
+    #|      if (params.test(source)) return true;
+    #|      const methodParam = new RegExp('(?:^|[;{}])\\s*(?:(?:async|static|get|set)\\s+)?(?!(?:if|while|for|switch|catch|with|return|typeof|new|await|yield|throw|delete|void|do|else|case)\\b)[A-Za-z_$][\\w$]*\\s*\\([^()]*\\b' + esc + '\\b[^()]*\\)\\s*\\{');
+    #|      return methodParam.test(source);
+    #|    }
+    #|    function liveRef(entry) {
+    #|      return entry.mvar + '[' + JSON.stringify(entry.orig) + ']';
+    #|    }
     #|    function transformTemplate(start) {
     #|      let p = start + 1;
     #|      let res = '`';
@@ -900,7 +936,7 @@ pub fn esm_transform_js() -> String {
     #|            p++;
     #|          }
     #|          const exprSrc = source.slice(exprStart, p);
-    #|          res += transformEsm(exprSrc, modUrl, true) + '}';
+    #|          res += transformEsm(exprSrc, modUrl, true, false, liveImports) + '}';
     #|          if (p < n && source[p] === '}') p++;
     #|          continue;
     #|        }
@@ -912,6 +948,212 @@ pub fn esm_transform_js() -> String {
     #|    let prevTok = '';
     #|    let prevParenCtrl = false;
     #|    let braceDepth = 0;
+    #|    const braceStack = [];
+    #|    let bindingPatternDepth = 0;
+    #|    let pendingBinding = false;
+    #|    let pendingCatch = false;
+    #|    let pendingFuncParams = false;
+    #|    function matchingCloseFollowedByEquals(openPos) {
+    #|      let p = openPos + 1, depth = 1;
+    #|      while (p < n) {
+    #|        const c = source[p];
+    #|        if (c === '\'' || c === '"') { p = skipString(source, p); continue; }
+    #|        if (c === '`') { p = skipTemplate(source, p); continue; }
+    #|        if (c === '/' && source[p + 1] === '/') { p += 2; while (p < n && source[p] !== '\n') p++; continue; }
+    #|        if (c === '/' && source[p + 1] === '*') { p += 2; while (p < n && !(source[p] === '*' && source[p + 1] === '/')) p++; p += 2; continue; }
+    #|        if (c === '{' || c === '[') depth++;
+    #|        else if (c === '}' || c === ']') { depth--; if (depth === 0) { p++; break; } }
+    #|        p++;
+    #|      }
+    #|      while (p < n && (source[p] === ' ' || source[p] === '\t' || source[p] === '\r' || source[p] === '\n')) p++;
+    #|      return source[p] === '=' && source[p + 1] !== '=' && source[p + 1] !== '>';
+    #|    }
+    #|    function collectPatternBoundNames(src) {
+    #|      const names = new Set();
+    #|      const slen = src.length;
+    #|      function findTopLevelChar(a, b, target) {
+    #|        let q = a, depth = 0;
+    #|        while (q < b) {
+    #|          const c = src[q];
+    #|          if (c === '\'' || c === '"') { q = skipString(src, q); continue; }
+    #|          if (c === '`') { q = skipTemplate(src, q); continue; }
+    #|          if (c === '/' && src[q + 1] === '/') { q += 2; while (q < b && src[q] !== '\n') q++; continue; }
+    #|          if (c === '/' && src[q + 1] === '*') { q += 2; while (q < b && !(src[q] === '*' && src[q + 1] === '/')) q++; q += 2; continue; }
+    #|          if (c === '{' || c === '[' || c === '(') depth++;
+    #|          else if (c === '}' || c === ']' || c === ')') depth--;
+    #|          else if (c === target && depth === 0) return q;
+    #|          q++;
+    #|        }
+    #|        return -1;
+    #|      }
+    #|      function collectPatternNames(start, end, isObject) {
+    #|        function collectBindingTarget(a, b) {
+    #|          while (a < b && (src[a] === ' ' || src[a] === '\t' || src[a] === '\r' || src[a] === '\n')) a++;
+    #|          while (b > a && (src[b - 1] === ' ' || src[b - 1] === '\t' || src[b - 1] === '\r' || src[b - 1] === '\n')) b--;
+    #|          if (a >= b) return;
+    #|          if (src.startsWith('...', a)) { collectBindingTarget(a + 3, b); return; }
+    #|          if (src[a] === '{' || src[a] === '[') {
+    #|            const open = src[a], close = open === '{' ? '}' : ']';
+    #|            let q = a + 1, depth = 1;
+    #|            while (q < b) {
+    #|              const c = src[q];
+    #|              if (c === '\'' || c === '"') { q = skipString(src, q); continue; }
+    #|              if (c === '`') { q = skipTemplate(src, q); continue; }
+    #|              if (c === open) depth++;
+    #|              else if (c === close) { depth--; if (depth === 0) break; }
+    #|              q++;
+    #|            }
+    #|            collectPatternNames(a + 1, q, open === '{');
+    #|            return;
+    #|          }
+    #|          let q = a;
+    #|          while (q < b) {
+    #|            const c = src[q];
+    #|            if (isIdentChar(c) && !(c >= '0' && c <= '9')) {
+    #|              let e = q + 1; while (e < b && isIdentChar(src[e])) e++;
+    #|              names.add(src.slice(q, e));
+    #|              q = e; continue;
+    #|            }
+    #|            q++;
+    #|          }
+    #|        }
+    #|        let q = start;
+    #|        while (q < end) {
+    #|          while (q < end && (src[q] === ' ' || src[q] === '\t' || src[q] === '\r' || src[q] === '\n' || src[q] === ',')) q++;
+    #|          if (q >= end) break;
+    #|          let j = q, depth = 0;
+    #|          while (j < end) {
+    #|            const c = src[j];
+    #|            if (c === '\'' || c === '"') { j = skipString(src, j); continue; }
+    #|            if (c === '`') { j = skipTemplate(src, j); continue; }
+    #|            if (c === '/' && src[j + 1] === '/') { j += 2; while (j < end && src[j] !== '\n') j++; continue; }
+    #|            if (c === '/' && src[j + 1] === '*') { j += 2; while (j < end && !(src[j] === '*' && src[j + 1] === '/')) j++; j += 2; continue; }
+    #|            if (c === '{' || c === '[' || c === '(') depth++;
+    #|            else if (c === '}' || c === ']' || c === ')') depth--;
+    #|            else if (c === ',' && depth === 0) break;
+    #|            j++;
+    #|          }
+    #|          let a = q, b = j;
+    #|          while (a < b && (src[a] === ' ' || src[a] === '\t' || src[a] === '\r' || src[a] === '\n')) a++;
+    #|          while (b > a && (src[b - 1] === ' ' || src[b - 1] === '\t' || src[b - 1] === '\r' || src[b - 1] === '\n')) b--;
+    #|          if (a < b) {
+    #|            if (src.startsWith('...', a)) {
+    #|              collectBindingTarget(a + 3, b);
+    #|            } else {
+    #|              const colon = isObject ? findTopLevelChar(a, b, ':') : -1;
+    #|              if (colon >= 0) {
+    #|                const eq2 = findTopLevelChar(colon + 1, b, '=');
+    #|                collectBindingTarget(colon + 1, eq2 >= 0 ? eq2 : b);
+    #|              } else {
+    #|                const eq = findTopLevelChar(a, b, '=');
+    #|                collectBindingTarget(a, eq >= 0 ? eq : b);
+    #|              }
+    #|            }
+    #|          }
+    #|          q = j + 1;
+    #|        }
+    #|      }
+    #|      function regionEnd(openPos) {
+    #|        const open = src[openPos], close = open === '{' ? '}' : ']';
+    #|        let q = openPos + 1, depth = 1;
+    #|        while (q < slen) {
+    #|          const c = src[q];
+    #|          if (c === '\'' || c === '"') { q = skipString(src, q); continue; }
+    #|          if (c === '`') { q = skipTemplate(src, q); continue; }
+    #|          if (c === '/' && src[q + 1] === '/') { q += 2; while (q < slen && src[q] !== '\n') q++; continue; }
+    #|          if (c === '/' && src[q + 1] === '*') { q += 2; while (q < slen && !(src[q] === '*' && src[q + 1] === '/')) q++; q += 2; continue; }
+    #|          if (c === open) depth++;
+    #|          else if (c === close) { depth--; if (depth === 0) return q + 1; }
+    #|          q++;
+    #|        }
+    #|        return slen;
+    #|      }
+    #|      let i = 0;
+    #|      let pending = false;
+    #|      let funcPending = false;
+    #|      const afterParen = [];
+    #|      while (i < slen) {
+    #|        const c = src[i];
+    #|        if (c === ' ' || c === '\t' || c === '\r' || c === '\n') { i++; continue; }
+    #|        if (c === '\'' || c === '"') { i = skipString(src, i); continue; }
+    #|        if (c === '`') { i = skipTemplate(src, i); continue; }
+    #|        if (c === '/' && src[i + 1] === '/') { i += 2; while (i < slen && src[i] !== '\n') i++; continue; }
+    #|        if (c === '/' && src[i + 1] === '*') { i += 2; while (i < slen && !(src[i] === '*' && src[i + 1] === '/')) i++; i += 2; continue; }
+    #|        if (isIdentChar(c)) {
+    #|          let e = i + 1; while (e < slen && isIdentChar(src[e])) e++;
+    #|          const w = src.slice(i, e);
+    #|          if (w === 'const' || w === 'let' || w === 'var' || w === 'catch') pending = true;
+    #|          else if (w === 'function') funcPending = true;
+    #|          else if (w !== 'of' && w !== 'in' && w !== 'async') pending = pending && afterParen.length > 0 && afterParen[afterParen.length - 1] === 'P';
+    #|          i = e; continue;
+    #|        }
+    #|        if (c === '(') {
+    #|          let param = false;
+    #|          if (funcPending) { funcPending = false; param = true; }
+    #|          else if (parenFollowedByArrow(i)) param = true;
+    #|          else {
+    #|            let q = i - 1;
+    #|            while (q >= 0 && (src[q] === ' ' || src[q] === '\t' || src[q] === '\r' || src[q] === '\n')) q--;
+    #|            let ws = q;
+    #|            while (ws >= 0 && isIdentChar(src[ws])) ws--;
+    #|            const prevWord = q >= 0 ? src.slice(ws + 1, q + 1) : '';
+    #|            const control = prevWord === 'if' || prevWord === 'for' || prevWord === 'while' || prevWord === 'switch' || prevWord === 'catch' || prevWord === 'with' || prevWord === 'function';
+    #|            if (!control && parenFollowedByBrace(i)) param = true;
+    #|          }
+    #|          afterParen.push(param ? 'P' : '(');
+    #|          if (param) pending = true;
+    #|          i++; continue;
+    #|        }
+    #|        if (c === ')') {
+    #|          const top = afterParen.pop();
+    #|          if (top === 'P') pending = false;
+    #|          i++; continue;
+    #|        }
+    #|        if (c === '{' || c === '[') {
+    #|          if (pending || matchingCloseFollowedByEquals(i)) {
+    #|            const end = regionEnd(i);
+    #|            collectPatternNames(i + 1, end - 1, c === '{');
+    #|            pending = false;
+    #|            i = end; continue;
+    #|          }
+    #|          i++; continue;
+    #|        }
+    #|        if (c === ';' || c === '}') pending = false;
+    #|        i++;
+    #|      }
+    #|      return names;
+    #|    }
+    #|    const patternBoundNames = collectPatternBoundNames(source);
+    #|    function parenFollowedByArrow(openPos) {
+    #|      let p = openPos + 1, depth = 1;
+    #|      while (p < n) {
+    #|        const c = source[p];
+    #|        if (c === '\'' || c === '"') { p = skipString(source, p); continue; }
+    #|        if (c === '`') { p = skipTemplate(source, p); continue; }
+    #|        if (c === '/' && source[p + 1] === '/') { p += 2; while (p < n && source[p] !== '\n') p++; continue; }
+    #|        if (c === '/' && source[p + 1] === '*') { p += 2; while (p < n && !(source[p] === '*' && source[p + 1] === '/')) p++; p += 2; continue; }
+    #|        if (c === '(') depth++;
+    #|        else if (c === ')') { depth--; if (depth === 0) { p++; break; } }
+    #|        p++;
+    #|      }
+    #|      while (p < n && (source[p] === ' ' || source[p] === '\t' || source[p] === '\r' || source[p] === '\n')) p++;
+    #|      return source.startsWith('=>', p);
+    #|    }
+    #|    function parenFollowedByBrace(openPos) {
+    #|      let p = openPos + 1, depth = 1;
+    #|      while (p < n) {
+    #|        const c = source[p];
+    #|        if (c === '\'' || c === '"') { p = skipString(source, p); continue; }
+    #|        if (c === '`') { p = skipTemplate(source, p); continue; }
+    #|        if (c === '/' && source[p + 1] === '/') { p += 2; while (p < n && source[p] !== '\n') p++; continue; }
+    #|        if (c === '/' && source[p + 1] === '*') { p += 2; while (p < n && !(source[p] === '*' && source[p + 1] === '/')) p++; p += 2; continue; }
+    #|        if (c === '(') depth++;
+    #|        else if (c === ')') { depth--; if (depth === 0) { p++; break; } }
+    #|        p++;
+    #|      }
+    #|      while (p < n && (source[p] === ' ' || source[p] === '\t' || source[p] === '\r' || source[p] === '\n')) p++;
+    #|      return source[p] === '{';
+    #|    }
     #|    const parenStack = [];
     #|    while (i < n) {
     #|      const ch = source[i];
@@ -963,7 +1205,7 @@ pub fn esm_transform_js() -> String {
     #|        if (source.startsWith('import', i) && !isIdentChar(source[i + 6])) {
     #|          let p = skipWs(i + 6);
     #|          if (source[p] === '.' && source.startsWith('meta', p + 1) && !isIdentChar(source[p + 5])) {
-    #|            out += '({url:' + urlLit + ',main:' + (isEntry ? 'true' : 'false') + '})';
+    #|            out += 'globalThis.__emoonMetaInfo(' + urlLit + ',' + (isEntry ? 'true' : 'false') + ')';
     #|            i = p + 5;
     #|            prevTok = ')';
     #|            prevParenCtrl = false;
@@ -1023,7 +1265,11 @@ pub fn esm_transform_js() -> String {
     #|                } else if (rest.startsWith('{')) {
     #|                  const inner = rest.slice(1, rest.lastIndexOf('}'));
     #|                  for (const [orig, local] of parseSpecList(inner)) {
-    #|                    repl += 'const ' + local + '=' + mvar + '[' + JSON.stringify(orig) + '];';
+    #|                    if (local !== 'default' && orig !== 'default' && !isShadowedName(local) && !patternBoundNames.has(local)) {
+    #|                      liveImports[local] = { mvar: mvar, orig: orig };
+    #|                    } else {
+    #|                      repl += 'const ' + local + '=' + mvar + '[' + JSON.stringify(orig) + '];';
+    #|                    }
     #|                  }
     #|                } else {
     #|                  const comma = rest.indexOf(',');
@@ -1039,7 +1285,11 @@ pub fn esm_transform_js() -> String {
     #|                    } else if (tail.startsWith('{')) {
     #|                      const inner = tail.slice(1, tail.lastIndexOf('}'));
     #|                      for (const [orig, local] of parseSpecList(inner)) {
-    #|                        repl += 'const ' + local + '=' + mvar + '[' + JSON.stringify(orig) + '];';
+    #|                        if (local !== 'default' && orig !== 'default' && !isShadowedName(local) && !patternBoundNames.has(local)) {
+    #|                          liveImports[local] = { mvar: mvar, orig: orig };
+    #|                        } else {
+    #|                          repl += 'const ' + local + '=' + mvar + '[' + JSON.stringify(orig) + '];';
+    #|                        }
     #|                      }
     #|                    }
     #|                  }
@@ -1140,7 +1390,8 @@ pub fn esm_transform_js() -> String {
     #|                }
     #|              } else {
     #|                for (const [local, expName] of parseSpecList(inner)) {
-    #|                  deferredExports.push('__exports[' + JSON.stringify(expName) + ']=' + local + ';');
+    #|                  const liveEntry = liveImports[local];
+    #|                  deferredExports.push('__exports[' + JSON.stringify(expName) + ']=' + (liveEntry ? liveRef(liveEntry) : local) + ';');
     #|                }
     #|                i = closeAfter;
     #|                prevTok = ';';
@@ -1176,6 +1427,75 @@ pub fn esm_transform_js() -> String {
     #|        let j = i + 1;
     #|        while (j < n && isIdentChar(source[j])) j++;
     #|        const ident = source.slice(i, j);
+    #|        const wasPendingBinding = pendingBinding;
+    #|        if (bindingPatternDepth === 0) {
+    #|          if (ident === 'const' || ident === 'let' || ident === 'var') pendingBinding = true;
+    #|          else pendingBinding = false;
+    #|          if (ident === 'catch') { pendingCatch = true; pendingCatchBody = true; shadowScopes.push([]); }
+    #|          else if (ident !== 'function') pendingCatch = false;
+    #|          if (ident === 'for') { pendingForBody = true; shadowScopes.push([]); }
+    #|          if (ident === 'function') pendingFuncParams = true;
+    #|        }
+    #|        if (inBindingPosition() && liveImports[ident]) {
+    #|          let q = j;
+    #|          while (q < n && (source[q] === ' ' || source[q] === '\t' || source[q] === '\r' || source[q] === '\n')) q++;
+    #|          const nc = q < n ? source[q] : '';
+    #|          if (nc !== ':') recordShadow(ident);
+    #|        }
+    #|        const liveEntry = liveImports[ident];
+    #|        const spreadSpread = prevTok === '.' && source.slice(i - 3, i) === '...';
+    #|        if (liveEntry && (prevTok !== '.' || spreadSpread) && prevTok !== '?.') {
+    #|          let k = j;
+    #|          while (k < n && (source[k] === ' ' || source[k] === '\t' || source[k] === '\r' || source[k] === '\n')) k++;
+    #|          const nextCh = k < n ? source[k] : '';
+    #|          const after = source.slice(k);
+    #|          const assignOp = /^(?:>>>=|<<=|>>=|\*\*=|&&=|\|\|=|\?\?=|[+\-*/%&|^]=|=(?![=>])|\+\+|--)/.test(after);
+    #|          const labelPos = nextCh === ':' && ['{', ',', ';', '}', ''].includes(prevTok);
+    #|          const bindingPos = inBindingPosition() || pendingBinding || pendingCatch || assignOp || labelPos ||
+    #|            prevTok === 'break' || prevTok === 'continue' || prevTok === '++' || prevTok === '--' ||
+    #|            (prevTok === '(' && /^\s*(?:of|in)\b/.test(after)) ||
+    #|            (prevTok === '=' && nextCh === '>');
+    #|          if (bindingPos) {
+    #|            out += ident;
+    #|            prevTok = ident;
+    #|            prevParenCtrl = false;
+    #|            i = j;
+    #|            continue;
+    #|          }
+    #|          const insideObject = braceStack.length > 0 && braceStack[braceStack.length - 1] === '{object';
+    #|          const shorthand = insideObject && (nextCh === ',' || nextCh === '}') && (prevTok === '{' || prevTok === ',');
+    #|          let methodDef = false;
+    #|          if (nextCh === '(') {
+    #|            let d = 0;
+    #|            let q = k;
+    #|            while (q < n) {
+    #|              const c = source[q];
+    #|              if (c === '\'' || c === '"') { q = skipString(source, q); continue; }
+    #|              if (c === '`') { q = skipTemplate(source, q); continue; }
+    #|              if (c === '/' && source[q + 1] === '/') { q += 2; while (q < n && source[q] !== '\n') q++; continue; }
+    #|              if (c === '/' && source[q + 1] === '*') { q += 2; while (q < n && !(source[q] === '*' && source[q + 1] === '/')) q++; q += 2; continue; }
+    #|              if (c === '(') d++;
+    #|              else if (c === ')') { d--; if (d === 0) { q++; break; } }
+    #|              q++;
+    #|            }
+    #|            while (q < n && (source[q] === ' ' || source[q] === '\t' || source[q] === '\r' || source[q] === '\n')) q++;
+    #|            if (q < n && source[q] === '{') methodDef = true;
+    #|          }
+    #|          const fieldPosition = nextCh === '=' && (prevTok === ';' || prevTok === '{' || prevTok === '}');
+    #|          const keyColon = nextCh === ':' && (prevTok === '{' || prevTok === ',' || prevTok === ';');
+    #|          const propertyKey = !shorthand && (keyColon || methodDef || fieldPosition);
+    #|          if (shorthand) {
+    #|            out += ident + ': ' + liveRef(liveEntry);
+    #|          } else if (!propertyKey) {
+    #|            out += liveRef(liveEntry);
+    #|          } else {
+    #|            out += ident;
+    #|          }
+    #|          prevTok = ident;
+    #|          prevParenCtrl = false;
+    #|          i = j;
+    #|          continue;
+    #|        }
     #|        out += ident;
     #|        prevTok = ident;
     #|        prevParenCtrl = false;
@@ -1190,8 +1510,72 @@ pub fn esm_transform_js() -> String {
     #|        i += 2;
     #|        continue;
     #|      }
-    #|      if (ch === '{') braceDepth++;
-    #|      else if (ch === '}') braceDepth = Math.max(0, braceDepth - 1);
+    #|      if (ch === '=' && bindingPatternDepth > 0 && exprKeyDepth === 0) {
+    #|        const topP = patternStack[patternStack.length - 1];
+    #|        if (topP && !topP.expr) topP.expr = true;
+    #|      }
+    #|      if (ch === ',' && bindingPatternDepth > 0 && exprKeyDepth === 0) {
+    #|        const topP = patternStack[patternStack.length - 1];
+    #|        if (topP && topP.expr && braceStack.length === topP.baseLen) topP.expr = false;
+    #|      }
+    #|      if (ch === '{' || ch === '[') {
+    #|        const topP = patternStack[patternStack.length - 1];
+    #|        const bindNow = inBindingPosition();
+    #|        const computedKey = ch === '[' && bindNow && topP && topP.kind === '{' && (prevTok === '{' || prevTok === ',');
+    #|        if (computedKey) {
+    #|          braceStack.push('[exprKey');
+    #|          exprKeyDepth++;
+    #|        } else {
+    #|          const atParamPosition = braceStack.length > 0 && braceStack[braceStack.length - 1] === '(param' && (prevTok === '(' || prevTok === ',');
+    #|          const startsAssignmentPattern = !pendingBinding && !pendingCatch && !bindNow && matchingCloseFollowedByEquals(i);
+    #|          const startsPattern = pendingBinding || pendingCatch || atParamPosition || bindNow || startsAssignmentPattern;
+    #|          if (startsPattern) {
+    #|            braceStack.push(ch === '{' ? '{pattern' : '[pattern');
+    #|            bindingPatternDepth++;
+    #|            patternStack.push({ expr: false, baseLen: braceStack.length, kind: ch });
+    #|            pendingBinding = false;
+    #|            pendingCatch = false;
+    #|          } else if (ch === '{') {
+    #|            const objectPrev = ['=', '(', '[', ',', ':', 'return', 'yield', 'await', '?', '||', '&&', '??', '+', '-', '!', '~', 'typeof', 'void', 'delete', 'throw'];
+    #|            let marker = objectPrev.includes(prevTok) ? '{object' : '{block';
+    #|            if (marker === '{block' && pendingCatchBody) { marker = '{catchBlock'; pendingCatchBody = false; }
+    #|            else if (marker === '{block' && pendingForBody) { marker = '{forBlock'; pendingForBody = false; }
+    #|            braceStack.push(marker);
+    #|            shadowScopes.push([]);
+    #|          } else {
+    #|            braceStack.push('[');
+    #|          }
+    #|        }
+    #|        if (ch === '{') braceDepth++;
+    #|      } else if (ch === '}' || ch === ']') {
+    #|        const top = braceStack.length > 0 ? braceStack[braceStack.length - 1] : '';
+    #|        if (ch === '}' && top.startsWith('{')) {
+    #|          if (top === '{pattern') {
+    #|            bindingPatternDepth = Math.max(0, bindingPatternDepth - 1);
+    #|            patternStack.pop();
+    #|          } else {
+    #|            restoreShadowScope();
+    #|            if (top === '{catchBlock' || top === '{forBlock') restoreShadowScope();
+    #|          }
+    #|          braceStack.pop();
+    #|          braceDepth = Math.max(0, braceDepth - 1);
+    #|        } else if (ch === ']' && top === '[exprKey') {
+    #|          braceStack.pop();
+    #|          exprKeyDepth = Math.max(0, exprKeyDepth - 1);
+    #|        } else if (ch === ']' && (top === '[' || top === '[pattern')) {
+    #|          if (top === '[pattern') {
+    #|            bindingPatternDepth = Math.max(0, bindingPatternDepth - 1);
+    #|            patternStack.pop();
+    #|          }
+    #|          braceStack.pop();
+    #|        }
+    #|      } else if (ch === '(') {
+    #|        if (pendingFuncParams) { braceStack.push('(param'); pendingFuncParams = false; }
+    #|        else if (parenFollowedByArrow(i)) braceStack.push('(param');
+    #|        else braceStack.push('(');
+    #|      } else if (ch === ')') {
+    #|        if (braceStack.length > 0 && braceStack[braceStack.length - 1].startsWith('(')) braceStack.pop();
+    #|      }
     #|      if (ch === '(') { parenStack.push(CTRL_PAREN_KW.has(prevTok)); prevParenCtrl = false; }
     #|      else if (ch === ')') { prevParenCtrl = parenStack.length > 0 ? parenStack.pop() : false; }
     #|      else { prevParenCtrl = false; }
@@ -1212,6 +1596,14 @@ fn esm_runner_bootstrap_js() -> String {
   let head =
     #|(() => {
     #|  if (globalThis.__emoonEsmRun) return true;
+    #|  if (typeof globalThis.__emoonMetaInfo !== 'function') {
+    #|    globalThis.__emoonMetaInfo = function (url, main) {
+    #|      const u = String(url || '');
+    #|      const filename = u.startsWith('file://') ? decodeURIComponent(u.slice(7)) : u;
+    #|      const dirname = filename.replace(/\/[^/]*$/, '') || '/';
+    #|      return { url: u, main: Boolean(main), filename: filename, dirname: dirname, resolve: function (spec) { return new URL(String(spec), u).href; } };
+    #|    };
+    #|  }
     #|  const rawResolve = globalThis.__emoonEsmResolve;
     #|  delete globalThis.__emoonEsmResolve;
     #|  if (typeof rawResolve !== 'function') throw Error('Missing __emoonEsmResolve host hook');
@@ -1273,6 +1665,7 @@ pub fn create_heme_renderer_realm() -> Result[HemeRealm, String] {
   } else {
     @engine.Context::new()
   }
+  ctx.set_heap_limit(4_294_967_296UL)
   live_contexts.val += 1
   total_contexts_created.val += 1
   emit_resource_counters("create")
@@ -1303,6 +1696,13 @@ pub fn create_heme_renderer_realm() -> Result[HemeRealm, String] {
   let measure_installed : Ref[Bool] = { val: false }
   let esm_installed : Ref[Bool] = { val: false }
   let disposed : Ref[Bool] = { val: false }
+  let eval_json_diag_printed : Ref[Bool] = { val: false }
+  let eval_json_diag : (String) -> Unit = fn(stage) {
+    if !eval_json_diag_printed.val && @env.get_env_var("EMOON_IPC_DIAGNOSTICS") == Some("1") {
+      eval_json_diag_printed.val = true
+      @host_ffi.stderr_write("emoon-eval-json-fail " + stage + "\n")
+    }
+  }
   let global_fn_handles : Map[String, @engine.JsHandle] = {}
   let installed_host_fn_names : Map[String, Bool] = {}
   let mod_sources : Map[String, String] = {}
@@ -1446,12 +1846,17 @@ pub fn create_heme_renderer_realm() -> Result[HemeRealm, String] {
     set_module_resolver: fn(resolver) { module_resolver.val = resolver },
     eval_json: fn(source, filename) {
       if disposed.val || ctx.is_disposed() {
+        eval_json_diag("disposed")
         return None
       }
-      let stringify_h = match ensure_json_stringify() {
-        Some(h) => h
-        None => return None
+      let stringify_h = match resolve_json_stringify_handle(ctx) {
+        Ok(h) => h
+        Err(e) => {
+          eval_json_diag("resolve: " + e)
+          return None
+        }
       }
+      let diag_stage : Ref[String] = { val: "eval" }
       try {
         let v = if !disable_compiled_cache_enabled() &&
           source.length() <= eval_json_cache_max_bytes {
@@ -1470,28 +1875,44 @@ pub fn create_heme_renderer_realm() -> Result[HemeRealm, String] {
           ctx.eval(source, filename~)
         }
         match v {
-          Undefined => None
+          Undefined => {
+            ctx.release_handle(stringify_h)
+            eval_json_diag("undefined-result")
+            None
+          }
           _ => {
+            diag_stage.val = "stringify"
             let res = try {
               ctx.call_function(stringify_h, [v])
             } catch {
               _ => {
                 release_if_handle(ctx, v)
+                ctx.release_handle(stringify_h)
+                eval_json_diag("stringify-throw")
                 return None
               }
             }
             release_if_handle(ctx, v)
+            ctx.release_handle(stringify_h)
             match res {
               String(s) => Some(s)
               other => {
                 release_if_handle(ctx, other)
+                eval_json_diag("non-string-result")
                 None
               }
             }
           }
         }
       } catch {
-        _ => None
+        @engine.EngineError(e) => {
+          eval_json_diag("outer:" + diag_stage.val + ":" + format_engine_error(e))
+          None
+        }
+        _ => {
+          eval_json_diag("outer:" + diag_stage.val + ":unknown")
+          None
+        }
       }
     },
     call_global_str: fn(name, args) {

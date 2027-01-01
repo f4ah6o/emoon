@@ -13,14 +13,14 @@
       "module": "f4ah6o/heme",
       "dir": "heme",
       "url": "https://github.com/f4ah6o/heme.git",
-      "sha": "3eb6d71c209ac5b61f1ae6e5dd8d6cf382ca66ec"
+      "sha": "3673df112e3ad56a972453a5242a5d84a86376b6"
     },
     "gpui": {
       "name": "gpui-mbt/gpui.mbt",
       "module": "f4ah6o/gpui",
       "dir": "gpui.mbt",
       "url": "https://github.com/gpui-mbt/gpui.mbt.git",
-      "sha": "5dce36a68482a7169e4a2e858ec647219db03013"
+      "sha": "b834b094229d3a027c45fd4c34a17d8d1e6054a8"
     }
   },
   "upstream": {

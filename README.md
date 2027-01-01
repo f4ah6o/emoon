@@ -5,6 +5,20 @@
 > **Disclaimer:** This is a personal hobby project, not a production-ready replacement for Electron.
 > Many Electron APIs, browser features, and interactive desktop workflows are still missing or untested.
 
+## Demo: unmodified DeepSeek Harness Desktop on heme standalone (macOS arm64)
+
+These are real screen recordings of an unmodified DeepSeek Harness Desktop package running on emoon's pure-MoonBit `heme` runtime as a single arm64 executable, driven with real OS mouse and keyboard events: onboarding (Add API Key → Set up later), text entry and replacement, opening Settings and switching Appearance from System to Light, and exploring the Plugins page.
+
+![Composer text entry and replacement, then Settings with Appearance changed from System to Light](docs/assets/emoon-macos-dsh-settings-operation.gif)
+
+*Composer editing and the Settings dialog: type `hello emoon`, select it with Shift+Home, replace it, open Settings, pick Light, and close Settings.*
+
+![Opening the Plugins page, waiting for the plugin list to load, and returning to the main screen](docs/assets/emoon-macos-dsh-plugins-exploration.gif)
+
+*Plugins: open the Plugins page, let the plugin list load, and return to the main screen.*
+
+> Recording notes: the DSH package is unmodified, but these preview runs used a disposable `HOME` with a profile patch that extends the gateway heartbeat and disables optional client plugins, because the current pure-MoonBit JavaScript engine is much slower than V8. Rendering is incomplete in places: some labels are clipped, opening a plugin detail view does not paint yet, and CPU usage stays high. See the release notes for the current status and limitations.
+
 ## Concept
 
 Electron makes cross-platform desktop apps easy to build, but shipping Chromium and Node.js with every app adds significant distribution size and process overhead.

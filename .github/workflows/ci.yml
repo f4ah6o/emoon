@@ -61,6 +61,7 @@ jobs:
           cc -std=c11 -Wall -Wextra -Werror tests/fixtures/e2e-driver-fd.c -o /tmp/emoon-driver-fd
           /tmp/emoon-driver-fd
           node --test scripts/vrt/dom-shim.test.mjs
+          node --test scripts/vrt/esm-transform.test.mjs
 
       - name: Install MoonBit CLI
         run: |

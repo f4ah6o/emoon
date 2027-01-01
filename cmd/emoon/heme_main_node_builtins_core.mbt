@@ -215,6 +215,151 @@ fn heme_main_node_builtins_core_js() -> String {
   #|      }
   #|    };
   #|  }
+  #|  function emoonBytesOfChunk(chunk) {
+  #|    if (chunk instanceof Uint8Array) return chunk;
+  #|    if (chunk instanceof ArrayBuffer) return new Uint8Array(chunk);
+  #|    if (ArrayBuffer.isView(chunk)) return new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength);
+  #|    if (typeof chunk === 'string') return new globalThis.TextEncoder().encode(chunk);
+  #|    return new Uint8Array(chunk || 0);
+  #|  }
+  #|  class EmoonReadableStream {
+  #|    constructor(source) {
+  #|      this._queue = [];
+  #|      this._waiters = [];
+  #|      this._closed = false;
+  #|      this._errored = null;
+  #|      this._locked = false;
+  #|      this._source = source || null;
+  #|      if (source && typeof source.start === 'function') {
+  #|        const controller = { enqueue: (chunk) => this._enqueue(chunk), close: () => this._close(), error: (e) => this._error(e), get desiredSize() { return 1; } };
+  #|        try { const p = source.start(controller); if (p && typeof p.then === 'function') p.catch((e) => this._error(e)); } catch (e) { this._error(e); }
+  #|      }
+  #|    }
+  #|    _enqueue(chunk) { if (this._closed || this._errored) return; this._queue.push(chunk); this._wake(); }
+  #|    _close() { if (this._closed || this._errored) return; this._closed = true; this._wake(); }
+  #|    _error(e) { if (this._errored) return; this._errored = e || new Error('ReadableStream error'); this._wake(); }
+  #|    _wake() { const list = this._waiters.splice(0); for (const w of list) w(); }
+  #|    get locked() { return this._locked; }
+  #|    getReader() {
+  #|      if (this._locked) throw new TypeError('ReadableStream is locked');
+  #|      this._locked = true;
+  #|      const self = this;
+  #|      let released = false;
+  #|      return {
+  #|        async read() {
+  #|          if (released) throw new TypeError('Reader has been released');
+  #|          while (true) {
+  #|            if (self._errored) throw self._errored;
+  #|            if (self._queue.length > 0) return { done: false, value: self._queue.shift() };
+  #|            if (self._closed) return { done: true, value: undefined };
+  #|            await new Promise((resolve) => self._waiters.push(resolve));
+  #|          }
+  #|        },
+  #|        releaseLock() { if (self._locked) self._locked = false; released = true; },
+  #|        async cancel(reason) { self._closed = true; self._queue = []; self._wake(); if (self._source && typeof self._source.cancel === 'function') await self._source.cancel(reason); },
+  #|      };
+  #|    }
+  #|    pipeThrough(transform) {
+  #|      const reader = this.getReader();
+  #|      const writer = transform.writable.getWriter();
+  #|      (async () => {
+  #|        try {
+  #|          while (true) { const r = await reader.read(); if (r.done) break; await writer.write(r.value); }
+  #|          await writer.close();
+  #|        } catch (e) { try { await writer.abort(e); } catch (_e) {} }
+  #|      })();
+  #|      return transform.readable;
+  #|    }
+  #|    pipeTo(destination) {
+  #|      const reader = this.getReader();
+  #|      const writer = destination.getWriter();
+  #|      return (async () => {
+  #|        try {
+  #|          while (true) { const r = await reader.read(); if (r.done) break; await writer.write(r.value); }
+  #|          await writer.close();
+  #|        } catch (e) { try { await writer.abort(e); } catch (_e) {} throw e; }
+  #|      })();
+  #|    }
+  #|    async cancel(reason) { this._closed = true; this._queue = []; this._wake(); if (this._source && typeof this._source.cancel === 'function') await this._source.cancel(reason); }
+  #|    [Symbol.asyncIterator]() {
+  #|      const reader = this.getReader();
+  #|      return { async next() { const r = await reader.read(); if (r.done) reader.releaseLock(); return r; }, async return() { reader.releaseLock(); return { done: true, value: undefined }; }, async throw(e) { reader.releaseLock(); throw e; } };
+  #|    }
+  #|  }
+  #|  class EmoonWritableStream {
+  #|    constructor(sink) {
+  #|      this._sink = sink || {};
+  #|      this._locked = false;
+  #|      this._closed = false;
+  #|      this._errored = null;
+  #|      if (typeof this._sink.start === 'function') { try { const p = this._sink.start({}); if (p && typeof p.then === 'function') p.catch((e) => { this._errored = e; }); } catch (e) { this._errored = e; } }
+  #|    }
+  #|    get locked() { return this._locked; }
+  #|    getWriter() {
+  #|      if (this._locked) throw new TypeError('WritableStream is locked');
+  #|      this._locked = true;
+  #|      const self = this;
+  #|      let released = false;
+  #|      return {
+  #|        async write(chunk) { if (released) throw new TypeError('Writer has been released'); if (self._errored) throw self._errored; if (self._closed) throw new TypeError('WritableStream is closed'); if (typeof self._sink.write === 'function') await self._sink.write(chunk, {}); },
+  #|        async close() { if (released) throw new TypeError('Writer has been released'); if (self._closed) return; self._closed = true; if (typeof self._sink.close === 'function') await self._sink.close(); },
+  #|        async abort(reason) { if (released) throw new TypeError('Writer has been released'); self._closed = true; if (typeof self._sink.abort === 'function') await self._sink.abort(reason); },
+  #|        releaseLock() { if (self._locked) self._locked = false; released = true; },
+  #|        get closed() { return Promise.resolve(); },
+  #|        get ready() { return Promise.resolve(); },
+  #|      };
+  #|    }
+  #|    async abort(reason) { const w = this.getWriter(); await w.abort(reason); w.releaseLock(); }
+  #|    async close() { const w = this.getWriter(); await w.close(); w.releaseLock(); }
+  #|  }
+  #|  class EmoonTransformStream {
+  #|    constructor(transformer) {
+  #|      const t = transformer || {};
+  #|      const readable = new EmoonReadableStream(null);
+  #|      readable._closed = false;
+  #|      const controller = {
+  #|        enqueue: (chunk) => readable._enqueue(chunk),
+  #|        close: () => readable._close(),
+  #|        error: (e) => readable._error(e),
+  #|        get desiredSize() { return 1; },
+  #|      };
+  #|      const sink = {
+  #|        start: () => (typeof t.start === 'function' ? t.start(controller) : undefined),
+  #|        write: async (chunk) => { if (typeof t.transform === 'function') await t.transform(chunk, controller); },
+  #|        close: async () => { if (typeof t.flush === 'function') await t.flush(controller); readable._close(); },
+  #|        abort: async (reason) => { readable._error(reason instanceof Error ? reason : new Error(String(reason))); if (typeof t.cancel === 'function') await t.cancel(reason); },
+  #|      };
+  #|      this.readable = readable;
+  #|      this.writable = new EmoonWritableStream(sink);
+  #|    }
+  #|  }
+  #|  class EmoonTextDecoderStream extends EmoonTransformStream {
+  #|    constructor(label, options) {
+  #|      const decoder = new globalThis.TextDecoder(label, options);
+  #|      super({
+  #|        transform(chunk, controller) {
+  #|          const bytes = emoonBytesOfChunk(chunk);
+  #|          if (bytes.length > 0) controller.enqueue(decoder.decode(bytes));
+  #|        },
+  #|        flush(controller) {
+  #|          try { const rest = decoder.decode(); if (rest) controller.enqueue(rest); } catch (_e) {}
+  #|        },
+  #|      });
+  #|      this.encoding = decoder.encoding || (label || 'utf-8');
+  #|    }
+  #|  }
+  #|  class EmoonTextEncoderStream extends EmoonTransformStream {
+  #|    constructor() {
+  #|      const encoder = new globalThis.TextEncoder();
+  #|      super({ transform(chunk, controller) { controller.enqueue(encoder.encode(String(chunk))); } });
+  #|      this.encoding = 'utf-8';
+  #|    }
+  #|  }
+  #|  if (typeof globalThis.ReadableStream !== 'function') globalThis.ReadableStream = EmoonReadableStream;
+  #|  if (typeof globalThis.WritableStream !== 'function') globalThis.WritableStream = EmoonWritableStream;
+  #|  if (typeof globalThis.TransformStream !== 'function') globalThis.TransformStream = EmoonTransformStream;
+  #|  if (typeof globalThis.TextDecoderStream !== 'function') globalThis.TextDecoderStream = EmoonTextDecoderStream;
+  #|  if (typeof globalThis.TextEncoderStream !== 'function') globalThis.TextEncoderStream = EmoonTextEncoderStream;
   #|  if (typeof globalThis.AbortSignal !== 'function') {
   #|    class AbortSignalImpl {
   #|      constructor() {
@@ -259,6 +404,18 @@ fn heme_main_node_builtins_core_js() -> String {
   #|        if (t && typeof t.unref === 'function') t.unref();
   #|        return s;
   #|      }
+  #|      static any(signals) {
+  #|        if (arguments.length === 0) throw new TypeError('AbortSignal.any requires 1 argument');
+  #|        if (signals === null || signals === undefined || typeof signals[Symbol.iterator] !== 'function') throw new TypeError('AbortSignal.any requires an iterable of AbortSignal objects');
+  #|        const out = new AbortSignalImpl();
+  #|        for (const s of signals) {
+  #|          if (!s || typeof s.aborted !== 'boolean' || typeof s.addEventListener !== 'function') throw new TypeError('AbortSignal.any item is not an AbortSignal');
+  #|          if (out.aborted) continue;
+  #|          if (s.aborted) { out._abort(s.reason); continue; }
+  #|          s.addEventListener('abort', () => out._abort(s.reason), { once: true });
+  #|        }
+  #|        return out;
+  #|      }
   #|    }
   #|    globalThis.AbortSignal = AbortSignalImpl;
   #|  }
@@ -268,7 +425,6 @@ fn heme_main_node_builtins_core_js() -> String {
   #|      abort(reason) { this.signal._abort(reason); }
   #|    };
   #|  }
-  #|
   #|  function parseLegacyUrl(input, parseQueryString = false) {
   #|    const raw = String(input || '');
   #|    const m = /^(?:([a-zA-Z][a-zA-Z0-9+.-]*):)?(\/\/([^/?#]*))?([^?#]*)(\?([^#]*))?(#.*)?$/.exec(raw);
@@ -317,6 +473,12 @@ fn heme_main_node_builtins_core_js() -> String {
   #|  function resolveLegacyUrl(from, to) {
   #|    try { return new globalThis.URL(String(to), String(from)).href; }
   #|    catch { return String(to); }
+  #|  }
+  #|  if (typeof globalThis.URL.canParse !== 'function') {
+  #|    globalThis.URL.canParse = function (input, base) { try { new globalThis.URL(String(input), base); return true; } catch (_e) { return false; } };
+  #|  }
+  #|  if (typeof globalThis.URL.parse !== 'function') {
+  #|    globalThis.URL.parse = function (input, base) { try { return new globalThis.URL(String(input), base); } catch (_e) { return null; } };
   #|  }
   #|  function pathToFileURL(p) {
   #|    const abs = pathMod.resolve(p);
@@ -412,6 +574,29 @@ fn heme_main_node_builtins_core_js() -> String {
   #|    emitter.once(name, onEv);
   #|    if (name !== 'error') emitter.once('error', onErr);
   #|  });
+  #|  EventEmitter.on = async function* (emitter, event) {
+  #|    const queue = [];
+  #|    let wake = null;
+  #|    const listener = (...args) => { if (wake) { const w = wake; wake = null; w([args]); } else queue.push([args]); };
+  #|    emitter.on(event, listener);
+  #|    try {
+  #|      while (true) {
+  #|        if (queue.length > 0) { yield queue.shift(); continue; }
+  #|        const next = await new Promise((resolve) => { wake = resolve; });
+  #|        for (const item of next) yield item;
+  #|      }
+  #|    } finally {
+  #|      if (typeof emitter.off === 'function') emitter.off(event, listener);
+  #|      else if (typeof emitter.removeListener === 'function') emitter.removeListener(event, listener);
+  #|    }
+  #|  };
+  #|  EventEmitter.setMaxListeners = (n, ...emitters) => { for (const e of emitters) { if (e && typeof e.setMaxListeners === 'function') e.setMaxListeners(n); } };
+  #|  EventEmitter.addAbortListener = (signal, listener) => {
+  #|    if (!signal || typeof signal.addEventListener !== 'function') return () => {};
+  #|    const fn = () => listener();
+  #|    signal.addEventListener('abort', fn, { once: true });
+  #|    return () => { if (typeof signal.removeEventListener === 'function') signal.removeEventListener('abort', fn); };
+  #|  };
   #|  const eventsMod = EventEmitter;
   #|
   #|  const B64_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
@@ -582,6 +767,23 @@ fn heme_main_node_builtins_core_js() -> String {
   #|    readUInt16LE(off = 0) { return (this[off] | (this[off + 1] << 8)) >>> 0; }
   #|    readUInt32BE(off = 0) { return (((this[off] << 24) >>> 0) + ((this[off + 1] << 16) | (this[off + 2] << 8) | this[off + 3])) >>> 0; }
   #|    readUInt32LE(off = 0) { return ((this[off] | (this[off + 1] << 8) | (this[off + 2] << 16)) + ((this[off + 3] << 24) >>> 0)) >>> 0; }
+  #|    writeUInt8(v, off = 0) { this[off] = Number(v) & 0xff; return off + 1; }
+  #|    writeUInt16LE(v, off = 0) { const n = Number(v) >>> 0; this[off] = n & 0xff; this[off + 1] = (n >>> 8) & 0xff; return off + 2; }
+  #|    writeUInt16BE(v, off = 0) { const n = Number(v) >>> 0; this[off] = (n >>> 8) & 0xff; this[off + 1] = n & 0xff; return off + 2; }
+  #|    writeUInt32LE(v, off = 0) { const n = Number(v) >>> 0; this[off] = n & 0xff; this[off + 1] = (n >>> 8) & 0xff; this[off + 2] = (n >>> 16) & 0xff; this[off + 3] = (n >>> 24) & 0xff; return off + 4; }
+  #|    writeUInt32BE(v, off = 0) { const n = Number(v) >>> 0; this[off] = (n >>> 24) & 0xff; this[off + 1] = (n >>> 16) & 0xff; this[off + 2] = (n >>> 8) & 0xff; this[off + 3] = n & 0xff; return off + 4; }
+  #|    writeInt8(v, off = 0) { this[off] = Number(v) & 0xff; return off + 1; }
+  #|    writeInt16LE(v, off = 0) { return this.writeUInt16LE(Number(v) & 0xffff, off); }
+  #|    writeInt16BE(v, off = 0) { return this.writeUInt16BE(Number(v) & 0xffff, off); }
+  #|    writeInt32LE(v, off = 0) { return this.writeUInt32LE(Number(v) >>> 0, off); }
+  #|    writeInt32BE(v, off = 0) { return this.writeUInt32BE(Number(v) >>> 0, off); }
+  #|    readInt8(off = 0) { const v = this[off] & 0xff; return v >= 128 ? v - 256 : v; }
+  #|    readUInt16LE(off = 0) { return (this[off] | (this[off + 1] << 8)) >>> 0; }
+  #|    readUInt16BE(off = 0) { return ((this[off] << 8) | this[off + 1]) >>> 0; }
+  #|    readInt16LE(off = 0) { const v = this[off] | (this[off + 1] << 8); return v >= 32768 ? v - 65536 : v; }
+  #|    readInt16BE(off = 0) { const v = (this[off] << 8) | this[off + 1]; return v >= 32768 ? v - 65536 : v; }
+  #|    readInt32LE(off = 0) { return this.readUInt32LE(off) | 0; }
+  #|    readInt32BE(off = 0) { return this.readUInt32BE(off) | 0; }
   #|    toJSON() { return { type: 'Buffer', data: Array.from(this) }; }
   #|  }
   #|  globalThis.Buffer = BufferImpl;
@@ -632,6 +834,8 @@ fn heme_main_node_builtins_core_js() -> String {
   #|      mtimeMs: Number(raw.mtimeMs) || 0,
   #|      mtime: new Date(Number(raw.mtimeMs) || 0),
   #|      mode: Number(raw.mode) || 0,
+  #|      dev: Number(raw.dev) || 0,
+  #|      ino: Number(raw.ino) || 0,
   #|      isFile: () => Boolean(raw.isFile),
   #|      isDirectory: () => Boolean(raw.isDirectory),
   #|      isSymbolicLink: () => Boolean(raw.isSymbolicLink),
@@ -670,10 +874,35 @@ fn heme_main_node_builtins_core_js() -> String {
   #|      if (enc) return data;
   #|      return BufferImpl.from(data, 'utf8');
   #|    },
-  #|    writeFileSync: (p, data) => {
-  #|      const str = data instanceof Uint8Array ? BufferImpl.from(data).toString('utf8') : String(data);
-  #|      const r = JSON.parse(rawFsWrite(JSON.stringify([String(p), str])));
-  #|      if (!r.ok) throw Error(`EIO: write failed: ${p}`);
+  #|    writeFileSync: (p, data, opts) => {
+  #|      const str = data instanceof Uint8Array ? BufferImpl.from(data).toString('utf8') : (typeof data === 'string' ? data : String(data));
+  #|      const flag = opts && typeof opts === 'object' && opts.flag ? String(opts.flag) : 'w';
+  #|      const exists = rawFsExists(String(p)) === 'true';
+  #|      if ((flag === 'wx' || flag === 'wx+') && exists) {
+  #|        const e = new Error(`EEXIST: file already exists, open '${p}'`); e.code = 'EEXIST'; throw e;
+  #|      }
+  #|      let body = str;
+  #|      if (flag === 'a' || flag === 'a+') {
+  #|        if (exists) {
+  #|          const rd = rawFsRead(String(p));
+  #|          if (rd && rd[0] === '1') body = rd.slice(1) + str;
+  #|        }
+  #|      }
+  #|      const mode = opts && typeof opts === 'object' && opts.mode !== undefined ? opts.mode : null;
+  #|      let writeOk = true;
+  #|      let usedMode = false;
+  #|      if (!exists && mode !== null && typeof rawFsWriteMode === 'function') {
+  #|        const m = typeof mode === 'string' ? parseInt(mode, 8) : Number(mode);
+  #|        if (Number.isFinite(m)) {
+  #|          usedMode = true;
+  #|          writeOk = rawFsWriteMode(JSON.stringify([String(p), body, m & 0o7777])) === 'true';
+  #|        }
+  #|      }
+  #|      if (!usedMode) {
+  #|        const r = JSON.parse(rawFsWrite(JSON.stringify([String(p), body])));
+  #|        writeOk = Boolean(r.ok);
+  #|      }
+  #|      if (!writeOk) throw Error(`EIO: write failed: ${p}`);
   #|    },
   #|    appendFileSync: (p, data) => {
   #|      let prev = '';
@@ -702,8 +931,17 @@ fn heme_main_node_builtins_core_js() -> String {
   #|      }
   #|      return r.items;
   #|    },
-  #|    mkdirSync: (p) => {
-  #|      if (rawFsMkdir(String(p)) !== 'true') throw Error(`EIO: mkdir failed: ${p}`);
+  #|    mkdirSync: (p, opts) => {
+  #|      const mode = opts && typeof opts === 'object' && opts.mode !== undefined ? opts.mode : null;
+  #|      let ok = false;
+  #|      if (mode !== null && typeof rawFsMkdirMode === 'function') {
+  #|        const m = typeof mode === 'string' ? parseInt(mode, 8) : Number(mode);
+  #|        if (Number.isFinite(m)) ok = rawFsMkdirMode(JSON.stringify([String(p), m & 0o7777])) === 'true';
+  #|        else ok = rawFsMkdir(String(p)) === 'true';
+  #|      } else {
+  #|        ok = rawFsMkdir(String(p)) === 'true';
+  #|      }
+  #|      if (!ok) throw Error(`EIO: mkdir failed: ${p}`);
   #|    },
   #|    unlinkSync: (p) => {
   #|      if (rawFsUnlink(String(p)) !== 'true') {
@@ -727,18 +965,20 @@ fn heme_main_node_builtins_core_js() -> String {
   #|      const content = fsMod.readFileSync(src, 'utf8');
   #|      fsMod.writeFileSync(dst, content);
   #|    },
-  #|    statSync: (p) => {
+  #|    statSync: (p, opts) => {
   #|      const r = JSON.parse(rawFsStat(JSON.stringify([String(p), true])));
   #|      if (!r.ok) {
+  #|        if (opts && typeof opts === 'object' && opts.throwIfNoEntry === false) return undefined;
   #|        const e = new Error(`ENOENT: no such file or directory, stat '${p}'`);
   #|        e.code = 'ENOENT';
   #|        throw e;
   #|      }
   #|      return makeStatObj(r);
   #|    },
-  #|    lstatSync: (p) => {
+  #|    lstatSync: (p, opts) => {
   #|      const r = JSON.parse(rawFsStat(JSON.stringify([String(p), false])));
   #|      if (!r.ok) {
+  #|        if (opts && typeof opts === 'object' && opts.throwIfNoEntry === false) return undefined;
   #|        const e = new Error(`ENOENT: no such file or directory, lstat '${p}'`);
   #|        e.code = 'ENOENT';
   #|        throw e;
@@ -754,6 +994,51 @@ fn heme_main_node_builtins_core_js() -> String {
   #|      }
   #|      return r.path;
   #|    },
+  #|    readlinkSync: (p) => {
+  #|      const r = typeof rawFsReadlink === 'function' ? rawFsReadlink(String(p)) : '0';
+  #|      if (typeof r !== 'string' || r[0] !== '1') { const e = new Error(`ENOENT: readlink failed: ${p}`); e.code = 'ENOENT'; throw e; }
+  #|      return r.slice(1);
+  #|    },
+  #|    openSync: (p, flags = 'r', mode = 0o666) => {
+  #|      const f = String(flags || 'r');
+  #|      let bits = 0;
+  #|      const base = f[0];
+  #|      const plus = f.includes('+');
+  #|      if (base === 'r') bits = plus ? 2 : 0;
+  #|      else if (base === 'w') bits = 4 | 16 | (plus ? 2 : 1);
+  #|      else if (base === 'a') bits = 4 | 32 | (plus ? 2 : 1);
+  #|      else { const e = new Error(`Invalid flags: ${f}`); e.code = 'EINVAL'; throw e; }
+  #|      if (f.includes('x')) bits |= 8;
+  #|      const r = typeof rawFsOpen === 'function' ? rawFsOpen(JSON.stringify([String(p), bits, Number(mode) || 0o666])) : 'err:EIO';
+  #|      if (typeof r !== 'string' || r.slice(0, 3) !== 'ok:') {
+  #|        const code = typeof r === 'string' && r.startsWith('err:') ? r.slice(4) : 'EIO';
+  #|        const prefix = code === 'EEXIST' ? `EEXIST: file already exists, open '${p}'` : code === 'ENOENT' ? `ENOENT: no such file or directory, open '${p}'` : code === 'EACCES' ? `EACCES: permission denied, open '${p}'` : code === 'EISDIR' ? `EISDIR: illegal operation on a directory, open '${p}'` : `EIO: open failed: ${p}`;
+  #|        const e = new Error(prefix); e.code = code; throw e;
+  #|      }
+  #|      return Number(r.slice(3));
+  #|    },
+  #|    writeSync: (fd, data) => {
+  #|      if (typeof data === 'string') {
+  #|        const r = rawFdWrite(JSON.stringify([Number(fd), data]));
+  #|        if (r !== 'true') { const e = new Error(`EIO: write failed: fd ${fd}`); e.code = 'EIO'; throw e; }
+  #|        return BufferImpl.byteLength(data);
+  #|      }
+  #|      if (data instanceof Uint8Array) {
+  #|        const r = rawFdWriteB64(JSON.stringify([Number(fd), encodeBase64Bytes(data)]));
+  #|        if (r !== 'true') { const e = new Error(`EIO: write failed: fd ${fd}`); e.code = 'EIO'; throw e; }
+  #|        return data.length;
+  #|      }
+  #|      throw new Error('writeSync: unsupported data');
+  #|    },
+  #|    fsyncSync: (fd) => {
+  #|      if (rawFdSync(String(Number(fd))) !== 'true') { const e = new Error(`EINVAL: fsync failed: fd ${fd}`); e.code = 'EINVAL'; throw e; }
+  #|    },
+  #|    fdatasyncSync: (fd) => {
+  #|      if (rawFdSync(String(Number(fd))) !== 'true') { const e = new Error(`EINVAL: fdatasync failed: fd ${fd}`); e.code = 'EINVAL'; throw e; }
+  #|    },
+  #|    closeSync: (fd) => {
+  #|      if (rawFdClose(String(Number(fd))) !== 'true') { const e = new Error(`EBADF: close failed: fd ${fd}`); e.code = 'EBADF'; throw e; }
+  #|    },
   #|    accessSync: (p) => {
   #|      if (rawFsExists(String(p)) !== 'true') {
   #|        const e = new Error(`ENOENT: no such file or directory, access '${p}'`);
@@ -761,7 +1046,14 @@ fn heme_main_node_builtins_core_js() -> String {
   #|        throw e;
   #|      }
   #|    },
-  #|    chmodSync: () => {},
+  #|    chmodSync: (p, mode) => {
+  #|      if (typeof rawFsChmod !== 'function') return;
+  #|      const m = typeof mode === 'string' ? parseInt(mode, 8) : Number(mode);
+  #|      if (!Number.isFinite(m)) throw new TypeError('mode must be a number or octal string');
+  #|      if (rawFsChmod(JSON.stringify([String(p), m & 0o7777])) !== 'true') {
+  #|        const e = new Error(`ENOENT: chmod failed: ${p}`); e.code = 'ENOENT'; throw e;
+  #|      }
+  #|    },
   #|    utimesSync: () => {},
   #|    constants: { F_OK: 0, R_OK: 4, W_OK: 2, X_OK: 1, COPYFILE_EXCL: 1, COPYFILE_FICLONE: 2, COPYFILE_FICLONE_FORCE: 4 },
   #|    F_OK: 0, R_OK: 4, W_OK: 2, X_OK: 1,
@@ -795,11 +1087,85 @@ fn heme_main_node_builtins_core_js() -> String {
   #|  fsMod.stat = fsAsyncWrap(fsMod.statSync);
   #|  fsMod.lstat = fsAsyncWrap(fsMod.lstatSync);
   #|  fsMod.realpath = fsAsyncWrap(fsMod.realpathSync);
+  #|  fsMod.open = fsAsyncWrap(fsMod.openSync);
+  #|  fsMod.write = fsAsyncWrap(fsMod.writeSync);
+  #|  fsMod.fsync = fsAsyncWrap(fsMod.fsyncSync);
+  #|  fsMod.close = fsAsyncWrap(fsMod.closeSync);
   #|  fsMod.access = fsAsyncWrap(fsMod.accessSync);
   #|  fsMod.exists = (p, cb) => { setTimeout(() => { if (typeof cb === 'function') cb(fsMod.existsSync(p)); }, 0); };
+  #|  class FileHandleImpl {
+  #|    constructor(fd, path) { this.fd = fd; this._path = path; this._closed = false; this._position = 0; }
+  #|    _ensure() { if (this._closed) { const e = new Error('EBADF: file handle is closed'); e.code = 'EBADF'; throw e; } }
+  #|    async stat() {
+  #|      this._ensure();
+  #|      const raw = JSON.parse(rawFdStat(String(this.fd)));
+  #|      if (!raw.ok) { const e = new Error(`EBADF: fstat failed: ${this._path}`); e.code = 'EBADF'; throw e; }
+  #|      return makeStatObj(raw);
+  #|    }
+  #|    async read(buffer, offset = 0, length = undefined, position = null) {
+  #|      this._ensure();
+  #|      if (!(buffer instanceof Uint8Array)) throw new TypeError('buffer must be a Uint8Array');
+  #|      const off = Number(offset) || 0;
+  #|      const len = length === undefined || length === null ? buffer.byteLength - off : Number(length);
+  #|      const pos = (position === null || position === undefined) ? this._position : Number(position);
+  #|      const res = typeof rawFdPreadB64 === 'function' ? rawFdPreadB64(JSON.stringify([Number(this.fd), pos, len])) : 'X';
+  #|      if (typeof res !== 'string' || res.length === 0 || res[0] === 'X') { const e = new Error(`EIO: read failed: ${this._path}`); e.code = 'EIO'; throw e; }
+  #|      if (res[0] === 'E') return { bytesRead: 0, buffer };
+  #|      if (res[0] !== 'D') { const e = new Error(`EIO: read failed: ${this._path}`); e.code = 'EIO'; throw e; }
+  #|      const bytes = BufferImpl.from(res.slice(1), 'base64');
+  #|      const n = Math.min(bytes.length, len, buffer.byteLength - off);
+  #|      for (let i = 0; i < n; i++) buffer[off + i] = bytes[i];
+  #|      if (position === null || position === undefined) this._position = pos + n;
+  #|      return { bytesRead: n, buffer };
+  #|    }
+  #|    async write(data, position = null) {
+  #|      this._ensure();
+  #|      let bytes;
+  #|      if (typeof data === 'string') bytes = BufferImpl.from(data, 'utf8');
+  #|      else if (data instanceof Uint8Array) bytes = data;
+  #|      else throw new TypeError('write: unsupported data');
+  #|      const r = rawFdWriteB64(JSON.stringify([Number(this.fd), encodeBase64Bytes(bytes)]));
+  #|      if (r !== 'true') { const e = new Error(`EIO: write failed: ${this._path}`); e.code = 'EIO'; throw e; }
+  #|      if (position === null || position === undefined) this._position += bytes.length;
+  #|      return { bytesWritten: bytes.length, buffer: bytes };
+  #|    }
+  #|    async truncate(len = 0) {
+  #|      this._ensure();
+  #|      if (rawFdTruncate(JSON.stringify([Number(this.fd), Number(len) || 0])) !== 'true') { const e = new Error(`EIO: truncate failed: ${this._path}`); e.code = 'EIO'; throw e; }
+  #|    }
+  #|    async writeFile(data, opts) {
+  #|      this._ensure();
+  #|      let bytes;
+  #|      if (typeof data === 'string') bytes = BufferImpl.from(data, (opts && typeof opts === 'object' && opts.encoding) || 'utf8');
+  #|      else if (data instanceof Uint8Array) bytes = data;
+  #|      else bytes = BufferImpl.from(String(data == null ? '' : data), 'utf8');
+  #|      const r = rawFdWriteB64(JSON.stringify([Number(this.fd), encodeBase64Bytes(bytes)]));
+  #|      if (r !== 'true') { const e = new Error(`EIO: write failed: ${this._path}`); e.code = 'EIO'; throw e; }
+  #|      this._position += bytes.length;
+  #|    }
+  #|    async appendFile(data, opts) { return this.writeFile(data, opts); }
+  #|    async readFile(opts) {
+  #|      this._ensure();
+  #|      const st = await this.stat();
+  #|      const buf = BufferImpl.alloc(st.size);
+  #|      let off = 0;
+  #|      while (off < st.size) {
+  #|        const r = await this.read(buf, off, st.size - off, off);
+  #|        if (!r || r.bytesRead <= 0) break;
+  #|        off += r.bytesRead;
+  #|      }
+  #|      const enc = typeof opts === 'string' ? opts : (opts && typeof opts === 'object' ? opts.encoding : null);
+  #|      return enc ? buf.toString(enc) : buf;
+  #|    }
+  #|    async sync() { this._ensure(); if (rawFdSync(String(this.fd)) !== 'true') { const e = new Error(`EIO: sync failed: ${this._path}`); e.code = 'EIO'; throw e; } }
+  #|    async datasync() { return this.sync(); }
+  #|    async close() { if (this._closed) return; this._closed = true; rawFdClose(String(this.fd)); }
+  #|    [Symbol.asyncDispose]() { return this.close(); }
+  #|    [Symbol.dispose]() { this.close(); }
+  #|  }
   #|  const fsPromisesMod = {
   #|    readFile: async (p, opts) => fsMod.readFileSync(p, opts),
-  #|    writeFile: async (p, data) => fsMod.writeFileSync(p, data),
+  #|    writeFile: async (p, data, opts) => fsMod.writeFileSync(p, data, opts),
   #|    appendFile: async (p, data) => fsMod.appendFileSync(p, data),
   #|    readdir: async (p, opts) => fsMod.readdirSync(p, opts),
   #|    mkdir: async (p, opts) => fsMod.mkdirSync(p, opts),
@@ -810,12 +1176,29 @@ fn heme_main_node_builtins_core_js() -> String {
   #|    stat: async (p) => fsMod.statSync(p),
   #|    lstat: async (p) => fsMod.lstatSync(p),
   #|    realpath: async (p) => fsMod.realpathSync(p),
+  #|    open: async (p, flags = 'r', mode = 0o666) => new FileHandleImpl(fsMod.openSync(p, flags, mode), String(p)),
   #|    access: async (p) => { if (!fsMod.existsSync(p)) { const e = new Error(`ENOENT: ${p}`); e.code = 'ENOENT'; throw e; } },
+  #|    opendir: async (p) => {
+  #|      const items = fsMod.readdirSync(p);
+  #|      let idx = 0;
+  #|      return {
+  #|        async close() {},
+  #|        async read() { return idx < items.length ? { name: items[idx++] } : null; },
+  #|        [Symbol.asyncIterator]() { return { async next() { return idx < items.length ? { value: { name: items[idx++] }, done: false } : { value: undefined, done: true }; } }; },
+  #|      };
+  #|    },
   #|  };
   #|  fsMod.promises = fsPromisesMod;
   #|
   #|  const cryptoMod = new Proxy({}, {
   #|    get(_target, prop) { return loadExtraBuiltins().crypto[prop]; },
+  #|    has(_target, prop) { return prop in loadExtraBuiltins().crypto; },
+  #|    ownKeys() { return Object.keys(loadExtraBuiltins().crypto); },
+  #|    getOwnPropertyDescriptor(_target, prop) {
+  #|      const real = loadExtraBuiltins().crypto;
+  #|      if (!Object.prototype.hasOwnProperty.call(real, prop)) return undefined;
+  #|      return { value: real[prop], writable: true, enumerable: true, configurable: true };
+  #|    },
   #|  });
   #|  if (typeof globalThis.crypto !== 'object' || globalThis.crypto === null) {
   #|    globalThis.crypto = {

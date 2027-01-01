@@ -8,7 +8,7 @@ for binary in "$1" "$helper"; do
   /usr/bin/lipo "$binary" -verify_arch arm64
 done
 [[ ! -d $3 && ! -L $3 && ! $3 -ef $1 && ! $3 -ef $helper ]] || exit 1
-work=$(mktemp -d /tmp/emoon-pack.XXXXXXXX)
+work=$(mktemp -d "${EMOON_PACK_TMPDIR:-/tmp}/emoon-pack.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
 python3 "$root/payload.py" "$1" "$2" "$work/data"
 xcrun clang -arch arm64 -Os -Wall "$root/launcher.c" -Wl,-sectcreate,__DATA_CONST,__emoon,"$work/data" -o "$work/app"

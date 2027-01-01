@@ -14,17 +14,126 @@ fn heme_main_node_builtins_io_js() -> String {
   #|    }
   #|  }
   #|  class Readable extends Stream {
-  #|    constructor(opts = {}) { super(); this._encoding = null; this.readable = true; if (opts && typeof opts.read === 'function') this._read = opts.read; }
+  #|    constructor(opts = {}) {
+  #|      super();
+  #|      this._encoding = null;
+  #|      this.readable = true;
+  #|      if (opts && typeof opts.read === 'function') this._read = opts.read;
+  #|      this._objectMode = Boolean(opts && opts.objectMode);
+  #|      this._highWaterMark = opts && opts.highWaterMark ? Number(opts.highWaterMark) : (this._objectMode ? 16 : 16384);
+  #|      this._buffer = [];
+  #|      this._ended = false;
+  #|      this._endEmitted = false;
+  #|      this._flowing = false;
+  #|      this._paused = false;
+  #|      this._reading = false;
+  #|      this._destroyed = false;
+  #|      this._autoDestroy = Boolean(opts && opts.autoDestroy);
+  #|      this._wantRead = false;
+  #|    }
   #|    setEncoding(enc) { this._encoding = enc; return this; }
   #|    push(chunk) {
-  #|      if (chunk === null) { this.emit('end'); return false; }
-  #|      const out = this._encoding && BufferImpl.isBuffer(chunk) ? chunk.toString(this._encoding) : chunk;
-  #|      this.emit('data', out);
-  #|      return true;
+  #|      if (this._destroyed) return false;
+  #|      if (this._ended) return false;
+  #|      if (chunk === null) { this._ended = true; if (this._buffer.length === 0) this._maybeEnd(); return false; }
+  #|      let out = chunk;
+  #|      if (this._encoding && BufferImpl.isBuffer(chunk)) out = chunk.toString(this._encoding);
+  #|      this._buffer.push(out);
+  #|      if (this._flowing && !this._paused) this._drain();
+  #|      if (this._buffer.length < this._highWaterMark) this._maybeRead();
+  #|      return this._buffer.length < this._highWaterMark;
   #|    }
-  #|    pause() { return this; }
-  #|    resume() { return this; }
-  #|    destroy(err) { if (err) this.emit('error', err); this.emit('close'); return this; }
+  #|    _maybeRead() {
+  #|      if (typeof this._read !== 'function' || this._reading || this._ended || this._destroyed) return;
+  #|      if (!this._flowing && !this._wantRead) return;
+  #|      this._reading = true;
+  #|      let result;
+  #|      try { result = this._read(this._highWaterMark); }
+  #|      catch (e) { this._reading = false; this.destroy(e); return; }
+  #|      if (result && typeof result.then === 'function') {
+  #|        result.then(() => { this._reading = false; this._maybeRead(); }, (e) => { this._reading = false; this.destroy(e); });
+  #|      } else {
+  #|        this._reading = false;
+  #|      }
+  #|    }
+  #|    _drain() {
+  #|      while (this._flowing && !this._paused && this._buffer.length > 0) {
+  #|        const chunk = this._buffer.shift();
+  #|        this.emit('data', chunk);
+  #|      }
+  #|      if (this._flowing && !this._paused && this._buffer.length === 0) this._maybeRead();
+  #|      if (this._buffer.length === 0) this._maybeEnd();
+  #|    }
+  #|    _maybeEnd() {
+  #|      if (this._ended && this._buffer.length === 0 && !this._endEmitted && !this._destroyed) {
+  #|        this._endEmitted = true;
+  #|        this.emit('end');
+  #|        if (this._autoDestroy) this.destroy();
+  #|      }
+  #|    }
+  #|    on(ev, fn) {
+  #|      const r = super.on(ev, fn);
+  #|      if (ev === 'data' && !this._flowing) {
+  #|        this._flowing = true;
+  #|        this._paused = false;
+  #|        const self = this;
+  #|        Promise.resolve().then(() => {
+  #|          if (self._destroyed) return;
+  #|          if (self._buffer.length > 0) self._drain();
+  #|          else self._maybeRead();
+  #|        });
+  #|      }
+  #|      return r;
+  #|    }
+  #|    addListener(ev, fn) { return this.on(ev, fn); }
+  #|    pause() { this._paused = true; return this; }
+  #|    resume() {
+  #|      this._paused = false;
+  #|      this._flowing = true;
+  #|      const self = this;
+  #|      Promise.resolve().then(() => { if (!self._destroyed) self._drain(); });
+  #|      return this;
+  #|    }
+  #|    isPaused() { return this._paused; }
+  #|    read() {
+  #|      this._wantRead = true;
+  #|      const v = this._buffer.length > 0 ? this._buffer.shift() : null;
+  #|      if (this._buffer.length === 0) this._maybeRead();
+  #|      if (this._buffer.length === 0) this._maybeEnd();
+  #|      return v;
+  #|    }
+  #|    destroy(err) {
+  #|      if (this._destroyed) return this;
+  #|      this._destroyed = true;
+  #|      this.readable = false;
+  #|      this._buffer = [];
+  #|      if (err) this.emit('error', err);
+  #|      this.emit('close');
+  #|      return this;
+  #|    }
+  #|    [Symbol.asyncIterator]() {
+  #|      const queue = [];
+  #|      let done = false;
+  #|      let error = null;
+  #|      let wake = null;
+  #|      const notify = () => { if (wake) { const w = wake; wake = null; w(); } };
+  #|      this.on('data', (chunk) => { queue.push({ value: chunk, done: false }); notify(); });
+  #|      this.on('end', () => { done = true; notify(); });
+  #|      this.on('error', (e) => { error = e || new Error('stream error'); notify(); });
+  #|      this.on('close', () => { done = true; notify(); });
+  #|      return {
+  #|        async next() {
+  #|          while (true) {
+  #|            if (error) throw error;
+  #|            if (queue.length > 0) return queue.shift();
+  #|            if (done) return { value: undefined, done: true };
+  #|            await new Promise((resolve) => { wake = resolve; });
+  #|          }
+  #|        },
+  #|        async return() { done = true; return { value: undefined, done: true }; },
+  #|        async throw(e) { throw e; },
+  #|      };
+  #|    }
   #|    static from(iterable) {
   #|      const r = new Readable();
   #|      setTimeout(() => {
@@ -100,6 +209,7 @@ fn heme_main_node_builtins_io_js() -> String {
   #|      'rawRandomHex', 'rawSha256Hex', 'rawHashHex', 'rawHmacHex', 'rawPbkdf2Hex',
   #|      'rawAesGcm', 'rawAesCbc',
   #|      'rawHttpStart', 'rawHttpPoll', 'rawHttpAbort',
+  #|      'rawTcpListen', 'rawTcpAccept', 'rawTcpListenerClose',
   #|      rawGetNodeExtraBuiltinsJs('')
   #|    );
   #|    _extraBuiltinsCache = factory(
@@ -110,7 +220,8 @@ fn heme_main_node_builtins_io_js() -> String {
   #|      rawFdReadB64, rawFdWriteB64, rawFsReadB64, rawTcpConnect,
   #|      rawRandomHex, rawSha256Hex, rawHashHex, rawHmacHex, rawPbkdf2Hex,
   #|      rawAesGcm, rawAesCbc,
-  #|      rawHttpStart, rawHttpPoll, rawHttpAbort
+  #|      rawHttpStart, rawHttpPoll, rawHttpAbort,
+  #|      rawTcpListen, rawTcpAccept, rawTcpListenerClose
   #|    );
   #|    return _extraBuiltinsCache;
   #|  }
@@ -412,6 +523,7 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|    Stream.finished(dest, finish);
         #|    return dest;
         #|  };
+        #|  if (typeof Stream.getDefaultHighWaterMark !== 'function') Stream.getDefaultHighWaterMark = () => 16384;
         #|  const streamMod = Stream;
         #|  const querystringMod = {
         #|    escape: (s) => encodeURIComponent(String(s == null ? '' : s)),
@@ -501,6 +613,7 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|    return 15;
         #|  }
         #|  const childProcessMod = {
+        #|    ChildProcess: EventEmitter,
         #|    spawnSync(exe, args, opts) {
         #|      if (args && !Array.isArray(args)) { opts = args; args = []; }
         #|      return runSpawnSync(exe, args || [], opts || {});
@@ -656,11 +769,13 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|            return false;
         #|          }
         #|          const line = JSON.stringify(msg) + '\n';
+        #|          if (envObj.EMOON_IPC_DIAGNOSTICS === '1') console.log('emoon: child-ipc send pid=' + String(child.pid) + ' kind=' + (msg && typeof msg === 'object' ? String(msg.type || msg.channel || 'message') : typeof msg));
         #|          const ok = rawFdWrite(JSON.stringify([ipcFd, line])) === 'true';
         #|          if (typeof done === 'function') done(ok ? null : new Error('EPIPE: ipc write failed'));
         #|          return ok;
         #|        };
         #|        child.disconnect = () => {
+        #|          if (envObj.EMOON_IPC_DIAGNOSTICS === '1') console.log('emoon: parent-ipc disconnect pid=' + String(child.pid));
         #|          if (ipcFd >= 3) {
         #|            rawFdClose(String(ipcFd));
         #|            ipcFd = -1;
@@ -812,9 +927,25 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|    }
         #|    return { values, positionals };
         #|  }
+        #|  function emoonDeepEqual(a, b) {
+        #|    if (Object.is(a, b)) return true;
+        #|    if (typeof a !== typeof b || a === null || b === null || typeof a !== 'object') return false;
+        #|    if (a instanceof Date && b instanceof Date) return a.getTime() === b.getTime();
+        #|    if (a instanceof RegExp && b instanceof RegExp) return String(a) === String(b);
+        #|    if (ArrayBuffer.isView(a) && ArrayBuffer.isView(b)) { if (a.byteLength !== b.byteLength) return false; for (let i = 0; i < a.byteLength; i++) if (a[i] !== b[i]) return false; return true; }
+        #|    if (Array.isArray(a) !== Array.isArray(b)) return false;
+        #|    if (Array.isArray(a)) { if (a.length !== b.length) return false; for (let i = 0; i < a.length; i++) if (!emoonDeepEqual(a[i], b[i])) return false; return true; }
+        #|    if (a instanceof Map && b instanceof Map) { if (a.size !== b.size) return false; for (const [k, v] of a.entries()) { if (!b.has(k) || !emoonDeepEqual(v, b.get(k))) return false; } return true; }
+        #|    if (a instanceof Set && b instanceof Set) { if (a.size !== b.size) return false; for (const v of a.values()) if (!b.has(v)) return false; return true; }
+        #|    const ka = Object.keys(a); const kb = Object.keys(b);
+        #|    if (ka.length !== kb.length) return false;
+        #|    for (const k of ka) { if (!Object.prototype.hasOwnProperty.call(b, k)) return false; if (!emoonDeepEqual(a[k], b[k])) return false; }
+        #|    return true;
+        #|  }
         #|  const utilMod = {
         #|    format: (...a) => a.map(formatArg).join(' '),
         #|    inspect: utilInspect,
+        #|    aborted: (signal, resource) => new Promise((resolve, reject) => { const fail = () => { const e = signal && signal.reason ? signal.reason : new Error('The operation was aborted'); if (resource && typeof resource.close === 'function') { try { resource.close(); } catch (_e) {} } reject(e); }; if (!signal) { resolve(); return; } if (signal.aborted) { fail(); return; } signal.addEventListener('abort', fail, { once: true }); }),
         #|    promisify: utilPromisify,
         #|    parseArgs: utilParseArgs,
         #|    callbackify: (fn) => (...args) => {
@@ -836,6 +967,7 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|    isDate: (v) => v instanceof Date,
         #|    isError: (v) => v instanceof Error,
         #|    isFunction: (v) => typeof v === 'function',
+        #|    isDeepStrictEqual: (a, b) => emoonDeepEqual(a, b),
         #|    isNull: (v) => v === null,
         #|    isNullOrUndefined: (v) => v === null || v === undefined,
         #|    isObject: (v) => typeof v === 'object' && v !== null,
@@ -1102,7 +1234,11 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|              const line = p.ipcBuf.slice(0, nl).trim();
         #|              p.ipcBuf = p.ipcBuf.slice(nl + 1);
         #|              if (line) {
-        #|                try { p.child.emit('message', JSON.parse(line)); } catch {}
+        #|                try {
+        #|                  const parsedMsg = JSON.parse(line);
+        #|                  if (envObj.EMOON_IPC_DIAGNOSTICS === '1') console.log('emoon: child-ipc recv pid=' + p.pid + ' kind=' + (parsedMsg && typeof parsedMsg === 'object' ? String(parsedMsg.type || parsedMsg.channel || 'message') : typeof parsedMsg));
+        #|                  p.child.emit('message', parsedMsg);
+        #|                } catch {}
         #|              }
         #|              nl = p.ipcBuf.indexOf('\n');
         #|            }
@@ -1123,6 +1259,7 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|          p.signalCode = (typeof w.signal === 'number' && w.signal > 0) ? (SIG_NAME_BY_NUM[w.signal] || `SIG${w.signal}`) : null;
         #|          p.child.exitCode = p.exitCode;
         #|          p.child.signalCode = p.signalCode;
+        #|          if (envObj.EMOON_IPC_DIAGNOSTICS === '1') console.log('emoon: child-exit pid=' + p.pid + ' code=' + String(p.exitCode) + ' signal=' + String(p.signalCode));
         #|          p.child.emit('exit', p.exitCode, p.signalCode);
         #|        }
         #|      }
@@ -1520,17 +1657,61 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|    req.end();
         #|    return req;
         #|  }
+        #|  class ServerResponseShim extends Writable {
+        #|    constructor(req) {
+        #|      super();
+        #|      this.req = req;
+        #|      this.statusCode = 200;
+        #|      this.statusMessage = undefined;
+        #|      this.headersSent = false;
+        #|      this.finished = false;
+        #|      this.writableEnded = false;
+        #|      this._headers = {};
+        #|      this.sendDate = true;
+        #|      this.socket = req ? req.socket : null;
+        #|    }
+        #|    setHeader(name, value) { this._headers[String(name).toLowerCase()] = value; return this; }
+        #|    appendHeader(name, value) {
+        #|      const key = String(name).toLowerCase();
+        #|      const prev = this._headers[key];
+        #|      const add = Array.isArray(value) ? value : [value];
+        #|      this._headers[key] = prev === undefined ? add : (Array.isArray(prev) ? prev.concat(add) : [prev].concat(add));
+        #|      return this;
+        #|    }
+        #|    getHeader(name) { return this._headers[String(name).toLowerCase()]; }
+        #|    getHeaders() { return { ...this._headers }; }
+        #|    hasHeader(name) { return Object.prototype.hasOwnProperty.call(this._headers, String(name).toLowerCase()); }
+        #|    removeHeader(name) { delete this._headers[String(name).toLowerCase()]; }
+        #|    flushHeaders() { this.headersSent = true; }
+        #|    writeHead(statusCode, statusMessage, headers) {
+        #|      this.statusCode = statusCode;
+        #|      if (typeof statusMessage === 'object' && statusMessage !== null) { headers = statusMessage; statusMessage = undefined; }
+        #|      if (typeof statusMessage === 'string') this.statusMessage = statusMessage;
+        #|      if (headers && typeof headers === 'object') {
+        #|        if (Array.isArray(headers)) {
+        #|          for (let i = 0; i + 1 < headers.length; i += 2) this.setHeader(headers[i], headers[i + 1]);
+        #|        } else {
+        #|          for (const k of Object.keys(headers)) this.setHeader(k, headers[k]);
+        #|        }
+        #|      }
+        #|      this.headersSent = true;
+        #|      return this;
+        #|    }
+        #|  }
         #|  const httpMod = {
         #|    METHODS: ['GET', 'HEAD', 'POST', 'PUT', 'DELETE', 'CONNECT', 'OPTIONS', 'TRACE', 'PATCH'],
         #|    STATUS_CODES: { 101: 'Switching Protocols', 200: 'OK', 201: 'Created', 204: 'No Content', 301: 'Moved Permanently', 302: 'Found', 304: 'Not Modified', 400: 'Bad Request', 401: 'Unauthorized', 403: 'Forbidden', 404: 'Not Found', 500: 'Internal Server Error' },
         #|    Agent: HttpAgent,
         #|    globalAgent: new HttpAgent(),
         #|    Server: EventEmitter,
+        #|    ServerResponse: ServerResponseShim,
         #|    IncomingMessage: Readable,
         #|    ClientRequest: HttpClientRequest,
         #|    request: httpRequest,
         #|    get: httpGet,
-        #|    createServer: () => { throw unimplementedErr('node:http.createServer'); },
+        #|    createServer: (options, listener) => { if (typeof options === 'function') { listener = options; options = {}; } return new EmoonHttpServer(options, listener); },
+        #|    validateHeaderName: (name) => { if (typeof name !== 'string' || !/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(name)) { const e = new TypeError('Header name must be a valid HTTP token ["' + String(name) + '"]'); e.code = 'ERR_INVALID_HTTP_TOKEN'; throw e; } },
+        #|    validateHeaderValue: (name, value) => { if (value === undefined) { const e = new TypeError('Header content for "' + String(name) + '" is undefined'); e.code = 'ERR_HTTP_INVALID_HEADER_VALUE'; throw e; } const s = String(value); if (/[^\t\x20-\x7e\x80-\xff]/.test(s)) { const e = new TypeError('Invalid character in header content ["' + String(name) + '"]'); e.code = 'ERR_INVALID_CHAR'; throw e; } },
         #|  };
         #|  function toCryptoBuf(data, enc) {
         #|    if (BufferImpl.isBuffer(data)) return data;
@@ -1746,26 +1927,479 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|    getRandomValues: (arr) => cryptoMod.getRandomValues(arr),
         #|    randomUUID: () => cryptoMod.randomUUID(),
         #|  };
-        #|  const activeHttpReqs = new Map();
-        #|  globalThis.__emoonMainHasAsyncWork = () => activeHttpReqs.size > 0;
-        #|  globalThis.__emoonMainPollAsync = () => {
-        #|    if (activeHttpReqs.size === 0 || typeof rawHttpPoll !== 'function') return false;
-        #|    let did = false;
-        #|    for (const [id, entry] of [...activeHttpReqs.entries()]) {
-        #|      const raw = JSON.parse(rawHttpPoll(String(id)));
-        #|      if (!raw || !raw.done) continue;
-        #|      did = true;
-        #|      activeHttpReqs.delete(id);
-        #|      if (entry.signal && entry.onAbort) {
-        #|        entry.signal.removeEventListener('abort', entry.onAbort);
+        #|  const emoonServers = new Map();
+        #|  const emoonServerSockets = new Map();
+        #|  const EMOON_STATUS_TEXT = { 101: 'Switching Protocols', 200: 'OK', 201: 'Created', 202: 'Accepted', 204: 'No Content', 206: 'Partial Content', 301: 'Moved Permanently', 302: 'Found', 303: 'See Other', 304: 'Not Modified', 307: 'Temporary Redirect', 308: 'Permanent Redirect', 400: 'Bad Request', 401: 'Unauthorized', 403: 'Forbidden', 404: 'Not Found', 405: 'Method Not Allowed', 408: 'Request Timeout', 409: 'Conflict', 413: 'Payload Too Large', 415: 'Unsupported Media Type', 422: 'Unprocessable Entity', 429: 'Too Many Requests', 500: 'Internal Server Error', 502: 'Bad Gateway', 503: 'Service Unavailable', 504: 'Gateway Timeout' };
+        #|  function emoonStatusText(code) { return EMOON_STATUS_TEXT[code] || 'Status'; }
+        #|  function emoonBuf(chunk, encoding) {
+        #|    if (chunk === undefined || chunk === null) return BufferImpl.alloc(0);
+        #|    if (BufferImpl.isBuffer(chunk)) return chunk;
+        #|    if (chunk instanceof Uint8Array) return BufferImpl.from(chunk);
+        #|    if (typeof chunk === 'string') return BufferImpl.from(chunk, typeof encoding === 'string' ? encoding : 'utf8');
+        #|    return BufferImpl.from(String(chunk), 'utf8');
+        #|  }
+        #|  function emoonFindBytes(buf, needle) {
+        #|    const pat = BufferImpl.from(needle, 'latin1');
+        #|    const limit = buf.length - pat.length;
+        #|    for (let i = 0; i <= limit; i++) {
+        #|      let ok = true;
+        #|      for (let j = 0; j < pat.length; j++) { if (buf[i + j] !== pat[j]) { ok = false; break; } }
+        #|      if (ok) return i;
+        #|    }
+        #|    return -1;
+        #|  }
+        #|  const EMOON_HEADER_NAME_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+        #|  const EMOON_BAD_HEADER_VALUE_RE = /[\x00-\x08\x0a-\x1f\x7f]/;
+        #|  function emoonHeaderNameValid(name) { return typeof name === 'string' && EMOON_HEADER_NAME_RE.test(name); }
+        #|  function emoonValidateHeaderName(name) {
+        #|    if (!emoonHeaderNameValid(name)) { const e = new TypeError('Header name must be a valid HTTP token ["' + String(name) + '"]'); e.code = 'ERR_INVALID_HTTP_TOKEN'; throw e; }
+        #|  }
+        #|  function emoonValidateHeaderValue(name, value) {
+        #|    if (value === undefined) { const e = new TypeError('Header content for "' + String(name) + '" is undefined'); e.code = 'ERR_HTTP_INVALID_HEADER_VALUE'; throw e; }
+        #|    const values = Array.isArray(value) ? value : [value];
+        #|    for (const item of values) {
+        #|      if (typeof item !== 'string' && typeof item !== 'number') { const e = new TypeError('Header content for "' + String(name) + '" must be a string, number, or array of those'); e.code = 'ERR_INVALID_ARG_TYPE'; throw e; }
+        #|      if (EMOON_BAD_HEADER_VALUE_RE.test(String(item))) { const e = new TypeError('Invalid character in header content ["' + String(name) + '"]'); e.code = 'ERR_INVALID_CHAR'; throw e; }
+        #|    }
+        #|  }
+        #|  function emoonValidateStatusMessage(msg) {
+        #|    if (msg === undefined) return;
+        #|    if (typeof msg !== 'string') { const e = new TypeError('Status message must be a string'); e.code = 'ERR_INVALID_ARG_TYPE'; throw e; }
+        #|    if (EMOON_BAD_HEADER_VALUE_RE.test(msg)) { const e = new TypeError('Invalid character in statusMessage'); e.code = 'ERR_INVALID_CHAR'; throw e; }
+        #|  }
+        #|  function emoonFdWrite(fd, buf) {
+        #|    if (!buf || buf.length === 0) return true;
+        #|    if (typeof rawFdWriteB64 !== 'function') return false;
+        #|    return rawFdWriteB64(JSON.stringify([Number(fd), BufferImpl.from(buf).toString('base64')])) === 'true';
+        #|  }
+        #|  class EmoonIncomingMessage extends Readable {
+        #|    constructor(socket) {
+        #|      super();
+        #|      this.socket = socket; this.connection = socket;
+        #|      this.httpVersion = '1.1'; this.httpVersionMajor = 1; this.httpVersionMinor = 1;
+        #|      this.method = null; this.url = ''; this.headers = {}; this.rawHeaders = [];
+        #|      this.trailers = {}; this.rawTrailers = [];
+        #|      this.complete = false; this.aborted = false;
+        #|      this._bodyQueue = []; this._bodyEnded = false; this._bodyError = null; this._bodyWaiters = []; this._paused = false;
+        #|    }
+        #|    _pushBody(chunk) {
+        #|      if (this._bodyEnded) return;
+        #|      if (chunk === null) { this.complete = true; this._bodyEnded = true; this._notifyBody(); this.emit('end'); return; }
+        #|      const value = this._encoding ? emoonBuf(chunk).toString(this._encoding) : emoonBuf(chunk);
+        #|      this._bodyQueue.push(value);
+        #|      this._notifyBody();
+        #|      this._drain();
+        #|    }
+        #|    _notifyBody() { const ws = this._bodyWaiters.splice(0); for (const w of ws) w(); }
+        #|    _drain() { if (!this._paused) { while (this._bodyQueue.length > 0 && this.listenerCount('data') > 0) this.emit('data', this._bodyQueue.shift()); } }
+        #|    on(ev, fn) { const r = super.on(ev, fn); if (ev === 'data') this._drain(); return r; }
+        #|    addListener(ev, fn) { return this.on(ev, fn); }
+        #|    pause() { this._paused = true; return this; }
+        #|    resume() { this._paused = false; this._drain(); return this; }
+        #|    setEncoding(enc) { this._encoding = enc; return this; }
+        #|    destroy(err) { if (err) this.emit('error', err); this._bodyEnded = true; this._notifyBody(); this.emit('close'); return this; }
+        #|    [Symbol.asyncIterator]() {
+        #|      const self = this;
+        #|      return {
+        #|        async next() {
+        #|          while (true) {
+        #|            if (self._bodyQueue.length > 0) return { value: self._bodyQueue.shift(), done: false };
+        #|            if (self._bodyError) throw self._bodyError;
+        #|            if (self._bodyEnded) return { value: undefined, done: true };
+        #|            await new Promise((resolve) => self._bodyWaiters.push(resolve));
+        #|          }
+        #|        },
+        #|        async return() { self.resume(); return { value: undefined, done: true }; },
+        #|        async throw(e) { throw e; },
+        #|      };
+        #|    }
+        #|  }
+        #|  class EmoonServerResponse extends Writable {
+        #|    constructor(req, socket) {
+        #|      super({});
+        #|      this.req = req; this.socket = socket; this.connection = socket;
+        #|      this.statusCode = 200; this.statusMessage = undefined;
+        #|      this.headersSent = false; this.sendDate = true; this.finished = false;
+        #|      this.writableEnded = false; this._headers = {}; this._headersWritten = false; this._chunked = false;
+        #|      this._endedFrames = false; this._isHead = req && req.method === 'HEAD';
+        #|      this._write = (chunk, enc, cb) => { try { this._writeBody(emoonBuf(chunk, enc)); cb(); } catch (e) { cb(e); } };
+        #|      this._final = (cb) => { try { this._finishResponse(); cb(); } catch (e) { cb(e); } };
+        #|    }
+        #|    setHeader(name, value) {
+        #|      const rawName = String(name);
+        #|      emoonValidateHeaderName(rawName);
+        #|      emoonValidateHeaderValue(rawName, value);
+        #|      this._headers[rawName.toLowerCase()] = value;
+        #|      return this;
+        #|    }
+        #|    appendHeader(name, value) {
+        #|      const rawName = String(name);
+        #|      emoonValidateHeaderName(rawName);
+        #|      emoonValidateHeaderValue(rawName, value);
+        #|      const key = rawName.toLowerCase();
+        #|      const prev = this._headers[key];
+        #|      const add = Array.isArray(value) ? value : [value];
+        #|      this._headers[key] = prev === undefined ? add : (Array.isArray(prev) ? prev.concat(add) : [prev].concat(add));
+        #|      return this;
+        #|    }
+        #|    getHeader(name) { return this._headers[String(name).toLowerCase()]; }
+        #|    getHeaders() { return Object.assign({}, this._headers); }
+        #|    hasHeader(name) { return Object.prototype.hasOwnProperty.call(this._headers, String(name).toLowerCase()); }
+        #|    removeHeader(name) { delete this._headers[String(name).toLowerCase()]; }
+        #|    flushHeaders() { this._ensureHeaders(); }
+        #|    writeHead(statusCode, statusMessage, headers) {
+        #|      if (!Number.isInteger(statusCode) || statusCode < 100 || statusCode > 999) { const e = new RangeError('Invalid status code: ' + String(statusCode)); e.code = 'ERR_HTTP_INVALID_STATUS_CODE'; throw e; }
+        #|      this.statusCode = statusCode;
+        #|      if (typeof statusMessage === 'object' && statusMessage !== null) { headers = statusMessage; statusMessage = undefined; }
+        #|      if (typeof statusMessage === 'string') { emoonValidateStatusMessage(statusMessage); this.statusMessage = statusMessage; }
+        #|      if (headers && typeof headers === 'object') {
+        #|        if (Array.isArray(headers)) { for (let i = 0; i + 1 < headers.length; i += 2) this.setHeader(headers[i], headers[i + 1]); }
+        #|        else { for (const k of Object.keys(headers)) this.setHeader(k, headers[k]); }
         #|      }
-        #|      if (entry.aborted) continue;
-        #|      if (raw.ok) {
-        #|        entry.resolve(raw);
-        #|      } else {
-        #|        entry.reject(new Error(String(raw.error || 'emoon: HTTP request failed')));
+        #|      this.headersSent = true;
+        #|      return this;
+        #|    }
+        #|    _ensureHeaders(knownLength) {
+        #|      if (this._headersWritten) return;
+        #|      this._headersWritten = true; this.headersSent = true;
+        #|      emoonValidateStatusMessage(this.statusMessage);
+        #|      const headers = {};
+        #|      for (const k of Object.keys(this._headers)) {
+        #|        emoonValidateHeaderName(k);
+        #|        emoonValidateHeaderValue(k, this._headers[k]);
+        #|        headers[k] = this._headers[k];
+        #|      }
+        #|      if (!('date' in headers) && this.sendDate) headers['date'] = new Date().toUTCString();
+        #|      if (!('connection' in headers)) headers['connection'] = 'close';
+        #|      let chunked = false;
+        #|      if (!('content-length' in headers) && !('transfer-encoding' in headers)) {
+        #|        if (knownLength !== undefined && knownLength !== null) headers['content-length'] = String(knownLength);
+        #|        else { headers['transfer-encoding'] = 'chunked'; chunked = true; }
+        #|      }
+        #|      this._chunked = chunked;
+        #|      const code = Number(this.statusCode) || 200;
+        #|      let head = 'HTTP/1.1 ' + code + ' ' + (this.statusMessage || emoonStatusText(code)) + '\r\n';
+        #|      for (const k of Object.keys(headers)) {
+        #|        const v = headers[k];
+        #|        if (Array.isArray(v)) { for (const item of v) head += k + ': ' + String(item) + '\r\n'; }
+        #|        else head += k + ': ' + String(v) + '\r\n';
+        #|      }
+        #|      head += '\r\n';
+        #|      const buf = BufferImpl.from(head, 'utf8');
+        #|      if (emoonFdWrite(this.socket.fd, buf)) this.socket.bytesWritten += buf.length; else this.socket.destroy(new Error('response write failed'));
+        #|    }
+        #|    _writeBody(buf) {
+        #|      if (this._endedFrames) return;
+        #|      if (!this._headersWritten) this._ensureHeaders();
+        #|      if (this._isHead || !buf || buf.length === 0) return;
+        #|      if (this._chunked) {
+        #|        const piece = BufferImpl.concat([BufferImpl.from(buf.length.toString(16) + '\r\n', 'utf8'), buf, BufferImpl.from('\r\n', 'utf8')]);
+        #|        if (emoonFdWrite(this.socket.fd, piece)) this.socket.bytesWritten += piece.length;
+        #|      } else if (emoonFdWrite(this.socket.fd, buf)) this.socket.bytesWritten += buf.length;
+        #|    }
+        #|    _finishResponse() {
+        #|      if (this._endedFrames) return;
+        #|      if (!this._headersWritten) this._ensureHeaders(0);
+        #|      if (this._chunked && !this._isHead) { const tail = BufferImpl.from('0\r\n\r\n', 'utf8'); if (emoonFdWrite(this.socket.fd, tail)) this.socket.bytesWritten += tail.length; }
+        #|      this._endedFrames = true; this.finished = true; this.headersSent = true; this.writableEnded = true;
+        #|      this.emit('close');
+        #|      this.socket.destroy();
+        #|    }
+        #|    end(chunk, enc, cb) {
+        #|      if (typeof chunk === 'function') { cb = chunk; chunk = undefined; enc = undefined; }
+        #|      else if (typeof enc === 'function') { cb = enc; enc = undefined; }
+        #|      this.writableEnded = true;
+        #|      return super.end(chunk, enc, cb);
+        #|    }
+        #|    addTrailers() {}
+        #|    writeContinue() {}
+        #|    setTimeout() { return this; }
+        #|    destroy(err) { if (err) this.emit('error', err); this.emit('close'); if (this.socket) this.socket.destroy(err); return this; }
+        #|  }
+        #|  class EmoonHttpSocket extends EventEmitter {
+        #|    constructor(server, fd) {
+        #|      super();
+        #|      this.server = server; this.fd = fd; this.destroyed = false;
+        #|      this.readable = true; this.writable = true; this.bytesRead = 0; this.bytesWritten = 0;
+        #|      this.readableEnded = false; this.writableEnded = false; this.writableFinished = false; this.corked = 0;
+        #|      this._writableState = { length: 0, needDrain: false, corked: 0, errored: null, destroyed: false, writable: true, finished: false };
+        #|      this._readableState = { length: 0, flowing: true, paused: false, objectMode: false };
+        #|      this.remoteAddress = '127.0.0.1'; this.remotePort = 0; this.remoteFamily = 'IPv4';
+        #|      this._rawMode = false; this._rawQueue = []; this._paused = false; this._pending = []; this._parser = null;
+        #|      this._key = String(fd);
+        #|      server._connections.add(this);
+        #|      emoonServerSockets.set(this._key, this);
+        #|    }
+        #|    setNoDelay() { return this; } setKeepAlive() { return this; } setEncoding(enc) { this._encoding = enc; return this; } ref() { return this; } unref() { return this; }
+        #|    cork() { this.corked++; this._writableState.corked++; }
+        #|    uncork() { if (this.corked > 0) this.corked--; if (this._writableState.corked > 0) this._writableState.corked--; }
+        #|    setTimeout(ms, cb) { if (typeof cb === 'function') this.once('timeout', cb); return this; }
+        #|    pause() { this._paused = true; return this; }
+        #|    resume() { this._paused = false; const list = this._pending.splice(0); for (const c of list) this._deliver(c); return this; }
+        #|    unshift(chunk) {
+        #|      const buf = BufferImpl.from(chunk);
+        #|      this._unshifted = this._unshifted ? BufferImpl.concat([buf, this._unshifted]) : buf;
+        #|      return true;
+        #|    }
+        #|    on(ev, fn) {
+        #|      const r = super.on(ev, fn);
+        #|      if (ev === 'data' && this._unshifted) {
+        #|        const pending = this._unshifted;
+        #|        this._unshifted = null;
+        #|        const self = this;
+        #|        Promise.resolve().then(() => { if (!self.destroyed) self._deliver(pending); });
+        #|      }
+        #|      if (ev === 'data' && this._rawMode && this._rawQueue.length > 0) {
+        #|        const queued = this._rawQueue.splice(0);
+        #|        const self = this;
+        #|        Promise.resolve().then(() => { for (const c of queued) { if (self.destroyed) break; self._deliver(c); } });
+        #|      }
+        #|      return r;
+        #|    }
+        #|    _deliver(chunk) {
+        #|      if (this.destroyed) return;
+        #|      if (this._paused) { this._pending.push(chunk); return; }
+        #|      if (this._rawMode) {
+        #|        if (this.listenerCount('data') === 0) { this._rawQueue.push(chunk); return; }
+        #|        if (envObj.EMOON_IPC_DIAGNOSTICS === '1') console.log('emoon-host-ws: recv bytes=' + chunk.length);
+        #|        this.emit('data', this._encoding ? chunk.toString(this._encoding) : chunk);
+        #|      }
+        #|      else if (this._parser) emoonFeedHttp(this, chunk);
+        #|    }
+        #|    write(chunk, encoding, cb) {
+        #|      if (typeof encoding === 'function') { cb = encoding; encoding = undefined; }
+        #|      if (this.destroyed) { if (typeof cb === 'function') cb(new Error('This socket has been ended')); return false; }
+        #|      const buf = emoonBuf(chunk, encoding);
+        #|      if (this._rawMode && envObj.EMOON_IPC_DIAGNOSTICS === '1') console.log('emoon-host-ws: send bytes=' + buf.length);
+        #|      if (buf.length > 0) {
+        #|        if (!emoonFdWrite(this.fd, buf)) { this.destroy(new Error('write failed')); if (typeof cb === 'function') cb(new Error('write failed')); return false; }
+        #|        this.bytesWritten += buf.length;
+        #|      }
+        #|      if (typeof cb === 'function') setTimeout(cb, 0);
+        #|      return true;
+        #|    }
+        #|    end(chunk, encoding, cb) {
+        #|      if (typeof chunk === 'function') { cb = chunk; chunk = undefined; encoding = undefined; }
+        #|      else if (typeof encoding === 'function') { cb = encoding; encoding = undefined; }
+        #|      if (chunk !== undefined && chunk !== null) this.write(chunk, encoding);
+        #|      if (typeof cb === 'function') this.once('finish', cb);
+        #|      this.writable = false;
+        #|      const self = this;
+        #|      setTimeout(() => { if (!self.destroyed) { self.emit('finish'); self.destroy(); } }, 0);
+        #|      return this;
+        #|    }
+        #|    destroy(err) {
+        #|      if (this.destroyed) return this;
+        #|      if (this._rawMode && envObj.EMOON_IPC_DIAGNOSTICS === '1') { const __st = err && err.stack ? String(err.stack) : String(new Error('destroy-called').stack || ''); console.log('emoon-host-ws: destroy err=' + String(err && err.message || '') + ' stack=' + __st.split('\n').slice(0, 8).join(' | ')); }
+        #|      this.destroyed = true; this.readable = false; this.writable = false;
+        #|      try { rawFdClose(String(this.fd)); } catch (_e) {}
+        #|      emoonServerSockets.delete(this._key);
+        #|      if (this.server) this.server._connections.delete(this);
+        #|      if (err) { try { this.emit('error', err); } catch (_e) {} }
+        #|      this.emit('close');
+        #|      return this;
+        #|    }
+        #|  }
+        #|  function emoonFeedChunkedBody(sock, p) {
+        #|    while (true) {
+        #|      if (p.chunkRemaining === undefined) {
+        #|        const idx = emoonFindBytes(p.buf, '\r\n');
+        #|        if (idx < 0) return;
+        #|        const line = p.buf.slice(0, idx).toString('utf8').split(';')[0].trim();
+        #|        p.buf = p.buf.slice(idx + 2);
+        #|        const size = parseInt(line, 16);
+        #|        if (!Number.isFinite(size) || size < 0) { sock.destroy(); return; }
+        #|        if (size === 0) {
+        #|          const endIdx = emoonFindBytes(p.buf, '\r\n');
+        #|          p.buf = endIdx >= 0 ? p.buf.slice(endIdx + 2) : BufferImpl.alloc(0);
+        #|          if (!p.reqComplete) { p.reqComplete = true; p.req._pushBody(null); }
+        #|          return;
+        #|        }
+        #|        p.chunkRemaining = size;
+        #|      }
+        #|      if (p.buf.length < p.chunkRemaining + 2) return;
+        #|      const part = p.buf.slice(0, p.chunkRemaining);
+        #|      p.buf = p.buf.slice(p.chunkRemaining + 2);
+        #|      p.req._pushBody(part);
+        #|      p.chunkRemaining = undefined;
+        #|    }
+        #|  }
+        #|  function emoonFeedHttp(sock, chunk) {
+        #|    const p = sock._parser;
+        #|    if (!p) return;
+        #|    if (p.upgraded) { sock.emit('data', chunk); return; }
+        #|    p.buf = BufferImpl.concat([p.buf, chunk]);
+        #|    if (!p.headerDone) {
+        #|      const idx = emoonFindBytes(p.buf, '\r\n\r\n');
+        #|      if (idx < 0) { if (p.buf.length > 131072) sock.destroy(new Error('header too large')); return; }
+        #|      const headText = p.buf.slice(0, idx).toString('utf8');
+        #|      const rest = p.buf.slice(idx + 4);
+        #|      const lines = headText.split('\r\n');
+        #|      const requestLine = lines.shift() || '';
+        #|      const m = /^([A-Z]+) ([^ ]+) HTTP\/(\d+)\.(\d+)$/.exec(requestLine);
+        #|      if (!m) { sock.write('HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n'); sock.destroy(); return; }
+        #|      const req = new EmoonIncomingMessage(sock);
+        #|      req.method = m[1]; req.url = m[2]; req.httpVersion = m[3] + '.' + m[4]; req.httpVersionMajor = Number(m[3]); req.httpVersionMinor = Number(m[4]);
+        #|      const headers = {}; const rawHeaders = [];
+        #|      for (const line of lines) {
+        #|        const c = line.indexOf(':'); if (c <= 0) { sock.write('HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n'); sock.destroy(); return; }
+        #|        const name = line.slice(0, c).trim(); const value = line.slice(c + 1).trim();
+        #|        if (!emoonHeaderNameValid(name)) { sock.write('HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n'); sock.destroy(); return; }
+        #|        rawHeaders.push(name, value);
+        #|        const lk = name.toLowerCase();
+        #|        if (headers[lk] === undefined) headers[lk] = value;
+        #|        else if (lk === 'cookie') headers[lk] += '; ' + value;
+        #|        else headers[lk] += ', ' + value;
+        #|      }
+        #|      req.headers = headers; req.rawHeaders = rawHeaders;
+        #|      const teHeader = headers['transfer-encoding'];
+        #|      const clHeader = headers['content-length'];
+        #|      if (teHeader !== undefined && clHeader !== undefined) { sock.write('HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n'); sock.destroy(); return; }
+        #|      if (clHeader !== undefined) {
+        #|        const clText = String(clHeader).trim();
+        #|        if (!/^[0-9]+$/.test(clText)) { sock.write('HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n'); sock.destroy(); return; }
+        #|      }
+        #|      if (teHeader !== undefined) {
+        #|        const teParts = String(teHeader).toLowerCase().split(',').map((s) => s.trim()).filter((s) => s.length > 0);
+        #|        if (teParts.length === 0 || teParts[teParts.length - 1] !== 'chunked') { sock.write('HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n'); sock.destroy(); return; }
+        #|      }
+        #|      p.headerDone = true; p.req = req; p.buf = rest; p.reqComplete = false;
+        #|      const te = String(headers['transfer-encoding'] || '').toLowerCase();
+        #|      p.chunked = te.includes('chunked');
+        #|      p.bodyRemaining = p.chunked ? 0 : (Number(headers['content-length']) || 0);
+        #|      const upgradeHeader = String(headers.upgrade || '').toLowerCase();
+        #|      const connectionHeader = String(headers.connection || '').toLowerCase();
+        #|      const isUpgrade = upgradeHeader !== '' && connectionHeader.split(',').map((s) => s.trim()).includes('upgrade');
+        #|      const server = sock.server;
+        #|      if (isUpgrade) {
+        #|        p.upgraded = true; sock._rawMode = true;
+        #|        const headChunk = p.buf; p.buf = BufferImpl.alloc(0);
+        #|        setTimeout(() => { if (sock.destroyed) return; if (server.listenerCount('upgrade') > 0) server.emit('upgrade', req, sock, headChunk); }, 0);
+        #|        return;
+        #|      }
+        #|      const res = new EmoonServerResponse(req, sock);
+        #|      p.res = res; sock._res = res;
+        #|      try {
+        #|        if (server.listenerCount('request') > 0) server.emit('request', req, res);
+        #|        else { res.writeHead(404); res.end(); }
+        #|      } catch (e) {
+        #|        try { if (!res.headersSent) res.writeHead(500); res.end(); } catch (_e) {}
+        #|        if (server.listenerCount('clientError') > 0) server.emit('clientError', e, sock);
         #|      }
         #|    }
+        #|    if (p.headerDone && p.req && !p.upgraded) {
+        #|      if (p.chunked) emoonFeedChunkedBody(sock, p);
+        #|      else if (p.bodyRemaining > 0) {
+        #|        const take = Math.min(p.bodyRemaining, p.buf.length);
+        #|        if (take > 0) { const part = p.buf.slice(0, take); p.buf = p.buf.slice(take); p.bodyRemaining -= take; p.req._pushBody(part); }
+        #|        if (p.bodyRemaining === 0 && !p.reqComplete) { p.reqComplete = true; p.req._pushBody(null); }
+        #|      } else if (!p.reqComplete) { p.reqComplete = true; p.req._pushBody(null); }
+        #|    }
+        #|  }
+        #|  class EmoonHttpServer extends EventEmitter {
+        #|    constructor(options, listener) {
+        #|      super();
+        #|      if (typeof options === 'function') { listener = options; options = {}; }
+        #|      this._options = options || {};
+        #|      if (typeof listener === 'function') this.on('request', listener);
+        #|      this._listenerId = null; this._address = null; this._connections = new Set(); this._closing = false;
+        #|    }
+        #|    listen(...args) {
+        #|      let port = 0, host = '127.0.0.1', backlog = 511, cb = null;
+        #|      if (args.length > 0 && typeof args[0] === 'object' && args[0] !== null) {
+        #|        const o = args[0]; port = o.port !== undefined ? o.port : 0; host = o.host || '127.0.0.1'; backlog = o.backlog || 511; cb = args[1];
+        #|      } else {
+        #|        let idx = 0;
+        #|        if (typeof args[idx] === 'number') { port = args[idx]; idx++; }
+        #|        if (typeof args[idx] === 'string') { host = args[idx]; idx++; }
+        #|        if (typeof args[idx] === 'number') { backlog = args[idx]; idx++; }
+        #|        if (typeof args[idx] === 'function') cb = args[idx];
+        #|      }
+        #|      if (host === 'localhost' || host === '::1' || host === '::' || host === '0:0:0:0:0:0:0:1') host = '127.0.0.1';
+        #|      if (typeof rawTcpListen !== 'function') { const err = new Error('emoon: TCP listen unavailable'); setTimeout(() => this.emit('error', err), 0); return this; }
+        #|      const res = JSON.parse(rawTcpListen(JSON.stringify({ host: String(host), port: Number(port) || 0, backlog: Number(backlog) || 511 })));
+        #|      if (!res || !res.ok) {
+        #|        const err = new Error('listen EADDRINUSE: address already in use ' + host + ':' + port + ' (' + (res && res.error ? res.error : 'error') + ')');
+        #|        err.code = 'EADDRINUSE';
+        #|        setTimeout(() => { if (this.listenerCount('error') > 0) this.emit('error', err); if (typeof cb === 'function') cb(err); }, 0);
+        #|        return this;
+        #|      }
+        #|      this._listenerId = res.id;
+        #|      this._address = { address: String(host), family: 'IPv4', port: Number(res.port) };
+        #|      emoonServers.set(res.id, this);
+        #|      setTimeout(() => { this.emit('listening'); if (typeof cb === 'function') cb(); }, 0);
+        #|      return this;
+        #|    }
+        #|    address() { return this._address ? { address: this._address.address, family: this._address.family, port: this._address.port } : null; }
+        #|    close(cb) {
+        #|      this._closing = true;
+        #|      if (this._listenerId !== null) { try { rawTcpListenerClose(String(this._listenerId)); } catch (_e) {} emoonServers.delete(this._listenerId); this._listenerId = null; }
+        #|      this.closeAllConnections();
+        #|      setTimeout(() => { this.emit('close'); if (typeof cb === 'function') cb(); }, 0);
+        #|      return this;
+        #|    }
+        #|    closeAllConnections() { for (const s of [...this._connections]) { try { s.destroy(); } catch (_e) {} } }
+        #|    closeIdleConnections() {}
+        #|    ref() { return this; } unref() { return this; }
+        #|  }
+        #|  function emoonPollTcpServers() {
+        #|    let did = false;
+        #|    for (const [id, server] of [...emoonServers.entries()]) {
+        #|      for (let n = 0; n < 32; n++) {
+        #|        const fd = Number(rawTcpAccept(String(id)));
+        #|        if (!Number.isFinite(fd) || fd <= 0) break;
+        #|        let sock;
+        #|        try { sock = new EmoonHttpSocket(server, fd); } catch (_e) { try { rawFdClose(String(fd)); } catch (_e2) {} continue; }
+        #|        sock._parser = { buf: BufferImpl.alloc(0), headerDone: false, req: null, res: null, reqComplete: false, bodyRemaining: 0, chunked: false, chunkRemaining: undefined, upgraded: false };
+        #|        try { server.emit('connection', sock); } catch (e) { if (server.listenerCount('clientError') > 0) server.emit('clientError', e, sock); sock.destroy(); }
+        #|        did = true;
+        #|      }
+        #|    }
+        #|    for (const [key, sock] of [...emoonServerSockets.entries()]) {
+        #|      if (sock.destroyed) continue;
+        #|      for (let reads = 0; reads < 16; reads++) {
+        #|        const res = typeof rawFdReadB64 === 'function' ? rawFdReadB64(String(sock.fd)) : 'E';
+        #|        if (typeof res !== 'string' || res.length === 0) break;
+        #|        if (res[0] === 'A') break;
+        #|        if (res[0] === 'E') { if (sock._rawMode) { sock.emit('end'); } sock.destroy(); did = true; break; }
+        #|        if (res[0] === 'X') { sock.destroy(); did = true; break; }
+        #|        if (res[0] === 'D') {
+        #|          const chunk = BufferImpl.from(res.slice(1), 'base64');
+        #|          sock.bytesRead += chunk.length;
+        #|          try { sock._deliver(chunk); } catch (e) { if (sock.server && sock.server.listenerCount('clientError') > 0) sock.server.emit('clientError', e, sock); sock.destroy(); }
+        #|          did = true;
+        #|          if (sock.destroyed) break;
+        #|        } else break;
+        #|      }
+        #|    }
+        #|    return did;
+        #|  }
+        #|  httpMod.Server = EmoonHttpServer;
+        #|  httpMod.ServerResponse = EmoonServerResponse;
+        #|  httpMod.IncomingMessage = EmoonIncomingMessage;
+        #|  const activeHttpReqs = new Map();
+        #|  globalThis.__emoonDiagAsync = () => 'http=' + activeHttpReqs.size + ' servers=' + emoonServers.size + ' sockets=' + emoonServerSockets.size + ' children=' + activeChildProcs.size + ' fdSockets=' + activeFdSockets.size;
+        #|  globalThis.__emoonMainHasAsyncWork = () => activeHttpReqs.size > 0 || emoonServers.size > 0 || emoonServerSockets.size > 0;
+        #|  globalThis.__emoonMainPollAsync = () => {
+        #|    let did = false;
+        #|    if (activeHttpReqs.size > 0 && typeof rawHttpPoll === 'function') {
+        #|      for (const [id, entry] of [...activeHttpReqs.entries()]) {
+        #|        const raw = JSON.parse(rawHttpPoll(String(id)));
+        #|        if (!raw || !raw.done) continue;
+        #|        did = true;
+        #|        activeHttpReqs.delete(id);
+        #|        if (entry.signal && entry.onAbort) {
+        #|          entry.signal.removeEventListener('abort', entry.onAbort);
+        #|        }
+        #|        if (entry.aborted) continue;
+        #|        if (raw.ok) {
+        #|          entry.resolve(raw);
+        #|        } else {
+        #|          entry.reject(new Error(String(raw.error || 'emoon: HTTP request failed')));
+        #|        }
+        #|      }
+        #|    }
+        #|    if (emoonPollTcpServers()) did = true;
         #|    return did;
         #|  };
         #|  function startNativeHttp({ method = 'GET', url, headers = {}, body = null, timeoutMs = 30000, followRedirects = true, signal = null }) {
@@ -1948,7 +2582,7 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|    postMessage(value) {
         #|      if (this._closed || !this._peer || this._peer._closed) return;
         #|      const peer = this._peer;
-        #|      Promise.resolve().then(() => { if (!peer._closed) peer.emit('message', value); });
+        #|      setTimeout(() => { if (!peer._closed) peer.emit('message', value); }, 0);
         #|    }
         #|    start() {}
         #|    close() {
@@ -2031,6 +2665,7 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|  const diagnosticsChannelMod = {
         #|    Channel: DiagChannel,
         #|    channel: getDiagChannel,
+        #|    tracingChannel: (name) => ({ name: String(name), hasSubscribers: false, subscribe() {}, unsubscribe() {}, traceSync(fn, ctx, ...args) { return fn(...args); }, tracePromise(fn, ctx, ...args) { return Promise.resolve().then(() => fn(...args)); }, traceCallback(fn, ctx, ...args) { return fn(...args); } }),
         #|    hasSubscribers: (name) => Boolean(diagChannels.get(name) && diagChannels.get(name).hasSubscribers),
         #|    subscribe: (name, fn) => getDiagChannel(name).subscribe(fn),
         #|    unsubscribe: (name, fn) => Boolean(diagChannels.get(name) && diagChannels.get(name).unsubscribe(fn)),
@@ -2155,6 +2790,27 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|          releaseLock() { locked = false; },
         #|          async cancel() { done = true; },
         #|        };
+        #|      },
+        #|      pipeThrough(transform) {
+        #|        const reader = this.getReader();
+        #|        const writer = transform.writable.getWriter();
+        #|        (async () => {
+        #|          try {
+        #|            while (true) { const r = await reader.read(); if (r.done) break; await writer.write(r.value); }
+        #|            await writer.close();
+        #|          } catch (e) { try { await writer.abort(e); } catch (_e) {} }
+        #|        })();
+        #|        return transform.readable;
+        #|      },
+        #|      pipeTo(destination) {
+        #|        const reader = this.getReader();
+        #|        const writer = destination.getWriter();
+        #|        return (async () => {
+        #|          try {
+        #|            while (true) { const r = await reader.read(); if (r.done) break; await writer.write(r.value); }
+        #|            await writer.close();
+        #|          } catch (e) { try { await writer.abort(e); } catch (_e) {} throw e; }
+        #|        })();
         #|      },
         #|      async cancel() {},
         #|      [Symbol.asyncIterator]() {
@@ -2476,6 +3132,7 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|    assert: assertMod,
         #|    'assert/strict': assertMod,
         #|    util: utilMod,
+  #|    'util/types': utilMod.types,
         #|    timers: timersMod,
         #|    'timers/promises': timersPromisesMod,
         #|    child_process: childProcessMod,
@@ -2512,6 +3169,8 @@ fn heme_main_base_builtins_js() -> String {
   #|  function createBaseBuiltins(proc) {
   #|    const builtins = {
   #|      path: pathMod, 'node:path': pathMod,
+  #|      'path/win32': pathMod.win32, 'node:path/win32': pathMod.win32,
+  #|      'path/posix': pathMod.posix, 'node:path/posix': pathMod.posix,
   #|      os: osMod, 'node:os': osMod,
   #|      fs: fsMod, 'node:fs': fsMod,
   #|      'fs/promises': fsPromisesMod, 'node:fs/promises': fsPromisesMod,
@@ -2524,7 +3183,7 @@ fn heme_main_base_builtins_js() -> String {
   #|    };
   #|    const lazyKeys = [
   #|      'stream', 'querystring', 'string_decoder', 'assert', 'assert/strict',
-  #|      'util', 'timers', 'timers/promises', 'child_process',
+  #|      'util', 'util/types', 'timers', 'timers/promises', 'child_process',
   #|      'stream/promises', 'worker_threads', 'async_hooks', 'diagnostics_channel',
   #|      'cluster', 'v8', 'dgram', 'http2', 'punycode', 'tty', 'perf_hooks',
   #|      'constants', 'net', 'http', 'https', 'tls', 'dns', 'zlib', 'vm', 'readline',
@@ -2538,6 +3197,15 @@ fn heme_main_base_builtins_js() -> String {
   #|      };
   #|      Object.defineProperty(builtins, k, { enumerable: true, configurable: true, get: getter });
   #|      Object.defineProperty(builtins, 'node:' + k, { enumerable: true, configurable: true, get: getter });
+  #|    }
+  #|    if (proc && typeof proc.getBuiltinModule !== 'function') {
+  #|      proc.getBuiltinModule = (id) => {
+  #|        const key = String(id);
+  #|        if (key === 'node:sea' || key === 'sea') return { isSea: () => false };
+  #|        const bare = key.startsWith('node:') ? key.slice(5) : key;
+  #|        const mod = builtins['node:' + bare] !== undefined ? builtins['node:' + bare] : builtins[bare];
+  #|        return mod;
+  #|      };
   #|    }
   #|    return builtins;
   #|  }

@@ -104,11 +104,20 @@ fn run_heme_node_cli(args : Array[String]) -> Int {
     if cli_next_timer_due.val is None {
       let has_work = (cli_realm.eval_json)("__emoonMainHasWork()", "<cli-has-work>")
       if has_work != Some("true") {
+        if @env.get_env_var("EMOON_IPC_DIAGNOSTICS") == Some("1") {
+          let hw = match has_work { Some(s) => s; None => "<none>" }
+          let probe = match (cli_realm.eval_json)("1+1", "<diag-probe>") { Some(s) => s; None => "<none>" }
+          @host_ffi.stderr_write("emoon-cli-break(no-timer) has_work=" + hw + " probe=" + probe + " ran=" + ran.to_string() + "\n")
+        }
         break
       }
     } else if !ran {
       let has_work = (cli_realm.eval_json)("__emoonMainHasWork()", "<cli-has-work>")
       if has_work != Some("true") {
+        if @env.get_env_var("EMOON_IPC_DIAGNOSTICS") == Some("1") {
+          let hw = match has_work { Some(s) => s; None => "<none>" }
+          @host_ffi.stderr_write("emoon-cli-break(timer) has_work=" + hw + " ran=" + ran.to_string() + "\n")
+        }
         break
       }
     }
@@ -117,6 +126,14 @@ fn run_heme_node_cli(args : Array[String]) -> Int {
     }
   }
 
+  if @env.get_env_var("EMOON_IPC_DIAGNOSTICS") == Some("1") {
+    let d_connected = match (cli_realm.eval_json)("String(globalThis.process && globalThis.process.connected)", "<diag>") { Some(s) => s; None => "err" }
+    let d_haswork = match (cli_realm.eval_json)("String(__emoonMainHasWork())", "<diag>") { Some(s) => s; None => "err" }
+    let d_async = match (cli_realm.eval_json)("String(typeof __emoonMainHasAsyncWork === 'function' && __emoonMainHasAsyncWork())", "<diag>") { Some(s) => s; None => "err" }
+    let d_fds = match (cli_realm.eval_json)("String(typeof __emoonMainHasActiveFds === 'function' && __emoonMainHasActiveFds())", "<diag>") { Some(s) => s; None => "err" }
+    let d_exit = match exit_code.val { Some(_) => "some"; None => "none" }
+    @host_ffi.stderr_write("emoon-cli-loop-end exit=" + d_exit + " connected=" + d_connected + " haswork=" + d_haswork + " async=" + d_async + " fds=" + d_fds + "\n")
+  }
   match exit_code.val {
     Some(c) => c
     None =>

@@ -316,22 +316,100 @@ fn heme_main_module_loader_js() -> String {
   #|      }
   #|      return out;
   #|    }
-  #|    function makeRequire(dir) {
+  #|    function tryResolveFile(baseDir, spec, isImport) {
+  #|      try { return resolveFile(baseDir, spec, isImport); } catch (_e) { return null; }
+  #|    }
+  #|    function isBuiltinSpec(spec) {
+  #|      const s = String(spec);
+  #|      if (Object.prototype.hasOwnProperty.call(builtins, s)) return true;
+  #|      if (s.startsWith('node:') && Object.prototype.hasOwnProperty.call(builtins, s.slice(5))) return true;
+  #|      return false;
+  #|    }
+  #|    function resolveFromNodeModulePaths(paths, spec) {
+  #|      for (const p of paths) {
+  #|        if (!p) continue;
+  #|        const found = tryResolveFile(pathMod.dirname(String(p)), spec, false);
+  #|        if (found) return found;
+  #|      }
+  #|      return null;
+  #|    }
+  #|    function nativeResolveCjs(request, parent, isMain, options) {
+  #|      const spec = String(request);
+  #|      if (isBuiltinSpec(spec)) return spec;
+  #|      const parentFile = parent && parent.filename ? String(parent.filename) : defaultBaseDir;
+  #|      const parentDir = rawFsIsDir(parentFile) === 'true' ? parentFile : pathMod.dirname(parentFile);
+  #|      const searchPaths = options && Array.isArray(options.paths) ? options.paths : (parent && Array.isArray(parent.paths) && parent.paths.length > 0 ? parent.paths : nodeModulePaths(parentDir));
+  #|      let found = null;
+  #|      if (spec.startsWith('/') || spec.startsWith('./') || spec.startsWith('../') || spec === '.' || spec === '..' || spec.startsWith('#')) {
+  #|        found = tryResolveFile(parentDir, spec, false);
+  #|      } else {
+  #|        found = resolveFromNodeModulePaths(searchPaths, spec);
+  #|        if (!found) found = tryResolveFile(parentDir, spec, false);
+  #|      }
+  #|      if (found) return found;
+  #|      const err = new Error(`Cannot find module '${spec}' from '${parentFile}'`);
+  #|      err.code = 'MODULE_NOT_FOUND';
+  #|      throw err;
+  #|    }
+  #|    function ModuleCtor(id) {
+  #|      this.id = id ? String(id) : '.';
+  #|      this.path = id ? pathMod.dirname(String(id)) : '';
+  #|      this.exports = {};
+  #|      this.filename = id ? String(id) : '';
+  #|      this.loaded = false;
+  #|      this.parent = undefined;
+  #|      this.children = [];
+  #|      this.paths = [];
+  #|    }
+  #|    ModuleCtor._nodeModulePaths = nodeModulePaths;
+  #|    ModuleCtor._resolveFilename = nativeResolveCjs;
+  #|    ModuleCtor._cache = moduleCache;
+  #|    ModuleCtor.builtinModules = Object.keys(builtins);
+  #|    ModuleCtor.isBuiltin = isBuiltinSpec;
+  #|    function esmResolveResult(parentURL, spec, isImport) {
+  #|      if (isBuiltinSpec(spec)) return { url: 'node:' + String(spec).replace(/^node:/, ''), format: 'builtin' };
+  #|      let baseDir = defaultBaseDir;
+  #|      const pu = parentURL ? String(parentURL) : '';
+  #|      if (pu.startsWith('file://')) {
+  #|        const p = fileURLToPath(pu);
+  #|        baseDir = rawFsIsDir(p) === 'true' ? p : pathMod.dirname(p);
+  #|      } else if (pu.startsWith('/')) {
+  #|        baseDir = rawFsIsDir(pu) === 'true' ? pu : pathMod.dirname(pu);
+  #|      }
+  #|      const found = resolveFile(baseDir, String(spec), isImport);
+  #|      const fmt = found.endsWith('.json') ? 'json' : (isEsmFile(found) ? 'module' : 'commonjs');
+  #|      return { url: pathToFileURL(found).href, format: fmt };
+  #|    }
+  #|    function nativeResolveSync(parentURL, request) {
+  #|      const reqObj = request && typeof request === 'object' ? request : { specifier: String(request || '') };
+  #|      return esmResolveResult(parentURL, String(reqObj.specifier), true);
+  #|    }
+  #|    function defaultEsmResolve(specifier, context) {
+  #|      return esmResolveResult(context && context.parentURL ? context.parentURL : undefined, String(specifier), true);
+  #|    }
+  #|    function makeRequire(dir, filename, parentMod) {
+  #|      const parentFile = filename || pathMod.join(dir, '__emoon_require__.js');
+  #|      const basePaths = nodeModulePaths(pathMod.dirname(parentFile));
+  #|      const makeParent = () => ({ id: parentFile, filename: parentFile, paths: basePaths, parent: parentMod ? parentMod.parent : undefined });
   #|      const req = (spec) => {
   #|        if (Object.prototype.hasOwnProperty.call(builtins, spec)) return builtins[spec];
-  #|        return loadModule(resolveFile(dir, spec, false));
+  #|        const resolved = ModuleCtor._resolveFilename(spec, makeParent(), false, undefined);
+  #|        if (Object.prototype.hasOwnProperty.call(builtins, resolved)) return builtins[resolved];
+  #|        return loadModule(resolved);
   #|      };
   #|      req._import = (spec) => {
   #|        if (Object.prototype.hasOwnProperty.call(builtins, spec)) return builtins[spec];
-  #|        return loadModule(resolveFile(dir, spec, true));
+  #|        const res = esmLoader.resolveSync(pathToFileURL(parentFile).href, { specifier: spec, attributes: {} });
+  #|        if (res && res.format === 'builtin') return builtins[spec];
+  #|        return loadModule(fileURLToPath(res.url));
   #|      };
   #|      req.resolve = (spec) => {
-  #|        if (Object.prototype.hasOwnProperty.call(builtins, spec)) return spec;
-  #|        return resolveFile(dir, spec, false);
+  #|        if (isBuiltinSpec(spec)) return spec;
+  #|        return ModuleCtor._resolveFilename(spec, makeParent(), false, undefined);
   #|      };
   #|      req.resolve.paths = (spec) => {
-  #|        if (Object.prototype.hasOwnProperty.call(builtins, spec)) return null;
-  #|        return nodeModulePaths(dir);
+  #|        if (isBuiltinSpec(spec)) return null;
+  #|        return basePaths;
   #|      };
   #|      req.cache = moduleCache;
   #|      Object.defineProperty(req, 'main', { enumerable: true, get: () => mainModule });
@@ -365,17 +443,24 @@ fn heme_main_module_loader_js() -> String {
   #|          mod.loaded = true;
   #|          return mod.exports;
   #|        }
-  #|        const localReq = makeRequire(dir);
+  #|        const localReq = makeRequire(dir, absPath, mod);
   #|        mod.require = localReq;
+  #|        mod.paths = nodeModulePaths(dir);
   #|        const esm = isEsmFile(absPath);
   #|        const t1 = trace ? nowMs() : 0;
   #|        if (trace && (traceThis || src.length > 65536)) rawStderr(`EMOON_PROFILE module.read file=${absPath} bytes=${src.length} esm=${esm} ms=${Math.round(t1 - t0)}\n`);
   #|        if (esm) {
   #|          const modUrl = pathToFileURL(absPath).href;
   #|          const code = transformEsm(src, modUrl, isEntry);
+  #|          if (envObj.EMOON_ESM_DEBUG === '1') rawStderr(`EMOON_ESM_DEBUG ${absPath}\n${code}\n`);
   #|          Object.defineProperty(mod.exports, '__esModule', { value: true });
   #|          Object.defineProperty(mod.exports, ESM_NAMESPACE_TAG, { value: true });
-  #|          const importSync = (_parentUrl, spec) => wrapEsmNamespace(localReq._import(spec));
+  #|          const importSync = (_parentUrl, spec) => {
+  #|            if (Object.prototype.hasOwnProperty.call(builtins, spec)) return wrapEsmNamespace(builtins[spec]);
+  #|            const res = esmLoader.resolveSync(_parentUrl || modUrl, { specifier: spec, attributes: {} });
+  #|            if (res && res.format === 'builtin') return wrapEsmNamespace(builtins[spec]);
+  #|            return wrapEsmNamespace(loadModule(fileURLToPath(res.url)));
+  #|          };
   #|          const importAsync = (_parentUrl, spec) => Promise.resolve().then(() => importSync(_parentUrl, spec));
   #|          let fn;
   #|          let isAsyncEsm = false;
@@ -444,12 +529,59 @@ fn heme_main_module_loader_js() -> String {
   #|      },
   #|      createRequire: (fromPath) => {
   #|        const base = fromPath && String(fromPath).startsWith('file://') ? fileURLToPath(fromPath) : String(fromPath || defaultBaseDir);
-  #|        const dir = rawFsIsDir(base) === 'true' ? base : pathMod.dirname(base);
-  #|        return makeRequire(dir);
+  #|        if (rawFsIsDir(base) === 'true') return makeRequire(base, pathMod.join(base, '__emoon_require__.js'), undefined);
+  #|        return makeRequire(pathMod.dirname(base), base, undefined);
   #|      },
   #|    };
   #|    builtins.module = moduleMod;
   #|    builtins['node:module'] = moduleMod;
+  #|    const esmLoader = {
+  #|      getOrCreateModuleJob: function () { return undefined; },
+  #|      resolveSync: nativeResolveSync,
+  #|      resolve: function (request, parent) { return Promise.resolve(nativeResolveSync(parent, request)); },
+  #|      import: function (specifier, parentURL, attributes) {
+  #|        return Promise.resolve().then(() => {
+  #|          const spec = String(specifier);
+  #|          if (Object.prototype.hasOwnProperty.call(builtins, spec)) return wrapEsmNamespace(builtins[spec]);
+  #|          const res = esmLoader.resolveSync(parentURL, { specifier: spec, attributes: attributes || {} });
+  #|          if (res && res.format === 'builtin') return wrapEsmNamespace(builtins[spec]);
+  #|          return loadModule(fileURLToPath(res.url));
+  #|        });
+  #|      },
+  #|    };
+  #|    function getInternalBuiltin(id) {
+  #|      switch (String(id)) {
+  #|        case 'internal/modules/esm/loader': return { getOrInitializeCascadedLoader: () => esmLoader };
+  #|        case 'internal/modules/cjs/loader': return { Module: ModuleCtor };
+  #|        case 'internal/modules/helpers': return { getCjsConditions: () => new Set(['node', 'require', 'default']) };
+  #|        case 'internal/modules/esm/utils': return { getDefaultConditions: () => new Set(['node', 'import', 'default']) };
+  #|        case 'internal/modules/esm/resolve': return { defaultResolve: defaultEsmResolve };
+  #|        default: {
+  #|          const err = new Error(`Cannot find builtin module '${id}'`);
+  #|          err.code = 'MODULE_NOT_FOUND';
+  #|          throw err;
+  #|        }
+  #|      }
+  #|    }
+  #|    for (const internalId of ['internal/modules/esm/loader', 'internal/modules/cjs/loader', 'internal/modules/helpers', 'internal/modules/esm/utils', 'internal/modules/esm/resolve']) {
+  #|      builtins[internalId] = getInternalBuiltin(internalId);
+  #|    }
+  #|    builtins['node-addon-require-builtin'] = { requireBuiltin: getInternalBuiltin, isAllowedInternalId: () => false, getBindingInfo: () => ({ backend: 'emoon-heme-shim' }) };
+  #|    globalThis.__emoonMetaInfo = function (url, main) {
+  #|      const u = String(url || '');
+  #|      let filename = u;
+  #|      try { filename = u.startsWith('file://') ? fileURLToPath(u) : u; } catch (_e) { filename = u; }
+  #|      return {
+  #|        url: u,
+  #|        main: Boolean(main),
+  #|        filename: filename,
+  #|        dirname: filename ? pathMod.dirname(filename) : '',
+  #|        resolve: function (spec) {
+  #|          const res = esmLoader.resolveSync(u, { specifier: String(spec), attributes: {} });
+  #|          return res && res.url ? res.url : String(spec);
+  #|        },
+  #|      };
+  #|    };
   #|    return { loadModule, makeRequire, resolveFile };
   #|  }
   #|

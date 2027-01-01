@@ -2684,7 +2684,7 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    postMessage(data) {
     #|      const peer = this._peer;
     #|      if (peer && typeof peer.onmessage === 'function') {
-    #|        Promise.resolve().then(() => peer.onmessage({ data }));
+    #|        setTimeout(() => { if (typeof peer.onmessage === 'function') peer.onmessage({ data }); }, 0);
     #|      }
     #|    }
     #|  }
@@ -2715,6 +2715,7 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|  class ResizeObserver {
     #|    constructor(cb) { this._cb = cb; this._targets = new Map(); }
     #|    observe(el, options) {
+    #|      liveSnapshot = null;
     #|      const box = options?.box === 'border-box' ? 'border-box' : 'content-box';
     #|      observers.add(this);
     #|      if (this._targets.get(el)?.box !== box) {
@@ -2722,8 +2723,8 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|        if (el.isConnected) queuedSize = true;
     #|      }
     #|    }
-    #|    unobserve(el) { this._targets.delete(el); if (!this._targets.size) observers.delete(this); }
-    #|    disconnect() { this._targets.clear(); observers.delete(this); }
+    #|    unobserve(el) { liveSnapshot = null; this._targets.delete(el); if (!this._targets.size) observers.delete(this); }
+    #|    disconnect() { liveSnapshot = null; this._targets.clear(); observers.delete(this); }
     #|  }
     #|  g.__emoonDeliverSizes = rows => {
     #|    const measured = new Map();
@@ -3498,11 +3499,43 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|    getEntriesByName: () => [],
     #|    getEntriesByType: () => [],
     #|  };
-    #|  g.console = g.console || {
-    #|    log() {}, info() {}, warn() {}, error() {}, debug() {}, trace() {},
+    #|  if (!g.console || typeof g.console !== 'object') g.console = {};
+    #|  for (const __lvl of ['log', 'info', 'warn', 'error', 'debug', 'trace']) {
+    #|    if (typeof g.console[__lvl] !== 'function') g.console[__lvl] = function() {};
+    #|  }
+    #|  const hostLog = typeof g.__emoonRendererLog === 'function' ? g.__emoonRendererLog : null;
+    #|  if (hostLog) {
+    #|    const fmtArg = (a) => {
+    #|      if (typeof a === 'string') return a;
+    #|      if (a && typeof a === 'object') {
+    #|        if (typeof a.stack === 'string' && a.stack) return a.stack;
+    #|        if (typeof a.message === 'string' && (typeof a.name === 'string' || a instanceof Error)) return (a.name ? a.name + ': ' : '') + a.message;
+    #|        try { const s = JSON.stringify(a); if (s !== undefined && s !== '{}') return s; } catch (_) {}
+    #|      }
+    #|      return String(a);
+    #|    };
+    #|    for (const level of ['log', 'info', 'warn', 'error', 'debug', 'trace']) {
+    #|      g.console[level] = function(...args) {
+    #|        try { hostLog(level + '\t' + args.map(fmtArg).join(' ')); } catch (_) {}
+    #|      };
+    #|    }
+    #|  }
+    #|  const rafTimers = new Map();
+    #|  let rafNextId = 1;
+    #|  g.requestAnimationFrame = (cb) => {
+    #|    if (typeof cb !== 'function') throw new TypeError('requestAnimationFrame callback must be a function');
+    #|    const rid = rafNextId++;
+    #|    const handle = setTimeout(() => {
+    #|      rafTimers.delete(rid);
+    #|      try { cb(Date.now()); } catch (e) { try { g.console.error(e); } catch (_) {} }
+    #|    }, 16);
+    #|    rafTimers.set(rid, handle);
+    #|    return rid;
     #|  };
-    #|  g.requestAnimationFrame = (cb) => { Promise.resolve().then(() => cb(Date.now())); return 1; };
-    #|  g.cancelAnimationFrame = () => {};
+    #|  g.cancelAnimationFrame = (rid) => {
+    #|    const handle = rafTimers.get(rid);
+    #|    if (handle !== undefined) { rafTimers.delete(rid); clearTimeout(handle); }
+    #|  };
     #|  g.__emoonDispatchKey = (key, flags) => dispatchKeyboardKey(key, flags);
     #|  g.__emoonImeUpdate = (text) => dispatchImeUpdate(text);
     #|  g.__emoonImeCommit = (text) => dispatchImeCommit(text);
@@ -3515,6 +3548,9 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|  // Initial sheets are already collected by the host. Only live style
     #|  // nodes are present here. Rebuild in tree order, including removals.
     #|  let measuredViewport = false, viewportPending = false;
+    #|  let liveSnapshot = null;
+    #|  let liveSnapshotPointer = null;
+    #|  let liveSnapshotCount = 0;
     #|  g.__emoonLayoutSnapshot = (width, height) => {
     #|    const started = Date.now();
     #|    if (Number.isFinite(width) && Number.isFinite(height)) {
@@ -3529,8 +3565,23 @@ pub fn react19_dom_bootstrap_js() -> String {
     #|        g.dispatchEvent(new Event('resize'));
     #|      }
     #|    }
+    #|    const initNeeded = needsInitialSize();
+    #|    if (liveSnapshot && revision === published && !viewportPending && !initNeeded &&
+    #|        scrollRequests.size === 0 && pointer === liveSnapshotPointer &&
+    #|        (pendingMove === null || pendingMove === domRevision)) {
+    #|      pendingMove = null;
+    #|      const reused = { ...liveSnapshot, scrolls: [], pageMoved: false };
+    #|      if (__timerState.timers.size) reused.timerFrame = [started, __timerState.nextId - 1];
+    #|      else delete reused.timerFrame;
+    #|      if (g.__emoonLayoutDiag === true && liveSnapshotCount < 3) { liveSnapshotCount++; try { g.console.debug('layoutSnapshot reuse ms=' + (Date.now() - started) + ' html=' + liveSnapshot.html.length + ' timers=' + __timerState.timers.size); } catch (_) {} }
+    #|      return reused;
+    #|    }
     #|    const snapshot = layoutSnapshot(null);
     #|    if (__timerState.timers.size) snapshot.timerFrame = [started, __timerState.nextId - 1];
+    #|    liveSnapshot = snapshot;
+    #|    liveSnapshotPointer = pointer;
+    #|    liveSnapshotCount = 0;
+    #|    if (g.__emoonLayoutDiag === true) { try { g.console.debug('layoutSnapshot full ms=' + (Date.now() - started) + ' html=' + snapshot.html.length + ' styles=' + snapshot.styles.length + ' measures=' + snapshot.measures.length + ' timers=' + __timerState.timers.size + ' queued=' + queuedSize); } catch (_) {} }
     #|    return snapshot;
     #|  };
     #|  function layoutSnapshot(query, forceVisibility = true, uids = new Map()) {

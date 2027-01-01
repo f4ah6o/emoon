@@ -16,6 +16,8 @@ fn renderer_post_dom_hooks_js() -> String {
         ";\n" +
         renderer_lazy_dom_parser_hook_js() +
         ";\ndocument.readyState = 'loading';\n" +
+        renderer_abort_signal_hook_js() +
+        ";\n" +
         renderer_timer_wake_hook_js()
       let compacted = @heme_renderer.compact_js_source(combined)
       renderer_post_dom_hooks_cache.val = Some(compacted)
@@ -34,6 +36,46 @@ fn renderer_web_primitives_js() -> String {
       compacted
     }
   }
+}
+
+///|
+fn renderer_abort_signal_hook_js() -> String {
+  let s =
+    #|(() => {
+    #|  const g = globalThis;
+    #|  let AS, AC;
+    #|  try { AS = g.AbortSignal; AC = g.AbortController; } catch (e) { try { g.console.error('AbortSignal load failed: ' + String(e && e.message || e)); } catch (_) {} return; }
+    #|  try { if (g.console && typeof g.console.debug === 'function') g.console.debug('AbortSignal load: signal=' + typeof AS + ' any=' + (typeof AS === 'function' ? typeof AS.any : 'n/a') + ' controller=' + typeof AC); } catch (_) {}
+    #|  if (typeof AS !== 'function' || typeof AC !== 'function') return;
+    #|  if (typeof AS.any !== 'function') {
+    #|    AS.any = function(signals) {
+    #|      if (arguments.length === 0) throw new TypeError('AbortSignal.any requires 1 argument');
+    #|      if (signals === null || signals === undefined || typeof signals[Symbol.iterator] !== 'function') throw new TypeError('AbortSignal.any requires an iterable of AbortSignal objects');
+    #|      const sources = [];
+    #|      for (const s of signals) {
+    #|        if (!s || typeof s.aborted !== 'boolean' || typeof s.addEventListener !== 'function') throw new TypeError('AbortSignal.any item is not an AbortSignal');
+    #|        sources.push(s);
+    #|      }
+    #|      const ctrl = new AC();
+    #|      const abortWith = (reason) => { if (!ctrl.signal.aborted) { try { ctrl.abort(reason); } catch (_) { try { ctrl.abort(); } catch (_) {} } } };
+    #|      for (const s of sources) {
+    #|        if (ctrl.signal.aborted) break;
+    #|        if (s.aborted) { abortWith(s.reason); break; }
+    #|        s.addEventListener('abort', () => abortWith(s.reason), { once: true });
+    #|      }
+    #|      return ctrl.signal;
+    #|    };
+    #|  }
+    #|  if (typeof AS.timeout !== 'function') {
+    #|    AS.timeout = function(ms) {
+    #|      if (arguments.length === 0) throw new TypeError('AbortSignal.timeout requires 1 argument');
+    #|      const ctrl = new AC();
+    #|      setTimeout(() => { if (!ctrl.signal.aborted) { try { ctrl.abort(new Error('The operation timed out.')); } catch (_) { try { ctrl.abort(); } catch (_) {} } } }, Math.max(0, Number(ms) || 0));
+    #|      return ctrl.signal;
+    #|    };
+    #|  }
+    #|})();
+  s
 }
 
 ///|
@@ -151,8 +193,32 @@ fn renderer_crypto_digest_hook_js() -> String {
     #|(() => {
     #|  const hostSha256 = globalThis.__emoonRendererSha256Hex;
     #|  delete globalThis.__emoonRendererSha256Hex;
-    #|  if (typeof hostSha256 !== 'function') return;
+    #|  const hostRandomHex = globalThis.__emoonRendererRandomHex;
+    #|  delete globalThis.__emoonRendererRandomHex;
     #|  if (!globalThis.crypto || typeof globalThis.crypto !== 'object') globalThis.crypto = {};
+    #|  if (typeof hostRandomHex === 'function') {
+    #|    if (typeof globalThis.crypto.getRandomValues !== 'function') {
+    #|      globalThis.crypto.getRandomValues = (arr) => {
+    #|        if (!arr || !ArrayBuffer.isView(arr)) throw new TypeError('The "typedArray" argument must be an instance of TypedArray');
+    #|        if (arr instanceof DataView || arr instanceof Float32Array || arr instanceof Float64Array) throw new TypeError('The "typedArray" argument must be an integer TypedArray');
+    #|        const bytes = new Uint8Array(arr.buffer, arr.byteOffset, arr.byteLength);
+    #|        if (bytes.length === 0) return arr;
+    #|        const hex = String(hostRandomHex(String(bytes.length)) || '');
+    #|        if (hex.length !== bytes.length * 2) throw new Error('emoon: OS CSPRNG failed');
+    #|        for (let i = 0; i < bytes.length; i++) bytes[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16) & 0xff;
+    #|        return arr;
+    #|      };
+    #|    }
+    #|    if (typeof globalThis.crypto.randomUUID !== 'function') {
+    #|      globalThis.crypto.randomUUID = () => {
+    #|        const h = String(hostRandomHex('16') || '').toLowerCase();
+    #|        if (h.length !== 32) throw new Error('emoon: OS CSPRNG failed');
+    #|        const variant = ((parseInt(h.slice(16, 17), 16) & 3) | 8).toString(16);
+    #|        return h.slice(0, 8) + '-' + h.slice(8, 12) + '-4' + h.slice(13, 16) + '-' + variant + h.slice(17, 20) + '-' + h.slice(20, 32);
+    #|      };
+    #|    }
+    #|  }
+    #|  if (typeof hostSha256 !== 'function') return;
     #|  globalThis.crypto.__emoonDigest = (name, data) => {
     #|    if (name !== 'SHA-256') throw new Error('Unsupported digest algorithm: ' + name);
     #|    let view;
@@ -1547,6 +1613,17 @@ fn run_renderer(
     "globalThis.__emoonInputDiagEnabled=false;"
   }
   let diag = @env.get_env_var("EMOON_RENDERER_DIAGNOSTICS") == Some("1")
+  let renderer_console_enabled = @env.get_env_var("EMOON_RENDERER_CONSOLE") == Some("1")
+  let layout_diag_flag = if diag || renderer_console_enabled {
+    "globalThis.__emoonLayoutDiag=true;"
+  } else {
+    "globalThis.__emoonLayoutDiag=false;"
+  }
+  let ws_diag_flag = if @env.get_env_var("EMOON_IPC_DIAGNOSTICS") == Some("1") {
+    "globalThis.__emoonWsDiagEnabled=true;"
+  } else {
+    "globalThis.__emoonWsDiagEnabled=false;"
+  }
   // Advertise the extended page tuple only on a bridge that supplies it.
   // Keep the static DOM+WebPrimitives+SVG bootstrap identical to Preload so
   // CompiledScript AST caching eliminates repeated parsing across realms.
@@ -1559,6 +1636,18 @@ fn run_renderer(
         None => ""
       }
     }))
+    ignore(win.renderer_install_host_function("__emoonRendererRandomHex", fn(count_str) {
+      match @host_ffi.random_bytes_hex(parse_int_decimal(count_str)) {
+        Some(h) => h
+        None => ""
+      }
+    }))
+    if renderer_console_enabled {
+      ignore(win.renderer_install_host_function("__emoonRendererLog", fn(msg) {
+        println("emoon-renderer: " + msg)
+        ""
+      }))
+    }
     ignore(win.renderer_install_host_function("__emoonGetSvgParserJs", fn(_unused) {
       @electron_v2.svg_parser_js()
     }))
@@ -1567,13 +1656,14 @@ fn run_renderer(
     }))
   }
   match win.renderer_eval_script(
-    input_diag_flag + "globalThis.__emoonMeasureSnapshot.viewport=true;" +
+    input_diag_flag + layout_diag_flag + ws_diag_flag +
+    "globalThis.__emoonMeasureSnapshot.viewport=true;" +
     renderer_crypto_digest_hook_js(),
     "<renderer-flags>",
   ) {
     Ok(_) => ()
     Err(e) => {
-      if diag { println("emoon: renderer flags error: " + e) }
+      println("emoon: renderer flags error: " + e)
       return -7
     }
   }
@@ -1583,7 +1673,7 @@ fn run_renderer(
   ) {
     Ok(_) => ()
     Err(e) => {
-      if diag { println("emoon: renderer setup error: " + e) }
+      println("emoon: renderer setup error: " + e)
       return -7
     }
   }
@@ -1602,7 +1692,7 @@ fn run_renderer(
     ) {
       Ok(_) => ()
       Err(e) => {
-        if diag { println("emoon: renderer post-dom hooks error: " + e) }
+        println("emoon: renderer post-dom hooks error: " + e)
         return -7
       }
     }
@@ -1970,17 +2060,28 @@ fn dispatch_pointer_click(
   x : Double,
   y : Double,
 ) -> Unit {
+  let input_diag = @env.get_env_var("EMOON_INPUT_DIAGNOSTICS") == Some("1")
   let target = match rt.window_hit_test_id(window_id, x, y) {
     Ok(Some(target_id)) => target_id
     Ok(None) => ""
-    Err(_) => return
+    Err(e) => {
+      if input_diag { println("emoon: click-hit-error window=\{window_id} x=\{x} y=\{y} err=\{e}") }
+      return
+    }
   }
-  guard rt.windows.get(window_id) is Some(win) else { return }
+  guard rt.windows.get(window_id) is Some(win) else {
+    if input_diag { println("emoon: click-no-window window=\{window_id}") }
+    return
+  }
   let uid = if target.is_empty() { win.layout.wheel_target(x, y) } else { -1 }
   let script = "__emoonPointerClick(" +
     Json::string(target).stringify() +
     ",\{x},\{y},\{uid})"
-  guard win.renderer_eval_json(script, "<input>") == Some("true") else {
+  let click_result = win.renderer_eval_json(script, "<input>")
+  if input_diag {
+    println("emoon: click-dispatch window=\{window_id} x=\{x} y=\{y} target=\{target} uid=\{uid} result=\{click_result.unwrap_or("none")}")
+  }
+  guard click_result == Some("true") else {
     return
   }
   // Drain the heme microtask queue recursively in one checkpoint.
@@ -2025,6 +2126,7 @@ fn pump_renderer_timers(rt : @electron_v2.ElectronV2Runtime) -> Unit {
 /// Non-blocking UI pump invoked by the owner wait loop while Main runs.
 /// Handles real pointer/keyboard events from the `gpui.mbt` backend.
 fn pump_ui(rt : @electron_v2.ElectronV2Runtime) -> Unit {
+  let input_diag = @env.get_env_var("EMOON_INPUT_DIAGNOSTICS") == Some("1")
   pump_renderer_timers(rt)
   // Dispatch every key and its microtasks in order, but paint a queued burst
   // together. Flush before hit testing, switching windows, or returning to Main.
@@ -2033,6 +2135,12 @@ fn pump_ui(rt : @electron_v2.ElectronV2Runtime) -> Unit {
   let mut running = true
   while running {
     let next = rt.poll_event()
+    if input_diag {
+      match next {
+        Some(e) => println("emoon: native-event kind=\{e.kind} window=\{e.window_id} x=\{e.x} y=\{e.y} button=\{e.button}")
+        None => ()
+      }
+    }
     if pending is Some(id) {
       let continues = match next {
         Some(e) => e.kind == 3 && e.window_id == id && batch_size < 32
