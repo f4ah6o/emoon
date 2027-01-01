@@ -118,3 +118,18 @@ test('destructuring assignment target to imported binding throws and leaves expo
   assert.throws(() => exports.g([9]))
   assert.equal(imp.x, 5)
 })
+
+test('unbraced for-of body restores imported binding after the loop', () => {
+  const { out, exports } = mod("import { x } from './m.js'; export function f(list){ let s = 0; for (const { x } of list) s += x; return s + x; } export function g(list){ let s = 0; for (const [x] of list) s += x; return s + x; }", { './m.js': { x: 5 } })
+  assert.doesNotThrow(() => compile(out))
+  assert.equal(exports.f([{ x: 1 }, { x: 2 }]), 8)
+  assert.equal(exports.g([[1], [2]]), 8)
+})
+
+test('for loop with blocks in iterable/body and if-else body uses loop bindings', () => {
+  const { out, exports } = mod("import { x } from './m.js'; export function f(items){ const acc = []; for (const { x } of items.map(v => { return v; })) { acc.push(x); } return acc; } export function g(list, cond){ for (const { x } of list) if (cond) { return x; } else { return x + 1; } }", { './m.js': { x: 5 } })
+  assert.doesNotThrow(() => compile(out))
+  assert.deepEqual(exports.f([{ x: 1 }, { x: 2 }]), [1, 2])
+  assert.equal(exports.g([{ x: 3 }], true), 3)
+  assert.equal(exports.g([{ x: 3 }], false), 4)
+})

@@ -968,6 +968,87 @@ pub fn esm_transform_js() -> String {
     #|      while (p < n && (source[p] === ' ' || source[p] === '\t' || source[p] === '\r' || source[p] === '\n')) p++;
     #|      return source[p] === '=' && source[p + 1] !== '=' && source[p + 1] !== '>';
     #|    }
+    #|    function collectPatternBoundNames(src) {
+    #|      const names = new Set();
+    #|      const slen = src.length;
+    #|      function addRegionIds(start, end) {
+    #|        let q = start;
+    #|        while (q < end) {
+    #|          const c = src[q];
+    #|          if (c === '\'' || c === '"') { q = skipString(src, q); continue; }
+    #|          if (c === '`') { q = skipTemplate(src, q); continue; }
+    #|          if (c === '/' && src[q + 1] === '/') { q += 2; while (q < slen && src[q] !== '\n') q++; continue; }
+    #|          if (c === '/' && src[q + 1] === '*') { q += 2; while (q < slen && !(src[q] === '*' && src[q + 1] === '/')) q++; q += 2; continue; }
+    #|          if (isIdentChar(c) && !(c >= '0' && c <= '9')) {
+    #|            let e = q + 1; while (e < slen && isIdentChar(src[e])) e++;
+    #|            names.add(src.slice(q, e));
+    #|            q = e; continue;
+    #|          }
+    #|          q++;
+    #|        }
+    #|      }
+    #|      function regionEnd(openPos) {
+    #|        const open = src[openPos], close = open === '{' ? '}' : ']';
+    #|        let q = openPos + 1, depth = 1;
+    #|        while (q < slen) {
+    #|          const c = src[q];
+    #|          if (c === '\'' || c === '"') { q = skipString(src, q); continue; }
+    #|          if (c === '`') { q = skipTemplate(src, q); continue; }
+    #|          if (c === '/' && src[q + 1] === '/') { q += 2; while (q < slen && src[q] !== '\n') q++; continue; }
+    #|          if (c === '/' && src[q + 1] === '*') { q += 2; while (q < slen && !(src[q] === '*' && src[q + 1] === '/')) q++; q += 2; continue; }
+    #|          if (c === open) depth++;
+    #|          else if (c === close) { depth--; if (depth === 0) return q + 1; }
+    #|          q++;
+    #|        }
+    #|        return slen;
+    #|      }
+    #|      let i = 0;
+    #|      let pending = false;
+    #|      let funcPending = false;
+    #|      const afterParen = [];
+    #|      while (i < slen) {
+    #|        const c = src[i];
+    #|        if (c === ' ' || c === '\t' || c === '\r' || c === '\n') { i++; continue; }
+    #|        if (c === '\'' || c === '"') { i = skipString(src, i); continue; }
+    #|        if (c === '`') { i = skipTemplate(src, i); continue; }
+    #|        if (c === '/' && src[i + 1] === '/') { i += 2; while (i < slen && src[i] !== '\n') i++; continue; }
+    #|        if (c === '/' && src[i + 1] === '*') { i += 2; while (i < slen && !(src[i] === '*' && src[i + 1] === '/')) i++; i += 2; continue; }
+    #|        if (isIdentChar(c)) {
+    #|          let e = i + 1; while (e < slen && isIdentChar(src[e])) e++;
+    #|          const w = src.slice(i, e);
+    #|          if (w === 'const' || w === 'let' || w === 'var' || w === 'catch') pending = true;
+    #|          else if (w === 'function') funcPending = true;
+    #|          else if (w !== 'of' && w !== 'in' && w !== 'async') pending = pending && afterParen.length > 0 && afterParen[afterParen.length - 1] === 'P';
+    #|          i = e; continue;
+    #|        }
+    #|        if (c === '(') {
+    #|          let param = false;
+    #|          if (funcPending) { funcPending = false; param = true; }
+    #|          else if (parenFollowedByArrow(i)) param = true;
+    #|          afterParen.push(param ? 'P' : '(');
+    #|          if (param) pending = true;
+    #|          i++; continue;
+    #|        }
+    #|        if (c === ')') {
+    #|          const top = afterParen.pop();
+    #|          if (top === 'P') pending = false;
+    #|          i++; continue;
+    #|        }
+    #|        if (c === '{' || c === '[') {
+    #|          if (pending || matchingCloseFollowedByEquals(i)) {
+    #|            const end = regionEnd(i);
+    #|            addRegionIds(i + 1, end - 1);
+    #|            pending = false;
+    #|            i = end; continue;
+    #|          }
+    #|          i++; continue;
+    #|        }
+    #|        if (c === ';' || c === '}') pending = false;
+    #|        i++;
+    #|      }
+    #|      return names;
+    #|    }
+    #|    const patternBoundNames = collectPatternBoundNames(source);
     #|    function parenFollowedByArrow(openPos) {
     #|      let p = openPos + 1, depth = 1;
     #|      while (p < n) {
@@ -1094,7 +1175,7 @@ pub fn esm_transform_js() -> String {
     #|                } else if (rest.startsWith('{')) {
     #|                  const inner = rest.slice(1, rest.lastIndexOf('}'));
     #|                  for (const [orig, local] of parseSpecList(inner)) {
-    #|                    if (local !== 'default' && orig !== 'default' && !isShadowedName(local)) {
+    #|                    if (local !== 'default' && orig !== 'default' && !isShadowedName(local) && !patternBoundNames.has(local)) {
     #|                      liveImports[local] = { mvar: mvar, orig: orig };
     #|                    } else {
     #|                      repl += 'const ' + local + '=' + mvar + '[' + JSON.stringify(orig) + '];';
@@ -1114,7 +1195,7 @@ pub fn esm_transform_js() -> String {
     #|                    } else if (tail.startsWith('{')) {
     #|                      const inner = tail.slice(1, tail.lastIndexOf('}'));
     #|                      for (const [orig, local] of parseSpecList(inner)) {
-    #|                        if (local !== 'default' && orig !== 'default' && !isShadowedName(local)) {
+    #|                        if (local !== 'default' && orig !== 'default' && !isShadowedName(local) && !patternBoundNames.has(local)) {
     #|                          liveImports[local] = { mvar: mvar, orig: orig };
     #|                        } else {
     #|                          repl += 'const ' + local + '=' + mvar + '[' + JSON.stringify(orig) + '];';

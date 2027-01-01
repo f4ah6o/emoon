@@ -311,10 +311,12 @@ int32_t emoon_ffi_mkdir_mode(moonbit_bytes_t path, int32_t len, int32_t mode) {
   if (path == NULL || len <= 0) return -1;
   char* s = copy_cstr(path, len);
   if (!s) return -1;
+  size_t slen = strlen(s);
+  while (slen > 1 && s[slen - 1] == '/') s[--slen] = '\0';
   for (char* p = s + 1; *p; p++) {
     if (*p == '/') {
       *p = '\0';
-      if (mkdir(s, 0755) != 0 && errno != EEXIST) { free(s); return -1; }
+      if (mkdir(s, (mode_t)mode) != 0 && errno != EEXIST) { free(s); return -1; }
       *p = '/';
     }
   }
