@@ -1663,7 +1663,7 @@ fn run_renderer(
   ) {
     Ok(_) => ()
     Err(e) => {
-      if diag { println("emoon: renderer flags error: " + e) }
+      println("emoon: renderer flags error: " + e)
       return -7
     }
   }
@@ -1673,7 +1673,7 @@ fn run_renderer(
   ) {
     Ok(_) => ()
     Err(e) => {
-      if diag { println("emoon: renderer setup error: " + e) }
+      println("emoon: renderer setup error: " + e)
       return -7
     }
   }
@@ -1692,7 +1692,7 @@ fn run_renderer(
     ) {
       Ok(_) => ()
       Err(e) => {
-        if diag { println("emoon: renderer post-dom hooks error: " + e) }
+        println("emoon: renderer post-dom hooks error: " + e)
         return -7
       }
     }
