@@ -225,7 +225,8 @@ fn heme_main_module_loader_js() -> String {
   #|        if (pkg) {
   #|          const expFound = resolvePackageExportTarget(candBase, pkg, '.', isImport);
   #|          if (expFound) return expFound;
-  #|          const entryField = (isImport && typeof pkg.module === 'string' && pkg.module) ? pkg.module : (typeof pkg.main === 'string' && pkg.main ? pkg.main : null);
+  #|          // Node ignores the bundler-only "module" field and uses "main" for both import and require.
+  #|          const entryField = typeof pkg.main === 'string' && pkg.main ? pkg.main : null;
   #|          if (entryField) {
   #|            const mainBase = pathMod.resolve(candBase, entryField);
   #|            const mainTries = [mainBase, mainBase + '.js', mainBase + '.cjs', mainBase + '.mjs', mainBase + '.json', pathMod.join(mainBase, 'index.js'), pathMod.join(mainBase, 'index.cjs'), pathMod.join(mainBase, 'index.mjs'), pathMod.join(mainBase, 'index.json')];
@@ -304,6 +305,17 @@ fn heme_main_module_loader_js() -> String {
   #|      throw err;
   #|    }
   #|    let mainModule = null;
+  #|    function nodeModulePaths(startDir) {
+  #|      const out = [];
+  #|      let cur = pathMod.resolve(String(startDir || defaultBaseDir));
+  #|      while (true) {
+  #|        if (pathMod.basename(cur) !== 'node_modules') out.push(pathMod.join(cur, 'node_modules'));
+  #|        const parent = pathMod.dirname(cur);
+  #|        if (parent === cur) break;
+  #|        cur = parent;
+  #|      }
+  #|      return out;
+  #|    }
   #|    function makeRequire(dir) {
   #|      const req = (spec) => {
   #|        if (Object.prototype.hasOwnProperty.call(builtins, spec)) return builtins[spec];
@@ -316,6 +328,10 @@ fn heme_main_module_loader_js() -> String {
   #|      req.resolve = (spec) => {
   #|        if (Object.prototype.hasOwnProperty.call(builtins, spec)) return spec;
   #|        return resolveFile(dir, spec, false);
+  #|      };
+  #|      req.resolve.paths = (spec) => {
+  #|        if (Object.prototype.hasOwnProperty.call(builtins, spec)) return null;
+  #|        return nodeModulePaths(dir);
   #|      };
   #|      req.cache = moduleCache;
   #|      Object.defineProperty(req, 'main', { enumerable: true, get: () => mainModule });
@@ -330,10 +346,16 @@ fn heme_main_module_loader_js() -> String {
   #|      const t0 = trace ? nowMs() : 0;
   #|      const dir = pathMod.dirname(absPath);
   #|      const mod = { exports: {}, filename: absPath, id: absPath, loaded: false, children: [], paths: [] };
+  #|      const isEntry = !mainModule;
   #|      if (!mainModule) mainModule = mod;
   #|      moduleCache[absPath] = mod;
   #|      try {
   #|        if (traceThis) rawStderr(`EMOON_PROFILE module.begin file=${absPath}\n`);
+  #|        if (absPath.endsWith('.node')) {
+  #|          const e = new Error(`Cannot load native addon '${absPath}' without Node-API addon support`);
+  #|          e.code = 'ERR_DLOPEN_FAILED';
+  #|          throw e;
+  #|        }
   #|        const src = fsMod.readFileSync(absPath, 'utf8');
   #|        if (absPath.endsWith('.json')) {
   #|          mod.exports = JSON.parse(src);
@@ -347,7 +369,7 @@ fn heme_main_module_loader_js() -> String {
   #|        if (trace && (traceThis || src.length > 65536)) rawStderr(`EMOON_PROFILE module.read file=${absPath} bytes=${src.length} esm=${esm} ms=${Math.round(t1 - t0)}\n`);
   #|        if (esm) {
   #|          const modUrl = pathToFileURL(absPath).href;
-  #|          const code = transformEsm(src, modUrl);
+  #|          const code = transformEsm(src, modUrl, isEntry);
   #|          Object.defineProperty(mod.exports, '__esModule', { value: true });
   #|          Object.defineProperty(mod.exports, ESM_NAMESPACE_TAG, { value: true });
   #|          const importSync = (_parentUrl, spec) => wrapEsmNamespace(localReq._import(spec));
@@ -389,6 +411,11 @@ fn heme_main_module_loader_js() -> String {
   #|    }
   #|    const moduleMod = {
   #|      builtinModules: Object.keys(builtins),
+  #|      isBuiltin: (spec) => {
+  #|        const name = String(spec || '');
+  #|        return Object.prototype.hasOwnProperty.call(builtins, name) ||
+  #|          (name.startsWith('node:') && Object.prototype.hasOwnProperty.call(builtins, name.slice(5)));
+  #|      },
   #|      createRequire: (fromPath) => {
   #|        const base = fromPath && String(fromPath).startsWith('file://') ? fileURLToPath(fromPath) : String(fromPath || defaultBaseDir);
   #|        const dir = rawFsIsDir(base) === 'true' ? base : pathMod.dirname(base);

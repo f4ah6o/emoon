@@ -695,10 +695,59 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|    return (...args) => new Promise((res, rej) => fn(...args, (e, v) => (e ? rej(e) : res(v))));
         #|  }
         #|  utilPromisify.custom = promisifyCustom;
+        #|  function utilParseArgs(config = {}) {
+        #|    const argv = Array.isArray(config.args) ? config.args.map(String) : (globalThis.process ? globalThis.process.argv.slice(2) : []);
+        #|    const options = config.options || {};
+        #|    const strict = config.strict !== false;
+        #|    const allowPositionals = Boolean(config.allowPositionals);
+        #|    const values = Object.create(null);
+        #|    const positionals = [];
+        #|    for (let i = 0; i < argv.length; i++) {
+        #|      const arg = argv[i];
+        #|      if (arg === '--') { positionals.push(...argv.slice(i + 1)); break; }
+        #|      if (arg.startsWith('--') && arg.length > 2) {
+        #|        const eq = arg.indexOf('=');
+        #|        const name = eq >= 0 ? arg.slice(2, eq) : arg.slice(2);
+        #|        const inline = eq >= 0 ? arg.slice(eq + 1) : undefined;
+        #|        const opt = options[name];
+        #|        if (!opt) {
+        #|          if (strict) { const e = new Error(`Unknown option '--${name}'`); e.code = 'ERR_PARSE_ARGS_UNKNOWN_OPTION'; throw e; }
+        #|          continue;
+        #|        }
+        #|        let value = inline;
+        #|        if (opt.type === 'boolean') value = inline === undefined ? true : inline !== 'false';
+        #|        else if (value === undefined) {
+        #|          if (i + 1 >= argv.length) { const e = new Error(`Option '--${name}' argument missing`); e.code = 'ERR_PARSE_ARGS_INVALID_OPTION_VALUE'; throw e; }
+        #|          value = argv[++i];
+        #|        }
+        #|        if (opt.multiple) { if (!Array.isArray(values[name])) values[name] = []; values[name].push(value); }
+        #|        else values[name] = value;
+        #|      } else if (arg.startsWith('-') && arg.length > 1 && arg !== '-') {
+        #|        const name = arg.slice(1);
+        #|        const opt = options[name];
+        #|        if (!opt) {
+        #|          if (strict) { const e = new Error(`Unknown option '${arg}'`); e.code = 'ERR_PARSE_ARGS_UNKNOWN_OPTION'; throw e; }
+        #|          continue;
+        #|        }
+        #|        let value = true;
+        #|        if (opt.type !== 'boolean') {
+        #|          if (i + 1 >= argv.length) { const e = new Error(`Option '${arg}' argument missing`); e.code = 'ERR_PARSE_ARGS_INVALID_OPTION_VALUE'; throw e; }
+        #|          value = argv[++i];
+        #|        }
+        #|        if (opt.multiple) { if (!Array.isArray(values[name])) values[name] = []; values[name].push(value); }
+        #|        else values[name] = value;
+        #|      } else {
+        #|        if (!allowPositionals && strict) { const e = new Error(`Unexpected argument '${arg}'`); e.code = 'ERR_PARSE_ARGS_UNEXPECTED_POSITIONAL'; throw e; }
+        #|        positionals.push(arg);
+        #|      }
+        #|    }
+        #|    return { values, positionals };
+        #|  }
         #|  const utilMod = {
         #|    format: (...a) => a.map(formatArg).join(' '),
         #|    inspect: utilInspect,
         #|    promisify: utilPromisify,
+        #|    parseArgs: utilParseArgs,
         #|    callbackify: (fn) => (...args) => {
         #|      const cb = args.pop();
         #|      Promise.resolve().then(() => fn(...args)).then((v) => cb(null, v), (e) => cb(e));
@@ -901,8 +950,10 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|              }
         #|              nl = p.ipcBuf.indexOf('\n');
         #|            }
-        #|          } else {
+        #|          } else if (res[0] === 'E') {
         #|            p.closeIpc();
+        #|            break;
+        #|          } else {
         #|            break;
         #|          }
         #|        }

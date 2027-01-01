@@ -131,6 +131,8 @@ fn heme_main_node_builtins_core_js() -> String {
   #|        if (!m2) throw new TypeError(`Invalid URL: ${input}`);
   #|        this.protocol = m2[1].toLowerCase() + ':';
   #|        this.host = m2[3] || '';
+  #|        this.username = '';
+  #|        this.password = '';
   #|        const colon = this.host.lastIndexOf(':');
   #|        this.hostname = colon >= 0 ? this.host.slice(0, colon) : this.host;
   #|        this.port = colon >= 0 ? this.host.slice(colon + 1) : '';

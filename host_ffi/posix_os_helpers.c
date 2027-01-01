@@ -682,6 +682,8 @@ moonbit_bytes_t emoon_ffi_fd_read(int32_t fd, int32_t max_bytes) {
     return out;
   }
   if (max_bytes > 262144) max_bytes = 262144;
+  int fl = fcntl(fd, F_GETFL, 0);
+  if (fl >= 0) fcntl(fd, F_SETFL, fl | O_NONBLOCK);
   uint8_t* buf = (uint8_t*)malloc((size_t)max_bytes);
   if (!buf) {
     moonbit_bytes_t out = moonbit_make_bytes(1, 0);
