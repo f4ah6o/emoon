@@ -2517,7 +2517,9 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|    if (emoonPollTcpServers()) did = true;
         #|    return did;
         #|  };
-        #|  function startNativeHttp({ method = 'GET', url, headers = {}, body = null, timeoutMs = 30000, followRedirects = true, signal = null }) {
+        #|  // Node's global fetch has no 30s default timeout (undici's headers timeout is 300s).
+        #|  // Keep the same generous default so slow Host startup RPCs are not aborted.
+        #|  function startNativeHttp({ method = 'GET', url, headers = {}, body = null, timeoutMs = 300000, followRedirects = true, signal = null }) {
         #|    return new Promise((resolve, reject) => {
         #|      if (typeof rawHttpStart !== 'function') {
         #|        reject(unimplementedErr('native HTTP client'));
@@ -2544,13 +2546,13 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|        const b = toCryptoBuf(body);
         #|        bodyB64 = b.toString('base64');
         #|      }
-        #|      if (envObj.EMOON_IPC_DIAGNOSTICS === '1') console.error('emoon-http-start url=' + String(url) + ' timeoutMs=' + (Number(timeoutMs) || 30000));
+        #|      if (envObj.EMOON_IPC_DIAGNOSTICS === '1') console.error('emoon-http-start url=' + String(url) + ' timeoutMs=' + (Number(timeoutMs) || 300000));
         #|      const id = Number(rawHttpStart(JSON.stringify({
         #|        method: String(method || 'GET').toUpperCase(),
         #|        url: String(url),
         #|        headersJson: JSON.stringify(hdrObj),
         #|        bodyB64,
-        #|        timeoutMs: Number(timeoutMs) || 30000,
+        #|        timeoutMs: Number(timeoutMs) || 300000,
         #|        followRedirects: followRedirects !== false,
         #|      })));
         #|      if (!Number.isFinite(id) || id <= 0) {
