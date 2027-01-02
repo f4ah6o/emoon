@@ -90,6 +90,7 @@ jobs:
           node --test scripts/vrt/dom-shim.test.mjs scripts/vrt/esm-transform.test.mjs 2>&1 | tee "$REPORT_DIR/vrt-node-tests.log"
           node tests/acceptance/editable_keys.mjs > "$REPORT_DIR/editable-keys.log"
           node tests/acceptance/ime_bridge.mjs > "$REPORT_DIR/ime-bridge.log"
+          node tests/acceptance/fs_write_offsets.mjs > "$REPORT_DIR/fs-write-node.log"
           node --check scripts/record_dsh_heme_gifs_macos.mjs
           xcrun swiftc -O -o "$WORK_ROOT/tmp/emoon-macos-input" scripts/macos_recording/emoon-macos-input.swift
 
@@ -160,6 +161,7 @@ jobs:
           node scripts/audit_no_libnode.mjs --binary "$DSH_BIN" --out "$REPORT_DIR/audit-dsh-single-binary.json"
           node scripts/audit_no_cpp_runtime.mjs --binary "$DSH_BIN" --out "$REPORT_DIR/audit-dsh-no-cpp-runtime.json"
           node tests/acceptance/node_mode_reentry.mjs "$EMOON_BIN" 2>&1 | tee "$REPORT_DIR/node-mode-reentry.log"
+          ELECTRON_RUN_AS_NODE=1 "$EMOON_BIN" tests/acceptance/fs_write_offsets.mjs 2>&1 | tee "$REPORT_DIR/fs-write-emoon.log"
           node tests/acceptance/heme_run_as_node.mjs --binary "$EMOON_BIN" 2>&1 | tee "$REPORT_DIR/heme-run-as-node.log"
           node tests/acceptance/heme_builtins_m2.mjs --binary "$EMOON_BIN" 2>&1 | tee "$REPORT_DIR/heme-builtins.log"
           python3 - "$DSH_BIN" > "$REPORT_DIR/packed-node-mode.log" <<'PY'

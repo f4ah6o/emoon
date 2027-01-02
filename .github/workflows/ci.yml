@@ -132,6 +132,8 @@ jobs:
           node tests/acceptance/heme_builtins_m2.mjs --binary "$EMOON_BIN"
           node tests/acceptance/pr7_async_io_http_crypto_safestorage.mjs --binary "$EMOON_BIN"
           node tests/acceptance/node_mode_reentry.mjs "$EMOON_BIN"
+          node tests/acceptance/fs_write_offsets.mjs
+          ELECTRON_RUN_AS_NODE=1 "$EMOON_BIN" tests/acceptance/fs_write_offsets.mjs
           node tests/acceptance/preload_document.mjs
           node tests/acceptance/electron_virtual_module.mjs
           node tests/acceptance/web_request.mjs
@@ -209,4 +211,3 @@ jobs:
       - name: Verify Electron virtual module APIs
         run: |
           node tests/acceptance/electron_virtual_module.mjs
-

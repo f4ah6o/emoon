@@ -59,6 +59,7 @@ fn heme_main_bootstrap_prologue_js() -> String {
   #|  const rawFdStat = globalThis.__emoonMainFdStat;
   #|  const rawFdTruncate = globalThis.__emoonMainFdTruncate;
   #|  const rawFdPreadB64 = globalThis.__emoonMainFdPreadB64;
+  #|  const rawFdPwriteB64 = globalThis.__emoonMainFdPwriteB64;
   #|  const rawTcpListen = globalThis.__emoonMainTcpListen;
   #|  const rawTcpAccept = globalThis.__emoonMainTcpAccept;
   #|  const rawTcpListenerClose = globalThis.__emoonMainTcpListenerClose;
@@ -121,6 +122,7 @@ fn heme_main_bootstrap_prologue_js() -> String {
   #|  delete globalThis.__emoonMainFdStat;
   #|  delete globalThis.__emoonMainFdTruncate;
   #|  delete globalThis.__emoonMainFdPreadB64;
+  #|  delete globalThis.__emoonMainFdPwriteB64;
   #|  delete globalThis.__emoonMainTcpListen;
   #|  delete globalThis.__emoonMainTcpAccept;
   #|  delete globalThis.__emoonMainTcpListenerClose;
