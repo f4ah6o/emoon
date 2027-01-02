@@ -1,0 +1,91 @@
+{
+  "release": "v0.1.0-rc.3",
+  "sourceBuildRun": "https://github.com/f4ah6o/emoon/actions/runs/53223149770",
+  "binary": "emoon-dsh-heme-darwin-arm64",
+  "binarySha256": "8ec4fc843090929b511a7ed2ac50fc81a54e0b71933b894e70ffef3675c2c431",
+  "binaryBytes": 817050192,
+  "profilePatch": "scripts/dsh-heme-recording-profile.patch.yml (disposable HOME; DSH package unmodified)",
+  "note": "OS input via CGEvent; screenshots via screencapture -x -l; unmodified DSH package; disposable HOME with the documented profile patch.",
+  "timingsMs": {
+    "welcomeReadyMs": 72643,
+    "workspaceReadyMs": 160365,
+    "composerTypedMs": 166879,
+    "composerReplacedMs": 171404,
+    "settingsOpenMs": 173985,
+    "appearanceLightMs": 176145,
+    "settingsClosedMs": 178120,
+    "pluginsPageMs": 182983,
+    "pluginsListLoadedMs": 235970,
+    "pluginsReturnedMs": 241668,
+    "pluginDetailAttemptMs": 252467
+  },
+  "hostRoundTrips": {
+    "wsEventOpen": 1,
+    "wsEventMessageEvents": 16,
+    "hostWsRecvBytesEvents": 4,
+    "hostWsSendBytesEvents": 34,
+    "rendererWsRecvEvents": 0,
+    "rendererWsWriteFrameEvents": 0
+  },
+  "layoutsObserved": 50,
+  "workspaceEditorText": "replaced text",
+  "detailEvidence": {
+    "addPluginRowFound": true,
+    "detailDomLabelsObserved": true,
+    "renderedDiffRatio": 0.017064022578728463,
+    "renderedChanged": true,
+    "detailPagePainted": false,
+    "note": "Clicking Add plugin changes the rendered window (trust banner over the plugin list) and hidden Add-plugin DOM labels appear in diagnostics, but the plugin detail page itself is not painted. This is recorded as a known limitation, not as a rendered detail view."
+  },
+  "gifs": {
+    "emoon-dsh-settings-operation.gif": {
+      "width": 960,
+      "height": 553,
+      "frames": 39,
+      "bytes": 1275589,
+      "sha256": "21dc0e3421f6ecc5c1cfa65d89f366428e6bb9ffa79decf116f17ad355e09b3f",
+      "steps": [
+        "workspace-initial",
+        "composer-typed",
+        "composer-selected",
+        "composer-replaced",
+        "settings-open",
+        "appearance-light",
+        "settings-closed"
+      ]
+    },
+    "emoon-dsh-plugins-exploration.gif": {
+      "width": 960,
+      "height": 553,
+      "frames": 29,
+      "bytes": 1014082,
+      "sha256": "1b533bc0183551066b18717c40828172778e7572062928a70906f3738bd7c492",
+      "steps": [
+        "workspace",
+        "plugins-open",
+        "plugins-skeleton",
+        "plugins-list",
+        "back-to-main"
+      ]
+    }
+  },
+  "screenshots": [
+    "01-welcome.png",
+    "02-api-key.png",
+    "03-workspace-initial.png",
+    "04-composer-typed.png",
+    "05-composer-selected.png",
+    "06-composer-replaced.png",
+    "07-settings-open.png",
+    "08-settings-light.png",
+    "09-settings-closed.png",
+    "10-plugins-loading.png",
+    "11-plugins-list.png",
+    "12-plugins-returned-main.png",
+    "13-plugins-before-detail.png",
+    "14-plugins-before-add.png",
+    "15-plugin-detail-attempt.png",
+    "16-main-after-detail.png",
+    "17-final-workspace.png"
+  ]
+}
