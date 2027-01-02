@@ -10,9 +10,11 @@ test "heme_main_bootstrap_js is compacted and deterministically cached" {
   // Pre-PR3 uncompacted eager bootstrap was 115955 bytes. The Node-compat
   // shims added for the DSH bring-up (fs modes/chmod, AbortSignal.any,
   // getBuiltinModule, IPC/WS diagnostics) grew the compacted bootstrap to
-  // ~126 KB while the large extra builtins remain lazy-loaded. Keep a hard
+  // ~126 KB while the large extra builtins remain lazy-loaded. The Node fs
+  // writeSync/FileHandle positional write semantics (offset/length/padding,
+  // explicit pwrite positions, append handling) add a few KB. Keep a hard
   // ceiling with headroom so accidental eager growth is still caught.
-  assert_true(bytes.length() > 15000 && bytes.length() < 130000)
+  assert_true(bytes.length() > 15000 && bytes.length() < 150000)
   assert_eq(js, heme_main_bootstrap_js())
 }
 

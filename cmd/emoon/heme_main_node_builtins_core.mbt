@@ -841,6 +841,33 @@ fn heme_main_node_builtins_core_js() -> String {
   #|      isSymbolicLink: () => Boolean(raw.isSymbolicLink),
   #|    };
   #|  }
+  #|  function asByteView(data) {
+  #|    if (data instanceof Uint8Array) return data;
+  #|    if (data && typeof ArrayBuffer !== 'undefined' && ArrayBuffer.isView(data)) {
+  #|      return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+  #|    }
+  #|    return null;
+  #|  }
+  #|  function writeErrorFromResult(fd, r) {
+  #|    const codeNum = typeof r === 'string' && r.startsWith('err:') ? Number(r.slice(4)) : 0;
+  #|    const code = codeNum === 13 ? 'EACCES' : codeNum === 9 ? 'EBADF' : codeNum === 28 ? 'ENOSPC' : codeNum === 22 ? 'EINVAL' : 'EIO';
+  #|    const e = new Error(`${code}: write failed: fd ${fd}`);
+  #|    e.code = code;
+  #|    return e;
+  #|  }
+  #|  function pwriteAll(fd, position, bytes) {
+  #|    if (typeof rawFdPwriteB64 !== 'function') {
+  #|      const e = new Error('EIO: positional write is unavailable'); e.code = 'EIO'; throw e;
+  #|    }
+  #|    const r = rawFdPwriteB64(JSON.stringify([Number(fd), Number(position), encodeBase64Bytes(bytes)]));
+  #|    if (typeof r !== 'string' || !r.startsWith('ok:')) throw writeErrorFromResult(fd, r);
+  #|    return Number(r.slice(3));
+  #|  }
+  #|  function writeAllSequential(fd, bytes) {
+  #|    const r = rawFdWriteB64(JSON.stringify([Number(fd), encodeBase64Bytes(bytes)]));
+  #|    if (r !== 'true') { const e = new Error(`EIO: write failed: fd ${fd}`); e.code = 'EIO'; throw e; }
+  #|    return bytes.length;
+  #|  }
   #|  function rmRecursive(target, force) {
   #|    if (rawFsExists(target) !== 'true') {
   #|      if (force) return;
@@ -1017,18 +1044,45 @@ fn heme_main_node_builtins_core_js() -> String {
   #|      }
   #|      return Number(r.slice(3));
   #|    },
-  #|    writeSync: (fd, data) => {
+  #|    writeSync: (fd, data, offsetOrPosition, lengthOrEncoding, maybePosition) => {
+  #|      const numFd = Number(fd);
   #|      if (typeof data === 'string') {
-  #|        const r = rawFdWrite(JSON.stringify([Number(fd), data]));
-  #|        if (r !== 'true') { const e = new Error(`EIO: write failed: fd ${fd}`); e.code = 'EIO'; throw e; }
-  #|        return BufferImpl.byteLength(data);
+  #|        const position = offsetOrPosition === undefined ? null : offsetOrPosition;
+  #|        const encoding = typeof lengthOrEncoding === 'string' ? lengthOrEncoding : 'utf8';
+  #|        const bytes = BufferImpl.from(data, encoding);
+  #|        if (bytes.length === 0) return 0;
+  #|        if (position !== null && position !== undefined) {
+  #|          const pos = Number(position);
+  #|          if (!Number.isSafeInteger(pos) || pos < 0) throw new RangeError('position must be a non-negative safe integer');
+  #|          return pwriteAll(numFd, pos, bytes);
+  #|        }
+  #|        return writeAllSequential(numFd, bytes);
   #|      }
-  #|      if (data instanceof Uint8Array) {
-  #|        const r = rawFdWriteB64(JSON.stringify([Number(fd), encodeBase64Bytes(data)]));
-  #|        if (r !== 'true') { const e = new Error(`EIO: write failed: fd ${fd}`); e.code = 'EIO'; throw e; }
-  #|        return data.length;
+  #|      const view = asByteView(data);
+  #|      if (!view) throw new TypeError('writeSync: data must be a string, Buffer, TypedArray, or DataView');
+  #|      let offset = 0;
+  #|      let length = view.length;
+  #|      let position = null;
+  #|      if (offsetOrPosition && typeof offsetOrPosition === 'object' && typeof offsetOrPosition.byteLength !== 'number') {
+  #|        const opts = offsetOrPosition;
+  #|        offset = opts.offset === undefined ? 0 : Number(opts.offset);
+  #|        length = opts.length === undefined ? view.length - offset : Number(opts.length);
+  #|        position = opts.position === undefined ? null : opts.position;
+  #|      } else {
+  #|        offset = offsetOrPosition === undefined ? 0 : Number(offsetOrPosition);
+  #|        length = lengthOrEncoding === undefined ? view.length - offset : Number(lengthOrEncoding);
+  #|        position = maybePosition === undefined ? null : maybePosition;
   #|      }
-  #|      throw new Error('writeSync: unsupported data');
+  #|      if (!Number.isSafeInteger(offset) || offset < 0 || offset > view.length) throw new RangeError('offset out of range');
+  #|      if (!Number.isSafeInteger(length) || length < 0 || offset + length > view.length) throw new RangeError('length out of range');
+  #|      const slice = view.subarray(offset, offset + length);
+  #|      if (slice.length === 0) return 0;
+  #|      if (position !== null && position !== undefined) {
+  #|        const pos = Number(position);
+  #|        if (!Number.isSafeInteger(pos) || pos < 0) throw new RangeError('position must be a non-negative safe integer');
+  #|        return pwriteAll(numFd, pos, slice);
+  #|      }
+  #|      return writeAllSequential(numFd, slice);
   #|    },
   #|    fsyncSync: (fd) => {
   #|      if (rawFdSync(String(Number(fd))) !== 'true') { const e = new Error(`EINVAL: fsync failed: fd ${fd}`); e.code = 'EINVAL'; throw e; }
@@ -1094,7 +1148,7 @@ fn heme_main_node_builtins_core_js() -> String {
   #|  fsMod.access = fsAsyncWrap(fsMod.accessSync);
   #|  fsMod.exists = (p, cb) => { setTimeout(() => { if (typeof cb === 'function') cb(fsMod.existsSync(p)); }, 0); };
   #|  class FileHandleImpl {
-  #|    constructor(fd, path) { this.fd = fd; this._path = path; this._closed = false; this._position = 0; }
+  #|    constructor(fd, path, flags = 'r') { this.fd = fd; this._path = path; this._closed = false; this._position = 0; this._append = typeof flags === 'string' && flags[0] === 'a'; }
   #|    _ensure() { if (this._closed) { const e = new Error('EBADF: file handle is closed'); e.code = 'EBADF'; throw e; } }
   #|    async stat() {
   #|      this._ensure();
@@ -1104,30 +1158,75 @@ fn heme_main_node_builtins_core_js() -> String {
   #|    }
   #|    async read(buffer, offset = 0, length = undefined, position = null) {
   #|      this._ensure();
-  #|      if (!(buffer instanceof Uint8Array)) throw new TypeError('buffer must be a Uint8Array');
-  #|      const off = Number(offset) || 0;
-  #|      const len = length === undefined || length === null ? buffer.byteLength - off : Number(length);
-  #|      const pos = (position === null || position === undefined) ? this._position : Number(position);
+  #|      const view = asByteView(buffer);
+  #|      if (!view) throw new TypeError('buffer must be a Uint8Array, TypedArray, or DataView');
+  #|      const off = offset === undefined ? 0 : Number(offset);
+  #|      const len = length === undefined || length === null ? view.length - off : Number(length);
+  #|      if (!Number.isSafeInteger(off) || off < 0 || off > view.length) throw new RangeError('offset out of range');
+  #|      if (!Number.isSafeInteger(len) || len < 0 || off + len > view.length) throw new RangeError('length out of range');
+  #|      if (len === 0) return { bytesRead: 0, buffer };
+  #|      let pos;
+  #|      if (position === null || position === undefined) {
+  #|        pos = this._position;
+  #|      } else {
+  #|        pos = Number(position);
+  #|        if (!Number.isSafeInteger(pos) || pos < 0) throw new RangeError('position must be a non-negative safe integer');
+  #|      }
   #|      const res = typeof rawFdPreadB64 === 'function' ? rawFdPreadB64(JSON.stringify([Number(this.fd), pos, len])) : 'X';
   #|      if (typeof res !== 'string' || res.length === 0 || res[0] === 'X') { const e = new Error(`EIO: read failed: ${this._path}`); e.code = 'EIO'; throw e; }
   #|      if (res[0] === 'E') return { bytesRead: 0, buffer };
   #|      if (res[0] !== 'D') { const e = new Error(`EIO: read failed: ${this._path}`); e.code = 'EIO'; throw e; }
   #|      const bytes = BufferImpl.from(res.slice(1), 'base64');
-  #|      const n = Math.min(bytes.length, len, buffer.byteLength - off);
-  #|      for (let i = 0; i < n; i++) buffer[off + i] = bytes[i];
+  #|      const n = Math.min(bytes.length, len);
+  #|      view.set(bytes.subarray(0, n), off);
   #|      if (position === null || position === undefined) this._position = pos + n;
   #|      return { bytesRead: n, buffer };
   #|    }
-  #|    async write(data, position = null) {
+  #|    async write(data, offsetOrPosition, lengthOrEncoding, maybePosition) {
   #|      this._ensure();
   #|      let bytes;
-  #|      if (typeof data === 'string') bytes = BufferImpl.from(data, 'utf8');
-  #|      else if (data instanceof Uint8Array) bytes = data;
-  #|      else throw new TypeError('write: unsupported data');
-  #|      const r = rawFdWriteB64(JSON.stringify([Number(this.fd), encodeBase64Bytes(bytes)]));
-  #|      if (r !== 'true') { const e = new Error(`EIO: write failed: ${this._path}`); e.code = 'EIO'; throw e; }
-  #|      if (position === null || position === undefined) this._position += bytes.length;
-  #|      return { bytesWritten: bytes.length, buffer: bytes };
+  #|      let position = null;
+  #|      if (typeof data === 'string') {
+  #|        position = offsetOrPosition === undefined ? null : offsetOrPosition;
+  #|        const encoding = typeof lengthOrEncoding === 'string' ? lengthOrEncoding : 'utf8';
+  #|        bytes = BufferImpl.from(data, encoding);
+  #|      } else {
+  #|        const view = asByteView(data);
+  #|        if (!view) throw new TypeError('write: data must be a string, Buffer, TypedArray, or DataView');
+  #|        let offset = 0;
+  #|        let length = view.length;
+  #|        if (offsetOrPosition && typeof offsetOrPosition === 'object' && typeof offsetOrPosition.byteLength !== 'number') {
+  #|          offset = offsetOrPosition.offset === undefined ? 0 : Number(offsetOrPosition.offset);
+  #|          length = offsetOrPosition.length === undefined ? view.length - offset : Number(offsetOrPosition.length);
+  #|          position = offsetOrPosition.position === undefined ? null : offsetOrPosition.position;
+  #|        } else {
+  #|          offset = offsetOrPosition === undefined ? 0 : Number(offsetOrPosition);
+  #|          length = lengthOrEncoding === undefined ? view.length - offset : Number(lengthOrEncoding);
+  #|          position = maybePosition === undefined ? null : maybePosition;
+  #|        }
+  #|        if (!Number.isSafeInteger(offset) || offset < 0 || offset > view.length) throw new RangeError('offset out of range');
+  #|        if (!Number.isSafeInteger(length) || length < 0 || offset + length > view.length) throw new RangeError('length out of range');
+  #|        bytes = view.subarray(offset, offset + length);
+  #|      }
+  #|      if (bytes.length === 0) return { bytesWritten: 0, buffer: data };
+  #|      let written;
+  #|      if (position !== null && position !== undefined) {
+  #|        const pos = Number(position);
+  #|        if (!Number.isSafeInteger(pos) || pos < 0) throw new RangeError('position must be a non-negative safe integer');
+  #|        written = pwriteAll(this.fd, pos, bytes);
+  #|      } else if (this._append) {
+  #|        written = writeAllSequential(this.fd, bytes);
+  #|        try {
+  #|          const st = JSON.parse(rawFdStat(String(this.fd)));
+  #|          this._position = st && st.ok ? Number(st.size) || 0 : this._position + written;
+  #|        } catch {
+  #|          this._position += written;
+  #|        }
+  #|      } else {
+  #|        written = pwriteAll(this.fd, this._position, bytes);
+  #|        this._position += written;
+  #|      }
+  #|      return { bytesWritten: written, buffer: data };
   #|    }
   #|    async truncate(len = 0) {
   #|      this._ensure();
@@ -1135,13 +1234,11 @@ fn heme_main_node_builtins_core_js() -> String {
   #|    }
   #|    async writeFile(data, opts) {
   #|      this._ensure();
-  #|      let bytes;
-  #|      if (typeof data === 'string') bytes = BufferImpl.from(data, (opts && typeof opts === 'object' && opts.encoding) || 'utf8');
-  #|      else if (data instanceof Uint8Array) bytes = data;
-  #|      else bytes = BufferImpl.from(String(data == null ? '' : data), 'utf8');
-  #|      const r = rawFdWriteB64(JSON.stringify([Number(this.fd), encodeBase64Bytes(bytes)]));
-  #|      if (r !== 'true') { const e = new Error(`EIO: write failed: ${this._path}`); e.code = 'EIO'; throw e; }
-  #|      this._position += bytes.length;
+  #|      const enc = typeof opts === 'string' ? opts : (opts && typeof opts === 'object' && opts.encoding ? opts.encoding : 'utf8');
+  #|      if (typeof data === 'string') return this.write(data, null, enc);
+  #|      const view = asByteView(data);
+  #|      if (view) return this.write(view, 0, view.length, null);
+  #|      return this.write(String(data == null ? '' : data), null, enc);
   #|    }
   #|    async appendFile(data, opts) { return this.writeFile(data, opts); }
   #|    async readFile(opts) {
@@ -1176,7 +1273,7 @@ fn heme_main_node_builtins_core_js() -> String {
   #|    stat: async (p) => fsMod.statSync(p),
   #|    lstat: async (p) => fsMod.lstatSync(p),
   #|    realpath: async (p) => fsMod.realpathSync(p),
-  #|    open: async (p, flags = 'r', mode = 0o666) => new FileHandleImpl(fsMod.openSync(p, flags, mode), String(p)),
+  #|    open: async (p, flags = 'r', mode = 0o666) => new FileHandleImpl(fsMod.openSync(p, flags, mode), String(p), flags),
   #|    access: async (p) => { if (!fsMod.existsSync(p)) { const e = new Error(`ENOENT: ${p}`); e.code = 'ENOENT'; throw e; } },
   #|    opendir: async (p) => {
   #|      const items = fsMod.readdirSync(p);

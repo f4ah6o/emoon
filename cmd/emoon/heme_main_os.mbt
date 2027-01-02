@@ -809,6 +809,19 @@ fn install_heme_os_host_functions(
       _ => "X"
     }
   }))
+  ignore((realm.install_host_function)("__emoonMainFdPwriteB64", fn(req_json) {
+    match (try { @json.parse(req_json) } catch { _ => Json::null() }) {
+      Array([Number(fd_n, ..), Number(pos_n, ..), String(b64)]) => {
+        let r = @host_ffi.fd_pwrite_b64(fd_n.to_int(), pos_n.to_int64(), b64)
+        if r >= 0 {
+          "ok:" + r.to_string()
+        } else {
+          "err:" + (-r).to_string()
+        }
+      }
+      _ => "err:EINVAL"
+    }
+  }))
   ignore((realm.install_host_function)("__emoonMainTcpListen", fn(req_json) {
     match (try { @json.parse(req_json) } catch { _ => Json::null() }) {
       Object(obj) => {

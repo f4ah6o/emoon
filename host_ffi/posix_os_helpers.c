@@ -907,6 +907,76 @@ moonbit_bytes_t emoon_ffi_fd_pread_b64(int32_t fd, int64_t position, int32_t max
   return out;
 }
 
+/*
+ * Positional binary-safe write (pwrite) for Node fs.writeSync/FileHandle
+ * compatibility. Returns the number of bytes written, or a negative errno.
+ * The file offset is not modified by pwrite. The input is base64-encoded so
+ * arbitrary bytes cross the MoonBit string bridge unchanged.
+ */
+static int b64_val(unsigned char c);
+int32_t emoon_ffi_fd_pwrite_b64(int32_t fd, int64_t position, moonbit_bytes_t b64, int32_t len) {
+  if (fd < 3 || position < 0 || b64 == NULL || len < 0) return -EINVAL;
+  if (len == 0) return 0;
+  size_t cap = ((size_t)len * 3) / 4 + 4;
+  uint8_t* raw = (uint8_t*)malloc(cap);
+  if (!raw) return -ENOMEM;
+  size_t out_len = 0;
+  int quad[4];
+  int qn = 0;
+  for (int32_t i = 0; i < len; i++) {
+    unsigned char ch = (unsigned char)b64[i];
+    if (ch == '=') break;
+    int v = b64_val(ch);
+    if (v < 0) continue;
+    quad[qn++] = v;
+    if (qn == 4) {
+      raw[out_len++] = (uint8_t)((quad[0] << 2) | (quad[1] >> 4));
+      raw[out_len++] = (uint8_t)(((quad[1] & 0x0f) << 4) | (quad[2] >> 2));
+      raw[out_len++] = (uint8_t)(((quad[2] & 0x03) << 6) | quad[3]);
+      qn = 0;
+    }
+  }
+  if (qn == 2) {
+    raw[out_len++] = (uint8_t)((quad[0] << 2) | (quad[1] >> 4));
+  } else if (qn == 3) {
+    raw[out_len++] = (uint8_t)((quad[0] << 2) | (quad[1] >> 4));
+    raw[out_len++] = (uint8_t)(((quad[1] & 0x0f) << 4) | (quad[2] >> 2));
+  }
+  size_t off = 0;
+  int32_t rc = 0;
+  uint64_t deadline = monotonic_ms() + 5000ULL;
+  while (off < out_len) {
+    ssize_t w = pwrite(fd, raw + off, out_len - off, (off_t)(position + (int64_t)off));
+    if (w > 0) {
+      off += (size_t)w;
+    } else if (w < 0 && errno == EINTR) {
+      continue;
+    } else if (w < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+      uint64_t now = monotonic_ms();
+      if (now >= deadline) {
+        rc = -EIO;
+        break;
+      }
+      int wait_ms = (int)(deadline - now);
+      if (wait_ms > 200) wait_ms = 200;
+      struct pollfd pfd;
+      pfd.fd = fd;
+      pfd.events = POLLOUT;
+      pfd.revents = 0;
+      int pr = poll(&pfd, 1, wait_ms);
+      if (pr < 0 && errno != EINTR) {
+        rc = -errno;
+        break;
+      }
+    } else {
+      rc = w < 0 ? -errno : -EIO;
+      break;
+    }
+  }
+  free(raw);
+  return rc == 0 ? (int32_t)off : rc;
+}
+
 moonbit_bytes_t emoon_ffi_readlink_path(moonbit_bytes_t path, int32_t len) {
   if (path == NULL || len <= 0) {
     moonbit_bytes_t out = moonbit_make_bytes(1, 0);

@@ -305,6 +305,10 @@ extern "C" fn c_fd_stat_json(fd : Int) -> Bytes = "emoon_ffi_fd_stat_json"
 extern "C" fn c_fd_pread_b64(fd : Int, position : Int64, max_bytes : Int) -> Bytes = "emoon_ffi_fd_pread_b64"
 
 ///|
+#borrow(b64)
+extern "C" fn c_fd_pwrite_b64(fd : Int, position : Int64, b64 : Bytes, len : Int) -> Int = "emoon_ffi_fd_pwrite_b64"
+
+///|
 #borrow(path)
 extern "C" fn c_readlink_path(path : Bytes, len : Int) -> Bytes = "emoon_ffi_readlink_path"
 
@@ -378,6 +382,13 @@ pub fn fd_stat_json(fd : Int) -> String {
 pub fn fd_pread_b64(fd : Int, position : Int64, max_bytes : Int) -> String {
   let res = c_fd_pread_b64(fd, position, max_bytes)
   @utf8.decode_lossy(res[:])
+}
+
+///|
+/// Positional write (pwrite); returns bytes written, or a negative errno.
+pub fn fd_pwrite_b64(fd : Int, position : Int64, b64 : String) -> Int {
+  let b = @utf8.encode(b64)
+  c_fd_pwrite_b64(fd, position, b, b.length())
 }
 
 ///|
