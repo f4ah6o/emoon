@@ -10,6 +10,7 @@ done
 [[ ! -d $3 && ! -L $3 && ! $3 -ef $1 && ! $3 -ef $helper ]] || exit 1
 work=$(mktemp -d "${EMOON_PACK_TMPDIR:-/tmp}/emoon-pack.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
+node "$(dirname "$0")/precompile_esm.mjs" "$2" --manifest "$(dirname "$0")/esm_cache_manifest.txt"
 python3 "$root/payload.py" "$1" "$2" "$work/data"
 xcrun clang -arch arm64 -Os -Wall "$root/launcher.c" -Wl,-sectcreate,__DATA_CONST,__emoon,"$work/data" -o "$work/app"
 /usr/bin/codesign --force --sign - "$work/app"
