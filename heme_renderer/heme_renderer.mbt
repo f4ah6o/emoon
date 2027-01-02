@@ -1752,24 +1752,7 @@ pub fn create_heme_renderer_realm() -> Result[HemeRealm, String] {
       return false
     }
     try {
-      ctx.define_global_function(name, arity=1, fn(call) {
-        let arg_str = if call.args.length() > 0 {
-          match call.args[0] {
-            String(s) => s
-            Undefined => ""
-            Null => "null"
-            other =>
-              try {
-                call.ctx.format_value(other)
-              } catch {
-                _ => ""
-              }
-          }
-        } else {
-          ""
-        }
-        @engine.JsValue::String(handler(arg_str))
-      })
+      ctx.register_host_string_fn(name, fn(arg) { handler(arg) })
       if !installed_host_fn_names.contains(name) {
         installed_host_fn_names.set(name, true)
         live_host_functions.val += 1
@@ -1975,18 +1958,10 @@ pub fn create_heme_renderer_realm() -> Result[HemeRealm, String] {
             @engine.EngineError(e) => return Err(format_engine_error(e))
           }
       }
-      let js_args = args.map(fn(s) { @engine.JsValue::String(s) })
       try {
-        match ctx.call_function(fn_h, js_args) {
-          Undefined => Ok(None)
-          Null => Ok(Some("null"))
-          Boolean(b) => Ok(Some(if b { "true" } else { "false" }))
-          Number(n) => Ok(Some(n.to_string()))
-          String(s) => Ok(Some(s))
-          other => {
-            release_if_handle(ctx, other)
-            Ok(None)
-          }
+        match ctx.call_function_str(fn_h, args) {
+          Some(s) => Ok(Some(s))
+          None => Ok(None)
         }
       } catch {
         @engine.EngineError(e) => Err(format_engine_error(e))
