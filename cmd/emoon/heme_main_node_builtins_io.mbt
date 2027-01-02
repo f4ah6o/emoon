@@ -1461,6 +1461,15 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|        hdrs[k] = this._headers[k];
         #|        names[k] = this._headerNames[k] || k;
         #|      }
+        #|      // emoon's zlib shim has no raw deflate/inflate streams, so never
+        #|      // negotiate WebSocket extensions. Without this the DSH Host's ws
+        #|      // server enables permessage-deflate for the desktop main client
+        #|      // and throws `zlib.createDeflateRaw is not a function`, dropping
+        #|      // the compressed message (observed as a Linux boot timeout).
+        #|      if (hdrs['upgrade'] && String(hdrs['upgrade']).toLowerCase() === 'websocket') {
+        #|        delete hdrs['sec-websocket-extensions'];
+        #|        delete names['sec-websocket-extensions'];
+        #|      }
         #|      if (!hdrs['host']) {
         #|        const defPort = this.protocol === 'https:' ? 443 : 80;
         #|        const hostFmt = (this.host.includes(':') && !this.host.startsWith('[')) ? `[${this.host}]` : this.host;
