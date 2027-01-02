@@ -143,18 +143,18 @@ jobs:
           else
             DOC_NOTE="Post-build commits changed only README.md, docs/**, and the publish pipeline workflow (no runtime, DSH, packaging, or dependency files; build ${BUILD_SHA}, release-workflow commit ${GITHUB_SHA}); the release tag points at the verified build commit ${BUILD_SHA}."
           fi
-          cat > /tmp/release-notes.md <<EOF
+          cat > /tmp/release-notes.raw <<'EOF'
           > **Experimental Pre-release Disclaimer:** `emoon` is a personal hobby project, not a production-ready replacement for Electron.
           > This release packages unmodified [DeepSeek Harness Desktop](https://github.com/deepseek-ai/deepseek-harness) on the Pure MoonBit `f4ah6o/heme` standalone `emoon` runtime (macOS Apple Silicon arm64). Many Electron/browser APIs and rendering behaviors remain incomplete. See the limitations below and the bundled VERIFICATION.md.
 
           ## Demo GIFs (macOS arm64, real OS input)
 
-          - [Composer text entry/selection/replacement and Settings Appearance change](https://github.com/${GITHUB_REPOSITORY}/blob/main/docs/assets/emoon-macos-dsh-settings-operation.gif)
-          - [Plugins page exploration (list load and return)](https://github.com/${GITHUB_REPOSITORY}/blob/main/docs/assets/emoon-macos-dsh-plugins-exploration.gif)
+          - [Composer text entry/selection/replacement and Settings Appearance change](https://github.com/@GITHUB_REPOSITORY@/blob/main/docs/assets/emoon-macos-dsh-settings-operation.gif)
+          - [Plugins page exploration (list load and return)](https://github.com/@GITHUB_REPOSITORY@/blob/main/docs/assets/emoon-macos-dsh-plugins-exploration.gif)
 
           ## Assets
 
-          - **`emoon-dsh-heme-darwin-arm64`** (~${BIN_SIZE_MIB} MiB) — Self-extracting macOS arm64 single executable containing the unmodified DeepSeek Harness Desktop package. Ad-hoc signed (not notarized).
+          - **`emoon-dsh-heme-darwin-arm64`** (~@BIN_SIZE_MIB@ MiB) — Self-extracting macOS arm64 single executable containing the unmodified DeepSeek Harness Desktop package. Ad-hoc signed (not notarized).
           - **`SHA256SUMS.txt`** — SHA-256 checksums for every asset.
           - **`LICENSE-deepseek-harness.txt`**, **`LICENSE-heme.txt`**, **`LICENSE-bmoon.txt`**, **`LICENSE-gpui.txt`**, and **`THIRD_PARTY_NOTICES.txt`**.
           - **`VERIFICATION.md`** — Automated verification record: pinned revisions, audits, and cold/warm launch smoke results.
@@ -176,8 +176,8 @@ jobs:
           The unmodified DSH Desktop app is packaged as-is. With a brand-new default DSH profile, startup on the current pure-MoonBit JavaScript engine is very slow (the host can take minutes and the UI may not become interactive promptly). The verified operation run and the CI smoke test therefore used an isolated `HOME` with this profile patch:
 
           ```bash
-          mkdir -p "\$HOME/.dsh/profiles/desktop"
-          cp emoon-dsh-heme-profile.patch.yml "\$HOME/.dsh/profiles/desktop/cordis.patch.yml"
+          mkdir -p "$HOME/.dsh/profiles/desktop"
+          cp emoon-dsh-heme-profile.patch.yml "$HOME/.dsh/profiles/desktop/cordis.patch.yml"
           ```
 
           This patch only changes DSH's own profile configuration; DSH itself is not modified. It extends the gateway WebSocket heartbeat and disables optional client plugins that are not part of the verified flows. Disabling those plugins removes features from the UI (for example terminal/files/browser sidebars and some optional panels). To remove the patch later, delete `~/.dsh/profiles/desktop/cordis.patch.yml`. Use a disposable `HOME` if you want to avoid touching existing DSH data.
@@ -186,22 +186,32 @@ jobs:
 
           - Experimental project; not production-ready.
           - Slow startup and high CPU usage on large DSH client bundles; a fresh default profile may take several minutes to become interactive.
-          - DOM/CSS rendering is incomplete: some labels are clipped, and opening a plugin detail view does not paint correctly yet.
+          - DOM/CSS rendering is incomplete: some labels are clipped, and opening the Add plugin detail page does not paint the detail page yet (only a trust banner appears over the plugin list).
           - Many Electron APIs, browser features, rich text editing, and native `.node` addons are missing or untested.
-          - macOS arm64 only in this Pre-release; ad-hoc signed, not notarized, and no auto-updater.
+          - macOS arm64 only in this Pre-release; ad-hoc signed, not notarized, and no auto-updater; Linux x86_64 DSH packaging remains a secondary target.
 
           ## Pinned Revisions and Verification
 
-          - `f4ah6o/emoon` build source commit: ${BUILD_SHA}
-          - `f4ah6o/emoon` release workflow commit: ${GITHUB_SHA}
-          - `f4ah6o/heme`: ${HEME_SHA}
-          - `f4ah6o/bmoon`: ${BMOON_VERSION}
-          - `gpui-mbt/gpui.mbt`: ${GPUI_SHA}
-          - Upstream DSH: `deepseek-ai/deepseek-harness@${DSH_HEAD}` (MIT License)
-          - Build and verification run: ${BUILD_RUN_URL}
-          - Full verification record: https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG_NAME}/VERIFICATION.md
-          - ${DOC_NOTE}
+          - `f4ah6o/emoon` build source commit: @BUILD_SHA@
+          - `f4ah6o/emoon` release workflow commit: @GITHUB_SHA@
+          - `f4ah6o/heme`: @HEME_SHA@
+          - `f4ah6o/bmoon`: @BMOON_VERSION@
+          - `gpui-mbt/gpui.mbt`: @GPUI_SHA@
+          - Upstream DSH: `deepseek-ai/deepseek-harness@@DSH_HEAD@` (MIT License)
+          - Build and verification run: @BUILD_RUN_URL@
+          - Full verification record: https://github.com/@GITHUB_REPOSITORY@/releases/download/@TAG_NAME@/VERIFICATION.md
+          - @DOC_NOTE@
           EOF
+          export BUILD_SHA GITHUB_SHA GITHUB_REPOSITORY BIN_SIZE_MIB HEME_SHA GPUI_SHA DSH_HEAD BMOON_VERSION BUILD_RUN_URL TAG_NAME DOC_NOTE
+          python3 - <<'PY'
+          import os
+          raw = open('/tmp/release-notes.raw').read()
+          for key in ['BUILD_SHA', 'GITHUB_SHA', 'GITHUB_REPOSITORY', 'BIN_SIZE_MIB', 'HEME_SHA', 'GPUI_SHA', 'DSH_HEAD', 'BMOON_VERSION', 'BUILD_RUN_URL', 'TAG_NAME', 'DOC_NOTE']:
+              raw = raw.replace('@' + key + '@', os.environ[key])
+          open('/tmp/release-notes.md', 'w').write(raw)
+          if '@BUILD_SHA@' in raw or '@HEME_SHA@' in raw or '@DOC_NOTE@' in raw:
+              raise SystemExit('unresolved release-notes placeholder')
+          PY
 
           ASSETS=(
             release/emoon-dsh-heme-darwin-arm64
