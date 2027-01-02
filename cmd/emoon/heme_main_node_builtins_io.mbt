@@ -1789,6 +1789,34 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|      }
         #|      return typedArray;
         #|    },
+        #|    randomFillSync(buffer, offset = 0, size) {
+        #|      let view;
+        #|      if (buffer instanceof ArrayBuffer) view = new Uint8Array(buffer);
+        #|      else if (ArrayBuffer.isView(buffer)) view = new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength);
+        #|      else throw new TypeError('The "buf" argument must be an instance of Buffer, TypedArray, or DataView');
+        #|      const off = Number(offset) || 0;
+        #|      const len = size === undefined ? view.length - off : (Number(size) || 0);
+        #|      if (off < 0 || off > view.length) throw new RangeError('The value of "offset" is out of range');
+        #|      if (len < 0 || off + len > view.length) throw new RangeError('The value of "size" is out of range');
+        #|      if (len > 0) {
+        #|        const bytes = cryptoMod.randomBytes(len);
+        #|        view.set(new Uint8Array(bytes.buffer, bytes.byteOffset, len), off);
+        #|      }
+        #|      return buffer;
+        #|    },
+        #|    randomFill(buffer, offset, size, callback) {
+        #|      let cb = callback;
+        #|      let off = offset;
+        #|      let len = size;
+        #|      if (typeof offset === 'function') { cb = offset; off = 0; len = undefined; }
+        #|      else if (typeof size === 'function') { cb = size; len = undefined; }
+        #|      if (typeof cb !== 'function') throw new TypeError('The "callback" argument must be of type function');
+        #|      setTimeout(() => {
+        #|        try { cryptoMod.randomFillSync(buffer, off, len); cb(null, buffer); }
+        #|        catch (e) { cb(e); }
+        #|      }, 0);
+        #|      return buffer;
+        #|    },
         #|    randomUUID() {
         #|      const b = cryptoMod.randomBytes(16);
         #|      b[6] = (b[6] & 0x0f) | 0x40;
