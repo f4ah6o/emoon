@@ -173,8 +173,10 @@ console.log('ws_owner command encoding and size boundary PASS')
   const empty = await command(harness, { op: 'poll', id: 1 })
   const elapsed = Date.now() - started
   equalData(empty, { events: [] })
-  assert.ok(elapsed >= 15, `poll returned before its timeout (${elapsed}ms)`)
-  assert.ok(elapsed < 1000, `poll did not use a bounded timeout (${elapsed}ms)`)
+  // Idle poll uses a 5000 ms bounded timeout (idle traffic 40 Hz -> 0.2 Hz);
+  // real events still settle the waiter immediately via settlePollWaiter.
+  assert.ok(elapsed >= 4500, `poll returned before its bounded timeout (${elapsed}ms)`)
+  assert.ok(elapsed < 7000, `poll did not use the bounded timeout (${elapsed}ms)`)
 
   const waiting = command(harness, { op: 'poll', id: 1 })
   await tick()

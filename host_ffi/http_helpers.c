@@ -678,6 +678,77 @@ static ssize_t io_read_some(int fd, SSL *ssl, uint8_t *buf, size_t cap,
   }
 }
 
+/* Returns 1 once the chunked body contains a complete terminal chunk. */
+static int chunked_complete(const uint8_t *in, size_t len) {
+  size_t pos = 0;
+  while (pos < len) {
+    size_t i = pos;
+    while (i + 1 < len && !(in[i] == '\r' && in[i + 1] == '\n')) i++;
+    if (i + 1 >= len) return 0;
+    char hex[32];
+    size_t ll = i - pos;
+    if (ll >= sizeof(hex)) return 0;
+    memcpy(hex, in + pos, ll);
+    hex[ll] = '\0';
+    char *semi = strchr(hex, ';');
+    if (semi) *semi = '\0';
+    unsigned long sz = strtoul(hex, NULL, 16);
+    pos = i + 2;
+    if (sz == 0) return 1;
+    if (pos + sz > len) return 0;
+    pos += sz;
+    if (pos + 2 > len) return 0;
+    if (in[pos] == '\r' && in[pos + 1] == '\n') pos += 2;
+  }
+  return 0;
+}
+
+/*
+ * Decide whether the buffered HTTP response is already complete according to
+ * its framing (Content-Length or chunked encoding). The read loop uses this to
+ * stop as soon as the full response has arrived instead of waiting for EOF,
+ * which some servers/OS combinations do not deliver promptly after close.
+ */
+static int response_complete(const http_buf_t *raw) {
+  const char *he = NULL;
+  for (size_t i = 0; i + 3 < raw->len; i++) {
+    if (raw->data[i] == '\r' && raw->data[i + 1] == '\n' &&
+        raw->data[i + 2] == '\r' && raw->data[i + 3] == '\n') {
+      he = raw->data + i;
+      break;
+    }
+  }
+  if (!he) return 0;
+  size_t hdr_len = (size_t)(he - raw->data) + 4;
+  size_t body_len = raw->len - hdr_len;
+  const uint8_t *body = (const uint8_t *)raw->data + hdr_len;
+  int is_chunked = 0;
+  size_t content_length = (size_t)-1;
+  const char *line = raw->data;
+  while (line < he) {
+    const char *nl = strstr(line, "\r\n");
+    if (!nl || nl > he) nl = he;
+    const char *colon = memchr(line, ':', (size_t)(nl - line));
+    if (colon) {
+      size_t kl = (size_t)(colon - line);
+      const char *v = colon + 1;
+      size_t vl = (size_t)(nl - v);
+      while (vl > 0 && (*v == ' ' || *v == '\t')) { v++; vl--; }
+      if (kl == 17 && strncasecmp(line, "transfer-encoding", 17) == 0 &&
+          vl >= 7 && strncasecmp(v, "chunked", 7) == 0) {
+        is_chunked = 1;
+      }
+      if (kl == 14 && strncasecmp(line, "content-length", 14) == 0) {
+        content_length = (size_t)strtoull(v, NULL, 10);
+      }
+    }
+    line = nl + 2;
+  }
+  if (is_chunked) return chunked_complete(body, body_len);
+  if (content_length != (size_t)-1) return body_len >= content_length;
+  return 0;
+}
+
 static int decode_chunked(const uint8_t *in, size_t len, http_buf_t *out) {
   size_t pos = 0;
   while (pos < len) {
@@ -827,8 +898,10 @@ static void http_execute(http_slot_t *s) {
     http_buf_t raw = {0};
     uint8_t chunk[16384];
     int read_err = 0;
+    int diag_http = getenv("EMOON_IPC_DIAGNOSTICS") != NULL && strcmp(getenv("EMOON_IPC_DIAGNOSTICS"), "1") == 0;
     while (1) {
       ssize_t n = io_read_some(fd, ssl, chunk, sizeof(chunk), deadline, &s->aborted);
+      if (diag_http) fprintf(stderr, "emoon-http-client-read fd=%d n=%zd total=%zu\n", fd, n, raw.len);
       if (n == 0) break;
       if (n < 0) {
         read_err = (int)n;
@@ -842,6 +915,7 @@ static void http_execute(http_slot_t *s) {
         read_err = -5;
         break;
       }
+      if (response_complete(&raw)) break;
     }
     if (ssl) { SSL_shutdown(ssl); SSL_free(ssl); }
     if (ctx) SSL_CTX_free(ctx);

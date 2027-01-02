@@ -1,0 +1,194 @@
+name: Heme Standalone DSH Publish Pre-release (Linux x86_64)
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_run_id:
+        description: "Successful 'Heme Standalone DSH Build & Verify (Linux x86_64)' workflow run ID on main"
+        required: true
+      tag_name:
+        description: "Existing shared release tag (created by the macOS publish workflow)"
+        required: false
+        default: "v0.1.0-rc.4"
+      prerelease:
+        description: "Publish as Pre-release (must remain true)"
+        type: boolean
+        required: false
+        default: true
+      draft:
+        description: "Draft releases are forbidden by policy (must be false)"
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: dsh-heme-publish-linux
+  cancel-in-progress: false
+
+env:
+  TAG_NAME: ${{ github.event.inputs.tag_name || 'v0.1.0-rc.4' }}
+  IS_PRERELEASE: ${{ github.event.inputs.prerelease || 'true' }}
+  IS_DRAFT: ${{ github.event.inputs.draft || 'false' }}
+  BUILD_RUN_ID: ${{ github.event.inputs.build_run_id }}
+
+jobs:
+  publish:
+    name: Publish verified Linux x86_64 assets to the shared Pre-release
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Enforce main branch, existing Pre-release, no-Draft, and trusted Linux build run policy
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF" = "refs/heads/main" || { echo "ERROR: publish must be dispatched on main" >&2; exit 1; }
+          test "$IS_PRERELEASE" = "true" || { echo "ERROR: prerelease must be true" >&2; exit 1; }
+          test "$IS_DRAFT" = "false" || { echo "ERROR: draft releases are forbidden" >&2; exit 1; }
+          if ! gh release view "$TAG_NAME" >/dev/null 2>&1; then
+            echo "ERROR: Release $TAG_NAME does not exist yet. Run dsh-heme-publish-macos.yml first to create the shared Pre-release, then attach the Linux x86_64 assets with this workflow." >&2
+            exit 1
+          fi
+          gh release view "$TAG_NAME" --json isDraft,isPrerelease,tagName,url > /tmp/release.json
+          node -e '
+            const fs = require("node:fs");
+            const r = JSON.parse(fs.readFileSync("/tmp/release.json", "utf8"));
+            const tag = process.argv[1];
+            if (r.isDraft !== false) throw new Error("Existing release must not be a draft: " + JSON.stringify(r));
+            if (r.isPrerelease !== true) throw new Error("Existing release must be a Pre-release: " + JSON.stringify(r));
+            if (r.tagName !== tag) throw new Error("Existing release tag mismatch: " + r.tagName);
+            console.log("Verified existing Pre-release:", r.url);
+          ' "$TAG_NAME"
+          gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/$TAG_NAME" > /tmp/tag-ref.json
+          TAG_SHA="$(node -e 'const t=JSON.parse(require("node:fs").readFileSync("/tmp/tag-ref.json","utf8")); if (t.object.type !== "commit") throw new Error("Release tag must be a lightweight tag pointing to a commit"); console.log(t.object.sha)')"
+          gh run view "$BUILD_RUN_ID" --json status,conclusion,headSha,event,headBranch,workflowName,url > /tmp/build-run.json
+          BUILD_SHA="$(node -e 'const r=JSON.parse(require("node:fs").readFileSync("/tmp/build-run.json","utf8")); console.log(r.headSha)')"
+          test -n "$BUILD_SHA"
+          if [ "$TAG_SHA" != "$BUILD_SHA" ]; then
+            echo "ERROR: Tag $TAG_NAME points to $TAG_SHA, not the verified Linux build commit $BUILD_SHA" >&2
+            exit 1
+          fi
+          echo "BUILD_SHA=$BUILD_SHA" >> "$GITHUB_ENV"
+          echo "BUILD_RUN_URL=$(node -e 'const r=JSON.parse(require("node:fs").readFileSync("/tmp/build-run.json","utf8")); console.log(r.url)')" >> "$GITHUB_ENV"
+          node -e '
+            const fs = require("node:fs");
+            const run = JSON.parse(fs.readFileSync("/tmp/build-run.json", "utf8"));
+            const expected = "Heme Standalone DSH Build & Verify (Linux x86_64)";
+            if (run.status !== "completed" || run.conclusion !== "success") throw new Error("Build run is not completed/success: " + JSON.stringify({status: run.status, conclusion: run.conclusion}));
+            if (run.event !== "workflow_dispatch" || run.headBranch !== "main") throw new Error("Build run must be a workflow_dispatch on main: " + JSON.stringify({event: run.event, headBranch: run.headBranch}));
+            if (run.workflowName !== expected) throw new Error("Build run is from an unexpected workflow: " + run.workflowName);
+            console.log("Verified build run:", run.url, "sha:", run.headSha);
+          '
+          gh api "repos/${GITHUB_REPOSITORY}/compare/$BUILD_SHA...$GITHUB_SHA" > /tmp/compare.json
+          node -e '
+            const fs = require("node:fs");
+            const c = JSON.parse(fs.readFileSync("/tmp/compare.json", "utf8"));
+            const buildSha = process.argv[1];
+            const publishSha = process.argv[2];
+            console.log(JSON.stringify({status: c.status, ahead: c.ahead_by, behind: c.behind_by, mergeBase: c.merge_base_commit && c.merge_base_commit.sha, files: (c.files || []).map(f => f.filename)}));
+            if (buildSha === publishSha) {
+              if (c.status !== "identical") throw new Error("Same SHA comparison is not identical");
+            } else {
+              if (c.status !== "ahead" || c.merge_base_commit.sha !== buildSha) throw new Error("Publish commit is not a direct documentation-only descendant of the verified build commit");
+              // The publish pipelines themselves may be fixed after the build; no runtime, DSH, packaging, recorder, or lock files are allowed.
+              const allowed = (f) => f === "README.md" || f.startsWith("docs/") || f === ".github/workflows/dsh-heme-publish-macos.yml" || f === ".github/workflows/dsh-heme-publish-linux.yml";
+              const bad = (c.files || []).map(f => f.filename).filter(f => !allowed(f));
+              if (bad.length) throw new Error("Non-documentation files changed after the verified build: " + JSON.stringify(bad));
+            }
+            console.log("Provenance accepted: build=" + buildSha + " publish=" + publishSha);
+          ' "$BUILD_SHA" "$GITHUB_SHA"
+
+      - name: Download verified Linux build artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          rm -rf release upload
+          mkdir -p release
+          gh run download "$BUILD_RUN_ID" --name dsh-heme-linux-x86_64-release-assets --dir release
+          ls -la release
+
+      - name: Verify downloaded assets, smoke evidence, and build provenance
+        run: |
+          set -euo pipefail
+          cd release
+          test -x emoon-dsh-heme-linux-x86_64
+          sha256sum -c SHA256SUMS.txt
+          test -f emoon-dsh-heme-linux-x86_64
+          test -s emoon-dsh-heme-linux-x86_64
+          test -f LICENSE-deepseek-harness.txt
+          test -f LICENSE-heme.txt
+          test -f LICENSE-bmoon.txt
+          test -f LICENSE-gpui.txt
+          test -f THIRD_PARTY_NOTICES.txt
+          test -f VERIFICATION.md
+          test -f emoon-dsh-heme-profile.patch.yml
+          grep -Fxq -- "- Source commit: $BUILD_SHA" VERIFICATION.md
+          grep -Fxq -- "- Workflow run: https://github.com/${GITHUB_REPOSITORY}/actions/runs/$BUILD_RUN_ID" VERIFICATION.md
+          grep -Fq "phase=cold" VERIFICATION.md
+          grep -Fq "phase=warm" VERIFICATION.md
+          grep -Fq "phase=uncached" VERIFICATION.md
+          grep -Fq "ui_loaded=1" VERIFICATION.md
+          test "$(grep -c 'ui_loaded=1' VERIFICATION.md)" -ge 2
+          echo "Verified SHA256SUMS.txt and provenance for Linux build $BUILD_SHA"
+
+      - name: Stage platform-qualified Linux assets and checksums
+        run: |
+          set -euo pipefail
+          mkdir -p upload
+          cp release/emoon-dsh-heme-linux-x86_64 upload/emoon-dsh-heme-linux-x86_64
+          cp release/VERIFICATION.md upload/VERIFICATION-linux-x86_64.md
+          cp release/THIRD_PARTY_NOTICES.txt upload/THIRD_PARTY_NOTICES-linux-x86_64.txt
+          cp release/LICENSE-deepseek-harness.txt upload/LICENSE-deepseek-harness-linux-x86_64.txt
+          cp release/LICENSE-heme.txt upload/LICENSE-heme-linux-x86_64.txt
+          cp release/LICENSE-bmoon.txt upload/LICENSE-bmoon-linux-x86_64.txt
+          cp release/LICENSE-gpui.txt upload/LICENSE-gpui-linux-x86_64.txt
+          cp release/emoon-dsh-heme-profile.patch.yml upload/emoon-dsh-heme-profile-linux-x86_64.patch.yml
+          (
+            cd upload
+            sha256sum -- \
+              emoon-dsh-heme-linux-x86_64 \
+              VERIFICATION-linux-x86_64.md \
+              THIRD_PARTY_NOTICES-linux-x86_64.txt \
+              LICENSE-deepseek-harness-linux-x86_64.txt \
+              LICENSE-heme-linux-x86_64.txt \
+              LICENSE-bmoon-linux-x86_64.txt \
+              LICENSE-gpui-linux-x86_64.txt \
+              emoon-dsh-heme-profile-linux-x86_64.patch.yml \
+              > SHA256SUMS-linux-x86_64.txt
+          )
+          cat upload/SHA256SUMS-linux-x86_64.txt
+
+      - name: Attach Linux assets to the existing Pre-release and re-verify published assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          EXISTING="$(gh release view "$TAG_NAME" --json assets --jq '.assets[].name')"
+          for f in upload/*; do
+            name="$(basename "$f")"
+            if printf '%s\n' "$EXISTING" | grep -Fxq -- "$name"; then
+              echo "ERROR: release $TAG_NAME already has asset $name; refusing to overwrite" >&2
+              exit 1
+            fi
+          done
+          gh release upload "$TAG_NAME" upload/*
+          sleep 2
+          DRAFT="$(gh release view "$TAG_NAME" --json isDraft --jq .isDraft)"
+          PRE="$(gh release view "$TAG_NAME" --json isPrerelease --jq .isPrerelease)"
+          test "$DRAFT" = "false"
+          test "$PRE" = "true"
+          TAG_SHA="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/$TAG_NAME" --jq .object.sha)"
+          test "$TAG_SHA" = "$BUILD_SHA"
+          rm -rf "$RUNNER_TEMP/published"
+          mkdir -p "$RUNNER_TEMP/published"
+          gh release download "$TAG_NAME" --dir "$RUNNER_TEMP/published"
+          (cd "$RUNNER_TEMP/published" && sha256sum -c SHA256SUMS.txt && sha256sum -c SHA256SUMS-linux-x86_64.txt)
+          gh release view "$TAG_NAME" --json url,assets,isDraft,isPrerelease,targetCommitish | tee "$RUNNER_TEMP/published-release.json"

@@ -294,7 +294,12 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|      this._endCbs = [];
         #|      if (opts && typeof opts.write === 'function') this._write = opts.write;
         #|      if (opts && typeof opts.final === 'function') this._final = opts.final;
+        #|      this.corked = 0;
+        #|      this._writableState = { length: 0, needDrain: false, corked: 0, errored: null, destroyed: false, writable: true, finished: false };
+        #|      this._readableState = { length: 0, flowing: true, paused: false, objectMode: false };
         #|    }
+        #|    cork() { this.corked++; this._writableState.corked++; }
+        #|    uncork() { if (this.corked > 0) this.corked--; if (this._writableState.corked > 0) this._writableState.corked--; }
         #|    _maybeFinish() {
         #|      if (!this._ending || this._finished || this._pendingWrites > 0) return;
         #|      this._finished = true;
@@ -358,7 +363,12 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|      this._endCbs = [];
         #|      if (opts && typeof opts.write === 'function') this._write = opts.write;
         #|      if (opts && typeof opts.final === 'function') this._final = opts.final;
+        #|      this.corked = 0;
+        #|      this._writableState = { length: 0, needDrain: false, corked: 0, errored: null, destroyed: false, writable: true, finished: false };
+        #|      this._readableState = { length: 0, flowing: true, paused: false, objectMode: false };
         #|    }
+        #|    cork() { this.corked++; this._writableState.corked++; }
+        #|    uncork() { if (this.corked > 0) this.corked--; if (this._writableState.corked > 0) this._writableState.corked--; }
         #|    _maybeFinish() {
         #|      if (!this._ending || this._finished || this._pendingWrites > 0) return;
         #|      this._finished = true;
@@ -1461,6 +1471,15 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|        hdrs[k] = this._headers[k];
         #|        names[k] = this._headerNames[k] || k;
         #|      }
+        #|      // emoon's zlib shim has no raw deflate/inflate streams, so never
+        #|      // negotiate WebSocket extensions. Without this the DSH Host's ws
+        #|      // server enables permessage-deflate for the desktop main client
+        #|      // and throws `zlib.createDeflateRaw is not a function`, dropping
+        #|      // the compressed message (observed as a Linux boot timeout).
+        #|      if (hdrs['upgrade'] && String(hdrs['upgrade']).toLowerCase() === 'websocket') {
+        #|        delete hdrs['sec-websocket-extensions'];
+        #|        delete names['sec-websocket-extensions'];
+        #|      }
         #|      if (!hdrs['host']) {
         #|        const defPort = this.protocol === 'https:' ? 443 : 80;
         #|        const hostFmt = (this.host.includes(':') && !this.host.startsWith('[')) ? `[${this.host}]` : this.host;
@@ -1779,6 +1798,34 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|        new Uint8Array(typedArray.buffer, typedArray.byteOffset, byteLen).set(bytes);
         #|      }
         #|      return typedArray;
+        #|    },
+        #|    randomFillSync(buffer, offset = 0, size) {
+        #|      let view;
+        #|      if (buffer instanceof ArrayBuffer) view = new Uint8Array(buffer);
+        #|      else if (ArrayBuffer.isView(buffer)) view = new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength);
+        #|      else throw new TypeError('The "buf" argument must be an instance of Buffer, TypedArray, or DataView');
+        #|      const off = Number(offset) || 0;
+        #|      const len = size === undefined ? view.length - off : (Number(size) || 0);
+        #|      if (off < 0 || off > view.length) throw new RangeError('The value of "offset" is out of range');
+        #|      if (len < 0 || off + len > view.length) throw new RangeError('The value of "size" is out of range');
+        #|      if (len > 0) {
+        #|        const bytes = cryptoMod.randomBytes(len);
+        #|        view.set(new Uint8Array(bytes.buffer, bytes.byteOffset, len), off);
+        #|      }
+        #|      return buffer;
+        #|    },
+        #|    randomFill(buffer, offset, size, callback) {
+        #|      let cb = callback;
+        #|      let off = offset;
+        #|      let len = size;
+        #|      if (typeof offset === 'function') { cb = offset; off = 0; len = undefined; }
+        #|      else if (typeof size === 'function') { cb = size; len = undefined; }
+        #|      if (typeof cb !== 'function') throw new TypeError('The "callback" argument must be of type function');
+        #|      setTimeout(() => {
+        #|        try { cryptoMod.randomFillSync(buffer, off, len); cb(null, buffer); }
+        #|        catch (e) { cb(e); }
+        #|      }, 0);
+        #|      return buffer;
         #|    },
         #|    randomUUID() {
         #|      const b = cryptoMod.randomBytes(16);
@@ -2109,6 +2156,7 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|      }
         #|      this._chunked = chunked;
         #|      const code = Number(this.statusCode) || 200;
+        #|      if (envObj.EMOON_IPC_DIAGNOSTICS === '1') console.log('emoon-http-server-response status=' + String(code) + ' fd=' + String(this.socket.fd));
         #|      let head = 'HTTP/1.1 ' + code + ' ' + (this.statusMessage || emoonStatusText(code)) + '\r\n';
         #|      for (const k of Object.keys(headers)) {
         #|        const v = headers[k];
@@ -2133,6 +2181,7 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|      if (!this._headersWritten) this._ensureHeaders(0);
         #|      if (this._chunked && !this._isHead) { const tail = BufferImpl.from('0\r\n\r\n', 'utf8'); if (emoonFdWrite(this.socket.fd, tail)) this.socket.bytesWritten += tail.length; }
         #|      this._endedFrames = true; this.finished = true; this.headersSent = true; this.writableEnded = true;
+        #|      if (envObj.EMOON_IPC_DIAGNOSTICS === '1') console.log('emoon-http-server-response-end fd=' + String(this.socket.fd) + ' bytes=' + String(this.socket.bytesWritten || 0));
         #|      this.emit('close');
         #|      this.socket.destroy();
         #|    }
@@ -2311,9 +2360,11 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|      const res = new EmoonServerResponse(req, sock);
         #|      p.res = res; sock._res = res;
         #|      try {
+        #|        if (envObj.EMOON_IPC_DIAGNOSTICS === '1') console.log('emoon-http-server-request method=' + String(req.method) + ' url=' + String(req.url) + ' fd=' + String(sock.fd));
         #|        if (server.listenerCount('request') > 0) server.emit('request', req, res);
         #|        else { res.writeHead(404); res.end(); }
         #|      } catch (e) {
+        #|        if (envObj.EMOON_IPC_DIAGNOSTICS === '1') console.log('emoon-http-server-handler-error ' + (e && e.stack ? String(e.stack) : String(e)));
         #|        try { if (!res.headersSent) res.writeHead(500); res.end(); } catch (_e) {}
         #|        if (server.listenerCount('clientError') > 0) server.emit('clientError', e, sock);
         #|      }
@@ -2380,6 +2431,7 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|      for (let n = 0; n < 32; n++) {
         #|        const fd = Number(rawTcpAccept(String(id)));
         #|        if (!Number.isFinite(fd) || fd <= 0) break;
+        #|        if (envObj.EMOON_IPC_DIAGNOSTICS === '1') console.log('emoon-http-server-accept fd=' + String(fd));
         #|        let sock;
         #|        try { sock = new EmoonHttpSocket(server, fd); } catch (_e) { try { rawFdClose(String(fd)); } catch (_e2) {} continue; }
         #|        sock._parser = { buf: BufferImpl.alloc(0), headerDone: false, req: null, res: null, reqComplete: false, bodyRemaining: 0, chunked: false, chunkRemaining: undefined, upgraded: false };
@@ -2397,6 +2449,7 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|        if (res[0] === 'X') { sock.destroy(); did = true; break; }
         #|        if (res[0] === 'D') {
         #|          const chunk = BufferImpl.from(res.slice(1), 'base64');
+        #|          if (envObj.EMOON_IPC_DIAGNOSTICS === '1') console.log('emoon-http-server-recv fd=' + String(sock.fd) + ' bytes=' + chunk.length);
         #|          sock.bytesRead += chunk.length;
         #|          try { sock._deliver(chunk); } catch (e) { if (sock.server && sock.server.listenerCount('clientError') > 0) sock.server.emit('clientError', e, sock); sock.destroy(); }
         #|          did = true;
@@ -2452,6 +2505,7 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|        if (!raw || !raw.done) continue;
         #|        did = true;
         #|        activeHttpReqs.delete(id);
+        #|        if (envObj.EMOON_IPC_DIAGNOSTICS === '1') console.error('emoon-http-done url=' + String(entry.url || '') + ' ok=' + String(raw.ok) + (raw.ok ? '' : ' error=' + String(raw.error || '')));
         #|        if (entry.signal && entry.onAbort) {
         #|          entry.signal.removeEventListener('abort', entry.onAbort);
         #|        }
@@ -2466,7 +2520,9 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|    if (emoonPollTcpServers()) did = true;
         #|    return did;
         #|  };
-        #|  function startNativeHttp({ method = 'GET', url, headers = {}, body = null, timeoutMs = 30000, followRedirects = true, signal = null }) {
+        #|  // Node's global fetch has no 30s default timeout (undici's headers timeout is 300s).
+        #|  // Keep the same generous default so slow Host startup RPCs are not aborted.
+        #|  function startNativeHttp({ method = 'GET', url, headers = {}, body = null, timeoutMs = 300000, followRedirects = true, signal = null }) {
         #|    return new Promise((resolve, reject) => {
         #|      if (typeof rawHttpStart !== 'function') {
         #|        reject(unimplementedErr('native HTTP client'));
@@ -2493,19 +2549,20 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|        const b = toCryptoBuf(body);
         #|        bodyB64 = b.toString('base64');
         #|      }
+        #|      if (envObj.EMOON_IPC_DIAGNOSTICS === '1') console.error('emoon-http-start url=' + String(url) + ' timeoutMs=' + (Number(timeoutMs) || 300000));
         #|      const id = Number(rawHttpStart(JSON.stringify({
         #|        method: String(method || 'GET').toUpperCase(),
         #|        url: String(url),
         #|        headersJson: JSON.stringify(hdrObj),
         #|        bodyB64,
-        #|        timeoutMs: Number(timeoutMs) || 30000,
+        #|        timeoutMs: Number(timeoutMs) || 300000,
         #|        followRedirects: followRedirects !== false,
         #|      })));
         #|      if (!Number.isFinite(id) || id <= 0) {
         #|        reject(new Error(`emoon: failed to start HTTP request to ${url}`));
         #|        return;
         #|      }
-        #|      const entry = { resolve, reject, signal, aborted: false, onAbort: null };
+        #|      const entry = { resolve, reject, signal, aborted: false, onAbort: null, url: String(url) };
         #|      if (signal && typeof signal.addEventListener === 'function') {
         #|        entry.onAbort = () => {
         #|          entry.aborted = true;

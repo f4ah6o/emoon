@@ -16,6 +16,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync }
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { detectPluginDetailState, diffRegion, evaluateSmokeLog, parseLayoutLine } from './macos_recording/recording_checks.mjs';
 
 function parseArgs(argv) {
   const opts = { binary: '', outDir: '', lang: 'ja_JP.UTF-8' };
@@ -32,7 +33,7 @@ function parseArgs(argv) {
 }
 
 function makeEnv(home, lang) {
-  for (const dir of ['Documents', 'config', 'run', 'tmp', 'cache']) {
+  for (const dir of ['Documents', 'config', 'run', 'tmp', 'cache', 'pack', 'data', 'state', 'primary', 'userdata']) {
     mkdirSync(join(home, dir), { recursive: true, mode: 0o700 });
   }
   writeFileSync(join(home, 'config/user-dirs.dirs'), 'XDG_DOCUMENTS_DIR="$HOME/Documents"\n');
@@ -53,6 +54,9 @@ function makeEnv(home, lang) {
     XDG_DATA_HOME: join(home, 'data'),
     XDG_STATE_HOME: join(home, 'state'),
     XDG_CACHE_HOME: join(home, 'cache'),
+    // Keep the packed-payload extraction cache strictly inside the disposable
+    // recording tree; Linux unpacks under $XDG_CACHE_HOME/emoon/packed-v1.
+    EMOON_PACK_TMPDIR: join(home, 'pack'),
     DSH_HOME: join(home, '.dsh'),
     DSH_DESKTOP_PRIMARY_RUNTIME_DIR: join(home, 'primary'),
     EMOON_USER_DATA_DIR: join(home, 'userdata'),
@@ -215,8 +219,12 @@ async function runRecorder({ binary, outDir, lang }) {
   const base = mkdtempSync(join(tmpdir(), 'dsh-heme-gif-'));
   const children = [];
   const logLines = [];
+  let stdoutLog = '';
+  let stderrLog = '';
 
   const env = makeEnv(base, lang);
+  const cacheDir = env.XDG_CACHE_HOME;
+  const packDir = env.EMOON_PACK_TMPDIR;
   const run = (file, ...args) => {
     try {
       return execFileSync(file, args, { env, cwd: base, timeout: 10000, maxBuffer: 16 << 20 });
@@ -234,10 +242,12 @@ async function runRecorder({ binary, outDir, lang }) {
     child.stderr.setEncoding('utf8');
     child.stdout.on('data', (chunk) => {
       child.stdoutText += chunk;
+      stdoutLog += chunk;
       logLines.push(chunk);
     });
     child.stderr.on('data', (chunk) => {
       child.stderrText += chunk;
+      stderrLog += chunk;
       logLines.push(`[stderr] ${chunk}`);
     });
     return child;
@@ -276,15 +286,11 @@ async function runRecorder({ binary, outDir, lang }) {
       pending = lines.pop() ?? '';
       for (const line of lines) {
         if (line.startsWith('emoon: dispatched click ')) committedClicks += 1;
-        if (!line.startsWith('emoon: layout ')) continue;
-        try {
-          const rows = JSON.parse(line.slice('emoon: layout '.length));
-          if (rows.some((r) => r.id === 'api-key' || r.id === 'skip-key')) surfaces.set('welcome', rows);
-          if (rows.some((r) => r.id === 'root' || r.id === '@editor' || r.id === '@class:_panelTitle')) {
-            surfaces.set('workspace', rows);
-          }
-        } catch {
-          // ignore malformed diagnostic line
+        const rows = parseLayoutLine(line);
+        if (!rows) continue;
+        if (rows.some((r) => r.id === 'api-key' || r.id === 'skip-key')) surfaces.set('welcome', rows);
+        if (rows.some((r) => r.id === 'root' || r.id === '@editor' || r.id === '@class:_panelTitle')) {
+          surfaces.set('workspace', rows);
         }
       }
     });
@@ -522,6 +528,97 @@ async function runRecorder({ binary, outDir, lang }) {
       1.5,
     );
 
+    // 3. Plugin detail attempt (known rendering limitation): verify the detail
+    // DOM/layout switch dynamically from the live layout rows, exactly like the
+    // macOS recorder, instead of hard-coding whether the detail page paints.
+    const allWorkspaceText = () => latestWs().map((r) => r.text ?? '').join('\n');
+    let detailEvidence;
+    try {
+      await until(
+        'plugin list loaded',
+        () => (/Built-in plugin set|Experimental/.test(allWorkspaceText()) ? true : null),
+        180000,
+      );
+    } catch (err) {
+      logLines.push(`[note] plugin list wait: ${err.message}\n`);
+    }
+    const addPluginRow = latestWs().find((b) => visible(b) && /^Add plugin$/i.test((b.text ?? '').trim()));
+    if (addPluginRow) {
+      const detailBefore = await until('Workspace before plugin detail', () => captureXwdRgb(run, mainId), 15000);
+      const prevClicks = committedClicks;
+      run(
+        'xdotool',
+        'windowfocus',
+        mainId,
+        'mousemove',
+        '--window',
+        mainId,
+        String(Math.round(addPluginRow.x + addPluginRow.width / 2)),
+        String(Math.round(addPluginRow.y + addPluginRow.height / 2)),
+        'click',
+        '1',
+        'mousemove',
+        '1',
+        '1',
+      );
+      let detailLayoutObserved = false;
+      try {
+        await until(
+          'Add plugin detail layout',
+          () => (/Install guide|Registry|Install plugin/i.test(allWorkspaceText()) ? true : null),
+          30000,
+        );
+        detailLayoutObserved = true;
+      } catch (err) {
+        logLines.push(`[note] Add plugin detail layout not observed: ${err.message}\n`);
+      }
+      await delay(1500);
+      const detailFrame = await until('plugin detail frame', () => captureXwdRgb(run, mainId), 15000);
+      const detailState = detectPluginDetailState(latestWs());
+      let changedPixels = 0;
+      let changedRatio = 0;
+      if (
+        detailBefore &&
+        detailFrame &&
+        detailBefore.width === detailFrame.width &&
+        detailBefore.height === detailFrame.height
+      ) {
+        const diff = diffRegion(detailBefore.rgb, detailFrame.rgb, detailFrame.width, detailFrame.height);
+        changedPixels = diff.changed;
+        changedRatio = diff.changed / (detailFrame.width * detailFrame.height);
+      } else if (detailBefore && detailFrame) {
+        changedPixels = -1;
+        changedRatio = 1;
+      }
+      detailEvidence = {
+        addPluginRowFound: true,
+        detailLayoutObserved,
+        clicksDispatched: committedClicks - prevClicks,
+        ...detailState,
+        renderedChanged: changedPixels !== 0,
+        changedPixels,
+        changedRatio,
+        note: detailState.detailPagePainted
+          ? 'Add plugin detail page is rendered: detail labels are visible and the plugin list is no longer the rendered page.'
+          : 'Add-plugin detail DOM labels may be present in layout diagnostics, but the plugin list page is still the rendered page. Auto-detected from the live layout; not hard-coded.',
+      };
+      logLines.push(`[note] plugin detail evidence ${JSON.stringify(detailEvidence)}\n`);
+    } else {
+      detailEvidence = {
+        addPluginRowFound: false,
+        detailLayoutObserved: false,
+        detailDomLabelsObserved: false,
+        detailPagePainted: false,
+        pageTitles: [],
+        listStillRendered: false,
+        detailRowIds: [],
+        renderedChanged: false,
+        changedPixels: 0,
+        changedRatio: 0,
+        note: 'Add plugin row not found in layout diagnostics.',
+      };
+    }
+
     const countUnique = (frames) => {
       let uniq = 0;
       for (let i = 0; i < frames.length; i += 1) {
@@ -543,10 +640,23 @@ async function runRecorder({ binary, outDir, lang }) {
     assert.ok(settingsMeta.sizeBytes > 10000 && pluginsMeta.sizeBytes > 10000, 'GIF sizes unexpectedly small');
     assert.ok(proc.stdoutText.includes('backend=heme'), 'Missing heme backend marker in emoon stdout');
 
+    // Verify the same single-layout UI + Host WebSocket contract as the macOS
+    // smoke checker and recorder: one rendered layout row set with visible
+    // "New Session" plus a main surface, all four Host WebSocket markers, and
+    // no boot-failed marker anywhere in the captured stdout/stderr.
+    const smoke = evaluateSmokeLog(stdoutLog + '\n' + stderrLog);
+    assert.ok(
+      smoke.ok,
+      `Single-layout UI and Host WebSocket verification failed: ${smoke.reasons.join('; ')}`,
+    );
+
     const metadata = {
       status: 'PASS',
       backend: 'heme',
       binary,
+      smoke,
+      detailEvidence,
+      isolation: { home: base, cacheDir, packDir },
       gifs: {
         'emoon-dsh-settings-operation.gif': {
           ...settingsMeta,
@@ -577,6 +687,10 @@ async function runRecorder({ binary, outDir, lang }) {
         }
       }
     }
+    // Remove only the isolated cache/pack directories created for this run
+    // (inside the disposable base tree), then the base tree itself.
+    rmSync(cacheDir, { recursive: true, force: true, maxRetries: 3 });
+    rmSync(packDir, { recursive: true, force: true, maxRetries: 3 });
     rmSync(base, { recursive: true, force: true, maxRetries: 3 });
   }
 }

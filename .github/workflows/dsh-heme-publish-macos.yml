@@ -9,11 +9,11 @@ on:
       tag_name:
         description: "Release tag (must not exist yet)"
         required: false
-        default: "v0.1.0-rc.3"
+        default: "v0.1.0-rc.4"
       release_name:
         description: "Release title"
         required: false
-        default: "emoon v0.1.0-rc.3 — Heme Standalone DSH (macOS arm64 Pre-release)"
+        default: "emoon v0.1.0-rc.4 — Heme Standalone DSH (macOS arm64 Pre-release)"
       prerelease:
         description: "Publish as Pre-release (must remain true)"
         type: boolean
@@ -33,8 +33,8 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  TAG_NAME: ${{ github.event.inputs.tag_name || 'v0.1.0-rc.3' }}
-  RELEASE_NAME: ${{ github.event.inputs.release_name || 'emoon v0.1.0-rc.3 — Heme Standalone DSH (macOS arm64 Pre-release)' }}
+  TAG_NAME: ${{ github.event.inputs.tag_name || 'v0.1.0-rc.4' }}
+  RELEASE_NAME: ${{ github.event.inputs.release_name || 'emoon v0.1.0-rc.4 — Heme Standalone DSH (macOS arm64 Pre-release)' }}
   IS_PRERELEASE: ${{ github.event.inputs.prerelease || 'true' }}
   IS_DRAFT: ${{ github.event.inputs.draft || 'false' }}
   BUILD_RUN_ID: ${{ github.event.inputs.build_run_id }}
@@ -95,7 +95,7 @@ jobs:
             } else {
               if (c.status !== "ahead" || c.merge_base_commit.sha !== buildSha) throw new Error("Publish commit is not a direct documentation-only descendant of the verified build commit");
               // The publish pipeline itself (this workflow file only) may be fixed after the build; no runtime, DSH, packaging, recorder, or lock files are allowed.
-              const allowed = (f) => f === "README.md" || f.startsWith("docs/") || f === ".github/workflows/dsh-heme-publish-macos.yml";
+              const allowed = (f) => f === "README.md" || f.startsWith("docs/") || f === ".github/workflows/dsh-heme-publish-macos.yml" || f === ".github/workflows/dsh-heme-publish-linux.yml";
               const bad = (c.files || []).map(f => f.filename).filter(f => !allowed(f));
               if (bad.length) throw new Error("Non-documentation files changed after the verified build: " + JSON.stringify(bad));
             }
@@ -155,7 +155,7 @@ jobs:
           fi
           cat > /tmp/release-notes.raw <<'EOF'
           > **Experimental Pre-release Disclaimer:** `emoon` is a personal hobby project, not a production-ready replacement for Electron.
-          > This release packages unmodified [DeepSeek Harness Desktop](https://github.com/deepseek-ai/deepseek-harness) on the Pure MoonBit `f4ah6o/heme` standalone `emoon` runtime (macOS Apple Silicon arm64). Many Electron/browser APIs and rendering behaviors remain incomplete. See the limitations below and the bundled VERIFICATION.md.
+          > This release packages unmodified [DeepSeek Harness Desktop](https://github.com/deepseek-ai/deepseek-harness) on the Pure MoonBit `f4ah6o/heme` standalone `emoon` runtime (macOS Apple Silicon arm64 and Linux x86_64). Many Electron/browser APIs and rendering behaviors remain incomplete. See the limitations below and the bundled verification records (`VERIFICATION.md` for macOS arm64, `VERIFICATION-linux-x86_64.md` for Linux x86_64).
 
           ## Demo GIFs (macOS arm64, real OS input)
 
@@ -164,11 +164,21 @@ jobs:
 
           ## Assets
 
-          - **`emoon-dsh-heme-darwin-arm64`** (~@BIN_SIZE_MIB@ MiB) — Self-extracting macOS arm64 single executable containing the unmodified DeepSeek Harness Desktop package. Ad-hoc signed (not notarized).
-          - **`SHA256SUMS.txt`** — SHA-256 checksums for every asset.
-          - **`LICENSE-deepseek-harness.txt`**, **`LICENSE-heme.txt`**, **`LICENSE-bmoon.txt`**, **`LICENSE-gpui.txt`**, and **`THIRD_PARTY_NOTICES.txt`**.
-          - **`VERIFICATION.md`** — Automated verification record: pinned revisions, audits, and cold/warm launch smoke results.
-          - **`emoon-dsh-heme-profile.patch.yml`** — Recommended DSH profile patch used for the verified operation run (reduces startup work by extending the gateway heartbeat and disabling optional client plugins).
+          ### macOS arm64
+
+          - **`emoon-dsh-heme-darwin-arm64`** (~@BIN_SIZE_MIB@ MiB) — Self-extracting macOS arm64 single executable containing the unmodified DeepSeek Harness Desktop package. The payload is stored as zlib-compressed blocks inside the executable. Ad-hoc signed (not notarized).
+          - **`SHA256SUMS.txt`** — SHA-256 checksums for the macOS arm64 assets.
+          - **`VERIFICATION.md`** — macOS arm64 automated verification record: pinned revisions, audits, and cold/warm launch smoke results.
+          - **`LICENSE-deepseek-harness.txt`**, **`LICENSE-heme.txt`**, **`LICENSE-bmoon.txt`**, **`LICENSE-gpui.txt`**, and **`THIRD_PARTY_NOTICES.txt`** — licenses and third-party notices.
+          - **`emoon-dsh-heme-profile.patch.yml`** — Demo-only DSH profile patch used for the verified operation run (extends the gateway heartbeat and disables optional client plugins).
+
+          ### Linux x86_64 (attached by the Linux publish workflow)
+
+          - **`emoon-dsh-heme-linux-x86_64`** — Self-extracting Linux x86_64 single executable containing the unmodified DeepSeek Harness Desktop package. The payload is stored as a zstd-compressed block inside the executable.
+          - **`SHA256SUMS-linux-x86_64.txt`** — SHA-256 checksums for the Linux x86_64 assets.
+          - **`VERIFICATION-linux-x86_64.md`** — Linux x86_64 automated verification record: pinned revisions, audits, cache benchmark, and cold/warm/uncached launch smoke results.
+          - **`LICENSE-deepseek-harness-linux-x86_64.txt`**, **`LICENSE-heme-linux-x86_64.txt`**, **`LICENSE-bmoon-linux-x86_64.txt`**, **`LICENSE-gpui-linux-x86_64.txt`**, and **`THIRD_PARTY_NOTICES-linux-x86_64.txt`** — Linux x86_64 licenses and third-party notices.
+          - **`emoon-dsh-heme-profile-linux-x86_64.patch.yml`** — Demo-only DSH profile patch for Linux (same content as the macOS copy).
 
           ## Quick Start (macOS arm64 / Apple Silicon)
 
@@ -176,21 +186,61 @@ jobs:
           shasum -a 256 -c SHA256SUMS.txt
           chmod +x emoon-dsh-heme-darwin-arm64
           xattr -d com.apple.quarantine emoon-dsh-heme-darwin-arm64 2>/dev/null || true
-          ./emoon-dsh-heme-darwin-arm64
+
+          # Demo-only procedure: run inside a fresh disposable HOME and never modify your existing ~/.dsh.
+          DEMO_HOME="$(mktemp -d "${TMPDIR:-/tmp}/emoon-dsh-demo.XXXXXX")"
+          mkdir -p "$DEMO_HOME/.dsh/profiles/desktop" "$DEMO_HOME/tmp"
+          cp emoon-dsh-heme-profile.patch.yml "$DEMO_HOME/.dsh/profiles/desktop/cordis.patch.yml"
+
+          HOME="$DEMO_HOME" TMPDIR="$DEMO_HOME/tmp" \
+            DSH_HOME="$DEMO_HOME/.dsh" \
+            DSH_DESKTOP_PRIMARY_RUNTIME_DIR="$DEMO_HOME/primary" \
+            EMOON_USER_DATA_DIR="$DEMO_HOME/userdata" \
+            DSH_TELEMETRY_DISABLED=1 \
+            DSH_PRODUCT_ANALYTICS_OTLP_URL=http://127.0.0.1:9/v1/logs \
+            ./emoon-dsh-heme-darwin-arm64
+
+          # After closing the demo: rm -rf "$DEMO_HOME"
           ```
 
           The executable is ad-hoc signed and not notarized. If macOS Gatekeeper blocks the first launch, allow it in System Settings > Privacy & Security or right-click the binary and choose Open. It is built for Apple Silicon (arm64) only; it was built and smoke-tested on the GitHub Actions `macos-15` arm64 runner and operated locally on an Apple Silicon Mac.
 
-          ### Recommended profile (important)
+          ### Demo-only profile warning (important)
 
-          The unmodified DSH Desktop app is packaged as-is. With a brand-new default DSH profile, startup on the current pure-MoonBit JavaScript engine is very slow (the host can take minutes and the UI may not become interactive promptly). The verified operation run and the CI smoke test therefore used an isolated `HOME` with this profile patch:
+          The unmodified DSH Desktop app is packaged as-is. With a brand-new default DSH profile, startup on the current pure-MoonBit JavaScript engine is very slow (the host can take minutes and the UI may not become interactive promptly). The verified operation run and the CI smoke test therefore used a fresh disposable `HOME` with the bundled profile patch shown above.
+
+          **Do not copy this patch into an existing `~/.dsh` profile or use it with real accounts, API keys, conversations, or repositories.** The patch disables 54 client plugins in addition to extending the gateway WebSocket heartbeat; this includes approval (`ui-approval`), secret masking (`ui-secret-mask`), user questions (`ui-user-questions`), tool UI (`ui-tool`), workspace files (`workspace-files`), terminal controller (`terminal-controller`), MCP manager (`mcp-manager`), and other optional panels. The security and data-protection impact of disabling these plugins has not been evaluated. Use it only inside a disposable `HOME` as shown above, and remove that directory after the demo. Without the patch, the current release may not reach an interactive UI promptly (see Known Limitations).
+
+          ## Quick Start (Linux x86_64)
 
           ```bash
-          mkdir -p "$HOME/.dsh/profiles/desktop"
-          cp emoon-dsh-heme-profile.patch.yml "$HOME/.dsh/profiles/desktop/cordis.patch.yml"
+          sha256sum -c SHA256SUMS-linux-x86_64.txt
+          chmod +x emoon-dsh-heme-linux-x86_64
+
+          # Demo-only procedure: run inside a fresh disposable HOME and never modify your existing ~/.dsh.
+          DEMO_HOME="$(mktemp -d "${TMPDIR:-/tmp}/emoon-dsh-demo.XXXXXX")"
+          mkdir -p "$DEMO_HOME/.dsh/profiles/desktop" "$DEMO_HOME/tmp" "$DEMO_HOME/cache"
+          cp emoon-dsh-heme-profile-linux-x86_64.patch.yml "$DEMO_HOME/.dsh/profiles/desktop/cordis.patch.yml"
+
+          HOME="$DEMO_HOME" TMPDIR="$DEMO_HOME/tmp" \
+            XDG_CACHE_HOME="$DEMO_HOME/cache" \
+            DSH_HOME="$DEMO_HOME/.dsh" \
+            DSH_DESKTOP_PRIMARY_RUNTIME_DIR="$DEMO_HOME/primary" \
+            EMOON_USER_DATA_DIR="$DEMO_HOME/userdata" \
+            DSH_TELEMETRY_DISABLED=1 \
+            DSH_PRODUCT_ANALYTICS_OTLP_URL=http://127.0.0.1:9/v1/logs \
+            ./emoon-dsh-heme-linux-x86_64
+
+          # After closing the demo: rm -rf "$DEMO_HOME"
           ```
 
-          This patch only changes DSH's own profile configuration; DSH itself is not modified. It extends the gateway WebSocket heartbeat and disables optional client plugins that are not part of the verified flows. Disabling those plugins removes features from the UI (for example terminal/files/browser sidebars and some optional panels). To remove the patch later, delete `~/.dsh/profiles/desktop/cordis.patch.yml`. Use a disposable `HOME` if you want to avoid touching existing DSH data.
+          The Linux binary requires X11 or native Wayland and standard desktop shared libraries (X11, Wayland, EGL/GLESv2, xkbcommon, Pango, Fontconfig, OpenSSL, zstd, glibc). It was built and smoke-tested on the GitHub Actions `ubuntu-24.04` runner under Xvfb; Linux desktop support remains experimental. The same **demo-only profile warning** applies: use the profile patch only in the disposable `HOME` above, never in an existing `~/.dsh`.
+
+          ## Extraction cache and self-extraction
+
+          - **macOS arm64**: the payload is compressed as 8 MiB zlib blocks and stored inside the self-extracting executable. On first launch the launcher extracts it into a persistent, SHA-256-keyed cache directory under `~/Library/Caches/emoon-pack/emoon-cache-<payload-sha256>/` and reuses it on subsequent launches after validating the cache marker and file ownership. Set `EMOON_PACK_CACHE_DIR` to choose a different cache base (when `EMOON_PACK_CACHE_DIR` is unset, a set `EMOON_PACK_TMPDIR` is used as the cache base). Set `EMOON_PACK_NO_CACHE=1` to skip the persistent cache and extract into a fresh `$EMOON_PACK_TMPDIR/emoon.XXXXXXXX` directory (default `/tmp`) that is removed on exit. The cache directory can be deleted at any time; it is recreated on the next launch.
+          - **Linux x86_64**: the zstd payload is extracted into a persistent, manifest-hash-keyed cache under `$XDG_CACHE_HOME/emoon/packed-v1/<manifest-sha256>/` (default `~/.cache/emoon/packed-v1`). Set `XDG_CACHE_HOME` to isolate the cache; the cache directory can be deleted at any time.
+          - The app keeps its own DSH profile/session data under `HOME` (`~/.dsh`) and `EMOON_USER_DATA_DIR` if set.
 
           ## Known Limitations
 
@@ -198,7 +248,7 @@ jobs:
           - Slow startup and high CPU usage on large DSH client bundles; a fresh default profile may take several minutes to become interactive.
           - DOM/CSS rendering is incomplete: some labels are clipped, and opening the Add plugin detail page does not paint the detail page yet (only a trust banner appears over the plugin list).
           - Many Electron APIs, browser features, rich text editing, and native `.node` addons are missing or untested.
-          - macOS arm64 only in this Pre-release; ad-hoc signed, not notarized, and no auto-updater; Linux x86_64 DSH packaging remains a secondary target.
+          - macOS arm64 and Linux x86_64 are experimental in this Pre-release. The macOS binary is ad-hoc signed, not notarized, and has no auto-updater. Linux desktop behavior was verified under Xvfb on ubuntu-24.04; native Wayland and other distributions remain unverified.
 
           ## Pinned Revisions and Verification
 
@@ -209,7 +259,8 @@ jobs:
           - `gpui-mbt/gpui.mbt`: @GPUI_SHA@
           - Upstream DSH: `deepseek-ai/deepseek-harness@@DSH_HEAD@` (MIT License)
           - Build and verification run: @BUILD_RUN_URL@
-          - Full verification record: https://github.com/@GITHUB_REPOSITORY@/releases/download/@TAG_NAME@/VERIFICATION.md
+          - Full verification record (macOS arm64): https://github.com/@GITHUB_REPOSITORY@/releases/download/@TAG_NAME@/VERIFICATION.md
+          - Full verification record (Linux x86_64): https://github.com/@GITHUB_REPOSITORY@/releases/download/@TAG_NAME@/VERIFICATION-linux-x86_64.md
           - @DOC_NOTE@
           EOF
           export BUILD_SHA GITHUB_SHA GITHUB_REPOSITORY BIN_SIZE_MIB HEME_SHA GPUI_SHA DSH_HEAD BMOON_VERSION BUILD_RUN_URL TAG_NAME DOC_NOTE

@@ -149,6 +149,19 @@ fn main {
   if @host_ffi.should_run_as_node() {
     perf_trace("main.start", "run_as_node")
     maybe_handoff_child_runtime(args)
+    // Opt-in extraction probe for the Linux single binary (the macOS launcher
+    // unpacks before exec, but on Linux the runtime itself owns extraction and
+    // Node mode otherwise skips it). Used by the packed A/B startup benchmark
+    // and Node-mode packed verification; no effect unless explicitly set.
+    if @env.get_env_var("EMOON_FORCE_UNPACK") == Some("1") {
+      perf_trace("main.unpack.start", "force")
+      let root = distribution_root()
+      perf_trace("main.unpack.done", "root_len=" + root.length().to_string())
+      if root.length() == 0 {
+        println("emoon: invalid distribution or extraction failure")
+        c_exit(1)
+      }
+    }
     perf_trace("main.run_as_node_cli", "heme")
     let code = run_heme_node_cli(args)
     c_exit(code)
