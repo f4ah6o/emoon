@@ -815,6 +815,49 @@ pub fn http_abort(req_id : Int) -> Bool {
 }
 
 ///|
+extern "C" fn c_http_wake_fd() -> Int = "emoon_ffi_http_wake_fd"
+
+///|
+#borrow(packed_fds)
+extern "C" fn c_wait_io(
+  packed_fds : Bytes,
+  count : Int,
+  timeout_ms : Int,
+) -> Int = "emoon_ffi_wait_io"
+
+///|
+/// Return the read end of the background HTTP completion wake pipe (-1 when
+/// unavailable). The descriptor is owned by the host FFI and must not be closed
+/// by callers.
+pub fn http_wake_fd() -> Int {
+  c_http_wake_fd()
+}
+
+///|
+/// Block in POSIX `poll()` until any of the first `count` descriptors in `fds`
+/// becomes readable, a background HTTP worker completes (wake pipe), or
+/// `timeout_ms` elapses. Returns the number of caller descriptors that became
+/// ready, 0 on timeout/wake-only, or -1 on error.
+pub fn wait_io(fds : FixedArray[Int], count : Int, timeout_ms : Int) -> Int {
+  let n = if count < 0 {
+    0
+  } else if count > fds.length() {
+    fds.length()
+  } else {
+    count
+  }
+  let bytes : Array[Byte] = []
+  for i = 0; i < n; i = i + 1 {
+    let v = fds[i]
+    bytes.push((v & 0xff).to_byte())
+    bytes.push(((v >> 8) & 0xff).to_byte())
+    bytes.push(((v >> 16) & 0xff).to_byte())
+    bytes.push(((v >> 24) & 0xff).to_byte())
+  }
+  c_wait_io(Bytes::from_array(bytes), n, timeout_ms)
+}
+
+///|
 /// Owned snapshot of a one-way Main notification delivered to the owner.
 pub(all) struct IpcNotification {
   window : Int

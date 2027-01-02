@@ -31,6 +31,54 @@ extern char** environ;
  * Pure C11 POSIX host FFI helpers for emoon (no libnode, no V8, no C++ runtime).
  */
 
+/*
+ * Non-blocking self-pipe used to wake a POSIX poll() wait as soon as any
+ * background HTTP worker finishes. It lives here (rather than in
+ * http_helpers.c) so that this file has no link-time dependency on OpenSSL
+ * symbols: host_ffi test executables link without -lssl/-lcrypto.
+ */
+static int g_http_wake_pipe[2] = {-1, -1};
+
+void emoon_ffi_http_wake_init(void) {
+  if (g_http_wake_pipe[0] >= 0 && g_http_wake_pipe[1] >= 0) return;
+  int fds[2];
+  if (pipe(fds) != 0) return;
+  for (int i = 0; i < 2; i++) {
+    int fl = fcntl(fds[i], F_GETFL, 0);
+    if (fl >= 0) (void)fcntl(fds[i], F_SETFL, fl | O_NONBLOCK);
+    int fdfl = fcntl(fds[i], F_GETFD, 0);
+    if (fdfl >= 0) (void)fcntl(fds[i], F_SETFD, fdfl | FD_CLOEXEC);
+  }
+  g_http_wake_pipe[0] = fds[0];
+  g_http_wake_pipe[1] = fds[1];
+}
+
+void emoon_ffi_http_wake_signal(void) {
+  int wfd = g_http_wake_pipe[1];
+  if (wfd < 0) return;
+  char byte = 1;
+  ssize_t ignored = write(wfd, &byte, 1);
+  (void)ignored;
+}
+
+/* Read end of the HTTP completion wake pipe (-1 when unavailable). */
+int emoon_ffi_http_wake_fd(void) {
+  emoon_ffi_http_wake_init();
+  return g_http_wake_pipe[0];
+}
+
+/* Drain all pending wake bytes so the next poll() blocks until new work. */
+void emoon_ffi_http_wake_drain(void) {
+  int rfd = g_http_wake_pipe[0];
+  if (rfd < 0) return;
+  char buf[64];
+  for (;;) {
+    ssize_t n = read(rfd, buf, sizeof(buf));
+    if (n > 0) continue;
+    break;
+  }
+}
+
 static uint64_t monotonic_ms(void) {
   struct timespec ts;
   if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
@@ -1618,7 +1666,7 @@ moonbit_bytes_t emoon_ffi_tcp_listen(moonbit_bytes_t host, int32_t host_len, int
   emoon_tcp_listeners[slot].in_use = 1;
   emoon_tcp_listeners[slot].id = id;
   char buf2[128];
-  int bn = snprintf(buf2, sizeof(buf2), "{\"ok\":true,\"id\":%d,\"port\":%d}", id, assigned);
+  int bn = snprintf(buf2, sizeof(buf2), "{\"ok\":true,\"id\":%d,\"port\":%d,\"fd\":%d}", id, assigned, lfd);
   moonbit_bytes_t out2 = moonbit_make_bytes(bn, 0);
   memcpy(out2, buf2, (size_t)bn);
   return out2;
@@ -1652,4 +1700,58 @@ int32_t emoon_ffi_tcp_listener_close(int32_t id) {
     }
   }
   return -1;
+}
+
+/*
+ * Block in poll() until one of the caller-supplied file descriptors (packed as
+ * little-endian int32 values in `packed_fds`) becomes readable, the background
+ * HTTP wake pipe fires, or `timeout_ms` elapses. Returns the number of caller
+ * descriptors with a ready/error condition (0 on timeout or wake-only), or -1
+ * when poll() fails. The wake pipe is always drained before returning.
+ */
+int32_t emoon_ffi_wait_io(moonbit_bytes_t packed_fds, int32_t count,
+                          int32_t timeout_ms) {
+  if (count < 0) count = 0;
+  if (count > 256) count = 256;
+  struct pollfd pfds[257];
+  int n = 0;
+  if (packed_fds != NULL) {
+    for (int i = 0; i < count; i++) {
+      int32_t fd = 0;
+      memcpy(&fd, packed_fds + (size_t)i * 4, 4);
+      if (fd < 3) continue;
+      pfds[n].fd = fd;
+      pfds[n].events = POLLIN;
+      pfds[n].revents = 0;
+      n++;
+    }
+  }
+  int wake_index = -1;
+  int wake_fd = emoon_ffi_http_wake_fd();
+  if (wake_fd >= 3) {
+    wake_index = n;
+    pfds[n].fd = wake_fd;
+    pfds[n].events = POLLIN;
+    pfds[n].revents = 0;
+    n++;
+  }
+  if (n == 0) {
+    if (timeout_ms > 0) emoon_ffi_sleep_ms(timeout_ms);
+    return 0;
+  }
+  int wait_ms = timeout_ms < 0 ? 0 : timeout_ms;
+  int pr = poll(pfds, (nfds_t)n, wait_ms);
+  if (pr < 0) {
+    if (errno == EINTR) return 0;
+    return -1;
+  }
+  int ready_user = 0;
+  for (int i = 0; i < n; i++) {
+    if (i == wake_index) continue;
+    if (pfds[i].revents != 0) ready_user++;
+  }
+  if (wake_index >= 0 && (pfds[wake_index].revents & POLLIN) != 0) {
+    emoon_ffi_http_wake_drain();
+  }
+  return ready_user;
 }

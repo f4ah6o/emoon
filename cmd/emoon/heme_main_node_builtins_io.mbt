@@ -2333,7 +2333,7 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|      if (typeof options === 'function') { listener = options; options = {}; }
         #|      this._options = options || {};
         #|      if (typeof listener === 'function') this.on('request', listener);
-        #|      this._listenerId = null; this._address = null; this._connections = new Set(); this._closing = false;
+        #|      this._listenerId = null; this._listenerFd = 0; this._address = null; this._connections = new Set(); this._closing = false;
         #|    }
         #|    listen(...args) {
         #|      let port = 0, host = '127.0.0.1', backlog = 511, cb = null;
@@ -2356,6 +2356,7 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|        return this;
         #|      }
         #|      this._listenerId = res.id;
+        #|      this._listenerFd = Number(res.fd) || 0;
         #|      this._address = { address: String(host), family: 'IPv4', port: Number(res.port) };
         #|      emoonServers.set(res.id, this);
         #|      setTimeout(() => { this.emit('listening'); if (typeof cb === 'function') cb(); }, 0);
@@ -2364,7 +2365,7 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|    address() { return this._address ? { address: this._address.address, family: this._address.family, port: this._address.port } : null; }
         #|    close(cb) {
         #|      this._closing = true;
-        #|      if (this._listenerId !== null) { try { rawTcpListenerClose(String(this._listenerId)); } catch (_e) {} emoonServers.delete(this._listenerId); this._listenerId = null; }
+        #|      if (this._listenerId !== null) { try { rawTcpListenerClose(String(this._listenerId)); } catch (_e) {} emoonServers.delete(this._listenerId); this._listenerId = null; this._listenerFd = 0; }
         #|      this.closeAllConnections();
         #|      setTimeout(() => { this.emit('close'); if (typeof cb === 'function') cb(); }, 0);
         #|      return this;
@@ -2410,8 +2411,40 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|  httpMod.IncomingMessage = EmoonIncomingMessage;
         #|  const activeHttpReqs = new Map();
         #|  globalThis.__emoonDiagAsync = () => 'http=' + activeHttpReqs.size + ' servers=' + emoonServers.size + ' sockets=' + emoonServerSockets.size + ' children=' + activeChildProcs.size + ' fdSockets=' + activeFdSockets.size;
-        #|  globalThis.__emoonMainHasAsyncWork = () => activeHttpReqs.size > 0 || emoonServers.size > 0 || emoonServerSockets.size > 0;
-        #|  globalThis.__emoonMainPollAsync = () => {
+  #|  globalThis.__emoonMainHasAsyncWork = () => activeHttpReqs.size > 0 || emoonServers.size > 0 || emoonServerSockets.size > 0;
+  #|  // FDs the host should block on in poll(): registered raw-fd sockets, child
+  #|  // process pipes, TCP listeners and accepted server sockets, plus the
+  #|  // parent IPC channel when this process is a Node child.
+  #|  globalThis.__emoonMainActiveFds = () => {
+  #|    const fds = [];
+  #|    for (const sock of activeFdSockets) {
+  #|      if (!sock.destroyed && sock._fd !== null && sock._fd !== undefined) {
+  #|        const n = Number(sock._fd);
+  #|        if (n >= 3) fds.push(n);
+  #|      }
+  #|    }
+  #|    for (const p of activeChildProcs) {
+  #|      if (!p.stdoutClosed && p.stdoutFd >= 3) fds.push(Number(p.stdoutFd));
+  #|      if (!p.stderrClosed && p.stderrFd >= 3) fds.push(Number(p.stderrFd));
+  #|      if (p.ipcFd >= 3) fds.push(Number(p.ipcFd));
+  #|    }
+  #|    for (const server of emoonServers.values()) {
+  #|      if (server._listenerFd >= 3) fds.push(Number(server._listenerFd));
+  #|    }
+  #|    for (const sock of emoonServerSockets.values()) {
+  #|      if (!sock.destroyed && sock.fd >= 3) fds.push(Number(sock.fd));
+  #|    }
+  #|    const ch = globalThis.__emoonMainChannelFd;
+  #|    if (globalThis.process && globalThis.process.connected && typeof ch === 'number' && ch >= 3) fds.push(ch);
+  #|    return fds;
+  #|  };
+  #|  globalThis.__emoonMainHasActiveChildren = () => {
+  #|    for (const p of activeChildProcs) {
+  #|      if (!p.exited) return true;
+  #|    }
+  #|    return false;
+  #|  };
+  #|  globalThis.__emoonMainPollAsync = () => {
         #|    let did = false;
         #|    if (activeHttpReqs.size > 0 && typeof rawHttpPoll === 'function') {
         #|      for (const [id, entry] of [...activeHttpReqs.entries()]) {
