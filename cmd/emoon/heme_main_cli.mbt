@@ -127,7 +127,10 @@ fn run_heme_node_cli(args : Array[String]) -> Int {
     if exit_code.val is Some(_) {
       break
     }
-    if !step.work {
+    // `work` is sampled before the microtask drain above; a continuation may
+    // have scheduled new timers or I/O. Only stop when this step did nothing
+    // and no work remains.
+    if !step.work && !step.ran {
       if @env.get_env_var("EMOON_IPC_DIAGNOSTICS") == Some("1") {
         @host_ffi.stderr_write("emoon-cli-break(step) ran=" + step.ran.to_string() + "\n")
       }
