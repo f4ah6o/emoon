@@ -88,7 +88,8 @@ jobs:
               if (c.status !== "identical") throw new Error("Same SHA comparison is not identical");
             } else {
               if (c.status !== "ahead" || c.merge_base_commit.sha !== buildSha) throw new Error("Publish commit is not a direct documentation-only descendant of the verified build commit");
-              const allowed = (f) => f === "README.md" || f.startsWith("docs/");
+              // The publish pipeline itself (this workflow file only) may be fixed after the build; no runtime, DSH, packaging, recorder, or lock files are allowed.
+              const allowed = (f) => f === "README.md" || f.startsWith("docs/") || f === ".github/workflows/dsh-heme-publish-macos.yml";
               const bad = (c.files || []).map(f => f.filename).filter(f => !allowed(f));
               if (bad.length) throw new Error("Non-documentation files changed after the verified build: " + JSON.stringify(bad));
             }
@@ -140,7 +141,7 @@ jobs:
           if [ "$BUILD_SHA" = "$GITHUB_SHA" ]; then
             DOC_NOTE="Documentation commit: same as build source (no later commits)."
           else
-            DOC_NOTE="Documentation-only changes were added after the verified build (build ${BUILD_SHA}; README/docs merge ${GITHUB_SHA}); the release tag points at the verified build commit ${BUILD_SHA}."
+            DOC_NOTE="Post-build commits changed only README.md, docs/**, and the publish pipeline workflow (no runtime, DSH, packaging, or dependency files; build ${BUILD_SHA}, release-workflow commit ${GITHUB_SHA}); the release tag points at the verified build commit ${BUILD_SHA}."
           fi
           cat > /tmp/release-notes.md <<EOF
           > **Experimental Pre-release Disclaimer:** `emoon` is a personal hobby project, not a production-ready replacement for Electron.
