@@ -294,7 +294,12 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|      this._endCbs = [];
         #|      if (opts && typeof opts.write === 'function') this._write = opts.write;
         #|      if (opts && typeof opts.final === 'function') this._final = opts.final;
+        #|      this.corked = 0;
+        #|      this._writableState = { length: 0, needDrain: false, corked: 0, errored: null, destroyed: false, writable: true, finished: false };
+        #|      this._readableState = { length: 0, flowing: true, paused: false, objectMode: false };
         #|    }
+        #|    cork() { this.corked++; this._writableState.corked++; }
+        #|    uncork() { if (this.corked > 0) this.corked--; if (this._writableState.corked > 0) this._writableState.corked--; }
         #|    _maybeFinish() {
         #|      if (!this._ending || this._finished || this._pendingWrites > 0) return;
         #|      this._finished = true;
@@ -358,7 +363,12 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|      this._endCbs = [];
         #|      if (opts && typeof opts.write === 'function') this._write = opts.write;
         #|      if (opts && typeof opts.final === 'function') this._final = opts.final;
+        #|      this.corked = 0;
+        #|      this._writableState = { length: 0, needDrain: false, corked: 0, errored: null, destroyed: false, writable: true, finished: false };
+        #|      this._readableState = { length: 0, flowing: true, paused: false, objectMode: false };
         #|    }
+        #|    cork() { this.corked++; this._writableState.corked++; }
+        #|    uncork() { if (this.corked > 0) this.corked--; if (this._writableState.corked > 0) this._writableState.corked--; }
         #|    _maybeFinish() {
         #|      if (!this._ending || this._finished || this._pendingWrites > 0) return;
         #|      this._finished = true;
