@@ -729,9 +729,11 @@ pub fn esm_transform_js() -> String {
     #|    return names;
     #|  }
     #|  function transformEsm(source, modUrl, isNested, isEntry, inheritedLive) {
-    #|    let out = isNested ? '' : "'use strict';";
+    #|    const out = isNested ? [] : ["'use strict';"];
     #|    let i = 0;
     #|    const n = source.length;
+    #|    const __esmProf = typeof process !== 'undefined' && process.env && process.env.EMOON_ESM_PROFILE === '1';
+    #|    const __esmT0 = __esmProf ? Date.now() : 0;
     #|    if (!isNested && source.startsWith('#!')) {
     #|      while (i < n && source[i] !== '\n') i++;
     #|    }
@@ -881,27 +883,40 @@ pub fn esm_transform_js() -> String {
     #|      }
     #|      return items;
     #|    }
-    #|    function isShadowedName(name) {
-    #|      const esc = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    #|      const decl = new RegExp('(?:^|[^\\w$])(?:const|let|var|function|class)\\s+' + esc + '(?![\\w$])');
-    #|      if (decl.test(source)) return true;
-    #|      const params = new RegExp('(?:function\\b[^(){]*\\([^)]*\\b' + esc + '\\b[^)]*\\)|\\([^)]*\\b' + esc + '\\b[^)]*\\)\\s*=>|\\bcatch\\s*\\(\\s*' + esc + '\\b|(?:^|[^\\w$.])' + esc + '\\s*=>)');
-    #|      if (params.test(source)) return true;
-    #|      const methodParam = new RegExp('(?:^|[;{}])\\s*(?:(?:async|static|get|set)\\s+)?(?!(?:if|while|for|switch|catch|with|return|typeof|new|await|yield|throw|delete|void|do|else|case)\\b)[A-Za-z_$][\\w$]*\\s*\\([^()]*\\b' + esc + '\\b[^()]*\\)\\s*\\{');
-    #|      return methodParam.test(source);
+    #|    function collectShadowedNames(src) {
+    #|      const names = new Set();
+    #|      function addWords(text) {
+    #|        const wordRe = /[A-Za-z_$\u00a1-\uffff][\w$\u00a1-\uffff]*/g;
+    #|        let m;
+    #|        while ((m = wordRe.exec(text)) !== null) names.add(m[0]);
+    #|      }
+    #|      let m;
+    #|      const declRe = /(?:^|[^\w$])(?:const|let|var|function|class)\s+([A-Za-z_$\u00a1-\uffff][\w$\u00a1-\uffff]*)/g;
+    #|      while ((m = declRe.exec(src)) !== null) names.add(m[1]);
+    #|      const fnRe = /\bfunction\b[^(){]*\(([^)]*)\)/g;
+    #|      while ((m = fnRe.exec(src)) !== null) addWords(m[1]);
+    #|      const arrowParenRe = /\(([^)]*)\)\s*=>/g;
+    #|      while ((m = arrowParenRe.exec(src)) !== null) addWords(m[1]);
+    #|      const catchRe = /\bcatch\s*\(\s*([A-Za-z_$\u00a1-\uffff][\w$\u00a1-\uffff]*)/g;
+    #|      while ((m = catchRe.exec(src)) !== null) names.add(m[1]);
+    #|      const arrowSingleRe = /(?:^|[^\w$.])([A-Za-z_$\u00a1-\uffff][\w$\u00a1-\uffff]*)\s*=>/g;
+    #|      while ((m = arrowSingleRe.exec(src)) !== null) names.add(m[1]);
+    #|      const methodRe = /(?:^|[;{}])\s*(?:(?:async|static|get|set)\s+)?(?!(?:if|while|for|switch|catch|with|return|typeof|new|await|yield|throw|delete|void|do|else|case)\b)[A-Za-z_$][\w$]*\s*\(([^()]*)\)\s*\{/g;
+    #|      while ((m = methodRe.exec(src)) !== null) addWords(m[1]);
+    #|      return names;
     #|    }
     #|    function liveRef(entry) {
     #|      return entry.mvar + '[' + JSON.stringify(entry.orig) + ']';
     #|    }
     #|    function transformTemplate(start) {
     #|      let p = start + 1;
-    #|      let res = '`';
+    #|      const res = ['`'];
     #|      while (p < n) {
     #|        const c = source[p];
-    #|        if (c === '\\') { res += source.slice(p, p + 2); p += 2; continue; }
-    #|        if (c === '`') { res += '`'; return [res, p + 1]; }
+    #|        if (c === '\\') { res.push(source.slice(p, p + 2)); p += 2; continue; }
+    #|        if (c === '`') { res.push('`'); return [res.join(''), p + 1]; }
     #|        if (c === '$' && source[p + 1] === '{') {
-    #|          res += '${';
+    #|          res.push('${');
     #|          const exprStart = p + 2;
     #|          p = exprStart;
     #|          let depth = 1;
@@ -936,14 +951,14 @@ pub fn esm_transform_js() -> String {
     #|            p++;
     #|          }
     #|          const exprSrc = source.slice(exprStart, p);
-    #|          res += transformEsm(exprSrc, modUrl, true, false, liveImports) + '}';
+    #|          res.push(transformEsm(exprSrc, modUrl, true, false, liveImports) + '}');
     #|          if (p < n && source[p] === '}') p++;
     #|          continue;
     #|        }
-    #|        res += c;
+    #|        res.push(c);
     #|        p++;
     #|      }
-    #|      return [res, p];
+    #|      return [res.join(''), p];
     #|    }
     #|    let prevTok = '';
     #|    let prevParenCtrl = false;
@@ -1124,6 +1139,28 @@ pub fn esm_transform_js() -> String {
     #|      return names;
     #|    }
     #|    const patternBoundNames = collectPatternBoundNames(source);
+    #|    const __esmT1 = __esmProf ? Date.now() : 0;
+    #|    const shadowedNames = collectShadowedNames(source);
+    #|    const __esmT2 = __esmProf ? Date.now() : 0;
+    #|    function startsAssignOpAt(pos) {
+    #|      const a = source[pos], b = source[pos + 1], c = source[pos + 2], d = source[pos + 3];
+    #|      if (!a) return false;
+    #|      if (a === '>' && b === '>' && c === '>' && d === '=') return true;
+    #|      if ((a === '<' && b === '<' && c === '=') || (a === '>' && b === '>' && c === '=')) return true;
+    #|      if ((a === '*' || a === '&' || a === '|' || a === '?') && b === a && c === '=') return true;
+    #|      if ((a === '+' || a === '-' || a === '*' || a === '/' || a === '%' || a === '&' || a === '|' || a === '^') && b === '=') return true;
+    #|      if (a === '=' && b !== '=' && b !== '>') return true;
+    #|      if ((a === '+' && b === '+') || (a === '-' && b === '-')) return true;
+    #|      return false;
+    #|    }
+    #|    function startsOfInAfterWs(startPos) {
+    #|      let q = startPos;
+    #|      while (q < n && (source[q] === ' ' || source[q] === '\t' || source[q] === '\r' || source[q] === '\n')) q++;
+    #|      const c0 = source[q], c1 = source[q + 1];
+    #|      if (c0 === 'o' && c1 === 'f' && !isIdentChar(source[q + 2])) return true;
+    #|      if (c0 === 'i' && c1 === 'n' && !isIdentChar(source[q + 2])) return true;
+    #|      return false;
+    #|    }
     #|    function parenFollowedByArrow(openPos) {
     #|      let p = openPos + 1, depth = 1;
     #|      while (p < n) {
@@ -1158,13 +1195,13 @@ pub fn esm_transform_js() -> String {
     #|    while (i < n) {
     #|      const ch = source[i];
     #|      if (ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n') {
-    #|        out += ch;
+    #|        out.push(ch);
     #|        i++;
     #|        continue;
     #|      }
     #|      if (ch === '\'' || ch === '"') {
     #|        const end = skipString(source, i);
-    #|        out += source.slice(i, end);
+    #|        out.push(source.slice(i, end));
     #|        i = end;
     #|        prevTok = 'str';
     #|        prevParenCtrl = false;
@@ -1172,7 +1209,7 @@ pub fn esm_transform_js() -> String {
     #|      }
     #|      if (ch === '`') {
     #|        const [tpl, end] = transformTemplate(i);
-    #|        out += tpl;
+    #|        out.push(tpl);
     #|        i = end;
     #|        prevTok = 'str';
     #|        prevParenCtrl = false;
@@ -1181,7 +1218,7 @@ pub fn esm_transform_js() -> String {
     #|      if (ch === '/' && source[i + 1] === '/') {
     #|        let end = i + 2;
     #|        while (end < n && source[end] !== '\n') end++;
-    #|        out += source.slice(i, end);
+    #|        out.push(source.slice(i, end));
     #|        i = end;
     #|        continue;
     #|      }
@@ -1189,13 +1226,13 @@ pub fn esm_transform_js() -> String {
     #|        let end = i + 2;
     #|        while (end < n && !(source[end] === '*' && source[end + 1] === '/')) end++;
     #|        end = Math.min(n, end + 2);
-    #|        out += source.slice(i, end);
+    #|        out.push(source.slice(i, end));
     #|        i = end;
     #|        continue;
     #|      }
     #|      if (ch === '/' && canStartRegex(prevTok, prevParenCtrl)) {
     #|        const end = skipRegex(source, i);
-    #|        out += source.slice(i, end);
+    #|        out.push(source.slice(i, end));
     #|        i = end;
     #|        prevTok = 're';
     #|        prevParenCtrl = false;
@@ -1205,14 +1242,14 @@ pub fn esm_transform_js() -> String {
     #|        if (source.startsWith('import', i) && !isIdentChar(source[i + 6])) {
     #|          let p = skipWs(i + 6);
     #|          if (source[p] === '.' && source.startsWith('meta', p + 1) && !isIdentChar(source[p + 5])) {
-    #|            out += 'globalThis.__emoonMetaInfo(' + urlLit + ',' + (isEntry ? 'true' : 'false') + ')';
+    #|            out.push('globalThis.__emoonMetaInfo(' + urlLit + ',' + (isEntry ? 'true' : 'false') + ')');
     #|            i = p + 5;
     #|            prevTok = ')';
     #|            prevParenCtrl = false;
     #|            continue;
     #|          }
     #|          if (source[p] === '(' && !isMethodDefAfterParen(p)) {
-    #|            out += '__emoonDynImport(' + urlLit + ',';
+    #|            out.push('__emoonDynImport(' + urlLit + ',');
     #|            parenStack.push(false);
     #|            i = p + 1;
     #|            prevTok = '(';
@@ -1224,7 +1261,7 @@ pub fn esm_transform_js() -> String {
     #|              const endStr = skipString(source, p);
     #|              const spec = source.slice(p, endStr);
     #|              const afterAttr = skipImportAttrs(endStr);
-    #|              out += '__emoonImport(' + urlLit + ',' + spec + ');';
+    #|              out.push('__emoonImport(' + urlLit + ',' + spec + ');');
     #|              i = afterAttr;
     #|              prevTok = ';';
     #|              prevParenCtrl = false;
@@ -1265,7 +1302,7 @@ pub fn esm_transform_js() -> String {
     #|                } else if (rest.startsWith('{')) {
     #|                  const inner = rest.slice(1, rest.lastIndexOf('}'));
     #|                  for (const [orig, local] of parseSpecList(inner)) {
-    #|                    if (local !== 'default' && orig !== 'default' && !isShadowedName(local) && !patternBoundNames.has(local)) {
+    #|                    if (local !== 'default' && orig !== 'default' && !shadowedNames.has(local) && !patternBoundNames.has(local)) {
     #|                      liveImports[local] = { mvar: mvar, orig: orig };
     #|                    } else {
     #|                      repl += 'const ' + local + '=' + mvar + '[' + JSON.stringify(orig) + '];';
@@ -1285,7 +1322,7 @@ pub fn esm_transform_js() -> String {
     #|                    } else if (tail.startsWith('{')) {
     #|                      const inner = tail.slice(1, tail.lastIndexOf('}'));
     #|                      for (const [orig, local] of parseSpecList(inner)) {
-    #|                        if (local !== 'default' && orig !== 'default' && !isShadowedName(local) && !patternBoundNames.has(local)) {
+    #|                        if (local !== 'default' && orig !== 'default' && !shadowedNames.has(local) && !patternBoundNames.has(local)) {
     #|                          liveImports[local] = { mvar: mvar, orig: orig };
     #|                        } else {
     #|                          repl += 'const ' + local + '=' + mvar + '[' + JSON.stringify(orig) + '];';
@@ -1294,7 +1331,7 @@ pub fn esm_transform_js() -> String {
     #|                    }
     #|                  }
     #|                }
-    #|                out += repl;
+    #|                out.push(repl);
     #|                i = afterAttr;
     #|                prevTok = ';';
     #|                prevParenCtrl = false;
@@ -1314,7 +1351,7 @@ pub fn esm_transform_js() -> String {
     #|              prevParenCtrl = false;
     #|              continue;
     #|            }
-    #|            out += '__exports.default=';
+    #|            out.push('__exports.default=');
     #|            i = afterDef;
     #|            prevTok = '=';
     #|            prevParenCtrl = false;
@@ -1342,7 +1379,7 @@ pub fn esm_transform_js() -> String {
     #|                    const qEnd = skipString(source, qPos);
     #|                    const spec = source.slice(qPos, qEnd);
     #|                    const afterAttr = skipImportAttrs(qEnd);
-    #|                    out += '__exports[' + JSON.stringify(aliasName) + ']=__emoonImport(' + urlLit + ',' + spec + ');';
+    #|                    out.push('__exports[' + JSON.stringify(aliasName) + ']=__emoonImport(' + urlLit + ',' + spec + ');');
     #|                    i = afterAttr;
     #|                    prevTok = ';';
     #|                    prevParenCtrl = false;
@@ -1357,7 +1394,7 @@ pub fn esm_transform_js() -> String {
     #|                const spec = source.slice(qPos, qEnd);
     #|                const afterAttr = skipImportAttrs(qEnd);
     #|                const mvar = '__emoonRe' + (tmpId++);
-    #|                out += 'const ' + mvar + '=__emoonImport(' + urlLit + ',' + spec + ');for(const __k of Object.keys(' + mvar + ')){if(__k!=="default")__exports[__k]=' + mvar + '[__k];}';
+    #|                out.push('const ' + mvar + '=__emoonImport(' + urlLit + ',' + spec + ');for(const __k of Object.keys(' + mvar + ')){if(__k!=="default")__exports[__k]=' + mvar + '[__k];}');
     #|                i = afterAttr;
     #|                prevTok = ';';
     #|                prevParenCtrl = false;
@@ -1382,7 +1419,7 @@ pub fn esm_transform_js() -> String {
     #|                  for (const [orig, expName] of parseSpecList(inner)) {
     #|                    repl += '__exports[' + JSON.stringify(expName) + ']=' + mvar + '[' + JSON.stringify(orig) + '];';
     #|                  }
-    #|                  out += repl;
+    #|                  out.push(repl);
     #|                  i = afterAttr;
     #|                  prevTok = ';';
     #|                  prevParenCtrl = false;
@@ -1448,15 +1485,14 @@ pub fn esm_transform_js() -> String {
     #|          let k = j;
     #|          while (k < n && (source[k] === ' ' || source[k] === '\t' || source[k] === '\r' || source[k] === '\n')) k++;
     #|          const nextCh = k < n ? source[k] : '';
-    #|          const after = source.slice(k);
-    #|          const assignOp = /^(?:>>>=|<<=|>>=|\*\*=|&&=|\|\|=|\?\?=|[+\-*/%&|^]=|=(?![=>])|\+\+|--)/.test(after);
+    #|          const assignOp = startsAssignOpAt(k);
     #|          const labelPos = nextCh === ':' && ['{', ',', ';', '}', ''].includes(prevTok);
     #|          const bindingPos = inBindingPosition() || pendingBinding || pendingCatch || assignOp || labelPos ||
     #|            prevTok === 'break' || prevTok === 'continue' || prevTok === '++' || prevTok === '--' ||
-    #|            (prevTok === '(' && /^\s*(?:of|in)\b/.test(after)) ||
+    #|            (prevTok === '(' && startsOfInAfterWs(k)) ||
     #|            (prevTok === '=' && nextCh === '>');
     #|          if (bindingPos) {
-    #|            out += ident;
+    #|            out.push(ident);
     #|            prevTok = ident;
     #|            prevParenCtrl = false;
     #|            i = j;
@@ -1485,18 +1521,18 @@ pub fn esm_transform_js() -> String {
     #|          const keyColon = nextCh === ':' && (prevTok === '{' || prevTok === ',' || prevTok === ';');
     #|          const propertyKey = !shorthand && (keyColon || methodDef || fieldPosition);
     #|          if (shorthand) {
-    #|            out += ident + ': ' + liveRef(liveEntry);
+    #|            out.push(ident + ': ' + liveRef(liveEntry));
     #|          } else if (!propertyKey) {
-    #|            out += liveRef(liveEntry);
+    #|            out.push(liveRef(liveEntry));
     #|          } else {
-    #|            out += ident;
+    #|            out.push(ident);
     #|          }
     #|          prevTok = ident;
     #|          prevParenCtrl = false;
     #|          i = j;
     #|          continue;
     #|        }
-    #|        out += ident;
+    #|        out.push(ident);
     #|        prevTok = ident;
     #|        prevParenCtrl = false;
     #|        i = j;
@@ -1504,7 +1540,7 @@ pub fn esm_transform_js() -> String {
     #|      }
     #|      if ((ch === '+' && source[i + 1] === '+') || (ch === '-' && source[i + 1] === '-') || (ch === '?' && source[i + 1] === '.')) {
     #|        const two = source.slice(i, i + 2);
-    #|        out += two;
+    #|        out.push(two);
     #|        prevTok = two;
     #|        prevParenCtrl = false;
     #|        i += 2;
@@ -1579,14 +1615,15 @@ pub fn esm_transform_js() -> String {
     #|      if (ch === '(') { parenStack.push(CTRL_PAREN_KW.has(prevTok)); prevParenCtrl = false; }
     #|      else if (ch === ')') { prevParenCtrl = parenStack.length > 0 ? parenStack.pop() : false; }
     #|      else { prevParenCtrl = false; }
-    #|      out += ch;
+    #|      out.push(ch);
     #|      prevTok = ch;
     #|      i++;
     #|    }
     #|    if (deferredExports.length > 0) {
-    #|      out += '\n;' + deferredExports.join('\n');
+    #|      out.push('\n;' + deferredExports.join('\n'));
     #|    }
-    #|    return out;
+    #|    if (__esmProf) console.error('EMOON_ESM_PROFILE bytes=' + source.length + ' pattern_ms=' + (__esmT1 - __esmT0) + ' shadow_ms=' + (__esmT2 - __esmT1) + ' scan_ms=' + (Date.now() - __esmT2));
+    #|    return out.join('');
     #|  }
   s
 }

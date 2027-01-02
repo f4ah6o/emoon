@@ -452,6 +452,8 @@ fn heme_main_module_loader_js() -> String {
   #|        if (esm) {
   #|          const modUrl = pathToFileURL(absPath).href;
   #|          const code = transformEsm(src, modUrl, isEntry);
+  #|          const t_transform = trace ? nowMs() : 0;
+  #|          if (trace && (traceThis || src.length > 65536)) rawStderr(`EMOON_PROFILE module.esm_transform file=${absPath} bytes=${src.length} ms=${Math.round(t_transform - t1)}\n`);
   #|          if (envObj.EMOON_ESM_DEBUG === '1') rawStderr(`EMOON_ESM_DEBUG ${absPath}\n${code}\n`);
   #|          Object.defineProperty(mod.exports, '__esModule', { value: true });
   #|          Object.defineProperty(mod.exports, ESM_NAMESPACE_TAG, { value: true });
@@ -482,6 +484,7 @@ fn heme_main_module_loader_js() -> String {
   #|          }
   #|          const t2 = trace ? nowMs() : 0;
   #|          if (trace && (traceThis || src.length > 65536)) rawStderr(`EMOON_PROFILE module.compile file=${absPath} ms=${Math.round(t2 - t1)}\n`);
+  #|          if (trace && (traceThis || src.length > 65536)) rawStderr(`EMOON_PROFILE module.function_compile file=${absPath} bytes=${code.length} ms=${Math.round(t2 - t_transform)}\n`);
   #|          if (isAsyncEsm) {
   #|            pendingEsmCount++;
   #|            Promise.resolve(fn(mod.exports, importSync, importAsync)).then(
