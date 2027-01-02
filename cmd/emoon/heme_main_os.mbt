@@ -350,6 +350,18 @@ fn install_heme_os_host_functions(
       _ => "false"
     }
   }))
+  ignore((realm.install_host_function)("__emoonMainFsStatKind", fn(path) {
+    if vfs is Some(v) && vfs_rel_path(path) is Some(rel) {
+      return if vfs_is_dir(v, rel) {
+        "d"
+      } else if vfs_exists(v, rel) {
+        "f"
+      } else {
+        "0"
+      }
+    }
+    @host_ffi.path_kind(path)
+  }))
   ignore((realm.install_host_function)("__emoonMainFsWrite", fn(req_json) {
     match (try { @json.parse(req_json) } catch { _ => Json::null() }) {
       Array([String(path), String(data)]) =>

@@ -18,6 +18,7 @@ fn heme_main_node_builtins_io_js() -> String {
   #|      super();
   #|      this._encoding = null;
   #|      this.readable = true;
+  #|      this.readableEnded = false;
   #|      if (opts && typeof opts.read === 'function') this._read = opts.read;
   #|      this._objectMode = Boolean(opts && opts.objectMode);
   #|      this._highWaterMark = opts && opts.highWaterMark ? Number(opts.highWaterMark) : (this._objectMode ? 16 : 16384);
@@ -30,12 +31,17 @@ fn heme_main_node_builtins_io_js() -> String {
   #|      this._destroyed = false;
   #|      this._autoDestroy = Boolean(opts && opts.autoDestroy);
   #|      this._wantRead = false;
+  #|      this._flowScheduled = false;
   #|    }
   #|    setEncoding(enc) { this._encoding = enc; return this; }
   #|    push(chunk) {
   #|      if (this._destroyed) return false;
   #|      if (this._ended) return false;
-  #|      if (chunk === null) { this._ended = true; if (this._buffer.length === 0) this._maybeEnd(); return false; }
+  #|      if (chunk === null) {
+  #|        this._ended = true;
+  #|        if (this._buffer.length === 0 && (this.listenerCount('end') > 0 || this.listenerCount('data') > 0)) this._maybeEnd();
+  #|        return false;
+  #|      }
   #|      let out = chunk;
   #|      if (this._encoding && BufferImpl.isBuffer(chunk)) out = chunk.toString(this._encoding);
   #|      this._buffer.push(out);
@@ -67,21 +73,44 @@ fn heme_main_node_builtins_io_js() -> String {
   #|    _maybeEnd() {
   #|      if (this._ended && this._buffer.length === 0 && !this._endEmitted && !this._destroyed) {
   #|        this._endEmitted = true;
+  #|        this.readableEnded = true;
   #|        this.emit('end');
   #|        if (this._autoDestroy) this.destroy();
   #|      }
+  #|    }
+  #|    _scheduleFlow() {
+  #|      if (this._flowScheduled) return;
+  #|      this._flowScheduled = true;
+  #|      const self = this;
+  #|      Promise.resolve().then(() => {
+  #|        self._flowScheduled = false;
+  #|        if (self._destroyed) return;
+  #|        if (self._flowing && !self._paused && self._buffer.length > 0) self._drain();
+  #|        else {
+  #|          self._maybeRead();
+  #|          if (self._buffer.length === 0) self._maybeEnd();
+  #|        }
+  #|      });
   #|    }
   #|    on(ev, fn) {
   #|      const r = super.on(ev, fn);
   #|      if (ev === 'data' && !this._flowing) {
   #|        this._flowing = true;
   #|        this._paused = false;
-  #|        const self = this;
-  #|        Promise.resolve().then(() => {
-  #|          if (self._destroyed) return;
-  #|          if (self._buffer.length > 0) self._drain();
-  #|          else self._maybeRead();
-  #|        });
+  #|        this._scheduleFlow();
+  #|      } else if (ev === 'end' && this._ended && this._buffer.length === 0 && !this._endEmitted) {
+  #|        this._scheduleFlow();
+  #|      }
+  #|      return r;
+  #|    }
+  #|    once(ev, fn) {
+  #|      const r = super.once(ev, fn);
+  #|      if (ev === 'data' && !this._flowing) {
+  #|        this._flowing = true;
+  #|        this._paused = false;
+  #|        this._scheduleFlow();
+  #|      } else if (ev === 'end' && this._ended && this._buffer.length === 0 && !this._endEmitted) {
+  #|        this._scheduleFlow();
   #|      }
   #|      return r;
   #|    }
@@ -90,8 +119,7 @@ fn heme_main_node_builtins_io_js() -> String {
   #|    resume() {
   #|      this._paused = false;
   #|      this._flowing = true;
-  #|      const self = this;
-  #|      Promise.resolve().then(() => { if (!self._destroyed) self._drain(); });
+  #|      this._scheduleFlow();
   #|      return this;
   #|    }
   #|    isPaused() { return this._paused; }
@@ -457,6 +485,9 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|    };
         #|    setTimeout(pump, 0);
         #|    return r;
+        #|  };
+        #|  Readable.toWeb = function toWeb(nodeReadable) {
+        #|    return makeWebReadableBody(nodeReadable, { used: false });
         #|  };
         #|  Stream.Readable = Readable;
         #|  Stream.Writable = Writable;
@@ -3109,15 +3140,20 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|        if (isRedirect && redirectMode === 'error') {
         #|          throw new TypeError(`Unexpected redirect (${status}) for ${currentUrl}`);
         #|        }
-        #|        const respBytes = BufferImpl.from(raw.bodyB64 || '', 'base64');
+        #|        const b64 = raw.bodyB64 || '';
+        #|        const pad = b64.endsWith('==') ? 2 : (b64.endsWith('=') ? 1 : 0);
+        #|        const byteLen = Math.max(0, Math.floor((b64.length * 3) / 4) - pad);
         #|        const finalUrl = raw.url ? String(raw.url) : currentUrl;
-        #|        return new ResponseImpl(respBytes.length > 0 ? respBytes : null, {
+        #|        const resp = new ResponseImpl(null, {
         #|          status,
         #|          statusText: String(raw.statusText || ''),
         #|          url: finalUrl,
         #|          redirected: Boolean(finalUrl && finalUrl !== currentUrl),
         #|          headers: respHeaders,
         #|        });
+        #|        resp._bodyB64 = b64;
+        #|        resp._bodyByteLength = byteLen;
+        #|        return resp;
         #|      }
         #|      throw unimplementedErr(`fetch(${u.protocol})`);
         #|    }
