@@ -16,8 +16,6 @@ fn renderer_post_dom_hooks_js() -> String {
         ";\n" +
         renderer_lazy_dom_parser_hook_js() +
         ";\ndocument.readyState = 'loading';\n" +
-        renderer_abort_signal_hook_js() +
-        ";\n" +
         renderer_timer_wake_hook_js()
       let compacted = @heme_renderer.compact_js_source(combined)
       renderer_post_dom_hooks_cache.val = Some(compacted)
@@ -39,46 +37,6 @@ fn renderer_web_primitives_js() -> String {
 }
 
 ///|
-fn renderer_abort_signal_hook_js() -> String {
-  let s =
-    #|(() => {
-    #|  const g = globalThis;
-    #|  let AS, AC;
-    #|  try { AS = g.AbortSignal; AC = g.AbortController; } catch (e) { try { g.console.error('AbortSignal load failed: ' + String(e && e.message || e)); } catch (_) {} return; }
-    #|  try { if (g.console && typeof g.console.debug === 'function') g.console.debug('AbortSignal load: signal=' + typeof AS + ' any=' + (typeof AS === 'function' ? typeof AS.any : 'n/a') + ' controller=' + typeof AC); } catch (_) {}
-    #|  if (typeof AS !== 'function' || typeof AC !== 'function') return;
-    #|  if (typeof AS.any !== 'function') {
-    #|    AS.any = function(signals) {
-    #|      if (arguments.length === 0) throw new TypeError('AbortSignal.any requires 1 argument');
-    #|      if (signals === null || signals === undefined || typeof signals[Symbol.iterator] !== 'function') throw new TypeError('AbortSignal.any requires an iterable of AbortSignal objects');
-    #|      const sources = [];
-    #|      for (const s of signals) {
-    #|        if (!s || typeof s.aborted !== 'boolean' || typeof s.addEventListener !== 'function') throw new TypeError('AbortSignal.any item is not an AbortSignal');
-    #|        sources.push(s);
-    #|      }
-    #|      const ctrl = new AC();
-    #|      const abortWith = (reason) => { if (!ctrl.signal.aborted) { try { ctrl.abort(reason); } catch (_) { try { ctrl.abort(); } catch (_) {} } } };
-    #|      for (const s of sources) {
-    #|        if (ctrl.signal.aborted) break;
-    #|        if (s.aborted) { abortWith(s.reason); break; }
-    #|        s.addEventListener('abort', () => abortWith(s.reason), { once: true });
-    #|      }
-    #|      return ctrl.signal;
-    #|    };
-    #|  }
-    #|  if (typeof AS.timeout !== 'function') {
-    #|    AS.timeout = function(ms) {
-    #|      if (arguments.length === 0) throw new TypeError('AbortSignal.timeout requires 1 argument');
-    #|      const ctrl = new AC();
-    #|      setTimeout(() => { if (!ctrl.signal.aborted) { try { ctrl.abort(new Error('The operation timed out.')); } catch (_) { try { ctrl.abort(); } catch (_) {} } } }, Math.max(0, Number(ms) || 0));
-    #|      return ctrl.signal;
-    #|    };
-    #|  }
-    #|})();
-  s
-}
-
-///|
 fn renderer_lazy_web_primitives_hook_js() -> String {
   let s =
     #|(() => {
@@ -88,6 +46,38 @@ fn renderer_lazy_web_primitives_hook_js() -> String {
     #|  if (typeof loadWp !== 'function') return;
     #|  let loaded = false;
     #|  const keys = ['DOMException', 'AbortController', 'AbortSignal', 'TextEncoder', 'TextDecoder', '__emoonRunAbortTimeouts'];
+    #|  function ensureAbortSignalStatics() {
+    #|    let AS, AC;
+    #|    try { AS = g.AbortSignal; AC = g.AbortController; } catch (_) { return; }
+    #|    if (typeof AS !== 'function' || typeof AC !== 'function') return;
+    #|    if (typeof AS.any !== 'function') {
+    #|      AS.any = function(signals) {
+    #|        if (arguments.length === 0) throw new TypeError('AbortSignal.any requires 1 argument');
+    #|        if (signals === null || signals === undefined || typeof signals[Symbol.iterator] !== 'function') throw new TypeError('AbortSignal.any requires an iterable of AbortSignal objects');
+    #|        const sources = [];
+    #|        for (const s of signals) {
+    #|          if (!s || typeof s.aborted !== 'boolean' || typeof s.addEventListener !== 'function') throw new TypeError('AbortSignal.any item is not an AbortSignal');
+    #|          sources.push(s);
+    #|        }
+    #|        const ctrl = new AC();
+    #|        const abortWith = (reason) => { if (!ctrl.signal.aborted) { try { ctrl.abort(reason); } catch (_) { try { ctrl.abort(); } catch (_) {} } } };
+    #|        for (const s of sources) {
+    #|          if (ctrl.signal.aborted) break;
+    #|          if (s.aborted) { abortWith(s.reason); break; }
+    #|          s.addEventListener('abort', () => abortWith(s.reason), { once: true });
+    #|        }
+    #|        return ctrl.signal;
+    #|      };
+    #|    }
+    #|    if (typeof AS.timeout !== 'function') {
+    #|      AS.timeout = function(ms) {
+    #|        if (arguments.length === 0) throw new TypeError('AbortSignal.timeout requires 1 argument');
+    #|        const ctrl = new AC();
+    #|        setTimeout(() => { if (!ctrl.signal.aborted) { try { ctrl.abort(new Error('The operation timed out.')); } catch (_) { try { ctrl.abort(); } catch (_) {} } } }, Math.max(0, Number(ms) || 0));
+    #|        return ctrl.signal;
+    #|      };
+    #|    }
+    #|  }
     #|  function ensureWp() {
     #|    if (loaded) return;
     #|    loaded = true;
@@ -100,6 +90,7 @@ fn renderer_lazy_web_primitives_hook_js() -> String {
     #|      if (cd && cd.get && cd.get.__emoonWpLazy) delete g.crypto.subtle;
     #|    }
     #|    (0, eval)(loadWp(''));
+    #|    ensureAbortSignalStatics();
     #|  }
     #|  for (const k of keys) {
     #|    if (typeof g[k] === 'function') continue;
