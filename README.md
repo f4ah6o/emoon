@@ -7,7 +7,7 @@
 
 ## Demo: unmodified DeepSeek Harness Desktop on heme standalone (macOS arm64)
 
-These are real screen recordings of an unmodified DeepSeek Harness Desktop package running on emoon's pure-MoonBit `heme` runtime as a single arm64 executable, driven with real OS mouse and keyboard events: onboarding (Add API Key → Set up later), text entry and replacement, opening Settings and switching Appearance from System to Light, and exploring the Plugins page.
+These are real screen recordings of an unmodified DeepSeek Harness Desktop package running on emoon's pure-MoonBit `heme` runtime as a single arm64 executable, driven with real OS mouse and keyboard events on an Apple Silicon Mac. The recording script first completes onboarding (Add API Key → Set up later) in a fresh disposable `HOME`, then records composer text entry and replacement, Settings Appearance System → Light, and the Plugins page.
 
 ![Composer text entry and replacement, then Settings with Appearance changed from System to Light](docs/assets/emoon-macos-dsh-settings-operation.gif)
 
@@ -17,7 +17,35 @@ These are real screen recordings of an unmodified DeepSeek Harness Desktop packa
 
 *Plugins: open the Plugins page, let the plugin list load, and return to the main screen.*
 
-> Recording notes: the DSH package is unmodified, but these preview runs used a disposable `HOME` with a profile patch that extends the gateway heartbeat and disables optional client plugins, because the current pure-MoonBit JavaScript engine is much slower than V8. Rendering is incomplete in places: some labels are clipped, opening a plugin detail view does not paint yet, and CPU usage stays high. See the release notes for the current status and limitations.
+> Recording notes: these GIFs were recorded with `scripts/record_dsh_heme_gifs_macos.mjs` (real `CGEvent` OS input, window `screencapture`, ffmpeg; frames are not composited or reused) from the release binary published in [v0.1.0-rc.3](https://github.com/f4ah6o/emoon/releases/tag/v0.1.0-rc.3). The DSH package is unmodified. The run used a disposable `HOME` and a DSH profile patch (`scripts/dsh-heme-recording-profile.patch.yml`, attached to the release) that extends the gateway heartbeat and disables optional client plugins, because the current pure-MoonBit JavaScript engine is much slower than V8. Rendering is incomplete in places: some labels are clipped (`Plu...`, `replaced tex`, etc.), opening the Add plugin detail page does not paint the detail page yet (only a trust banner appears over the plugin list), and CPU usage stays high. No real API key was used and no model inference was sent; the recording verifies Workspace/UI operations and Host WebSocket round-trips only. See the [Pre-release notes](https://github.com/f4ah6o/emoon/releases/tag/v0.1.0-rc.3) and [verification record](https://github.com/f4ah6o/emoon/releases/download/v0.1.0-rc.3/VERIFICATION.md) for details.
+
+## Download and run (macOS arm64 Pre-release)
+
+- **Release**: [emoon v0.1.0-rc.3 — Heme Standalone DSH (macOS arm64 Pre-release)](https://github.com/f4ah6o/emoon/releases/tag/v0.1.0-rc.3)
+- **Direct download**: [emoon-dsh-heme-darwin-arm64](https://github.com/f4ah6o/emoon/releases/download/v0.1.0-rc.3/emoon-dsh-heme-darwin-arm64) (~780 MiB, ~817 MB)
+- **Checksums**: [SHA256SUMS.txt](https://github.com/f4ah6o/emoon/releases/download/v0.1.0-rc.3/SHA256SUMS.txt)
+- **Verification record**: [VERIFICATION.md](https://github.com/f4ah6o/emoon/releases/download/v0.1.0-rc.3/VERIFICATION.md)
+- **Recommended profile patch**: [emoon-dsh-heme-profile.patch.yml](https://github.com/f4ah6o/emoon/releases/download/v0.1.0-rc.3/emoon-dsh-heme-profile.patch.yml)
+- **Licenses and notices**: [LICENSE-deepseek-harness.txt](https://github.com/f4ah6o/emoon/releases/download/v0.1.0-rc.3/LICENSE-deepseek-harness.txt), [LICENSE-heme.txt](https://github.com/f4ah6o/emoon/releases/download/v0.1.0-rc.3/LICENSE-heme.txt), [LICENSE-bmoon.txt](https://github.com/f4ah6o/emoon/releases/download/v0.1.0-rc.3/LICENSE-bmoon.txt), [LICENSE-gpui.txt](https://github.com/f4ah6o/emoon/releases/download/v0.1.0-rc.3/LICENSE-gpui.txt), [THIRD_PARTY_NOTICES.txt](https://github.com/f4ah6o/emoon/releases/download/v0.1.0-rc.3/THIRD_PARTY_NOTICES.txt)
+
+Requirements: Apple Silicon (macOS arm64). The binary is ad-hoc signed and not notarized; allow it in System Settings → Privacy & Security, or right-click → Open, if Gatekeeper blocks the first launch. No external Node.js, Electron, Chromium, WebView, or shared libraries beyond macOS system frameworks are required.
+
+```bash
+shasum -a 256 -c SHA256SUMS.txt
+chmod +x emoon-dsh-heme-darwin-arm64
+xattr -d com.apple.quarantine emoon-dsh-heme-darwin-arm64 2>/dev/null || true
+
+# Recommended: install the DSH profile patch into a disposable HOME before first launch.
+mkdir -p "$HOME/.dsh/profiles/desktop"
+cp emoon-dsh-heme-profile.patch.yml "$HOME/.dsh/profiles/desktop/cordis.patch.yml"
+
+./emoon-dsh-heme-darwin-arm64
+```
+
+- **Cache and self-extraction**: on macOS the launcher extracts the payload into a fresh `/tmp/emoon.XXXXXXXX` directory for each launch and removes it on normal exit; there is no persistent external cache directory. The app keeps its own DSH profile/session data under `HOME` (`~/.dsh`) and `EMOON_USER_DATA_DIR` if set.
+- **Startup and profile**: with a brand-new default DSH profile, startup on the current pure-MoonBit engine is very slow (the host can take minutes and the UI may not become interactive promptly). The verified operation run and the CI smoke test used the bundled profile patch, which extends the gateway WebSocket heartbeat and disables optional client plugins. Installing the patch is strongly recommended; it removes some optional UI features (terminal/files/browser sidebars and some optional panels). Delete `~/.dsh/profiles/desktop/cordis.patch.yml` to remove it, and use a disposable `HOME` if you do not want to change existing DSH data.
+- **Network and scope**: DSH's Desktop Host runs locally and the renderer talks to it over a loopback WebSocket. The recorded run used an isolated `HOME` with telemetry disabled and no API key; real model inference through external services was not tested and is not claimed.
+- **Linux x86_64**: the existing Linux DSH packaging path (`emoon #50`) remains a secondary target and is not part of this macOS-arm64 Pre-release.
 
 ## Concept
 
@@ -73,7 +101,7 @@ The application's main process (supporting CommonJS and token-aware ESM), preloa
 
 - **DOM and layout:** `mizchi/crater-renderer` and related Crater packages handle DOM representation, CSS processing, and layout computation.
 - **Display list:** `emoon` converts layout and painting results into rendering commands.
-- **Native rendering:** `gpui.mbt` (`v0.11.0`) renders the UI into a native Linux X11 or Wayland window (OpenGL ES / EGL) or macOS Apple Silicon window (AppKit / Metal) using system fonts.
+- **Native rendering:** `gpui.mbt` (`v0.11.1`) renders the UI into a native Linux X11 or Wayland window (OpenGL ES / EGL) or macOS Apple Silicon window (AppKit / Metal) using system fonts.
 
 This allows `emoon` to render application interfaces without embedding Chromium or relying on an OS WebView.
 
@@ -154,12 +182,14 @@ node cli.mjs check --scenario examples/scroll.json
 
 `emoon` runs Main, Preload, Renderer, and `ELECTRON_RUN_AS_NODE=1` entirely on `f4ah6o/heme` with zero `libnode`, V8, or QuickJS linkage, and zero C++ runtime linkage across all Linux x86_64 and macOS arm64 builds (`host_ffi`, C11 `native/packed` unpacker, and `emoon.exe`):
 
+- **Unmodified DeepSeek Harness Desktop on `heme` standalone (macOS arm64)**: DeepSeek Harness Desktop `0.3.0-rc.2` (`deepseek-ai/deepseek-harness@5cbf6b8d614020bb10f4c1343b0f26c61a40767f`) builds, packs, launches, and operates as a single macOS arm64 executable via the `v0.1.0-rc.3` Pre-release, with zero libnode/V8/QuickJS and zero C++ runtime findings on both runtime and packed binary. See the Demo section for the recorded operations and the limitations below.
 - **Targets verified on `heme` standalone**: `app-dir-e0-vertical` (5/5 runs), unmodified `electron/minimal-repro` (`3a4fa9365b6278a7a4165295b1e667ddf479b53a`, 5/5 runs + single-binary zstd packed), unmodified Electron Fiddle `v0.39.0` (5/5 runs), unmodified Gitify `v8.3.0` (5/5 runs), and unmodified draw.io Desktop `v33.0.9` (5/5 runs on Linux x86_64).
 - **Display & stability verification**: Native Wayland verified under headless Weston (`wayland-weston-linux`), plus 1,000-reload convergence verification (`pr2-reload-convergence-linux`).
 - **Zero-dependency audit**: `scripts/audit_no_libnode.mjs` and `scripts/audit_no_cpp_runtime.mjs` enforce `0` prohibited `libnode`/V8/QuickJS and `0` C++ runtime findings (`libstdc++` / `libc++`) on both Linux x86_64 and macOS arm64 standalone/packed binaries.
 
 ## Known Limitations
 
+- **DeepSeek Harness Desktop on macOS arm64 (experimental, `v0.1.0-rc.3`)**: startup on a fresh default profile is very slow and the UI may not become interactive promptly; the bundled profile patch is strongly recommended. Some labels are clipped (for example `Plu...`, `replaced tex`), opening the Add plugin detail page does not paint the detail page yet (only a trust banner appears over the plugin list), CPU usage stays high, and long sessions can hit the context heap limit (raised to 4 GiB). Optional plugins disabled by the profile patch are unavailable. No real API key or external model inference was used or verified. Linux x86_64 DSH packaging remains a secondary target and is not included in the macOS arm64 Pre-release.
 - **Native `.node` addons (standalone `heme` boundary)**: Compiled V8/N-API native addons (for example `desktopIdle.node` in Stretchly `v1.22.1` or `better-sqlite3` in `todometer`) cannot be loaded without V8/libnode and fail closed with `ERR_DLOPEN_FAILED`.
 - **Browser and Electron compatibility**: Custom DOM/CSS rendering pipeline (`crater-renderer` + `gpui.mbt`) does not cover all CSS Grid/Flexbox edge cases, rich `contenteditable`, Selection/Range, Canvas/WebGL, Web Workers, or full Electron API surface.
 - **Japanese IME**: Real desktop OS input method integration has not yet been verified beyond automated adapter and Xvfb tests.
@@ -172,9 +202,10 @@ node cli.mjs check --scenario examples/scroll.json
 - [Heme Standalone Verification Workflow](https://github.com/f4ah6o/emoon/actions/workflows/e1-heme-renderer.yml) — Zero-`libnode` Linux x86_64 & macOS arm64 standalone/single-binary, X11/Xvfb integration, and Electron Fiddle verification.
 - [Electron Fiddle Linux Verification Workflow](https://github.com/f4ah6o/emoon/actions/workflows/fiddle-linux-verify.yml) — X11 layout/pair regression suite and Electron Fiddle boot verification.
 - [Unmodified 3-App Verification Workflow](https://github.com/f4ah6o/emoon/actions/workflows/pr7-three-apps-verify.yml) — 5/5 reachability and stability verification for unmodified draw.io Desktop `v33.0.9`, Gitify `v8.3.0`, and Electron Fiddle `v0.39.0` with zero-C++ runtime audit.
-- [Native Wayland (Weston) CI Workflow](https://github.com/f4ah6o/emoon/actions/workflows/wayland-weston-ci.yml) — Headless Weston native Wayland launch and display verification on `gpui.mbt` `v0.11.0`.
+- [Native Wayland (Weston) CI Workflow](https://github.com/f4ah6o/emoon/actions/workflows/wayland-weston-ci.yml) — Headless Weston native Wayland launch and display verification on `gpui.mbt` `v0.11.1`.
+- [macOS arm64 DSH Build & Verify Workflow](https://github.com/f4ah6o/emoon/actions/workflows/dsh-heme-release-macos.yml) and [Publish Workflow](https://github.com/f4ah6o/emoon/actions/workflows/dsh-heme-publish-macos.yml) — locked runtime build, unmodified DSH packaging, zero-dependency audits, cold/warm fresh-HOME smoke, and provenance-checked Pre-release publishing.
+- [macOS arm64 DSH GIF Recorder](scripts/record_dsh_heme_gifs_macos.mjs) — reproducible real-OS-input recording with layout/screenshot verification and Host WebSocket round-trip checks.
 - [1,000-Reload Convergence CI Workflow](https://github.com/f4ah6o/emoon/actions/workflows/pr2-reload-convergence.yml) — 1,000-cycle document reload memory and handle convergence regression test.
 - [Target Application API Audit](docs/target-app-audit.md) — Electron API usage and compatibility analysis.
 - [Visual Comparison](docs/visual-comparison.md) — Rendering comparisons and visual verification.
 - [MoonBit Packaging Verification](docs/emoon-pack-linux-x64-verification.md) — The separately verified experimental MoonBit packaging implementation.
-
