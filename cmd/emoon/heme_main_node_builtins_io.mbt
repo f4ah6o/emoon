@@ -2358,7 +2358,7 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|      const res = new EmoonServerResponse(req, sock);
         #|      p.res = res; sock._res = res;
         #|      try {
-        #|        if (envObj.EMOON_IPC_DIAGNOSTICS === '1') console.error('emoon-http-server-request method=' + String(req.method) + ' url=' + String(req.url) + ' fd=' + String(sock.fd));
+        #|        if (envObj.EMOON_IPC_DIAGNOSTICS === '1') console.log('emoon-http-server-request method=' + String(req.method) + ' url=' + String(req.url) + ' fd=' + String(sock.fd));
         #|        if (server.listenerCount('request') > 0) server.emit('request', req, res);
         #|        else { res.writeHead(404); res.end(); }
         #|      } catch (e) {
@@ -2428,6 +2428,7 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|      for (let n = 0; n < 32; n++) {
         #|        const fd = Number(rawTcpAccept(String(id)));
         #|        if (!Number.isFinite(fd) || fd <= 0) break;
+        #|        if (envObj.EMOON_IPC_DIAGNOSTICS === '1') console.log('emoon-http-server-accept fd=' + String(fd));
         #|        let sock;
         #|        try { sock = new EmoonHttpSocket(server, fd); } catch (_e) { try { rawFdClose(String(fd)); } catch (_e2) {} continue; }
         #|        sock._parser = { buf: BufferImpl.alloc(0), headerDone: false, req: null, res: null, reqComplete: false, bodyRemaining: 0, chunked: false, chunkRemaining: undefined, upgraded: false };
@@ -2445,6 +2446,7 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|        if (res[0] === 'X') { sock.destroy(); did = true; break; }
         #|        if (res[0] === 'D') {
         #|          const chunk = BufferImpl.from(res.slice(1), 'base64');
+        #|          if (envObj.EMOON_IPC_DIAGNOSTICS === '1') console.log('emoon-http-server-recv fd=' + String(sock.fd) + ' bytes=' + chunk.length);
         #|          sock.bytesRead += chunk.length;
         #|          try { sock._deliver(chunk); } catch (e) { if (sock.server && sock.server.listenerCount('clientError') > 0) sock.server.emit('clientError', e, sock); sock.destroy(); }
         #|          did = true;
