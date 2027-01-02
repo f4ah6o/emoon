@@ -213,3 +213,7 @@ jobs:
       - name: Verify Electron virtual module APIs
         run: |
           node tests/acceptance/electron_virtual_module.mjs
+
+      - name: Verify compressed macOS pack payload and launcher
+        run: |
+          python3 native/macos_pack/test_pack.py
