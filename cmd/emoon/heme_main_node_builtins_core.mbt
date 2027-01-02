@@ -883,8 +883,15 @@ fn heme_main_node_builtins_core_js() -> String {
   #|        }
   #|      }
   #|    }
+  #|    noteFsMutation(target);
   #|    if (rawFsUnlink(target) !== 'true' && !force) {
   #|      throw new Error(`EIO: failed to remove '${target}'`);
+  #|    }
+  #|  }
+  #|  function noteFsMutation(p) {
+  #|    const fn = globalThis.__emoonMainNoteFsMutation;
+  #|    if (typeof fn === 'function') {
+  #|      try { fn(String(p)); } catch (_e) {}
   #|    }
   #|  }
   #|  const fsMod = {
@@ -930,6 +937,7 @@ fn heme_main_node_builtins_core_js() -> String {
   #|        writeOk = Boolean(r.ok);
   #|      }
   #|      if (!writeOk) throw Error(`EIO: write failed: ${p}`);
+  #|      noteFsMutation(p);
   #|    },
   #|    appendFileSync: (p, data) => {
   #|      let prev = '';
@@ -940,6 +948,7 @@ fn heme_main_node_builtins_core_js() -> String {
   #|      const add = data instanceof Uint8Array ? BufferImpl.from(data).toString('utf8') : String(data);
   #|      const r = JSON.parse(rawFsWrite(JSON.stringify([String(p), prev + add])));
   #|      if (!r.ok) throw Error(`EIO: append failed: ${p}`);
+  #|      noteFsMutation(p);
   #|    },
   #|    readdirSync: (p, opts) => {
   #|      const dir = String(p);
@@ -969,8 +978,10 @@ fn heme_main_node_builtins_core_js() -> String {
   #|        ok = rawFsMkdir(String(p)) === 'true';
   #|      }
   #|      if (!ok) throw Error(`EIO: mkdir failed: ${p}`);
+  #|      noteFsMutation(p);
   #|    },
   #|    unlinkSync: (p) => {
+  #|      noteFsMutation(p);
   #|      if (rawFsUnlink(String(p)) !== 'true') {
   #|        const e = new Error(`ENOENT: unlink failed: ${p}`);
   #|        e.code = 'ENOENT';
@@ -978,6 +989,7 @@ fn heme_main_node_builtins_core_js() -> String {
   #|      }
   #|    },
   #|    rmdirSync: (p) => {
+  #|      noteFsMutation(p);
   #|      if (rawFsUnlink(String(p)) !== 'true') throw Error(`EIO: rmdir failed: ${p}`);
   #|    },
   #|    rmSync: (p, opts = {}) => {
@@ -987,6 +999,8 @@ fn heme_main_node_builtins_core_js() -> String {
   #|      if (rawFsRename(JSON.stringify([String(oldP), String(newP)])) !== 'true') {
   #|        throw Error(`EIO: rename failed: ${oldP} -> ${newP}`);
   #|      }
+  #|      noteFsMutation(oldP);
+  #|      noteFsMutation(newP);
   #|    },
   #|    copyFileSync: (src, dst) => {
   #|      const content = fsMod.readFileSync(src, 'utf8');
@@ -1042,6 +1056,7 @@ fn heme_main_node_builtins_core_js() -> String {
   #|        const prefix = code === 'EEXIST' ? `EEXIST: file already exists, open '${p}'` : code === 'ENOENT' ? `ENOENT: no such file or directory, open '${p}'` : code === 'EACCES' ? `EACCES: permission denied, open '${p}'` : code === 'EISDIR' ? `EISDIR: illegal operation on a directory, open '${p}'` : `EIO: open failed: ${p}`;
   #|        const e = new Error(prefix); e.code = code; throw e;
   #|      }
+  #|      if (base === 'w' || base === 'a' || plus) noteFsMutation(p);
   #|      return Number(r.slice(3));
   #|    },
   #|    writeSync: (fd, data, offsetOrPosition, lengthOrEncoding, maybePosition) => {
