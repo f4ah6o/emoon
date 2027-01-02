@@ -25,6 +25,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
+import { detectPluginDetailState, diffRegion } from './macos_recording/recording_checks.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PROFILE_PATCH = join(HERE, 'dsh-heme-recording-profile.patch.yml');
@@ -106,6 +107,7 @@ const env = {
   PATH: '/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin',
   HOME: home,
   TMPDIR: join(home, 'tmp'),
+  EMOON_PACK_TMPDIR: join(base, 'pack'),
   LANG: 'en_US.UTF-8',
   TZ: 'UTC',
   DSH_HOME: join(home, '.dsh'),
@@ -125,7 +127,7 @@ const env = {
   EMOON_INPUT_DIAGNOSTICS: '1',
 };
 
-const tmpEntriesBefore = new Set(readdirSync('/private/tmp').filter((n) => /^emoon\.[A-Za-z0-9]{8}$/.test(n)));
+mkdirSync(join(base, 'pack'), { recursive: true, mode: 0o700 });
 const startedAt = new Date();
 const proc = spawn(opts.binary, [], { cwd: base, env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
 const logPath = join(opts.outDir, 'emoon-recording.log');
@@ -335,6 +337,34 @@ function waitScreenshotChange(before, label, win = mainWin, minRatio = 0.0002, t
   }, timeoutMs, 400);
 }
 
+function screenshotDims(file) {
+  const line = execFileSync('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height', '-of', 'csv=p=0', file], { encoding: 'utf8', timeout: 15000 }).trim();
+  const [width, height] = line.split(',').map(Number);
+  return { width, height };
+}
+function screenshotRgb(file) {
+  return execFileSync('ffmpeg', ['-v', 'error', '-i', file, '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'], { maxBuffer: 128 << 20, timeout: 30000 });
+}
+function selectionRegion(shotFile, optionRows) {
+  const dims = screenshotDims(shotFile);
+  const root = state.workspaceRoot && state.workspaceRoot.width > 0 ? state.workspaceRoot : { width: 1280, height: 662 };
+  const scale = mainWin.width / root.width;
+  const pxScale = 2; // screencapture window images are 2x on this Retina setup
+  const marginX = (dims.width - mainWin.width * pxScale) / 2;
+  const marginY = (dims.height - mainWin.height * pxScale) / 2;
+  const top = mainWin.height - root.height * scale;
+  const minX = Math.min(...optionRows.map((r) => r.x)) * scale;
+  const maxX = Math.max(...optionRows.map((r) => r.x + r.width)) * scale;
+  const minY = Math.min(...optionRows.map((r) => r.y)) * scale;
+  const maxY = Math.max(...optionRows.map((r) => r.y + r.height)) * scale;
+  return {
+    x0: Math.round(marginX + pxScale * minX - 30),
+    x1: Math.round(marginX + pxScale * maxX + 30),
+    y0: Math.round(marginY + pxScale * (top + minY) - 80),
+    y1: Math.round(marginY + pxScale * (top + maxY) + 80),
+  };
+}
+
 const timings = {};
 const t0 = Date.now();
 async function mark(label) { timings[label + 'Ms'] = Date.now() - t0; }
@@ -376,6 +406,7 @@ function encodeGif(frameDir, outGif, frameCount) {
 const result = { startedAt: startedAt.toISOString(), binary: opts.binary, binarySha256: sha256File(opts.binary), binaryBytes: statSync(opts.binary).size, os: { platform: process.platform, arch: process.arch, release: (await import('node:os')).release() }, isolation: { home }, note: 'OS input via CGEvent; screenshots via screencapture -x -l; unmodified DSH package; disposable HOME with the documented profile patch.' };
 let settingsGif = null;
 let pluginsGif = null;
+let settingsSelectionEvidence = null;
 let error = null;
 let detailEvidence = null;
 
@@ -438,6 +469,11 @@ try {
   const settingsChanged = await waitScreenshotChange(replacedShot, 'settings open');
   note('settings open diff ratio ' + settingsChanged);
 
+  const settingsOptionRows = ['Light', 'Dark', 'System'].map((label) => rowByText(rows(), label)).filter(Boolean);
+  assert.equal(settingsOptionRows.length, 3, 'Appearance option rows Light/Dark/System not all present');
+  const settingsDims = screenshotDims(settingsShot);
+  const settingsOptionRegion = selectionRegion(settingsShot, settingsOptionRows);
+  const settingsBeforeRgb = screenshotRgb(settingsShot);
   const lightRow = rowByText(rows(), 'Light');
   if (lightRow) clickAt(mainWin, lightRow, 'appearance Light');
   else clickLayout(mainWin, 563, 309, 'light fallback');
@@ -447,6 +483,10 @@ try {
   const lightChanged = await waitScreenshotChange(settingsShot, 'appearance Light');
   note('appearance Light diff ratio ' + lightChanged);
   await until('settings layout still shows Light', () => rows().some((r) => (r.text ?? '').trim() === 'Light' && visible(r)), 15000);
+  const lightSelectionStats = diffRegion(settingsBeforeRgb, screenshotRgb(lightShot), settingsDims.width, settingsDims.height, settingsOptionRegion);
+  note('appearance System -> Light localized diff ' + JSON.stringify({ inside: lightSelectionStats.inside, outside: lightSelectionStats.outside, bbox: lightSelectionStats.bbox, region: settingsOptionRegion }));
+  assert.ok(lightSelectionStats.inside > 200, 'System -> Light click did not visibly change the Appearance option area');
+  assert.equal(lightSelectionStats.outside, 0, 'System -> Light click changed pixels outside the Appearance option area');
 
   input('key', 53); // Escape closes Settings
   await until('settings closed', () => rows().some((r) => r.id === '@editor' && visible(r)) && !rows().some((r) => (r.text ?? '').includes('Appearance')), 60000);
@@ -460,6 +500,61 @@ try {
   assert.ok(settingsCaptureInfo.count >= 12, 'settings GIF captured too few frames');
   settingsGif = encodeGif(settingsFrameDir, join(opts.outDir, 'emoon-dsh-settings-operation.gif'), settingsCaptureInfo.count);
   note('encoded settings GIF ' + JSON.stringify(settingsGif));
+
+  // 2b. Verify the Appearance selection state itself by toggling the rendered
+  // options (currently Light after System -> Light): Light -> Dark -> Light.
+  await delay(700);
+  let settingsBtn2 = findRow(rows(), (r) => /^Settings$/i.test((r.text ?? '').trim()) || /_settingsBtn|_settingsButton/.test(r.id), 'settings');
+  if (settingsBtn2) clickAt(mainWin, settingsBtn2, 'settings button (selection verification)');
+  else clickLayout(mainWin, 140, 627, 'settings fallback (selection verification)');
+  await until('settings layout for selection verification', () => rows().some((r) => (r.text ?? '').includes('Appearance')) && rowByText(rows(), 'Light') && rowByText(rows(), 'Dark') && rowByText(rows(), 'System'), 60000);
+  await delay(1200);
+  let toggleShot = screenshot('18-settings-selection-before');
+  const optionRows = ['Light', 'Dark', 'System'].map((label) => rowByText(rows(), label)).filter(Boolean);
+  assert.equal(optionRows.length, 3, 'Appearance option rows Light/Dark/System not all present');
+  const shotDims = screenshotDims(toggleShot);
+  const optionRegion = selectionRegion(toggleShot, optionRows);
+  const baseRgb = screenshotRgb(toggleShot);
+  const toggleResults = [];
+  let prevRgb = baseRgb;
+  const doToggle = async (label, kind) => {
+    const targetRow = rowByText(rows(), label);
+    assert.ok(targetRow, 'missing Appearance option row ' + label);
+    clickAt(mainWin, targetRow, 'appearance toggle ' + label);
+    await delay(1300);
+    const nextShot = screenshot('19-settings-toggle-' + toggleResults.length + '-' + label.toLowerCase());
+    await until('Appearance options still rendered after ' + label, () => rowByText(rows(), 'Light') && rowByText(rows(), 'Dark') && rowByText(rows(), 'System'), 15000);
+    const nextRgb = screenshotRgb(nextShot);
+    const stats = diffRegion(prevRgb, nextRgb, shotDims.width, shotDims.height, optionRegion);
+    const full = diffRegion(prevRgb, nextRgb, shotDims.width, shotDims.height);
+    const record = { selected: label, kind, insideChangedPixels: stats.inside, outsideChangedPixels: stats.outside, fullChangedPixels: full.changed, bbox: full.bbox, screenshot: nextShot };
+    if (kind === 'theme-dark') {
+      note('appearance selection toggle ' + label + ' ' + JSON.stringify({ inside: stats.inside, outside: stats.outside, full: full.changed, bbox: full.bbox }));
+      assert.ok(stats.inside > 200, 'Dark selection did not visibly change the option area');
+      assert.ok(full.changed > 200000, 'Dark selection did not change the rendered theme');
+    } else if (kind === 'theme-restore') {
+      const restored = diffRegion(baseRgb, nextRgb, shotDims.width, shotDims.height);
+      record.restoreDifferenceFromBase = restored.changed;
+      record.darkDifferenceFromBase = full.changed;
+      note('appearance selection toggle ' + label + ' ' + JSON.stringify({ inside: stats.inside, outside: stats.outside, full: full.changed, restoreDifferenceFromBase: restored.changed, darkDifferenceFromBase: full.changed }));
+      assert.ok(full.changed > 200000, 'Light selection did not restore the rendered theme from Dark');
+      assert.ok(stats.inside > 200, 'Light selection did not visibly change the option area');
+      assert.ok(restored.changed < full.changed * 0.1, 'Light selection did not restore the base rendered state (' + restored.changed + ' vs dark ' + full.changed + ')');
+    } else {
+      note('appearance selection toggle ' + label + ' ' + JSON.stringify({ inside: stats.inside, outside: stats.outside, full: full.changed, bbox: full.bbox, region: optionRegion }));
+      assert.ok(stats.inside > 200, 'Appearance selection toggle ' + label + ' did not visibly change the option area');
+      assert.equal(stats.outside, 0, 'Appearance selection toggle ' + label + ' changed pixels outside the option area');
+    }
+    toggleResults.push(record);
+    toggleShot = nextShot;
+    prevRgb = nextRgb;
+  };
+  await doToggle('Dark', 'theme-dark');
+  await doToggle('Light', 'theme-restore');
+  settingsSelectionEvidence = { initialSelection: 'Light (set by System -> Light during the GIF recording)', systemToLightLocalizedDiff: { inside: lightSelectionStats.inside, outside: lightSelectionStats.outside, bbox: lightSelectionStats.bbox, region: settingsOptionRegion }, toggles: toggleResults, optionRegion, screenshotWidth: shotDims.width, screenshotHeight: shotDims.height, note: 'System -> Light (GIF step) changed only the Appearance option area; Light -> Dark changes the whole rendered theme; Dark -> Light restores the base rendered state exactly or nearly. Selection was left on Light. Pixel counts come from full-resolution window screenshots.' };
+  input('key', 53);
+  await until('settings closed after selection verification', () => rows().some((r) => r.id === '@editor' && visible(r)) && !rows().some((r) => (r.text ?? '').includes('Appearance')), 60000);
+  await delay(700);
 
   // 3. Plugins-exploration GIF: main -> Plugins -> loading skeleton -> plugin list -> back to main
   await delay(1000);
@@ -530,7 +625,8 @@ try {
     await delay(2000);
     const detailShot = screenshot('15-plugin-detail-attempt');
     const detailDiff = diffRatio(beforeDetail, detailShot);
-    detailEvidence = { addPluginRowFound: true, detailDomLabelsObserved: detailDom, renderedDiffRatio: detailDiff, renderedChanged: detailDiff > 0.0002, detailPagePainted: false, note: 'Clicking Add plugin changes the rendered window (trust banner over the plugin list) and hidden Add-plugin DOM labels appear in diagnostics, but the plugin detail page itself is not painted. This is recorded as a known limitation, not as a rendered detail view.', screenshot: detailShot };
+    const detailState = detectPluginDetailState(rows());
+    detailEvidence = { addPluginRowFound: true, detailDomLabelsObserved: detailState.detailDomLabelsObserved, detailPagePainted: detailState.detailPagePainted, pageTitles: detailState.pageTitles, listStillRendered: detailState.listStillRendered, detailRowIds: detailState.detailRowIds, renderedDiffRatio: detailDiff, renderedChanged: detailDiff > 0.0002, note: detailState.detailPagePainted ? 'Add plugin detail page is rendered: detail labels are visible and the plugin list is no longer the rendered page.' : 'Clicking Add plugin changes the rendered window (trust banner over the plugin list) and Add-plugin detail DOM labels are present in layout diagnostics, but the plugin list page is still the rendered page. Auto-detected from the live layout; not hard-coded.', screenshot: detailShot };
     note('plugin detail evidence ' + JSON.stringify(detailEvidence));
     input('key', 53);
     await delay(900);
@@ -541,7 +637,7 @@ try {
     await delay(1200);
     screenshot('16-main-after-detail');
   } else {
-    detailEvidence = { addPluginRowFound: false, detailDomLabelsObserved: false, renderedDiffRatio: null, renderedChanged: false, detailPagePainted: false };
+    detailEvidence = { addPluginRowFound: false, detailDomLabelsObserved: false, detailPagePainted: false, pageTitles: [], listStillRendered: false, detailRowIds: [], renderedDiffRatio: null, renderedChanged: false };
     note('Add plugin row not found in layout');
   }
   await mark('pluginDetailAttempt');
@@ -553,6 +649,7 @@ try {
   result.layoutsObserved = state.layouts;
   result.workspaceEditorText = rows().find((r) => r.id === '@editor')?.text ?? null;
   result.detailEvidence = detailEvidence;
+  result.settingsSelectionEvidence = settingsSelectionEvidence;
   result.gifs = {
     'emoon-dsh-settings-operation.gif': { ...settingsGif, steps: ['workspace-initial', 'composer-typed', 'composer-selected', 'composer-replaced', 'settings-open', 'appearance-light', 'settings-closed'], uniqueScreenshots: [wsInitial, typedShot, replacedShot, settingsShot, lightShot, closedShot] },
     'emoon-dsh-plugins-exploration.gif': { ...pluginsGif, steps: ['workspace', 'plugins-open', 'plugins-skeleton', 'plugins-list', 'back-to-main'], uniqueScreenshots: [pluginsListShot, finalShot] },
@@ -563,6 +660,7 @@ try {
   assert.ok(result.hostRoundTrips.hostWsRecvBytesEvents > 0, 'no host WebSocket recv diagnostics observed');
   assert.ok(result.hostRoundTrips.hostWsSendBytesEvents > 0, 'no host WebSocket send diagnostics observed');
   assert.ok(result.detailEvidence !== null, 'plugin detail attempt did not run');
+  assert.ok(result.settingsSelectionEvidence !== null && result.settingsSelectionEvidence.toggles.length === 2, 'Appearance selection toggles were not verified');
   assert.ok(settingsGif.frames >= 12 && pluginsGif.frames >= 12, 'GIF frame counts unexpectedly low');
   assert.ok(settingsGif.bytes > 10000 && pluginsGif.bytes > 10000, 'GIF sizes unexpectedly small');
   note('verification complete: workspace=' + result.workspaceEditorText + ' hostWS=' + JSON.stringify(result.hostRoundTrips));
@@ -582,13 +680,7 @@ try {
     await delay(400);
   } catch {}
   try { wakeKeeper.kill('SIGTERM'); } catch {}
-  try {
-    for (const n of readdirSync('/private/tmp')) {
-      if (!tmpEntriesBefore.has(n) && /^emoon\.[A-Za-z0-9]{8}$/.test(n)) {
-        try { rmSync(join('/private/tmp', n), { recursive: true, force: true }); } catch {}
-      }
-    }
-  } catch {}
+  try { rmSync(join(base, 'pack'), { recursive: true, force: true }); } catch {}
   if (!opts.keepTemp) {
     try { rmSync(base, { recursive: true, force: true }); } catch {}
   } else {
