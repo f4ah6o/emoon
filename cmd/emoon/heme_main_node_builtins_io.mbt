@@ -2358,6 +2358,7 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|      const res = new EmoonServerResponse(req, sock);
         #|      p.res = res; sock._res = res;
         #|      try {
+        #|        if (envObj.EMOON_IPC_DIAGNOSTICS === '1') console.error('emoon-http-server-request method=' + String(req.method) + ' url=' + String(req.url) + ' fd=' + String(sock.fd));
         #|        if (server.listenerCount('request') > 0) server.emit('request', req, res);
         #|        else { res.writeHead(404); res.end(); }
         #|      } catch (e) {
@@ -2499,6 +2500,7 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|        if (!raw || !raw.done) continue;
         #|        did = true;
         #|        activeHttpReqs.delete(id);
+        #|        if (envObj.EMOON_IPC_DIAGNOSTICS === '1') console.error('emoon-http-done url=' + String(entry.url || '') + ' ok=' + String(raw.ok) + (raw.ok ? '' : ' error=' + String(raw.error || '')));
         #|        if (entry.signal && entry.onAbort) {
         #|          entry.signal.removeEventListener('abort', entry.onAbort);
         #|        }
@@ -2540,6 +2542,7 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|        const b = toCryptoBuf(body);
         #|        bodyB64 = b.toString('base64');
         #|      }
+        #|      if (envObj.EMOON_IPC_DIAGNOSTICS === '1') console.error('emoon-http-start url=' + String(url) + ' timeoutMs=' + (Number(timeoutMs) || 30000));
         #|      const id = Number(rawHttpStart(JSON.stringify({
         #|        method: String(method || 'GET').toUpperCase(),
         #|        url: String(url),
@@ -2552,7 +2555,7 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|        reject(new Error(`emoon: failed to start HTTP request to ${url}`));
         #|        return;
         #|      }
-        #|      const entry = { resolve, reject, signal, aborted: false, onAbort: null };
+        #|      const entry = { resolve, reject, signal, aborted: false, onAbort: null, url: String(url) };
         #|      if (signal && typeof signal.addEventListener === 'function') {
         #|        entry.onAbort = () => {
         #|          entry.aborted = true;

@@ -385,6 +385,7 @@ jobs:
               EMOON_RENDERER_CONSOLE=1 \
               EMOON_RENDERER_DIAGNOSTICS=1 \
               EMOON_STARTUP_PROFILE=1 \
+              EMOON_PROFILE_STDOUT=1 \
               EMOON_PERF_TRACE=stderr \
               LIBGL_ALWAYS_SOFTWARE=1 \
               MESA_GL_VERSION_OVERRIDE=3.3 \
