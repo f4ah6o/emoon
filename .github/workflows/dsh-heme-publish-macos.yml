@@ -137,7 +137,6 @@ jobs:
       - name: Publish Pre-release and re-verify published assets
         env:
           GH_TOKEN: ${{ github.token }}
-          GH_DEBUG: api
         run: |
           set -euo pipefail
           BIN_SIZE_MIB="$(du -m release/emoon-dsh-heme-darwin-arm64 | cut -f1)"
