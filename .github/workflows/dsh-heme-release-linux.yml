@@ -415,7 +415,9 @@ jobs:
               kill -KILL -- -"$pid" 2>/dev/null || kill -KILL "$pid" 2>/dev/null || true
             fi
             wait "$pid" 2>/dev/null || true
-            if [ "$phase" != "warm" ]; then
+            # Keep the cold extraction cache for the warm phase; only the
+            # uncached run owns a throwaway cache directory.
+            if [ "$phase" = "uncached" ]; then
               rm -rf "$cache_dir"
             fi
             node scripts/check_dsh_smoke.mjs --log "$log" --out "$REPORT_DIR/smoke-$phase-check.json" --quiet || check_rc=$?
