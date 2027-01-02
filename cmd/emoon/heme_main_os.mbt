@@ -506,6 +506,9 @@ fn install_heme_os_host_functions(
     ""
   }))
   ignore((realm.install_host_function)("__emoonMainStderr", fn(text) {
+    if @env.get_env_var("EMOON_STDERR_TEE") == Some("1") {
+      @host_ffi.stdout_write(text)
+    }
     @host_ffi.stderr_write(text)
     ""
   }))
@@ -905,6 +908,9 @@ fn install_heme_os_host_functions(
     match (try { @json.parse(req_json) } catch { _ => Json::null() }) {
       Array([String("err"), String(msg)]) =>
         if use_stderr_stdout {
+          if @env.get_env_var("EMOON_STDERR_TEE") == Some("1") {
+            @host_ffi.stdout_write(msg + "\n")
+          }
           @host_ffi.stderr_write(msg + "\n")
         } else {
           write_layout_line(@utf8.encode(msg))
