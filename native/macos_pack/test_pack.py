@@ -302,6 +302,43 @@ def main():
         assert sorted(entry.name for entry in rel_tmp.iterdir()) == ["sentinel.txt"], \
             sorted(entry.name for entry in rel_tmp.iterdir())
 
+        # Persistent extraction cache: without EMOON_PACK_TMPDIR the launcher
+        # extracts once into EMOON_PACK_CACHE_DIR and reuses the validated tree.
+        cache_dir = work / "persistent-cache"
+        cache_home = work / "cache-home"
+        cache_home.mkdir()
+        cache_ready = work / "cache-ready.txt"
+        cache_env = dict(base_env)
+        cache_env.update({
+            "HOME": str(cache_home),
+            "EMOON_PACK_CACHE_DIR": str(cache_dir),
+            "PACK_TEST_READY": str(cache_ready),
+        })
+        result = run([str(packed), "--cache-first"], env=cache_env)
+        assert result.returncode == 0, result.stderr
+        first = read_info(cache_ready)
+        first_app = Path(first["packaged_app_dir"])
+        first_dir = first_app.parent
+        assert first_dir.parent == cache_dir, first_dir
+        marker = first_dir / ".emoon-pack-cache"
+        assert marker.is_file() and stat.S_IMODE(marker.stat().st_mode) == 0o600
+        cached_tree = scan_tree(first_dir)
+        assert cached_tree.pop(".emoon-pack-cache")[0] == 0o600
+        assert cached_tree == expected, "persistent cache tree differs from fixture"
+        assert not [p for p in cache_dir.iterdir() if p.name.startswith(".tmp-")], list(cache_dir.iterdir())
+        marker_mtime = marker.stat().st_mtime_ns
+        cache_ready2 = work / "cache-ready2.txt"
+        cache_env["PACK_TEST_READY"] = str(cache_ready2)
+        result = run([str(packed), "--cache-second"], env=cache_env)
+        assert result.returncode == 0, result.stderr
+        second = read_info(cache_ready2)
+        assert second["packaged_app_dir"] == first["packaged_app_dir"], (first, second)
+        assert marker.stat().st_mtime_ns == marker_mtime, "cache was rewritten on reuse"
+        argv = [second[f"argv{i}"] for i in range(len(second) - 1)]
+        assert argv[0] == str(first_dir / "emoon") and argv[1:3] == ["--app-dir", str(first_app)], argv
+        assert argv[3:] == ["--cache-second"], argv
+        assert first_dir.is_dir(), "persistent cache was removed after exit"
+
         # Links and special files are still rejected at pack time.
         link_app = work / "link-app"
         link_app.mkdir()

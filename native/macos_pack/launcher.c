@@ -187,31 +187,144 @@ static int discard(const char *path, const struct stat *st, int type, struct FTW
     return remove(path);
 }
 
+static uint64_t payload_hash(const unsigned char *data, size_t size) {
+    uint64_t h = 14695981039346656037ULL;
+    for (size_t i = 0; i < size; i++) {
+        h ^= data[i];
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+
+static int mkdir_p(const char *path, mode_t mode) {
+    char tmp[PATH_MAX];
+    size_t len = strlen(path);
+    if (!len || len >= sizeof tmp) return -1;
+    memcpy(tmp, path, len + 1);
+    for (char *p = tmp + 1; *p; p++) {
+        if (*p == '/') {
+            *p = 0;
+            if (mkdir(tmp, mode) && errno != EEXIST) return -1;
+            *p = '/';
+        }
+    }
+    if (mkdir(tmp, mode) && errno != EEXIST) return -1;
+    return 0;
+}
+
+static int cache_valid(const char *dir, const char *id) {
+    char marker[PATH_MAX], exe[PATH_MAX];
+    if (snprintf(marker, sizeof marker, "%s/.emoon-pack-cache", dir) >= (int)sizeof marker) return 0;
+    if (snprintf(exe, sizeof exe, "%s/emoon", dir) >= (int)sizeof exe) return 0;
+    struct stat st;
+    if (stat(exe, &st) || !S_ISREG(st.st_mode) || access(exe, X_OK)) return 0;
+    FILE *f = fopen(marker, "rb");
+    if (!f) return 0;
+    char buf[96];
+    size_t n = fread(buf, 1, sizeof buf - 1, f);
+    fclose(f);
+    buf[n] = 0;
+    return strcmp(buf, id) == 0;
+}
+
+static int write_cache_marker(const char *dir, const char *id) {
+    char marker[PATH_MAX];
+    if (snprintf(marker, sizeof marker, "%s/.emoon-pack-cache", dir) >= (int)sizeof marker) return -1;
+    int fd = open(marker, O_CREAT | O_EXCL | O_WRONLY, 0600);
+    if (fd < 0) return -1;
+    size_t len = strlen(id);
+    size_t off = 0;
+    while (off < len) {
+        ssize_t w = write(fd, id + off, len - off);
+        if (w <= 0) { close(fd); return -1; }
+        off += (size_t)w;
+    }
+    return close(fd);
+}
+
 static int launch(const unsigned char *data, size_t size, int argc, char **argv) {
-    const char *tmpbase = getenv("EMOON_PACK_TMPDIR");
-    if (!tmpbase || !*tmpbase) tmpbase = "/tmp";
-    char dir[PATH_MAX];
-    int dirn = snprintf(dir, sizeof dir, "%s/emoon.XXXXXXXX", tmpbase);
-    if (dirn <= 0 || (size_t)dirn >= sizeof dir) return 1;
     int result = 1, cwd = open(".", O_RDONLY);
-    if (!data || cwd < 0 || !mkdtemp(dir)) {
+    if (!data || cwd < 0) {
         if (cwd >= 0) close(cwd);
         return 1;
     }
-    unsigned char *raw = malloc(PAYLOAD_BLOCK_MAX + 1);
-    if (!raw) {
-        nftw(dir, discard, 16, FTW_DEPTH | FTW_PHYS);
-        close(cwd);
-        return 1;
+    const char *tmpbase = getenv("EMOON_PACK_TMPDIR");
+    const char *cache_off = getenv("EMOON_PACK_CACHE");
+    int cache_enabled = !(tmpbase && *tmpbase) && !(cache_off && strcmp(cache_off, "0") == 0);
+    char dir[PATH_MAX], final_dir[PATH_MAX] = {0}, temp_dir[PATH_MAX] = {0}, id[96] = {0};
+    // mode 0: ephemeral fresh temp (EMOON_PACK_TMPDIR or cache disabled/fallback)
+    // mode 1: extract into cache-root temp, then atomically rename to final
+    // mode 2: reuse a validated persistent cache
+    int mode = 0;
+    if (cache_enabled) {
+        const char *cache_base = getenv("EMOON_PACK_CACHE_DIR");
+        const char *home = getenv("HOME");
+        char root[PATH_MAX];
+        if (cache_base && *cache_base) {
+            if (snprintf(root, sizeof root, "%s", cache_base) >= (int)sizeof root) cache_enabled = 0;
+        } else if (home && *home) {
+            if (snprintf(root, sizeof root, "%s/Library/Caches/emoon-pack", home) >= (int)sizeof root) cache_enabled = 0;
+        } else if (snprintf(root, sizeof root, "/tmp/emoon-pack-cache-%u", (unsigned)getuid()) >= (int)sizeof root) {
+            cache_enabled = 0;
+        }
+        if (cache_enabled) {
+            uint64_t h = payload_hash(data, size);
+            snprintf(id, sizeof id, "v1-%016llx-%zu", (unsigned long long)h, size);
+            if (mkdir_p(root, 0700) || snprintf(final_dir, sizeof final_dir, "%s/%s", root, id) >= (int)sizeof final_dir) {
+                cache_enabled = 0;
+            } else if (cache_valid(final_dir, id)) {
+                snprintf(dir, sizeof dir, "%s", final_dir);
+                mode = 2;
+            } else if (snprintf(temp_dir, sizeof temp_dir, "%s/.tmp-XXXXXXXX", root) >= (int)sizeof temp_dir || !mkdtemp(temp_dir)) {
+                cache_enabled = 0;
+            } else {
+                snprintf(dir, sizeof dir, "%s", temp_dir);
+                mode = 1;
+            }
+        }
     }
-    if (chdir(dir) || unpack(data, size, raw) || fchdir(cwd)) {
-        fprintf(stderr, "Cannot extract emoon payload\n");
+    if (mode == 0) {
+        const char *base = (tmpbase && *tmpbase) ? tmpbase : "/tmp";
+        if (snprintf(dir, sizeof dir, "%s/emoon.XXXXXXXX", base) >= (int)sizeof dir || !mkdtemp(dir)) {
+            close(cwd);
+            return 1;
+        }
+    }
+    if (mode != 2) {
+        unsigned char *raw = malloc(PAYLOAD_BLOCK_MAX + 1);
+        if (!raw) {
+            nftw(dir, discard, 16, FTW_DEPTH | FTW_PHYS);
+            close(cwd);
+            return 1;
+        }
+        if (chdir(dir) || unpack(data, size, raw) || fchdir(cwd)) {
+            fprintf(stderr, "Cannot extract emoon payload\n");
+            free(raw);
+            (void)fchdir(cwd);
+            close(cwd);
+            nftw(dir, discard, 16, FTW_DEPTH | FTW_PHYS);
+            return 1;
+        }
         free(raw);
-        (void)fchdir(cwd);
-        close(cwd);
-        goto done;
+        if (mode == 1) {
+            if (write_cache_marker(dir, id)) {
+                close(cwd);
+                nftw(temp_dir, discard, 16, FTW_DEPTH | FTW_PHYS);
+                return 1;
+            }
+            if (rename(temp_dir, final_dir) == 0) {
+                snprintf(dir, sizeof dir, "%s", final_dir);
+            } else if (cache_valid(final_dir, id)) {
+                nftw(temp_dir, discard, 16, FTW_DEPTH | FTW_PHYS);
+                snprintf(dir, sizeof dir, "%s", final_dir);
+            } else {
+                // Another process may have created an unusable tree at the final
+                // path; use our own extracted tree for this launch and remove it
+                // on exit.
+                mode = 0;
+            }
+        }
     }
-    free(raw);
     close(cwd);
     char exe[PATH_MAX], app[PATH_MAX];
     snprintf(exe, sizeof exe, "%s/emoon", dir);
@@ -239,7 +352,7 @@ static int launch(const unsigned char *data, size_t size, int argc, char **argv)
         result = WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
     }
 done:
-    nftw(dir, discard, 16, FTW_DEPTH | FTW_PHYS);
+    if (mode == 0) nftw(dir, discard, 16, FTW_DEPTH | FTW_PHYS);
     return result;
 }
 
