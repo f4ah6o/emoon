@@ -827,8 +827,10 @@ static void http_execute(http_slot_t *s) {
     http_buf_t raw = {0};
     uint8_t chunk[16384];
     int read_err = 0;
+    int diag_http = getenv("EMOON_IPC_DIAGNOSTICS") != NULL && strcmp(getenv("EMOON_IPC_DIAGNOSTICS"), "1") == 0;
     while (1) {
       ssize_t n = io_read_some(fd, ssl, chunk, sizeof(chunk), deadline, &s->aborted);
+      if (diag_http) fprintf(stderr, "emoon-http-client-read fd=%d n=%zd total=%zu\n", fd, n, raw.len);
       if (n == 0) break;
       if (n < 0) {
         read_err = (int)n;
