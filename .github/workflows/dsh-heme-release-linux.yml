@@ -241,6 +241,9 @@ jobs:
               env = dict(os.environ)
               env["ELECTRON_RUN_AS_NODE"] = "1"
               env["EMOON_PERF_TRACE"] = "stderr"
+              # Linux single binaries unpack inside the runtime; Node mode only
+              # performs the extraction when this opt-in probe is enabled.
+              env["EMOON_FORCE_UNPACK"] = "1"
               env["HOME"] = bench_home
               env.pop("EMOON_PACK_CACHE_DIR", None)
               env.pop("EMOON_PACK_NO_CACHE", None)
