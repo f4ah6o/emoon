@@ -31,9 +31,53 @@ extern char** environ;
  * Pure C11 POSIX host FFI helpers for emoon (no libnode, no V8, no C++ runtime).
  */
 
-/* HTTP completion wake pipe helpers implemented in http_helpers.c. */
-extern int emoon_ffi_http_wake_fd(void);
-extern void emoon_ffi_http_wake_drain(void);
+/*
+ * Non-blocking self-pipe used to wake a POSIX poll() wait as soon as any
+ * background HTTP worker finishes. It lives here (rather than in
+ * http_helpers.c) so that this file has no link-time dependency on OpenSSL
+ * symbols: host_ffi test executables link without -lssl/-lcrypto.
+ */
+static int g_http_wake_pipe[2] = {-1, -1};
+
+void emoon_ffi_http_wake_init(void) {
+  if (g_http_wake_pipe[0] >= 0 && g_http_wake_pipe[1] >= 0) return;
+  int fds[2];
+  if (pipe(fds) != 0) return;
+  for (int i = 0; i < 2; i++) {
+    int fl = fcntl(fds[i], F_GETFL, 0);
+    if (fl >= 0) (void)fcntl(fds[i], F_SETFL, fl | O_NONBLOCK);
+    int fdfl = fcntl(fds[i], F_GETFD, 0);
+    if (fdfl >= 0) (void)fcntl(fds[i], F_SETFD, fdfl | FD_CLOEXEC);
+  }
+  g_http_wake_pipe[0] = fds[0];
+  g_http_wake_pipe[1] = fds[1];
+}
+
+void emoon_ffi_http_wake_signal(void) {
+  int wfd = g_http_wake_pipe[1];
+  if (wfd < 0) return;
+  char byte = 1;
+  ssize_t ignored = write(wfd, &byte, 1);
+  (void)ignored;
+}
+
+/* Read end of the HTTP completion wake pipe (-1 when unavailable). */
+int emoon_ffi_http_wake_fd(void) {
+  emoon_ffi_http_wake_init();
+  return g_http_wake_pipe[0];
+}
+
+/* Drain all pending wake bytes so the next poll() blocks until new work. */
+void emoon_ffi_http_wake_drain(void) {
+  int rfd = g_http_wake_pipe[0];
+  if (rfd < 0) return;
+  char buf[64];
+  for (;;) {
+    ssize_t n = read(rfd, buf, sizeof(buf));
+    if (n > 0) continue;
+    break;
+  }
+}
 
 static uint64_t monotonic_ms(void) {
   struct timespec ts;
