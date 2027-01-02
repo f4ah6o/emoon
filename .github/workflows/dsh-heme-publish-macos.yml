@@ -34,6 +34,7 @@ concurrency:
 
 env:
   GH_TOKEN: ${{ github.token }}
+  GH_REPO: ${{ github.repository }}
   TAG_NAME: ${{ github.event.inputs.tag_name || 'v0.1.0-rc.3' }}
   RELEASE_NAME: ${{ github.event.inputs.release_name || 'emoon v0.1.0-rc.3 — Heme Standalone DSH (macOS arm64 Pre-release)' }}
   IS_PRERELEASE: ${{ github.event.inputs.prerelease || 'true' }}
