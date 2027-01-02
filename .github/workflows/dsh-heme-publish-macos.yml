@@ -118,8 +118,8 @@ jobs:
           test -f THIRD_PARTY_NOTICES.txt
           test -f VERIFICATION.md
           test -f emoon-dsh-heme-profile.patch.yml
-          grep -Fxq "- Source commit: $BUILD_SHA" VERIFICATION.md
-          grep -Fxq "- Workflow run: https://github.com/${GITHUB_REPOSITORY}/actions/runs/$BUILD_RUN_ID" VERIFICATION.md
+          grep -Fxq -- "- Source commit: $BUILD_SHA" VERIFICATION.md
+          grep -Fxq -- "- Workflow run: https://github.com/${GITHUB_REPOSITORY}/actions/runs/$BUILD_RUN_ID" VERIFICATION.md
           grep -Fq "phase=cold" VERIFICATION.md
           grep -Fq "phase=warm" VERIFICATION.md
           grep -Fq "ui_loaded=1" VERIFICATION.md
@@ -219,6 +219,7 @@ jobs:
             --title "$RELEASE_NAME" \
             --notes-file /tmp/release-notes.md \
             --prerelease
+          sleep 2
 
           # Re-verify the published state and re-download the published assets.
           DRAFT="$(gh release view "$TAG_NAME" --json isDraft --jq .isDraft)"
