@@ -390,21 +390,7 @@ jobs:
             ui="$(node -e 'const r=JSON.parse(require("node:fs").readFileSync(process.argv[1],"utf8")); console.log(r.ui.rendered ? 1 : 0)' "$REPORT_DIR/smoke-$phase-check.json")"
             local elapsed pack_prof
             elapsed="$(python3 -c "print(round($t1 - $t0, 1))")"
-            pack_prof="$(python3 - "$log" <<'PY'
-            import sys
-            parts = []
-            with open(sys.argv[1], "r", errors="replace") as f:
-                for line in f:
-                    if line.startswith("EMOON_PACK_PROFILE "):
-                        fields = dict(tok.split("=", 1) for tok in line.split()[1:] if "=" in tok)
-                        ph = fields.get("phase")
-                        if ph == "hash":
-                            parts.append(f"hash_ms={fields.get('ms')}")
-                        elif ph == "extract":
-                            parts.append(f"cache={fields.get('cache')} extract_ms={fields.get('ms')} inflate_ms={fields.get('inflate_ms')} fs_ms={fields.get('fs_ms')}")
-            print(" ".join(parts))
-            PY
-            )"
+            pack_prof="$(python3 -c 'import sys; parts=[]; [parts.append(f"hash_ms={d.get(\"ms\")}") if d.get("phase")=="hash" else parts.append(f"cache={d.get(\"cache\")} extract_ms={d.get(\"ms\")} inflate_ms={d.get(\"inflate_ms\")} fs_ms={d.get(\"fs_ms\")}") if d.get("phase")=="extract" else None for line in open(sys.argv[1], errors="replace") if line.startswith("EMOON_PACK_PROFILE ") for d in [dict(t.split("=",1) for t in line.split()[1:] if "=" in t)]]; print(" ".join(parts))' "$log")"
             echo "phase=$phase elapsed_s=$elapsed ws_connected=$ws ui_loaded=$ui early_exit=$early_exit early_rc=$early_rc $pack_prof" | tee -a "$REPORT_DIR/smoke-summary.txt"
             if [ "$early_exit" -ne 0 ] || [ "$ws" -ne 1 ] || [ "$ui" -ne 1 ] || [ "$check_rc" -ne 0 ]; then
               echo "ERROR: packed DSH $phase launch failed" >&2
