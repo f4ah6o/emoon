@@ -162,18 +162,22 @@ jobs:
       - name: Audit packed binary and verify deterministic Node-mode paths
         run: |
           set -euo pipefail
+          codesign --verify --strict "$DSH_BIN"
+          lipo "$DSH_BIN" -verify_arch arm64
           node scripts/audit_no_libnode.mjs --binary "$DSH_BIN" --out "$REPORT_DIR/audit-dsh-single-binary.json"
           node scripts/audit_no_cpp_runtime.mjs --binary "$DSH_BIN" --out "$REPORT_DIR/audit-dsh-no-cpp-runtime.json"
           node tests/acceptance/node_mode_reentry.mjs "$EMOON_BIN" 2>&1 | tee "$REPORT_DIR/node-mode-reentry.log"
           ELECTRON_RUN_AS_NODE=1 "$EMOON_BIN" tests/acceptance/fs_write_offsets.mjs 2>&1 | tee "$REPORT_DIR/fs-write-emoon.log"
           node tests/acceptance/heme_run_as_node.mjs --binary "$EMOON_BIN" 2>&1 | tee "$REPORT_DIR/heme-run-as-node.log"
           node tests/acceptance/heme_builtins_m2.mjs --binary "$EMOON_BIN" 2>&1 | tee "$REPORT_DIR/heme-builtins.log"
-          python3 - "$DSH_BIN" > "$REPORT_DIR/packed-node-mode.log" <<'PY'
+          mkdir -p "$WORK_ROOT/tmp/node-probe"
+          python3 - "$DSH_BIN" "$WORK_ROOT/tmp/node-probe" > "$REPORT_DIR/packed-node-mode.log" <<'PY'
           import json, os, subprocess, sys
-          binary = sys.argv[1]
+          binary, pack_tmp = sys.argv[1], sys.argv[2]
           probe = "console.log(JSON.stringify({version: process.version, platform: process.platform, arch: process.arch, execPath: process.execPath, requireType: typeof require}))"
           env = dict(os.environ)
           env["ELECTRON_RUN_AS_NODE"] = "1"
+          env["EMOON_PACK_TMPDIR"] = pack_tmp
           env["PATH"] = "/nonexistent"
           result = subprocess.run([binary, "-e", probe], env=env, capture_output=True, text=True, timeout=180)
           print("returncode", result.returncode)
@@ -185,6 +189,128 @@ jobs:
           if data.get("platform") != "darwin" or data.get("arch") != "arm64" or not str(data.get("version", "")).startswith("v") or data.get("requireType") != "function":
               raise SystemExit("unexpected packed Node-mode probe: " + json.dumps(data))
           PY
+          rm -rf "$WORK_ROOT/tmp/node-probe"
+
+      - name: Benchmark packed single binary startup (paired interleaved A/B)
+        run: |
+          set -euo pipefail
+          BENCH_ROOT="$WORK_ROOT/pack-ab-bench"
+          rm -rf "$BENCH_ROOT"
+          mkdir -p "$BENCH_ROOT/cache" "$BENCH_ROOT/nocache"
+          trap 'rm -rf "$BENCH_ROOT"' EXIT
+          python3 - "$DSH_BIN" "$BENCH_ROOT" "$REPORT_DIR/pack-ab-benchmark.json" "$REPORT_DIR/pack-ab-summary.txt" <<'PY'
+          import json, os, statistics, subprocess, sys, time
+          binary, bench_root, out_json, out_txt = sys.argv[1:5]
+          cache_dir = os.path.join(bench_root, "cache")
+          nocache_dir = os.path.join(bench_root, "nocache")
+          bin_bytes = os.path.getsize(binary)
+          ncpu = subprocess.check_output(["sysctl", "-n", "hw.ncpu"], text=True).strip()
+          uptime = subprocess.check_output(["uptime"], text=True).strip()
+
+          def parse_profile(stderr_text):
+              phases = {}
+              for line in stderr_text.splitlines():
+                  if not line.startswith("EMOON_PACK_PROFILE "):
+                      continue
+                  fields = {}
+                  for tok in line.split()[1:]:
+                      if "=" in tok:
+                          k, v = tok.split("=", 1)
+                          fields[k] = v
+                  if "phase" in fields:
+                      phases[fields["phase"]] = fields
+              return phases
+
+          def run_one(mode, tmpdir):
+              env = dict(os.environ)
+              env["ELECTRON_RUN_AS_NODE"] = "1"
+              env["EMOON_PACK_TMPDIR"] = tmpdir
+              env["EMOON_PACK_PROFILE"] = "1"
+              env.pop("EMOON_PACK_CACHE_DIR", None)
+              if mode == "nocache":
+                  env["EMOON_PACK_NO_CACHE"] = "1"
+              else:
+                  env.pop("EMOON_PACK_NO_CACHE", None)
+              t0 = time.monotonic()
+              res = subprocess.run(
+                  [binary, "-e", 'console.log("ok")'],
+                  env=env, capture_output=True, text=True, timeout=240,
+              )
+              wall_ms = (time.monotonic() - t0) * 1000.0
+              if res.returncode != 0 or res.stdout.strip().splitlines()[-1:] != ["ok"]:
+                  raise SystemExit(f"{mode} failed: rc={res.returncode} out={res.stdout!r} err={res.stderr[:500]!r}")
+              prof = parse_profile(res.stderr)
+              ext = prof.get("extract", {})
+              return {
+                  "mode": mode,
+                  "wall_ms": round(wall_ms, 2),
+                  "hash_ms": round(float(prof.get("hash", {}).get("ms", 0.0)), 2),
+                  "extract_ms": round(float(ext.get("ms", 0.0)), 2),
+                  "inflate_ms": round(float(ext.get("inflate_ms", 0.0)), 2),
+                  "fs_ms": round(float(ext.get("fs_ms", 0.0)), 2),
+                  "child_exec_ms": round(float(prof.get("child_exec", {}).get("ms", 0.0)), 2),
+                  "cleanup_ms": round(float(prof.get("cleanup", {}).get("ms", 0.0)), 2),
+                  "cache": ext.get("cache", ""),
+                  "files": int(ext.get("files", 0)),
+                  "dirs": int(ext.get("dirs", 0)),
+                  "bytes": int(ext.get("bytes", 0)),
+                  "removed": int(prof.get("cleanup", {}).get("removed", 0)),
+              }
+
+          cold_run = run_one("cache_cold", cache_dir)
+          assert cold_run["cache"] == "miss" and cold_run["removed"] == 0, cold_run
+          nocache_runs = []
+          warm_runs = []
+          for pair_idx in range(5):
+              a = run_one("nocache", nocache_dir)
+              assert a["cache"] == "disabled" and a["removed"] == 1, a
+              nocache_runs.append(a)
+              b = run_one("cache_warm", cache_dir)
+              assert b["cache"] == "hit" and b["files"] == 0 and b["removed"] == 0, b
+              warm_runs.append(b)
+
+          def summarize(runs):
+              keys = ["wall_ms", "hash_ms", "extract_ms", "inflate_ms", "fs_ms", "child_exec_ms", "cleanup_ms"]
+              out = {}
+              for k in keys:
+                  vals = [r[k] for r in runs]
+                  out[k] = {
+                      "median": round(statistics.median(vals), 2),
+                      "min": round(min(vals), 2),
+                      "max": round(max(vals), 2),
+                  }
+              return out
+
+          report = {
+              "binary_bytes": bin_bytes,
+              "binary_mib": round(bin_bytes / 1048576.0, 2),
+              "ncpu": int(ncpu),
+              "uptime": uptime,
+              "pairs": 5,
+              "cache_cold": cold_run,
+              "nocache_runs": nocache_runs,
+              "cache_warm_runs": warm_runs,
+              "nocache_summary": summarize(nocache_runs),
+              "cache_warm_summary": summarize(warm_runs),
+          }
+          with open(out_json, "w") as f:
+              json.dump(report, f, indent=2)
+
+          ns = report["nocache_summary"]
+          ws = report["cache_warm_summary"]
+          speedup = ns["wall_ms"]["median"] / ws["wall_ms"]["median"] if ws["wall_ms"]["median"] > 0 else 0.0
+          lines = [
+              f"binary_bytes={bin_bytes} binary_mib={report['binary_mib']} ncpu={ncpu}",
+              f"cache_cold wall_ms={cold_run['wall_ms']} hash_ms={cold_run['hash_ms']} extract_ms={cold_run['extract_ms']} (inflate_ms={cold_run['inflate_ms']} fs_ms={cold_run['fs_ms']}) child_exec_ms={cold_run['child_exec_ms']} cleanup_ms={cold_run['cleanup_ms']} files={cold_run['files']} dirs={cold_run['dirs']}",
+              f"nocache (n=5) wall_ms median={ns['wall_ms']['median']} [{ns['wall_ms']['min']}..{ns['wall_ms']['max']}] extract_ms median={ns['extract_ms']['median']} (inflate_ms={ns['inflate_ms']['median']} fs_ms={ns['fs_ms']['median']}) child_exec_ms median={ns['child_exec_ms']['median']} cleanup_ms median={ns['cleanup_ms']['median']}",
+              f"cache_warm (n=5) wall_ms median={ws['wall_ms']['median']} [{ws['wall_ms']['min']}..{ws['wall_ms']['max']}] hash_ms median={ws['hash_ms']['median']} extract_ms median={ws['extract_ms']['median']} child_exec_ms median={ws['child_exec_ms']['median']} cleanup_ms median={ws['cleanup_ms']['median']}",
+              f"warm_vs_nocache_speedup={speedup:.2f}x wall_delta_ms={round(ws['wall_ms']['median'] - ns['wall_ms']['median'], 2)}",
+          ]
+          summary = "\n".join(lines) + "\n"
+          with open(out_txt, "w") as f:
+              f.write(summary)
+          print(summary, end="")
+          PY
 
       - name: Smoke test packed single binary (cold and warm launches, isolated HOME)
         run: |
@@ -195,18 +321,29 @@ jobs:
           trap 'kill "$WAKE_KEEPER_PID" 2>/dev/null || true' EXIT
           SMOKE_HOME="$WORK_ROOT/smoke-home"
           rm -rf "$SMOKE_HOME"
-          mkdir -p "$SMOKE_HOME/cache" "$SMOKE_HOME/config" "$SMOKE_HOME/Documents" "$SMOKE_HOME/primary" "$SMOKE_HOME/run" "$SMOKE_HOME/tmp" "$SMOKE_HOME/userdata" "$SMOKE_HOME/.dsh/profiles/desktop"
+          mkdir -p "$SMOKE_HOME/cache" "$SMOKE_HOME/config" "$SMOKE_HOME/Documents" "$SMOKE_HOME/primary" "$SMOKE_HOME/run" "$SMOKE_HOME/tmp" "$SMOKE_HOME/userdata" "$SMOKE_HOME/.dsh/profiles/desktop" "$SMOKE_HOME/pack" "$SMOKE_HOME/pack-nocache"
+          trap 'kill "$WAKE_KEEPER_PID" 2>/dev/null || true; rm -rf "$SMOKE_HOME/pack" "$SMOKE_HOME/pack-nocache"' EXIT
           cp scripts/dsh-heme-recording-profile.patch.yml "$SMOKE_HOME/.dsh/profiles/desktop/cordis.patch.yml"
           : > "$REPORT_DIR/smoke-summary.txt"
           measure_launch() {
             local phase="$1"
             local log="$REPORT_DIR/smoke-$phase.log"
             local t0 t1 pid deadline early_exit=0 early_rc=0 check_rc=0 ws=0 ui=0
-            rm -rf "$SMOKE_HOME/pack"
-            mkdir -p "$SMOKE_HOME/pack"
+            local pack_dir="$SMOKE_HOME/pack"
+            local no_cache="0"
+            if [ "$phase" = "cold" ]; then
+              rm -rf "$SMOKE_HOME/pack"
+              mkdir -p "$SMOKE_HOME/pack"
+            elif [ "$phase" = "nocache" ]; then
+              pack_dir="$SMOKE_HOME/pack-nocache"
+              no_cache="1"
+              rm -rf "$pack_dir"
+              mkdir -p "$pack_dir"
+            fi
             t0="$(python3 -c 'import time; print(time.monotonic())')"
             HOME="$SMOKE_HOME" TMPDIR="$SMOKE_HOME/tmp" \
-              EMOON_PACK_TMPDIR="$SMOKE_HOME/pack" \
+              EMOON_PACK_TMPDIR="$pack_dir" \
+              EMOON_PACK_NO_CACHE="$no_cache" \
               DSH_HOME="$SMOKE_HOME/.dsh" \
               DSH_DESKTOP_PRIMARY_RUNTIME_DIR="$SMOKE_HOME/primary" \
               EMOON_USER_DATA_DIR="$SMOKE_HOME/userdata" \
@@ -245,13 +382,35 @@ jobs:
               kill -KILL -- -"$pid" 2>/dev/null || kill -KILL "$pid" 2>/dev/null || true
             fi
             wait "$pid" 2>/dev/null || true
-            rm -rf "$SMOKE_HOME/pack"
+            if [ "$phase" = "nocache" ]; then
+              rm -rf "$pack_dir"
+            fi
             node scripts/check_dsh_smoke.mjs --log "$log" --out "$REPORT_DIR/smoke-$phase-check.json" --quiet || check_rc=$?
             ws="$(node -e 'const r=JSON.parse(require("node:fs").readFileSync(process.argv[1],"utf8")); console.log(r.ws.open && r.ws.hostSend && r.ws.hostRecv && r.ws.message ? 1 : 0)' "$REPORT_DIR/smoke-$phase-check.json")"
             ui="$(node -e 'const r=JSON.parse(require("node:fs").readFileSync(process.argv[1],"utf8")); console.log(r.ui.rendered ? 1 : 0)' "$REPORT_DIR/smoke-$phase-check.json")"
-            local elapsed
+            local elapsed pack_prof
             elapsed="$(python3 -c "print(round($t1 - $t0, 1))")"
-            echo "phase=$phase elapsed_s=$elapsed ws_connected=$ws ui_loaded=$ui early_exit=$early_exit early_rc=$early_rc" | tee -a "$REPORT_DIR/smoke-summary.txt"
+            pack_prof="$(python3 - "$log" <<'PY'
+          import sys
+          parts = []
+          with open(sys.argv[1], errors="replace") as f:
+              for line in f:
+                  if not line.startswith("EMOON_PACK_PROFILE "):
+                      continue
+                  d = dict(t.split("=", 1) for t in line.split()[1:] if "=" in t)
+                  if d.get("phase") == "hash":
+                      parts.append("hash_ms=" + d.get("ms", ""))
+                  elif d.get("phase") == "extract":
+                      parts.append(
+                          "cache=" + d.get("cache", "")
+                          + " extract_ms=" + d.get("ms", "")
+                          + " inflate_ms=" + d.get("inflate_ms", "")
+                          + " fs_ms=" + d.get("fs_ms", "")
+                      )
+          print(" ".join(parts))
+          PY
+            )"
+            echo "phase=$phase elapsed_s=$elapsed ws_connected=$ws ui_loaded=$ui early_exit=$early_exit early_rc=$early_rc $pack_prof" | tee -a "$REPORT_DIR/smoke-summary.txt"
             if [ "$early_exit" -ne 0 ] || [ "$ws" -ne 1 ] || [ "$ui" -ne 1 ] || [ "$check_rc" -ne 0 ]; then
               echo "ERROR: packed DSH $phase launch failed" >&2
               tail -n 120 "$log" >&2 || true
@@ -260,6 +419,7 @@ jobs:
           }
           measure_launch cold
           measure_launch warm
+          measure_launch nocache
 
       - name: Prepare release assets and verification record
         run: |
