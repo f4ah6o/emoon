@@ -58,7 +58,7 @@ Each package was resolved from Mooncakes in an empty directory with no sibling c
 
 Performed on an Apple Silicon Mac (macOS 26.5.2) using the **exact downloaded build artifact** (`emoon-dsh-heme-darwin-arm64`, SHA-256 `8ec4fc843090929b511a7ed2ac50fc81a54e0b71933b894e70ffef3675c2c431`) and the committed recorder `scripts/record_dsh_heme_gifs_macos.mjs` with its Swift `CGEvent` helper. Input was real OS mouse/keyboard input; frames came from `screencapture -x -l <window>` and were encoded with ffmpeg (no compositing or reused assets).
 
-- **Isolation**: fresh disposable `HOME`; telemetry disabled; DSH product analytics endpoint pointed at loopback; no API key; no model inference sent. The unmodified DSH package ran with the documented DSH profile patch (`scripts/dsh-heme-recording-profile.patch.yml`, also attached as `emoon-dsh-heme-profile.patch.yml`): gateway heartbeat extended and optional client plugins disabled.
+- **Isolation**: fresh disposable `HOME`; telemetry disabled; DSH product analytics endpoint pointed at loopback; no API key; no model inference sent. The unmodified DSH package ran with the demo-only DSH profile patch (`scripts/dsh-heme-recording-profile.patch.yml`, also attached as `emoon-dsh-heme-profile.patch.yml`): gateway heartbeat extended and 54 client plugins disabled. This patch is for the isolated demo only; it disables security- and data-relevant UI plugins (including `ui-approval`, `ui-secret-mask`, `ui-user-questions`, `ui-tool`, `workspace-files`, `terminal-controller`, and `mcp-manager`) and must not be installed into an existing `~/.dsh` profile or used with real data. The impact of disabling them has not been evaluated.
 - **Operations verified** (state transitions checked against live layout diagnostics and screenshots):
   1. Fresh launch → Welcome → **Add API Key** → **Set up later** → main Workspace window (Welcome closes).
   2. Composer click → type `hello emoon` → **Shift+Home** select all → type `replaced text`; layout editor text confirmed `replaced text` and the rendered frame changed.
@@ -84,7 +84,7 @@ Performed on an Apple Silicon Mac (macOS 26.5.2) using the **exact downloaded bu
 ## Known limitations of this Pre-release
 
 - Experimental project; not production-ready.
-- A fresh default DSH profile is very slow to become interactive (the host can take minutes on the pure-MoonBit engine); the bundled DSH profile patch is strongly recommended and disables some optional client plugins/UI features.
+- A fresh default DSH profile is very slow to become interactive (the host can take minutes on the pure-MoonBit engine). The bundled DSH profile patch is **demo-only**: it disables 54 client plugins (including approval, secret masking, and user-question UI) and must only be used in a disposable `HOME`, never installed into an existing DSH profile or used with real accounts/data.
 - Rendering is incomplete: several labels are clipped (`Plu...`, `replaced tex`, `Into the L`, etc.); the Add plugin detail page does not paint (a trust banner appears over the list); CPU usage stays high; long sessions can hit the 4 GiB heme context heap limit.
 - No real API key or external model inference was used or verified; the recording verifies UI/Workspace operations and loopback Host WebSocket round-trips only.
 - macOS arm64 only in this Pre-release; ad-hoc signed, not notarized, no auto-updater. Linux x86_64 DSH packaging remains a secondary target (existing Linux pipeline in emoon #50 remains open and unverified) and is not included in this release.

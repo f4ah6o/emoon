@@ -17,7 +17,7 @@ These are real screen recordings of an unmodified DeepSeek Harness Desktop packa
 
 *Plugins: open the Plugins page, let the plugin list load, and return to the main screen.*
 
-> Recording notes: these GIFs were recorded with `scripts/record_dsh_heme_gifs_macos.mjs` (real `CGEvent` OS input, window `screencapture`, ffmpeg; frames are not composited or reused) from the release binary published in [v0.1.0-rc.3](https://github.com/f4ah6o/emoon/releases/tag/v0.1.0-rc.3). The DSH package is unmodified. The run used a disposable `HOME` and a DSH profile patch (`scripts/dsh-heme-recording-profile.patch.yml`, attached to the release) that extends the gateway heartbeat and disables optional client plugins, because the current pure-MoonBit JavaScript engine is much slower than V8. Rendering is incomplete in places: some labels are clipped (`Plu...`, `replaced tex`, etc.), opening the Add plugin detail page does not paint the detail page yet (only a trust banner appears over the plugin list), and CPU usage stays high. No real API key was used and no model inference was sent; the recording verifies Workspace/UI operations and Host WebSocket round-trips only. See the [Pre-release notes](https://github.com/f4ah6o/emoon/releases/tag/v0.1.0-rc.3) and [verification record](https://github.com/f4ah6o/emoon/releases/download/v0.1.0-rc.3/VERIFICATION.md) for details.
+> Recording notes: these GIFs were recorded with `scripts/record_dsh_heme_gifs_macos.mjs` (real `CGEvent` OS input, window `screencapture`, ffmpeg; frames are not composited or reused) from the release binary published in [v0.1.0-rc.3](https://github.com/f4ah6o/emoon/releases/tag/v0.1.0-rc.3). The DSH package is unmodified. The run used a disposable `HOME` and a **demo-only** DSH profile patch (`scripts/dsh-heme-recording-profile.patch.yml`, attached to the release) that extends the gateway heartbeat and disables 54 client plugins (including approval, secret masking, and user-question UI), because the current pure-MoonBit JavaScript engine is much slower than V8. Do not use this profile patch with an existing DSH profile or real data; see the warning in Download and run. Rendering is incomplete in places: some labels are clipped (`Plu...`, `replaced tex`, etc.), opening the Add plugin detail page does not paint the detail page yet (only a trust banner appears over the plugin list), and CPU usage stays high. No real API key was used and no model inference was sent; the recording verifies Workspace/UI operations and Host WebSocket round-trips only. See the [Pre-release notes](https://github.com/f4ah6o/emoon/releases/tag/v0.1.0-rc.3) and [verification record](https://github.com/f4ah6o/emoon/releases/download/v0.1.0-rc.3/VERIFICATION.md) for details.
 
 ## Download and run (macOS arm64 Pre-release)
 
@@ -26,7 +26,7 @@ These are real screen recordings of an unmodified DeepSeek Harness Desktop packa
 - **Checksums**: [SHA256SUMS.txt](https://github.com/f4ah6o/emoon/releases/download/v0.1.0-rc.3/SHA256SUMS.txt)
 - **Verification record**: [VERIFICATION.md](https://github.com/f4ah6o/emoon/releases/download/v0.1.0-rc.3/VERIFICATION.md)
 - **Detailed local verification record**: [docs/emoon-macos-dsh-arm64-verification.md](docs/emoon-macos-dsh-arm64-verification.md)
-- **Recommended profile patch**: [emoon-dsh-heme-profile.patch.yml](https://github.com/f4ah6o/emoon/releases/download/v0.1.0-rc.3/emoon-dsh-heme-profile.patch.yml)
+- **Demo-only profile patch (do not install into an existing DSH profile)**: [emoon-dsh-heme-profile.patch.yml](https://github.com/f4ah6o/emoon/releases/download/v0.1.0-rc.3/emoon-dsh-heme-profile.patch.yml)
 - **Licenses and notices**: [LICENSE-deepseek-harness.txt](https://github.com/f4ah6o/emoon/releases/download/v0.1.0-rc.3/LICENSE-deepseek-harness.txt), [LICENSE-heme.txt](https://github.com/f4ah6o/emoon/releases/download/v0.1.0-rc.3/LICENSE-heme.txt), [LICENSE-bmoon.txt](https://github.com/f4ah6o/emoon/releases/download/v0.1.0-rc.3/LICENSE-bmoon.txt), [LICENSE-gpui.txt](https://github.com/f4ah6o/emoon/releases/download/v0.1.0-rc.3/LICENSE-gpui.txt), [THIRD_PARTY_NOTICES.txt](https://github.com/f4ah6o/emoon/releases/download/v0.1.0-rc.3/THIRD_PARTY_NOTICES.txt)
 
 Requirements: Apple Silicon (macOS arm64), macOS 15 (Sequoia) or later (the binary has a macOS 15.0 minimum deployment target and was built/smoke-tested on a macOS 15 arm64 runner and operated locally on an Apple Silicon Mac running macOS 26.5). The binary is ad-hoc signed and not notarized; allow it in System Settings → Privacy & Security, or right-click → Open, if Gatekeeper blocks the first launch. No external Node.js, Electron, Chromium, WebView, or shared libraries beyond macOS system frameworks are required.
@@ -36,15 +36,24 @@ shasum -a 256 -c SHA256SUMS.txt
 chmod +x emoon-dsh-heme-darwin-arm64
 xattr -d com.apple.quarantine emoon-dsh-heme-darwin-arm64 2>/dev/null || true
 
-# Recommended: install the DSH profile patch into a disposable HOME before first launch.
-mkdir -p "$HOME/.dsh/profiles/desktop"
-cp emoon-dsh-heme-profile.patch.yml "$HOME/.dsh/profiles/desktop/cordis.patch.yml"
+# Demo-only procedure: run inside a fresh disposable HOME and never modify your existing ~/.dsh.
+DEMO_HOME="$(mktemp -d "${TMPDIR:-/tmp}/emoon-dsh-demo.XXXXXX")"
+mkdir -p "$DEMO_HOME/.dsh/profiles/desktop" "$DEMO_HOME/tmp"
+cp emoon-dsh-heme-profile.patch.yml "$DEMO_HOME/.dsh/profiles/desktop/cordis.patch.yml"
 
-./emoon-dsh-heme-darwin-arm64
+HOME="$DEMO_HOME" TMPDIR="$DEMO_HOME/tmp" \
+  DSH_HOME="$DEMO_HOME/.dsh" \
+  DSH_DESKTOP_PRIMARY_RUNTIME_DIR="$DEMO_HOME/primary" \
+  EMOON_USER_DATA_DIR="$DEMO_HOME/userdata" \
+  DSH_TELEMETRY_DISABLED=1 \
+  DSH_PRODUCT_ANALYTICS_OTLP_URL=http://127.0.0.1:9/v1/logs \
+  ./emoon-dsh-heme-darwin-arm64
+
+# After closing the demo: rm -rf "$DEMO_HOME"
 ```
 
 - **Cache and self-extraction**: on macOS the launcher extracts the payload into a fresh `/tmp/emoon.XXXXXXXX` directory for each launch and removes it on normal exit; there is no persistent external cache directory. The app keeps its own DSH profile/session data under `HOME` (`~/.dsh`) and `EMOON_USER_DATA_DIR` if set.
-- **Startup and profile**: with a brand-new default DSH profile, startup on the current pure-MoonBit engine is very slow (the host can take minutes and the UI may not become interactive promptly). The verified operation run and the CI smoke test used the bundled profile patch, which extends the gateway WebSocket heartbeat and disables optional client plugins. Installing the patch is strongly recommended; it removes some optional UI features (terminal/files/browser sidebars and some optional panels). Delete `~/.dsh/profiles/desktop/cordis.patch.yml` to remove it, and use a disposable `HOME` if you do not want to change existing DSH data.
+- **Demo-only profile warning (important)**: with a brand-new default DSH profile, startup on the current pure-MoonBit engine is very slow (the host can take minutes and the UI may not become interactive promptly). The verified operation run and the CI smoke test therefore used the bundled profile patch. **Do not copy this patch into an existing `~/.dsh` profile or use it with real accounts, API keys, conversations, or repositories.** The patch disables 54 client plugins in addition to extending the gateway WebSocket heartbeat; this includes approval (`ui-approval`), secret masking (`ui-secret-mask`), user questions (`ui-user-questions`), tool UI (`ui-tool`), workspace files (`workspace-files`), terminal controller (`terminal-controller`), MCP manager (`mcp-manager`), and other optional panels. The security and data-protection impact of disabling these plugins has not been evaluated. Use it only inside a disposable `HOME` as shown above, and remove that directory after the demo. Without the patch, the current release may not reach an interactive UI promptly (see Known Limitations).
 - **Network and scope**: DSH's Desktop Host runs locally and the renderer talks to it over a loopback WebSocket. The recorded run used an isolated `HOME` with telemetry disabled and no API key; real model inference through external services was not tested and is not claimed.
 - **Linux x86_64**: the existing Linux DSH packaging path (`emoon #50`) remains a secondary target and is not part of this macOS-arm64 Pre-release.
 
@@ -190,7 +199,7 @@ node cli.mjs check --scenario examples/scroll.json
 
 ## Known Limitations
 
-- **DeepSeek Harness Desktop on macOS arm64 (experimental, `v0.1.0-rc.3`)**: startup on a fresh default profile is very slow and the UI may not become interactive promptly; the bundled profile patch is strongly recommended. Some labels are clipped (for example `Plu...`, `replaced tex`), opening the Add plugin detail page does not paint the detail page yet (only a trust banner appears over the plugin list), CPU usage stays high, and long sessions can hit the context heap limit (raised to 4 GiB). Optional plugins disabled by the profile patch are unavailable. No real API key or external model inference was used or verified. Linux x86_64 DSH packaging remains a secondary target and is not included in the macOS arm64 Pre-release.
+- **DeepSeek Harness Desktop on macOS arm64 (experimental, `v0.1.0-rc.3`)**: startup on a fresh default profile is very slow and the UI may not become interactive promptly. The bundled profile patch is for the recorded demo only; it disables 54 plugins (including approval, secret masking, and user-question UI) and must not be used with an existing DSH profile or real data. Some labels are clipped (for example `Plu...`, `replaced tex`), opening the Add plugin detail page does not paint the detail page yet (only a trust banner appears over the plugin list), CPU usage stays high, and long sessions can hit the context heap limit (raised to 4 GiB). No real API key or external model inference was used or verified. Linux x86_64 DSH packaging remains a secondary target and is not included in the macOS arm64 Pre-release.
 - **Native `.node` addons (standalone `heme` boundary)**: Compiled V8/N-API native addons (for example `desktopIdle.node` in Stretchly `v1.22.1` or `better-sqlite3` in `todometer`) cannot be loaded without V8/libnode and fail closed with `ERR_DLOPEN_FAILED`.
 - **Browser and Electron compatibility**: Custom DOM/CSS rendering pipeline (`crater-renderer` + `gpui.mbt`) does not cover all CSS Grid/Flexbox edge cases, rich `contenteditable`, Selection/Range, Canvas/WebGL, Web Workers, or full Electron API surface.
 - **Japanese IME**: Real desktop OS input method integration has not yet been verified beyond automated adapter and Xvfb tests.
