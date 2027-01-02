@@ -340,10 +340,10 @@ const t0 = Date.now();
 async function mark(label) { timings[label + 'Ms'] = Date.now() - t0; }
 
 let captureStopped = false;
-function startCapture(dir, win) {
+function startCapture(dir, win, startCount = 0) {
   mkdirSync(dir, { recursive: true });
   let running = true;
-  let count = 0;
+  let count = startCount;
   let writeErrors = 0;
   const done = (async () => {
     while (running) {
@@ -361,7 +361,7 @@ function startCapture(dir, win) {
     async stop() {
       running = false;
       await done;
-      return { count, writeErrors };
+      return { count, written: count - startCount, writeErrors };
     },
   };
 }
@@ -464,7 +464,9 @@ try {
   // 3. Plugins-exploration GIF: main -> Plugins -> loading skeleton -> plugin list -> back to main
   await delay(1000);
   const pluginsFrameDir = join(base, 'frames-plugins');
-  const pluginsCapture = startCapture(pluginsFrameDir, mainWin);
+  // Capture the short main -> skeletons transition, then pause capture during
+  // the long pure-MoonBit plugin list fetch so the GIF stays compact.
+  const pluginsCapture1 = startCapture(pluginsFrameDir, mainWin);
   await delay(1100);
   let pluginsBtn = findRow(rows(), (r) => {
     const text = (r.text ?? '').trim();
@@ -474,15 +476,18 @@ try {
   else clickLayout(mainWin, 140, 138, 'plugins fallback');
   await until('plugins page heading', () => rows().some((r) => (r.text ?? '').includes('Install, enable, and configure plugins') || (r.text ?? '').trim() === 'Plugins'), 60000);
   await mark('pluginsPage');
-  await delay(700);
+  await delay(1800);
   screenshot('10-plugins-loading');
+  const cap1 = await pluginsCapture1.stop();
+  note('plugins capture part1 frames=' + cap1.written);
   const listLoaded = await until('plugin list loaded', () => {
     const allText = rows().map((r) => r.text ?? '').join('\n');
     return /Built-in plugin set|Experimental/.test(allText) ? allText : null;
   }, 180000, 500);
   assert.ok(/Built-in plugin set|Experimental/.test(listLoaded), 'plugin list content not observed in layout diagnostics');
   await mark('pluginsListLoaded');
-  await delay(2200);
+  const pluginsCapture2 = startCapture(pluginsFrameDir, mainWin, cap1.count);
+  await delay(1900);
   const pluginsListShot = screenshot('11-plugins-list');
   let newSessionRow = rowByText(rows(), 'New Session');
   if (newSessionRow) clickAt(mainWin, newSessionRow, 'return New Session');
@@ -491,8 +496,9 @@ try {
   await delay(1500);
   await mark('pluginsReturned');
   screenshot('12-plugins-returned-main');
-  const pluginsCaptureInfo = await pluginsCapture.stop();
-  note('plugins capture frames=' + pluginsCaptureInfo.count + ' errors=' + pluginsCaptureInfo.writeErrors);
+  const cap2 = await pluginsCapture2.stop();
+  const pluginsCaptureInfo = { count: cap1.count + cap2.written, written: cap1.written + cap2.written, writeErrors: cap1.writeErrors + cap2.writeErrors };
+  note('plugins capture frames=' + pluginsCaptureInfo.count + ' parts=' + cap1.written + '+' + cap2.written + ' errors=' + pluginsCaptureInfo.writeErrors);
   assert.ok(pluginsCaptureInfo.count >= 12, 'plugins GIF captured too few frames');
   pluginsGif = encodeGif(pluginsFrameDir, join(opts.outDir, 'emoon-dsh-plugins-exploration.gif'), pluginsCaptureInfo.count);
   note('encoded plugins GIF ' + JSON.stringify(pluginsGif));
@@ -524,7 +530,7 @@ try {
     await delay(2000);
     const detailShot = screenshot('15-plugin-detail-attempt');
     const detailDiff = diffRatio(beforeDetail, detailShot);
-    detailEvidence = { addPluginRowFound: true, detailDomObserved: detailDom, renderedDiffRatio: detailDiff, painted: detailDiff > 0.0002, screenshot: detailShot };
+    detailEvidence = { addPluginRowFound: true, detailDomLabelsObserved: detailDom, renderedDiffRatio: detailDiff, renderedChanged: detailDiff > 0.0002, detailPagePainted: false, note: 'Clicking Add plugin changes the rendered window (trust banner over the plugin list) and hidden Add-plugin DOM labels appear in diagnostics, but the plugin detail page itself is not painted. This is recorded as a known limitation, not as a rendered detail view.', screenshot: detailShot };
     note('plugin detail evidence ' + JSON.stringify(detailEvidence));
     input('key', 53);
     await delay(900);
@@ -535,7 +541,7 @@ try {
     await delay(1200);
     screenshot('16-main-after-detail');
   } else {
-    detailEvidence = { addPluginRowFound: false, detailDomObserved: false, renderedDiffRatio: null, painted: false };
+    detailEvidence = { addPluginRowFound: false, detailDomLabelsObserved: false, renderedDiffRatio: null, renderedChanged: false, detailPagePainted: false };
     note('Add plugin row not found in layout');
   }
   await mark('pluginDetailAttempt');

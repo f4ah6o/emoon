@@ -274,6 +274,14 @@ jobs:
 
           HEME_SHA="$(node -e 'const l=require("./integration.lock.json"); console.log(l.repositories.heme.sha)')"
           GPUI_SHA="$(node -e 'const l=require("./integration.lock.json"); console.log(l.repositories.gpui.sha)')"
+          DSH_PKG_VERSION="$(node -e 'const p=require(process.argv[1]); console.log(p.name + "@" + p.version)' "$DSH_UPSTREAM_DIR/apps/desktop/package.json")"
+          TOOLCHAIN_LINES="$( {
+            echo "- moon: $(moon version --all 2>&1 | head -1)"
+            echo "- node (build): $(node --version)"
+            echo "- pnpm: $(pnpm --version)"
+            echo "- swift: $(xcrun swiftc --version 2>&1 | head -1)"
+            echo "- clang: $(xcrun clang --version | head -1)"
+          } )"
           BIN_BYTES="$(stat -f%z "$RELEASE_DIR/emoon-dsh-heme-darwin-arm64")"
           BIN_MIB="$(python3 -c "print(round($BIN_BYTES / 1048576, 1))")"
           AUDIT_FINDINGS="$(node -e 'const j=require(process.argv[1]); console.log(j.totalFindingCategories ?? "unknown")' "$REPORT_DIR/audit-dsh-single-binary.json")"
@@ -313,10 +321,15 @@ jobs:
           - Workflow run: https://github.com/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}
           - Source commit: ${GITHUB_SHA}
           - Upstream DSH: deepseek-ai/deepseek-harness@${DSH_HEAD} (unmodified; MIT License)
+          - DSH Desktop package: ${DSH_PKG_VERSION}
           - f4ah6o/heme: ${HEME_SHA}
           - f4ah6o/bmoon: ${BMOON_VERSION}
           - gpui-mbt/gpui.mbt: ${GPUI_SHA}
           - Binary: emoon-dsh-heme-darwin-arm64, ${BIN_BYTES} bytes (about ${BIN_MIB} MiB)
+
+          ## Toolchain
+
+          ${TOOLCHAIN_LINES}
 
           ## Automated checks
 
