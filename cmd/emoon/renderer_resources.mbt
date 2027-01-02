@@ -106,10 +106,12 @@ fn renderer_resource_reject(
   win : @electron_v2.ManagedWindow,
   resource_id : UInt64,
 ) -> Unit {
-  let code = "__emoonSettleRendererResource(" +
-    resource_id.to_string() +
-    ", false, \"\")"
-  ignore(win.renderer_eval_script(code, "<renderer-resource-reject>"))
+  ignore(
+    win.renderer_call_global_str(
+      "__emoonSettleRendererResource",
+      [resource_id.to_string(), "0", ""],
+    ),
+  )
   renderer_resource_checkpoint(win)
 }
 
@@ -313,15 +315,13 @@ fn renderer_resource_settle(
   payload : String,
 ) -> Unit {
   guard rt.windows.get(id) is Some(win) else { return }
-  let success_literal = if success { "true" } else { "false" }
-  let code = "__emoonSettleRendererResource(" +
-    resource_id.to_string() +
-    ", " +
-    success_literal +
-    ", " +
-    Json::string(payload).stringify() +
-    ")"
-  ignore(win.renderer_eval_script(code, "<renderer-resource-settle>"))
+  let ok_flag = if success { "1" } else { "0" }
+  ignore(
+    win.renderer_call_global_str(
+      "__emoonSettleRendererResource",
+      [resource_id.to_string(), ok_flag, payload],
+    ),
+  )
   // The IPC owner publishes after consecutive settlements for this document.
   renderer_resource_checkpoint(win)
 }
@@ -708,7 +708,8 @@ fn renderer_resources_js() -> String {
     #|    const entry = pending.get(key);
     #|    if (!entry) return false;
     #|    pending.delete(key);
-    #|    if (!success) {
+    #|    const ok = success === true || success === 1 || success === '1' || success === 'true';
+    #|    if (!ok) {
     #|      failEntry(entry);
     #|      return true;
     #|    }
@@ -1533,7 +1534,8 @@ fn renderer_resources_full_factory_js() -> String {
         #|    const entry = pending.get(key);
         #|    if (!entry) return false;
         #|    pending.delete(key);
-        #|    if (!success) {
+        #|    const ok = success === true || success === 1 || success === '1' || success === 'true';
+        #|    if (!ok) {
         #|      failEntry(entry);
         #|      return true;
         #|    }
