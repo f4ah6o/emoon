@@ -44,6 +44,8 @@ env:
 jobs:
   publish:
     name: Publish verified macOS arm64 asset as GitHub Pre-release
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
