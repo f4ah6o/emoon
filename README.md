@@ -25,10 +25,11 @@ These are real screen recordings of an unmodified DeepSeek Harness Desktop packa
 - **Direct download**: [emoon-dsh-heme-darwin-arm64](https://github.com/f4ah6o/emoon/releases/download/v0.1.0-rc.3/emoon-dsh-heme-darwin-arm64) (~780 MiB, ~817 MB)
 - **Checksums**: [SHA256SUMS.txt](https://github.com/f4ah6o/emoon/releases/download/v0.1.0-rc.3/SHA256SUMS.txt)
 - **Verification record**: [VERIFICATION.md](https://github.com/f4ah6o/emoon/releases/download/v0.1.0-rc.3/VERIFICATION.md)
+- **Detailed local verification record**: [docs/emoon-macos-dsh-arm64-verification.md](docs/emoon-macos-dsh-arm64-verification.md)
 - **Recommended profile patch**: [emoon-dsh-heme-profile.patch.yml](https://github.com/f4ah6o/emoon/releases/download/v0.1.0-rc.3/emoon-dsh-heme-profile.patch.yml)
 - **Licenses and notices**: [LICENSE-deepseek-harness.txt](https://github.com/f4ah6o/emoon/releases/download/v0.1.0-rc.3/LICENSE-deepseek-harness.txt), [LICENSE-heme.txt](https://github.com/f4ah6o/emoon/releases/download/v0.1.0-rc.3/LICENSE-heme.txt), [LICENSE-bmoon.txt](https://github.com/f4ah6o/emoon/releases/download/v0.1.0-rc.3/LICENSE-bmoon.txt), [LICENSE-gpui.txt](https://github.com/f4ah6o/emoon/releases/download/v0.1.0-rc.3/LICENSE-gpui.txt), [THIRD_PARTY_NOTICES.txt](https://github.com/f4ah6o/emoon/releases/download/v0.1.0-rc.3/THIRD_PARTY_NOTICES.txt)
 
-Requirements: Apple Silicon (macOS arm64). The binary is ad-hoc signed and not notarized; allow it in System Settings → Privacy & Security, or right-click → Open, if Gatekeeper blocks the first launch. No external Node.js, Electron, Chromium, WebView, or shared libraries beyond macOS system frameworks are required.
+Requirements: Apple Silicon (macOS arm64), macOS 15 (Sequoia) or later (the binary has a macOS 15.0 minimum deployment target and was built/smoke-tested on a macOS 15 arm64 runner and operated locally on an Apple Silicon Mac running macOS 26.5). The binary is ad-hoc signed and not notarized; allow it in System Settings → Privacy & Security, or right-click → Open, if Gatekeeper blocks the first launch. No external Node.js, Electron, Chromium, WebView, or shared libraries beyond macOS system frameworks are required.
 
 ```bash
 shasum -a 256 -c SHA256SUMS.txt
