@@ -27,7 +27,7 @@ on:
       tag_name:
         description: "Tag name recorded in the verification artifact"
         required: false
-        default: "v0.1.0-rc.3"
+        default: "v0.1.0-rc.4"
 
 permissions:
   contents: read
@@ -38,7 +38,7 @@ concurrency:
 
 env:
   DSH_REF: ${{ github.event.inputs.dsh_ref || '5cbf6b8d614020bb10f4c1343b0f26c61a40767f' }}
-  TAG_NAME: ${{ github.event.inputs.tag_name || 'v0.1.0-rc.3' }}
+  TAG_NAME: ${{ github.event.inputs.tag_name || 'v0.1.0-rc.4' }}
 
 jobs:
   build:
@@ -70,9 +70,11 @@ jobs:
           set -euo pipefail
           WORK_ROOT="${RUNNER_TEMP}/emoon-dsh-heme-macos"
           mkdir -p "$WORK_ROOT/reports" "$WORK_ROOT/stage" "$WORK_ROOT/tmp"
-          echo "WORK_ROOT=$WORK_ROOT" >> "$GITHUB_ENV"
-          echo "REPORT_DIR=$WORK_ROOT/reports" >> "$GITHUB_ENV"
-          echo "STAGE_DIR=$WORK_ROOT/stage" >> "$GITHUB_ENV"
+          {
+            echo "WORK_ROOT=$WORK_ROOT"
+            echo "REPORT_DIR=$WORK_ROOT/reports"
+            echo "STAGE_DIR=$WORK_ROOT/stage"
+          } >> "$GITHUB_ENV"
 
       - name: Bootstrap locked workspace and build macOS arm64 heme emoon
         run: |
@@ -459,7 +461,7 @@ jobs:
              - Upstream: https://github.com/deepseek-ai/deepseek-harness
              - Pinned commit: ${DSH_HEAD}
              - License: MIT License (see LICENSE-deepseek-harness.txt)
-             - Redistribution note: Unmodified upstream DeepSeek Harness Desktop application files are stored as an uncompressed payload inside the self-extracting executable.
+             - Redistribution note: Unmodified upstream DeepSeek Harness Desktop application files are stored as a zlib-compressed payload inside the self-extracting executable.
 
           2. f4ah6o/heme (Pure MoonBit JavaScript engine - ZERO libnode, ZERO V8, ZERO QuickJS)
              - Repository: https://github.com/f4ah6o/heme (commit ${HEME_SHA})
@@ -518,7 +520,7 @@ jobs:
           Full logs are attached to the workflow run as the dsh-heme-macos-arm64-verification-evidence artifact.
           EOF
 
-          (cd "$RELEASE_DIR" && rm -f SHA256SUMS.txt && shasum -a 256 * > SHA256SUMS.txt)
+          (cd "$RELEASE_DIR" && rm -f SHA256SUMS.txt && shasum -a 256 -- * > SHA256SUMS.txt)
           cat "$RELEASE_DIR/SHA256SUMS.txt"
           echo "RELEASE_DIR=$RELEASE_DIR" >> "$GITHUB_ENV"
 

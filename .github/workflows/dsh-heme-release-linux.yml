@@ -1,0 +1,586 @@
+name: Heme Standalone DSH Build & Verify (Linux x86_64)
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/dsh-heme-release-linux.yml"
+      - "scripts/build_linux_runtime.sh"
+      - "scripts/pack_linux.sh"
+      - "scripts/bootstrap_workspace.sh"
+      - "scripts/dsh-heme-recording-profile.patch.yml"
+      - "scripts/record_dsh_heme_gifs.mjs"
+      - "scripts/macos_recording/**"
+      - "scripts/check_dsh_smoke.mjs"
+      - "scripts/vrt/recording-checks.test.mjs"
+      - "scripts/precompile_esm.mjs"
+      - "scripts/vrt/esm-cache.test.mjs"
+      - "native/packed/**"
+      - "targets/deepseek-harness/**"
+      - "integration.lock.json"
+      - "moon.mod"
+  workflow_dispatch:
+    inputs:
+      dsh_ref:
+        description: "DeepSeek Harness upstream commit to build"
+        required: false
+        default: "5cbf6b8d614020bb10f4c1343b0f26c61a40767f"
+      tag_name:
+        description: "Tag name recorded in the verification artifact"
+        required: false
+        default: "v0.1.0-rc.4"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  DSH_REF: ${{ github.event.inputs.dsh_ref || '5cbf6b8d614020bb10f4c1343b0f26c61a40767f' }}
+  TAG_NAME: ${{ github.event.inputs.tag_name || 'v0.1.0-rc.4' }}
+
+jobs:
+  build:
+    name: Build & verify Linux x86_64 single binary
+    runs-on: ubuntu-24.04
+    timeout-minutes: 110
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+
+      - name: Install native X11/graphics, Xvfb, and ffmpeg dependencies (NO libnode/V8/QuickJS)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential binutils pkg-config \
+            libx11-dev libwayland-dev libssl-dev libzstd-dev \
+            libegl1-mesa-dev libgles2-mesa-dev libxkbcommon-dev \
+            libpango1.0-dev libfontconfig1-dev fontconfig \
+            fonts-dejavu-core fonts-noto-cjk fonts-liberation \
+            xvfb xauth xdotool x11-apps x11-utils mesa-utils ffmpeg
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Enable Corepack (pnpm)
+        run: corepack enable
+
+      - name: Install MoonBit CLI
+        run: |
+          set -euo pipefail
+          curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
+          echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
+          echo "MOON_HOME=$HOME/.moon" >> "$GITHUB_ENV"
+
+      - name: Prepare workspace paths
+        run: |
+          set -euo pipefail
+          WORK_ROOT="${RUNNER_TEMP}/emoon-dsh-heme-linux"
+          mkdir -p "$WORK_ROOT/reports" "$WORK_ROOT/stage" "$WORK_ROOT/tmp"
+          {
+            echo "WORK_ROOT=$WORK_ROOT"
+            echo "REPORT_DIR=$WORK_ROOT/reports"
+            echo "STAGE_DIR=$WORK_ROOT/stage"
+          } >> "$GITHUB_ENV"
+
+      - name: Bootstrap locked workspace and build Linux x86_64 heme emoon
+        run: |
+          set -euo pipefail
+          bash scripts/bootstrap_workspace.sh --mode locked --lock "$PWD/integration.lock.json"
+          moon update
+          make -C native/packed all
+          rm -rf _build/linux-runtime
+          bash scripts/build_linux_runtime.sh _build/linux-runtime
+          EMOON_BIN="$PWD/_build/linux-runtime/moon/native/release/build/f4ah6o/emoon/cmd/emoon/emoon.exe"
+          test -x "$EMOON_BIN"
+          echo "EMOON_BIN=$EMOON_BIN" >> "$GITHUB_ENV"
+          BMOON_VERSION="$(grep -o 'f4ah6o/bmoon@[0-9.]*' ../heme/moon.mod | head -1 | cut -d@ -f2)"
+          test -n "$BMOON_VERSION"
+          echo "BMOON_VERSION=$BMOON_VERSION" >> "$GITHUB_ENV"
+          file "$EMOON_BIN" | tee "$REPORT_DIR/runtime-file.txt"
+          sha256sum "$EMOON_BIN" | tee "$REPORT_DIR/audit-runtime.sha256"
+          node scripts/audit_no_libnode.mjs --binary "$EMOON_BIN" --out "$REPORT_DIR/audit-runtime.json"
+          node scripts/audit_no_cpp_runtime.mjs --binary "$EMOON_BIN" --out "$REPORT_DIR/audit-runtime-no-cpp.json"
+          node -e 'for (const f of process.argv.slice(1)) { const j = JSON.parse(require("node:fs").readFileSync(f, "utf8")); if (j.totalFindingCategories !== 0) throw new Error("runtime audit findings: " + f + " = " + j.totalFindingCategories); }' "$REPORT_DIR/audit-runtime.json" "$REPORT_DIR/audit-runtime-no-cpp.json"
+          node --test scripts/vrt/dom-shim.test.mjs scripts/vrt/esm-transform.test.mjs scripts/vrt/recording-checks.test.mjs scripts/vrt/esm-cache.test.mjs 2>&1 | tee "$REPORT_DIR/vrt-node-tests.log"
+          node tests/acceptance/fs_write_offsets.mjs > "$REPORT_DIR/fs-write-node.log"
+          node --check scripts/record_dsh_heme_gifs.mjs
+          node --check scripts/record_dsh_heme_gifs_macos.mjs
+          bash -n scripts/pack_linux.sh
+
+      - name: Checkout and build unmodified DeepSeek Harness Desktop
+        run: |
+          set -euo pipefail
+          DSH_UPSTREAM_DIR="$WORK_ROOT/dsh-upstream"
+          rm -rf "$DSH_UPSTREAM_DIR"
+          mkdir -p "$DSH_UPSTREAM_DIR"
+          git -C "$DSH_UPSTREAM_DIR" init
+          git -C "$DSH_UPSTREAM_DIR" remote add origin https://github.com/deepseek-ai/deepseek-harness.git
+          git -C "$DSH_UPSTREAM_DIR" fetch --depth 1 origin "$DSH_REF"
+          git -C "$DSH_UPSTREAM_DIR" checkout --force FETCH_HEAD
+          DSH_HEAD="$(git -C "$DSH_UPSTREAM_DIR" rev-parse HEAD)"
+          echo "DSH_UPSTREAM_DIR=$DSH_UPSTREAM_DIR" >> "$GITHUB_ENV"
+          echo "DSH_HEAD=$DSH_HEAD" >> "$GITHUB_ENV"
+          (cd "$DSH_UPSTREAM_DIR" && \
+            pnpm install --frozen-lockfile && \
+            pnpm run build:artifacts && \
+            pnpm --filter ./apps/cli --filter ./apps/desktop-host --filter ./apps/desktop build)
+          test -z "$(git -C "$DSH_UPSTREAM_DIR" status --porcelain --untracked-files=no)"
+          echo "$DSH_HEAD" > "$REPORT_DIR/dsh-head.txt"
+
+      - name: Stage unmodified DSH Desktop and pack Linux x86_64 single binary
+        run: |
+          set -euo pipefail
+          export DSH_WORK_DIR="$WORK_ROOT/dsh-work"
+          export DSH_STAGED_RAW_DIR="$DSH_WORK_DIR/dsh-staged-raw"
+          export DSH_RUNTIME_RAW_DIR="$DSH_WORK_DIR/dsh-runtime-raw"
+          export DSH_STAGED_DIR="$DSH_WORK_DIR/dsh-staged"
+          export DSH_RUNTIME_NODE_VERSION="24.22.3"
+          export DSH_RUNTIME_PLATFORM="linux"
+          export DSH_RUNTIME_ARCH="x64"
+          rm -rf "$DSH_WORK_DIR"
+          mkdir -p "$DSH_STAGED_RAW_DIR/resources/app" "$DSH_STAGED_DIR/resources"
+          (cd "$DSH_UPSTREAM_DIR" && \
+            pnpm --config.allow-unused-patches=true \
+              --filter @deepseek-ai/dsh-desktop deploy --prod --legacy "$DSH_STAGED_RAW_DIR/resources/app")
+          cp -a "$DSH_UPSTREAM_DIR/apps/desktop/lib" "$DSH_STAGED_RAW_DIR/resources/app/"
+          if [ -d "$DSH_UPSTREAM_DIR/apps/desktop/dist" ]; then
+            cp -a "$DSH_UPSTREAM_DIR/apps/desktop/dist" "$DSH_STAGED_RAW_DIR/resources/app/"
+          fi
+          test -f "$DSH_STAGED_RAW_DIR/resources/app/package.json"
+          test -f "$DSH_STAGED_RAW_DIR/resources/app/lib/main.js"
+          node targets/deepseek-harness/materialize_staged_app.mjs \
+            --src "$DSH_STAGED_RAW_DIR/resources/app" \
+            --dst "$DSH_STAGED_DIR/resources/app" | tee "$REPORT_DIR/dsh-materialize-report.json"
+          "$DSH_UPSTREAM_DIR/node_modules/.bin/tsx" targets/deepseek-harness/select_runtime.mjs
+          node targets/deepseek-harness/materialize_staged_app.mjs --workspace-roots \
+            --src "$DSH_WORK_DIR/dsh-host-raw" \
+            --dst "$DSH_RUNTIME_RAW_DIR" | tee "$REPORT_DIR/dsh-runtime-materialize-report.json"
+          "$DSH_UPSTREAM_DIR/node_modules/.bin/tsx" targets/deepseek-harness/stage_runtime.mjs
+          test -f "$DSH_STAGED_DIR/resources/app/dsh/desktop-runtime.json"
+          REMAINING_SYMLINKS="$(find "$DSH_STAGED_DIR" -type l | wc -l | tr -d ' ')"
+          echo "remaining_symlinks=$REMAINING_SYMLINKS" >> "$GITHUB_STEP_SUMMARY"
+          test "$REMAINING_SYMLINKS" -eq 0
+          DSH_BIN="$STAGE_DIR/emoon-dsh-heme-linux-x86_64"
+          EMOON_PACK_TMPDIR="$WORK_ROOT/tmp" TMPDIR="$WORK_ROOT/tmp" \
+            bash scripts/pack_linux.sh "$EMOON_BIN" "$DSH_STAGED_DIR/resources/app" "$DSH_BIN"
+          test -x "$DSH_BIN"
+          file "$DSH_BIN" | tee "$REPORT_DIR/dsh-single-binary-file.txt"
+          ls -lh "$DSH_BIN"
+          echo "DSH_BIN=$DSH_BIN" >> "$GITHUB_ENV"
+
+      - name: Audit packed binary and verify deterministic Node-mode paths
+        run: |
+          set -euo pipefail
+          node scripts/audit_no_libnode.mjs --binary "$DSH_BIN" --out "$REPORT_DIR/audit-dsh-single-binary.json"
+          node scripts/audit_no_cpp_runtime.mjs --binary "$DSH_BIN" --out "$REPORT_DIR/audit-dsh-no-cpp-runtime.json"
+          node -e 'for (const f of process.argv.slice(1)) { const j = JSON.parse(require("node:fs").readFileSync(f, "utf8")); if (j.totalFindingCategories !== 0) throw new Error("packed audit findings: " + f + " = " + j.totalFindingCategories); }' "$REPORT_DIR/audit-dsh-single-binary.json" "$REPORT_DIR/audit-dsh-no-cpp-runtime.json"
+          node tests/acceptance/node_mode_reentry.mjs "$EMOON_BIN" 2>&1 | tee "$REPORT_DIR/node-mode-reentry.log"
+          ELECTRON_RUN_AS_NODE=1 "$EMOON_BIN" tests/acceptance/fs_write_offsets.mjs 2>&1 | tee "$REPORT_DIR/fs-write-emoon.log"
+          node tests/acceptance/heme_run_as_node.mjs --binary "$EMOON_BIN" 2>&1 | tee "$REPORT_DIR/heme-run-as-node.log"
+          node tests/acceptance/heme_builtins_m2.mjs --binary "$EMOON_BIN" 2>&1 | tee "$REPORT_DIR/heme-builtins.log"
+          mkdir -p "$WORK_ROOT/tmp/node-probe" "$WORK_ROOT/tmp/node-probe-cache"
+          python3 - "$DSH_BIN" "$WORK_ROOT/tmp/node-probe" "$WORK_ROOT/tmp/node-probe-cache" > "$REPORT_DIR/packed-node-mode.log" <<'PY'
+          import json, os, subprocess, sys
+          binary, pack_tmp, cache_home = sys.argv[1], sys.argv[2], sys.argv[3]
+          probe = "console.log(JSON.stringify({version: process.version, platform: process.platform, arch: process.arch, execPath: process.execPath, requireType: typeof require}))"
+          env = dict(os.environ)
+          env["ELECTRON_RUN_AS_NODE"] = "1"
+          env["XDG_CACHE_HOME"] = cache_home
+          env["PATH"] = "/nonexistent"
+          result = subprocess.run([binary, "-e", probe], env=env, capture_output=True, text=True, timeout=180)
+          print("returncode", result.returncode)
+          print("stdout", result.stdout.strip())
+          print("stderr", result.stderr.strip()[:2000])
+          if result.returncode != 0:
+              sys.exit(1)
+          data = json.loads(result.stdout.strip().splitlines()[-1])
+          if data.get("platform") != "linux" or data.get("arch") != "x64" or not str(data.get("version", "")).startswith("v") or data.get("requireType") != "function":
+              raise SystemExit("unexpected packed Node-mode probe: " + json.dumps(data))
+          PY
+          rm -rf "$WORK_ROOT/tmp/node-probe" "$WORK_ROOT/tmp/node-probe-cache"
+
+      - name: Benchmark packed single binary startup (paired interleaved A/B)
+        run: |
+          set -euo pipefail
+          BENCH_ROOT="$WORK_ROOT/pack-ab-bench"
+          rm -rf "$BENCH_ROOT"
+          mkdir -p "$BENCH_ROOT/cache" "$BENCH_ROOT/uncached" "$BENCH_ROOT/home"
+          trap 'rm -rf "$BENCH_ROOT"' EXIT
+          python3 - "$DSH_BIN" "$BENCH_ROOT" "$REPORT_DIR/pack-ab-benchmark.json" "$REPORT_DIR/pack-ab-summary.txt" <<'PY'
+          import json, os, platform, shutil, statistics, subprocess, sys, tempfile, time
+          binary, bench_root, out_json, out_txt = sys.argv[1:5]
+          cache_dir = os.path.join(bench_root, "cache")
+          uncached_dir = os.path.join(bench_root, "uncached")
+          bench_home = os.path.join(bench_root, "home")
+          bin_bytes = os.path.getsize(binary)
+          ncpu = os.cpu_count() or 0
+          uname = platform.platform()
+          uptime = open("/proc/uptime").read().split()[0]
+
+          def parse_trace(stderr_text):
+              phases = {}
+              for line in stderr_text.splitlines():
+                  line = line.strip()
+                  if not line.startswith("{"):
+                      continue
+                  try:
+                      rec = json.loads(line)
+                  except Exception:
+                      continue
+                  phase = rec.get("phase")
+                  if isinstance(phase, str) and phase.startswith("unpack."):
+                      phases[phase] = rec
+              return phases
+
+          def run_one(mode):
+              env = dict(os.environ)
+              env["ELECTRON_RUN_AS_NODE"] = "1"
+              env["EMOON_PERF_TRACE"] = "stderr"
+              env["HOME"] = bench_home
+              env.pop("EMOON_PACK_CACHE_DIR", None)
+              env.pop("EMOON_PACK_NO_CACHE", None)
+              tmp_cache = None
+              if mode == "uncached":
+                  tmp_cache = tempfile.mkdtemp(prefix="run-", dir=uncached_dir)
+                  env["XDG_CACHE_HOME"] = tmp_cache
+              else:
+                  env["XDG_CACHE_HOME"] = cache_dir
+              t0 = time.monotonic()
+              try:
+                  res = subprocess.run([binary, "-e", 'console.log("ok")'], env=env, capture_output=True, text=True, timeout=240)
+              finally:
+                  if tmp_cache is not None:
+                      shutil.rmtree(tmp_cache, ignore_errors=True)
+              wall_ms = (time.monotonic() - t0) * 1000.0
+              if res.returncode != 0 or res.stdout.strip().splitlines()[-1:] != ["ok"]:
+                  raise SystemExit(f"{mode} failed: rc={res.returncode} out={res.stdout!r} err={res.stderr[:500]!r}")
+              phases = parse_trace(res.stderr)
+              cv = phases.get("unpack.cache_validate", {})
+              ex = phases.get("unpack.extract_all", {})
+              load = phases.get("unpack.load_container", {})
+              pub = phases.get("unpack.publish", {})
+              tot = phases.get("unpack.total", {})
+              cache_hit = bool(cv.get("valid"))
+              return {
+                  "mode": mode,
+                  "wall_ms": round(wall_ms, 2),
+                  "total_ms": round(float(tot.get("dur_ms", 0.0)), 2),
+                  "load_ms": round(float(load.get("dur_ms", 0.0)), 2),
+                  "cache_validate_ms": round(float(cv.get("dur_ms", 0.0)), 2),
+                  "extract_ms": round(float(ex.get("dur_ms", 0.0)), 2),
+                  "publish_ms": round(float(pub.get("dur_ms", 0.0)), 2),
+                  "cache": "hit" if cache_hit else "miss",
+                  "extracted": "unpack.extract_all" in phases,
+                  "entries": int(cv.get("entries", 0)),
+              }
+
+          cold_run = run_one("cold")
+          assert cold_run["cache"] == "miss" and cold_run["extracted"], cold_run
+          uncached_runs = []
+          warm_runs = []
+          for pair_idx in range(5):
+              a = run_one("uncached")
+              assert a["cache"] == "miss" and a["extracted"], a
+              uncached_runs.append(a)
+              b = run_one("warm")
+              assert b["cache"] == "hit" and not b["extracted"], b
+              warm_runs.append(b)
+
+          def summarize(runs):
+              keys = ["wall_ms", "total_ms", "load_ms", "cache_validate_ms", "extract_ms", "publish_ms"]
+              out = {}
+              for k in keys:
+                  vals = [r[k] for r in runs]
+                  out[k] = {"median": round(statistics.median(vals), 2), "min": round(min(vals), 2), "max": round(max(vals), 2)}
+              return out
+
+          report = {
+              "binary_bytes": bin_bytes,
+              "binary_mib": round(bin_bytes / 1048576.0, 2),
+              "ncpu": ncpu,
+              "uname": uname,
+              "uptime": uptime,
+              "pairs": 5,
+              "cache_cold": cold_run,
+              "uncached_runs": uncached_runs,
+              "cache_warm_runs": warm_runs,
+              "uncached_summary": summarize(uncached_runs),
+              "cache_warm_summary": summarize(warm_runs),
+          }
+          with open(out_json, "w") as f:
+              json.dump(report, f, indent=2)
+
+          us = report["uncached_summary"]
+          ws = report["cache_warm_summary"]
+          speedup = us["wall_ms"]["median"] / ws["wall_ms"]["median"] if ws["wall_ms"]["median"] > 0 else 0.0
+          lines = [
+              f"binary_bytes={bin_bytes} binary_mib={report['binary_mib']} ncpu={ncpu}",
+              f"cache_cold wall_ms={cold_run['wall_ms']} total_ms={cold_run['total_ms']} load_ms={cold_run['load_ms']} cache_validate_ms={cold_run['cache_validate_ms']} extract_ms={cold_run['extract_ms']} publish_ms={cold_run['publish_ms']} cache={cold_run['cache']} entries={cold_run['entries']}",
+              f"uncached (n=5) wall_ms median={us['wall_ms']['median']} [{us['wall_ms']['min']}..{us['wall_ms']['max']}] extract_ms median={us['extract_ms']['median']} cache_validate_ms median={us['cache_validate_ms']['median']} total_ms median={us['total_ms']['median']}",
+              f"cache_warm (n=5) wall_ms median={ws['wall_ms']['median']} [{ws['wall_ms']['min']}..{ws['wall_ms']['max']}] cache_validate_ms median={ws['cache_validate_ms']['median']} total_ms median={ws['total_ms']['median']}",
+              f"warm_vs_uncached_speedup={speedup:.2f}x wall_delta_ms={round(ws['wall_ms']['median'] - us['wall_ms']['median'], 2)}",
+          ]
+          summary = "\n".join(lines) + "\n"
+          with open(out_txt, "w") as f:
+              f.write(summary)
+          print(summary, end="")
+          PY
+
+      - name: Smoke test packed single binary (cold and warm launches, isolated HOME, Xvfb)
+        run: |
+          set -euo pipefail
+          cat > "$WORK_ROOT/tmp/smoke-linux.sh" <<'SH'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          set -m
+          : "${DSH_BIN:?}" "${REPORT_DIR:?}" "${WORK_ROOT:?}"
+          SMOKE_HOME="$WORK_ROOT/smoke-home"
+          rm -rf "$SMOKE_HOME"
+          mkdir -p "$SMOKE_HOME/cache-cold" "$SMOKE_HOME/cache-uncached" "$SMOKE_HOME/config" "$SMOKE_HOME/Documents" "$SMOKE_HOME/primary" "$SMOKE_HOME/run" "$SMOKE_HOME/tmp" "$SMOKE_HOME/userdata" "$SMOKE_HOME/.dsh/profiles/desktop" "$SMOKE_HOME/data" "$SMOKE_HOME/state"
+          chmod 700 "$SMOKE_HOME/run"
+          cp scripts/dsh-heme-recording-profile.patch.yml "$SMOKE_HOME/.dsh/profiles/desktop/cordis.patch.yml"
+          : > "$REPORT_DIR/smoke-summary.txt"
+          measure_launch() {
+            local phase="$1"
+            local log="$REPORT_DIR/smoke-$phase.log"
+            local cache_dir
+            local t0 t1 pid deadline early_exit=0 early_rc=0 check_rc=0 ws=0 ui=0
+            if [ "$phase" = "cold" ]; then
+              cache_dir="$SMOKE_HOME/cache-cold"
+              rm -rf "$cache_dir"
+              mkdir -p "$cache_dir"
+            elif [ "$phase" = "warm" ]; then
+              cache_dir="$SMOKE_HOME/cache-cold"
+            else
+              cache_dir="$SMOKE_HOME/cache-uncached"
+              rm -rf "$cache_dir"
+              mkdir -p "$cache_dir"
+            fi
+            t0="$(python3 -c 'import time; print(time.monotonic())')"
+            HOME="$SMOKE_HOME" TMPDIR="$SMOKE_HOME/tmp" \
+              XDG_CACHE_HOME="$cache_dir" \
+              XDG_CONFIG_HOME="$SMOKE_HOME/config" \
+              XDG_DATA_HOME="$SMOKE_HOME/data" \
+              XDG_STATE_HOME="$SMOKE_HOME/state" \
+              XDG_RUNTIME_DIR="$SMOKE_HOME/run" \
+              DSH_HOME="$SMOKE_HOME/.dsh" \
+              DSH_DESKTOP_PRIMARY_RUNTIME_DIR="$SMOKE_HOME/primary" \
+              EMOON_USER_DATA_DIR="$SMOKE_HOME/userdata" \
+              DSH_DESKTOP_OPEN_DEVTOOLS=0 \
+              DSH_TELEMETRY_DISABLED=1 \
+              DSH_PRODUCT_ANALYTICS_OTLP_URL=http://127.0.0.1:9/v1/logs \
+              EMOON_COLOR_SCHEME=light \
+              EMOON_TEST_LAYOUT=1 \
+              EMOON_TEST_CLASS_TEXT=1 \
+              EMOON_TEST_CLASS_SUFFIXES='_panelTitle,_pageTitle,_addPrimary,_groupTitle,_cardOpen,_sessionRow,_mainPanel,_sidebarCol,_settingsBtn,_settingsButton,_settings,_footerBtn' \
+              EMOON_IPC_DIAGNOSTICS=1 \
+              EMOON_RENDERER_CONSOLE=1 \
+              EMOON_RENDERER_DIAGNOSTICS=1 \
+              EMOON_STARTUP_PROFILE=1 \
+              EMOON_PERF_TRACE=stderr \
+              LIBGL_ALWAYS_SOFTWARE=1 \
+              MESA_GL_VERSION_OVERRIDE=3.3 \
+              LANG=C.UTF-8 \
+              TZ=UTC \
+              "$DSH_BIN" > "$log" 2>&1 &
+            pid=$!
+            deadline=$((SECONDS + 720))
+            while (( SECONDS < deadline )); do
+              if ! kill -0 "$pid" 2>/dev/null; then
+                early_exit=1
+                set +e
+                wait "$pid"
+                early_rc=$?
+                set -e
+                break
+              fi
+              if grep -Fq 'boot-failed' "$log"; then break; fi
+              if node scripts/check_dsh_smoke.mjs --log "$log" --quiet; then break; fi
+              sleep 2
+            done
+            t1="$(python3 -c 'import time; print(time.monotonic())')"
+            if kill -0 "$pid" 2>/dev/null; then
+              kill -TERM -- -"$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true
+              for _ in $(seq 1 20); do kill -0 "$pid" 2>/dev/null || break; sleep 0.5; done
+              kill -KILL -- -"$pid" 2>/dev/null || kill -KILL "$pid" 2>/dev/null || true
+            fi
+            wait "$pid" 2>/dev/null || true
+            if [ "$phase" != "warm" ]; then
+              rm -rf "$cache_dir"
+            fi
+            node scripts/check_dsh_smoke.mjs --log "$log" --out "$REPORT_DIR/smoke-$phase-check.json" --quiet || check_rc=$?
+            ws="$(node -e 'const r=JSON.parse(require("node:fs").readFileSync(process.argv[1],"utf8")); console.log(r.ws.open && r.ws.hostSend && r.ws.hostRecv && r.ws.message ? 1 : 0)' "$REPORT_DIR/smoke-$phase-check.json")"
+            ui="$(node -e 'const r=JSON.parse(require("node:fs").readFileSync(process.argv[1],"utf8")); console.log(r.ui.rendered ? 1 : 0)' "$REPORT_DIR/smoke-$phase-check.json")"
+            local elapsed pack_prof
+            elapsed="$(python3 -c "print(round($t1 - $t0, 1))")"
+            pack_prof="$(python3 - "$log" <<'PY'
+          import json, sys
+          cache = "unknown"
+          extract_ms = ""
+          with open(sys.argv[1], errors="replace") as f:
+              for line in f:
+                  line = line.strip()
+                  if not line.startswith("{"):
+                      continue
+                  try:
+                      d = json.loads(line)
+                  except Exception:
+                      continue
+                  if d.get("phase") == "unpack.cache_validate":
+                      cache = "hit" if d.get("valid") else "miss"
+                  elif d.get("phase") == "unpack.extract_all":
+                      extract_ms = d.get("dur_ms", "")
+          print(f"cache={cache}" + (f" extract_ms={extract_ms}" if extract_ms != "" else ""))
+          PY
+            )"
+            echo "phase=$phase elapsed_s=$elapsed ws_connected=$ws ui_loaded=$ui early_exit=$early_exit early_rc=$early_rc $pack_prof" | tee -a "$REPORT_DIR/smoke-summary.txt"
+            if [ "$phase" = "warm" ]; then
+              case "$pack_prof" in *"cache=hit"*) ;; *) echo "ERROR: warm launch did not hit the extraction cache: $pack_prof" >&2; return 1;; esac
+            else
+              case "$pack_prof" in *"cache=miss"*) ;; *) echo "ERROR: $phase launch did not extract into a fresh cache: $pack_prof" >&2; return 1;; esac
+            fi
+            if [ "$early_exit" -ne 0 ] || [ "$ws" -ne 1 ] || [ "$ui" -ne 1 ] || [ "$check_rc" -ne 0 ]; then
+              echo "ERROR: packed DSH $phase launch failed" >&2
+              tail -n 120 "$log" >&2 || true
+              return 1
+            fi
+          }
+          measure_launch cold
+          measure_launch warm
+          measure_launch uncached
+          rm -rf "$SMOKE_HOME"
+          SH
+          chmod +x "$WORK_ROOT/tmp/smoke-linux.sh"
+          xvfb-run -a -s "-screen 0 1366x900x24 -dpi 96 -nolisten tcp" bash "$WORK_ROOT/tmp/smoke-linux.sh"
+
+      - name: Prepare release assets and verification record
+        run: |
+          set -euo pipefail
+          RELEASE_DIR="$WORK_ROOT/release"
+          rm -rf "$RELEASE_DIR"
+          mkdir -p "$RELEASE_DIR"
+          cp "$DSH_BIN" "$RELEASE_DIR/emoon-dsh-heme-linux-x86_64"
+          chmod +x "$RELEASE_DIR/emoon-dsh-heme-linux-x86_64"
+          cp "$DSH_UPSTREAM_DIR/LICENSE" "$RELEASE_DIR/LICENSE-deepseek-harness.txt"
+          grep -qi 'MIT License' "$RELEASE_DIR/LICENSE-deepseek-harness.txt"
+          cp ../heme/LICENSE "$RELEASE_DIR/LICENSE-heme.txt"
+          cp ../gpui.mbt/LICENSE "$RELEASE_DIR/LICENSE-gpui.txt"
+          cp .mooncakes/f4ah6o/bmoon/LICENSE "$RELEASE_DIR/LICENSE-bmoon.txt"
+          cp scripts/dsh-heme-recording-profile.patch.yml "$RELEASE_DIR/emoon-dsh-heme-profile.patch.yml"
+
+          HEME_SHA="$(node -e 'const l=require("./integration.lock.json"); console.log(l.repositories.heme.sha)')"
+          GPUI_SHA="$(node -e 'const l=require("./integration.lock.json"); console.log(l.repositories.gpui.sha)')"
+          DSH_PKG_VERSION="$(node -e 'const p=require(process.argv[1]); console.log(p.name + "@" + p.version)' "$DSH_UPSTREAM_DIR/apps/desktop/package.json")"
+          TOOLCHAIN_LINES="$( {
+            echo "- moon: $(moon version --all 2>&1 | head -1)"
+            echo "- node (build): $(node --version)"
+            echo "- pnpm: $(pnpm --version)"
+            echo "- gcc: $(gcc --version | head -1)"
+          } )"
+          BIN_BYTES="$(stat -c%s "$RELEASE_DIR/emoon-dsh-heme-linux-x86_64")"
+          BIN_MIB="$(python3 -c "print(round($BIN_BYTES / 1048576, 1))")"
+          RUNTIME_FINDINGS="$(node -e 'const j=require(process.argv[1]); console.log(j.totalFindingCategories ?? "unknown")' "$REPORT_DIR/audit-runtime.json")"
+          RUNTIME_CPP_FINDINGS="$(node -e 'const j=require(process.argv[1]); console.log(j.totalFindingCategories ?? "unknown")' "$REPORT_DIR/audit-runtime-no-cpp.json")"
+          PACKED_FINDINGS="$(node -e 'const j=require(process.argv[1]); console.log(j.totalFindingCategories ?? "unknown")' "$REPORT_DIR/audit-dsh-single-binary.json")"
+          PACKED_CPP_FINDINGS="$(node -e 'const j=require(process.argv[1]); console.log(j.totalFindingCategories ?? "unknown")' "$REPORT_DIR/audit-dsh-no-cpp-runtime.json")"
+
+          cat <<EOF > "$RELEASE_DIR/THIRD_PARTY_NOTICES.txt"
+          emoon ${TAG_NAME} - Third-Party Notices
+
+          This experimental pre-release packages or links the following components:
+
+          1. DeepSeek Harness Desktop (bundled inside emoon-dsh-heme-linux-x86_64)
+             - Upstream: https://github.com/deepseek-ai/deepseek-harness
+             - Pinned commit: ${DSH_HEAD}
+             - License: MIT License (see LICENSE-deepseek-harness.txt)
+             - Redistribution note: Unmodified upstream DeepSeek Harness Desktop application files are stored as a zstd-compressed payload inside the self-extracting executable.
+
+          2. f4ah6o/heme (Pure MoonBit JavaScript engine - ZERO libnode, ZERO V8, ZERO QuickJS)
+             - Repository: https://github.com/f4ah6o/heme (commit ${HEME_SHA})
+             - License: MIT License (see LICENSE-heme.txt)
+
+          3. f4ah6o/bmoon (MoonBit runtime dependency used by heme, version ${BMOON_VERSION})
+             - Repository: https://github.com/f4ah6o/bmoon
+             - License: MIT License (see LICENSE-bmoon.txt)
+
+          4. gpui.mbt (Native windowing and text rendering backend)
+             - Repository: https://github.com/gpui-mbt/gpui.mbt (commit ${GPUI_SHA})
+             - License: Apache License 2.0 (see LICENSE-gpui.txt)
+
+          5. Linux system shared libraries dynamically linked at runtime
+             - X11, Wayland, EGL/GLESv2, xkbcommon, Pango, Fontconfig, OpenSSL, zstd, and glibc.
+          EOF
+
+          SMOKE_LINES="$(cat "$REPORT_DIR/smoke-summary.txt")"
+          BENCH_LINES="$(cat "$REPORT_DIR/pack-ab-summary.txt")"
+
+          cat <<EOF > "$RELEASE_DIR/VERIFICATION.md"
+          # Verification record - emoon ${TAG_NAME} (Linux x86_64)
+
+          - Workflow run: https://github.com/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}
+          - Source commit: ${GITHUB_SHA}
+          - Upstream DSH: deepseek-ai/deepseek-harness@${DSH_HEAD} (unmodified; MIT License)
+          - DSH Desktop package: ${DSH_PKG_VERSION}
+          - f4ah6o/heme: ${HEME_SHA}
+          - f4ah6o/bmoon: ${BMOON_VERSION}
+          - gpui-mbt/gpui.mbt: ${GPUI_SHA}
+          - Binary: emoon-dsh-heme-linux-x86_64, ${BIN_BYTES} bytes (about ${BIN_MIB} MiB)
+
+          ## Toolchain
+
+          ${TOOLCHAIN_LINES}
+
+          ## Automated checks
+
+          - Locked workspace bootstrap: scripts/bootstrap_workspace.sh --mode locked (passed)
+          - VRT DOM + ESM tests: node --test scripts/vrt/dom-shim.test.mjs scripts/vrt/esm-transform.test.mjs (passed)
+          - Smoke/recording verification unit tests: node --test scripts/vrt/recording-checks.test.mjs (passed; single-layout UI + WS + boot-failed precedence + dynamic plugin-detail detector + region diff)
+          - Zero-libnode/V8/QuickJS audit of runtime: ${RUNTIME_FINDINGS} finding categories
+          - Zero-C++ runtime audit of runtime: ${RUNTIME_CPP_FINDINGS} finding categories
+          - Zero-libnode/V8/QuickJS audit of packed binary: ${PACKED_FINDINGS} finding categories
+          - Zero-C++ runtime audit of packed binary: ${PACKED_CPP_FINDINGS} finding categories
+          - Node-mode re-entry, fs_write_offsets, and heme Node builtins acceptance tests (runtime executable): passed
+          - Packed binary ELECTRON_RUN_AS_NODE smoke probe (180s timeout): passed
+          - Unmodified DSH Desktop source tree check: git status clean after build
+          - Symlinks remaining in staged DSH tree: 0
+
+          ## Packed extraction cache benchmark (paired A/B, XDG_CACHE_HOME)
+
+          ${BENCH_LINES}
+
+          ## Cold, warm, and uncached launch smoke (Xvfb)
+
+          Measured with a fresh isolated HOME and the bundled reduced profile fixture (emoon-dsh-heme-profile.patch.yml)
+          under xvfb-run on the ubuntu-24.04 GitHub Actions runner. Each launch required a WebSocket connection to the DSH host and a
+          single rendered layout containing the DSH UI. Cold uses a fresh XDG_CACHE_HOME; warm reuses that cache; uncached uses a fresh cache per launch.
+
+          ${SMOKE_LINES}
+
+          Full logs are attached to the workflow run as the dsh-heme-linux-x86_64-verification-evidence artifact.
+          EOF
+
+          (cd "$RELEASE_DIR" && rm -f SHA256SUMS.txt && sha256sum -- * > SHA256SUMS.txt)
+          cat "$RELEASE_DIR/SHA256SUMS.txt"
+          echo "RELEASE_DIR=$RELEASE_DIR" >> "$GITHUB_ENV"
+
+      - name: Upload release assets artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: dsh-heme-linux-x86_64-release-assets
+          path: ${{ runner.temp }}/emoon-dsh-heme-linux/release
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload verification evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dsh-heme-linux-x86_64-verification-evidence
+          path: ${{ runner.temp }}/emoon-dsh-heme-linux/reports
+          if-no-files-found: warn
+          retention-days: 14
