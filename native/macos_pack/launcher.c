@@ -60,7 +60,11 @@ static int discard(const char *path, const struct stat *st, int type, struct FTW
 }
 
 static int launch(const unsigned char *data, size_t size, int argc, char **argv) {
-    char dir[] = "/tmp/emoon.XXXXXXXX";
+    const char *tmpbase = getenv("EMOON_PACK_TMPDIR");
+    if (!tmpbase || !*tmpbase) tmpbase = "/tmp";
+    char dir[PATH_MAX];
+    int dirn = snprintf(dir, sizeof dir, "%s/emoon.XXXXXXXX", tmpbase);
+    if (dirn <= 0 || (size_t)dirn >= sizeof dir) return 1;
     int result = 1, cwd = open(".", O_RDONLY);
     if (!data || cwd < 0 || !mkdtemp(dir)) return 1;
     if (chdir(dir) || unpack(data, size) || fchdir(cwd)) {
@@ -68,7 +72,7 @@ static int launch(const unsigned char *data, size_t size, int argc, char **argv)
         goto done;
     }
     close(cwd);
-    char exe[64], app[64];
+    char exe[PATH_MAX], app[PATH_MAX];
     snprintf(exe, sizeof exe, "%s/emoon", dir);
     snprintf(app, sizeof app, "%s/app", dir);
     char **args = calloc(argc + 3, sizeof *args);

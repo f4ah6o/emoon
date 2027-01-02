@@ -10,6 +10,8 @@ on:
       - "scripts/dsh-heme-recording-profile.patch.yml"
       - "scripts/record_dsh_heme_gifs_macos.mjs"
       - "scripts/macos_recording/**"
+      - "scripts/check_dsh_smoke.mjs"
+      - "scripts/vrt/recording-checks.test.mjs"
       - "native/macos_pack/**"
       - "targets/deepseek-harness/**"
       - "integration.lock.json"
@@ -87,7 +89,7 @@ jobs:
           shasum -a 256 "$EMOON_BIN" | tee "$REPORT_DIR/audit-runtime.sha256"
           node scripts/audit_no_libnode.mjs --binary "$EMOON_BIN" --out "$REPORT_DIR/audit-runtime.json"
           node scripts/audit_no_cpp_runtime.mjs --binary "$EMOON_BIN" --out "$REPORT_DIR/audit-runtime-no-cpp.json"
-          node --test scripts/vrt/dom-shim.test.mjs scripts/vrt/esm-transform.test.mjs 2>&1 | tee "$REPORT_DIR/vrt-node-tests.log"
+          node --test scripts/vrt/dom-shim.test.mjs scripts/vrt/esm-transform.test.mjs scripts/vrt/recording-checks.test.mjs 2>&1 | tee "$REPORT_DIR/vrt-node-tests.log"
           node tests/acceptance/editable_keys.mjs > "$REPORT_DIR/editable-keys.log"
           node tests/acceptance/ime_bridge.mjs > "$REPORT_DIR/ime-bridge.log"
           node tests/acceptance/fs_write_offsets.mjs > "$REPORT_DIR/fs-write-node.log"
@@ -197,9 +199,12 @@ jobs:
           measure_launch() {
             local phase="$1"
             local log="$REPORT_DIR/smoke-$phase.log"
-            local t0 t1 pid deadline ws=0 ui=0 early_exit=0 early_rc=0
+            local t0 t1 pid deadline early_exit=0 early_rc=0 check_rc=0 ws=0 ui=0
+            rm -rf "$SMOKE_HOME/pack"
+            mkdir -p "$SMOKE_HOME/pack"
             t0="$(python3 -c 'import time; print(time.monotonic())')"
             HOME="$SMOKE_HOME" TMPDIR="$SMOKE_HOME/tmp" \
+              EMOON_PACK_TMPDIR="$SMOKE_HOME/pack" \
               DSH_HOME="$SMOKE_HOME/.dsh" \
               DSH_DESKTOP_PRIMARY_RUNTIME_DIR="$SMOKE_HOME/primary" \
               EMOON_USER_DATA_DIR="$SMOKE_HOME/userdata" \
@@ -227,14 +232,8 @@ jobs:
                 set -e
                 break
               fi
-              if (( ! ws )) && grep -Fq 'emoon: transport ws-event open' "$log" && grep -Fq 'emoon-host-ws: recv bytes=' "$log" && grep -Fq 'emoon: transport ws-event message' "$log"; then
-                ws=1
-              fi
-              if (( ! ui )) && grep -Fq 'emoon: layout ' "$log" && grep -Fq 'New Session' "$log"; then
-                ui=1
-              fi
-              if (( ws && ui )); then break; fi
               if grep -Fq 'boot-failed' "$log"; then break; fi
+              if node scripts/check_dsh_smoke.mjs --log "$log" --quiet; then break; fi
               sleep 2
             done
             t1="$(python3 -c 'import time; print(time.monotonic())')"
@@ -244,13 +243,14 @@ jobs:
               kill -KILL -- -"$pid" 2>/dev/null || kill -KILL "$pid" 2>/dev/null || true
             fi
             wait "$pid" 2>/dev/null || true
-            for d in /tmp/emoon.????????; do
-              if [ -d "$d" ]; then rm -rf "$d"; fi
-            done
+            rm -rf "$SMOKE_HOME/pack"
+            node scripts/check_dsh_smoke.mjs --log "$log" --out "$REPORT_DIR/smoke-$phase-check.json" --quiet || check_rc=$?
+            ws="$(node -e 'const r=JSON.parse(require("node:fs").readFileSync(process.argv[1],"utf8")); console.log(r.ws.open && r.ws.hostSend && r.ws.hostRecv && r.ws.message ? 1 : 0)' "$REPORT_DIR/smoke-$phase-check.json")"
+            ui="$(node -e 'const r=JSON.parse(require("node:fs").readFileSync(process.argv[1],"utf8")); console.log(r.ui.rendered ? 1 : 0)' "$REPORT_DIR/smoke-$phase-check.json")"
             local elapsed
             elapsed="$(python3 -c "print(round($t1 - $t0, 1))")"
             echo "phase=$phase elapsed_s=$elapsed ws_connected=$ws ui_loaded=$ui early_exit=$early_exit early_rc=$early_rc" | tee -a "$REPORT_DIR/smoke-summary.txt"
-            if [ "$early_exit" -ne 0 ] || [ "$ws" -ne 1 ] || [ "$ui" -ne 1 ]; then
+            if [ "$early_exit" -ne 0 ] || [ "$ws" -ne 1 ] || [ "$ui" -ne 1 ] || [ "$check_rc" -ne 0 ]; then
               echo "ERROR: packed DSH $phase launch failed" >&2
               tail -n 120 "$log" >&2 || true
               return 1
@@ -337,6 +337,7 @@ jobs:
 
           - Locked workspace bootstrap: scripts/bootstrap_workspace.sh --mode locked (passed)
           - VRT DOM + ESM tests: node --test scripts/vrt/dom-shim.test.mjs scripts/vrt/esm-transform.test.mjs (131/131 passed)
+          - Smoke/recording verification unit tests: node --test scripts/vrt/recording-checks.test.mjs (7/7 passed; single-layout UI + WS + boot-failed precedence + dynamic plugin-detail detector + region diff)
           - Zero-libnode/V8/QuickJS audit of packed binary: ${AUDIT_FINDINGS} finding categories
           - Zero-C++ runtime audit of packed binary: passed
           - Node-mode re-entry and heme Node builtins acceptance tests (runtime executable): passed
