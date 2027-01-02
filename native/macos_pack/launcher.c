@@ -298,7 +298,17 @@ static int resolve_base_dir(int cache_disabled, char out[PATH_MAX]) {
                         return 0;
                     }
                 }
-                dir = "/tmp";
+                char tmpdir[PATH_MAX];
+                int tn = snprintf(tmpdir, sizeof tmpdir, "/tmp/emoon-pack-%" PRIu64, (uint64_t)geteuid());
+                if (tn > 0 && (size_t)tn < sizeof tmpdir &&
+                    (mkdir(tmpdir, 0700) == 0 || errno == EEXIST)) {
+                    struct stat tst;
+                    if (lstat(tmpdir, &tst) == 0 && S_ISDIR(tst.st_mode) &&
+                        tst.st_uid == geteuid() && realpath(tmpdir, out) != NULL) {
+                        return 0;
+                    }
+                }
+                return -1;
             }
         }
     }
@@ -325,16 +335,22 @@ static int write_marker(const char *dir, const char *content, size_t len) {
         }
         off += (size_t)w;
     }
+    if (fsync(fd) != 0) {
+        close(fd);
+        return -1;
+    }
     return close(fd);
 }
 
 static int cache_is_valid(const char *cache_dir, const char *expected_marker, size_t expected_len) {
+    uid_t uid = geteuid();
     struct stat st;
-    if (lstat(cache_dir, &st) != 0 || !S_ISDIR(st.st_mode)) return 0;
+    if (lstat(cache_dir, &st) != 0 || !S_ISDIR(st.st_mode) || st.st_uid != uid) return 0;
     char path[PATH_MAX];
     int n = snprintf(path, sizeof path, "%s/%s", cache_dir, CACHE_MARKER);
     if (n <= 0 || (size_t)n >= sizeof path) return 0;
-    if (lstat(path, &st) != 0 || !S_ISREG(st.st_mode) || (uint64_t)st.st_size != (uint64_t)expected_len) {
+    if (lstat(path, &st) != 0 || !S_ISREG(st.st_mode) || st.st_uid != uid ||
+        (uint64_t)st.st_size != (uint64_t)expected_len) {
         return 0;
     }
     int fd = open(path, O_RDONLY | O_NOFOLLOW);
@@ -360,15 +376,15 @@ static int cache_is_valid(const char *cache_dir, const char *expected_marker, si
 
     n = snprintf(path, sizeof path, "%s/emoon", cache_dir);
     if (n <= 0 || (size_t)n >= sizeof path) return 0;
-    if (lstat(path, &st) != 0 || !S_ISREG(st.st_mode) || !(st.st_mode & 0100)) return 0;
+    if (lstat(path, &st) != 0 || !S_ISREG(st.st_mode) || st.st_uid != uid || !(st.st_mode & 0100)) return 0;
 
     n = snprintf(path, sizeof path, "%s/emoon-open-dialog", cache_dir);
     if (n <= 0 || (size_t)n >= sizeof path) return 0;
-    if (lstat(path, &st) != 0 || !S_ISREG(st.st_mode) || !(st.st_mode & 0100)) return 0;
+    if (lstat(path, &st) != 0 || !S_ISREG(st.st_mode) || st.st_uid != uid || !(st.st_mode & 0100)) return 0;
 
     n = snprintf(path, sizeof path, "%s/app", cache_dir);
     if (n <= 0 || (size_t)n >= sizeof path) return 0;
-    if (lstat(path, &st) != 0 || !S_ISDIR(st.st_mode)) return 0;
+    if (lstat(path, &st) != 0 || !S_ISDIR(st.st_mode) || st.st_uid != uid) return 0;
 
     return 1;
 }
@@ -391,6 +407,33 @@ static int remove_invalid_cache_dir(const char *base_dir, const char *cache_dir)
         return -1;
     }
     return nftw(stale_parent, discard, 16, FTW_DEPTH | FTW_PHYS);
+}
+
+static int acquire_cache_lock(const char *lock_path) {
+    uid_t uid = geteuid();
+    for (int attempt = 0; attempt < 64; attempt++) {
+        int lock_fd = open(lock_path, O_CREAT | O_RDWR | O_NOFOLLOW, 0600);
+        if (lock_fd < 0) return -1;
+        while (flock(lock_fd, LOCK_EX) < 0) {
+            if (errno != EINTR) {
+                close(lock_fd);
+                return -1;
+            }
+        }
+        struct stat fd_st, path_st;
+        if (fstat(lock_fd, &fd_st) != 0 || !S_ISREG(fd_st.st_mode) || fd_st.st_uid != uid) {
+            (void)flock(lock_fd, LOCK_UN);
+            close(lock_fd);
+            return -1;
+        }
+        if (lstat(lock_path, &path_st) == 0 &&
+            fd_st.st_dev == path_st.st_dev && fd_st.st_ino == path_st.st_ino) {
+            return lock_fd;
+        }
+        (void)flock(lock_fd, LOCK_UN);
+        close(lock_fd);
+    }
+    return -1;
 }
 
 static void unlock_and_cleanup_lock(int lock_fd, const char *lock_path) {
@@ -490,17 +533,10 @@ static int launch(const unsigned char *data, size_t size, int argc, char **argv)
                 fprintf(stderr, "Cannot extract emoon payload\n");
                 return 1;
             }
-            int lock_fd = open(lock_path, O_CREAT | O_RDWR | O_NOFOLLOW, 0600);
+            int lock_fd = acquire_cache_lock(lock_path);
             if (lock_fd < 0) {
                 fprintf(stderr, "Cannot extract emoon payload\n");
                 return 1;
-            }
-            while (flock(lock_fd, LOCK_EX) < 0) {
-                if (errno != EINTR) {
-                    close(lock_fd);
-                    fprintf(stderr, "Cannot extract emoon payload\n");
-                    return 1;
-                }
             }
             if (cache_is_valid(dir, expected_marker, (size_t)mlen)) {
                 cache_state = "hit";

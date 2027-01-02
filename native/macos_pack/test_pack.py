@@ -9,6 +9,7 @@ and corrupt payload handling.
 """
 import hashlib
 import os
+import signal
 import stat
 import subprocess
 import sys
@@ -33,6 +34,7 @@ int main(int argc, char **argv) {
         FILE *f = fopen(ready, "w");
         if (!f) return 90;
         const char *app = getenv("EMOON_PACKAGED_APP_DIR");
+        fprintf(f, "pid=%d\n", (int)getpid());
         fprintf(f, "packaged_app_dir=%s\n", app ? app : "");
         for (int i = 0; i < argc; i++) fprintf(f, "argv%d=%s\n", i, argv[i]);
         fclose(f);
@@ -155,9 +157,14 @@ def parse_profile_lines(stderr_text):
 
 
 def launch_paused_and_verify(cmd, env, ready, go, verify_fn):
-    """Run a packed binary that pauses until `go` exists, guaranteeing child reap on failure."""
+    """Run a packed binary that pauses until `go` exists, guaranteeing child/process-group reap on failure."""
     proc = subprocess.Popen(
-        cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        cmd,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        start_new_session=True,
     )
     try:
         deadline = time.time() + 60
@@ -174,11 +181,17 @@ def launch_paused_and_verify(cmd, env, ready, go, verify_fn):
         return proc.returncode, out, err
     finally:
         if proc.poll() is None:
-            proc.terminate()
+            try:
+                os.killpg(proc.pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
             try:
                 proc.wait(timeout=5)
             except subprocess.TimeoutExpired:
-                proc.kill()
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
                 proc.wait(timeout=5)
         if proc.stdout is not None:
             proc.stdout.close()
@@ -191,7 +204,7 @@ def main():
         sys.exit("test_pack.py must run on macOS arm64")
 
     with tempfile.TemporaryDirectory(prefix="emoon-pack-test.") as temporary:
-        work = Path(temporary)
+        work = Path(temporary).resolve()
         runtime = work / "stub" / "emoon"
         helper = work / "stub" / "emoon-open-dialog"
         runtime.parent.mkdir(parents=True)
@@ -269,7 +282,8 @@ def main():
             info = read_info(ready)
             app_dir = extracted / "app"
             assert info["packaged_app_dir"] == str(app_dir), info
-            argv = [info[f"argv{i}"] for i in range(len(info) - 1)]
+            argv_count = sum(1 for k in info if k.startswith("argv"))
+            argv = [info[f"argv{i}"] for i in range(argv_count)]
             assert argv[0] == str(extracted / "emoon"), argv
             assert argv[1:3] == ["--app-dir", str(app_dir)], argv
             assert argv[3:] == ["--flag", "value with space", "--last"], argv
@@ -295,9 +309,11 @@ def main():
             "PACK_TEST_GO": str(reap_go),
         })
         captured_proc = []
+        captured_child_pid = []
 
         def fail_on_purpose(proc):
             captured_proc.append(proc)
+            captured_child_pid.append(int(read_info(reap_ready)["pid"]))
             raise RuntimeError("simulated verification failure")
 
         try:
@@ -307,6 +323,16 @@ def main():
             assert "simulated verification failure" in str(exc)
         assert len(captured_proc) == 1 and captured_proc[0].poll() is not None, \
             "child process was not reaped after failure"
+        assert len(captured_child_pid) == 1
+        reap_deadline = time.time() + 5
+        while True:
+            try:
+                os.kill(captured_child_pid[0], 0)
+            except ProcessLookupError:
+                break
+            if time.time() > reap_deadline:
+                raise AssertionError(f"grandchild runtime pid {captured_child_pid[0]} survived failure cleanup")
+            time.sleep(0.05)
 
         # 2. Persistent cache mode (default): Cold miss -> Warm hit inside isolated EMOON_PACK_TMPDIR.
         launch_tmp = work / "launchtmp"
@@ -367,7 +393,8 @@ def main():
         assert node_prof["extract"]["cache"] == "hit", node_prof
         node_info = read_info(node_ready)
         assert node_info["packaged_app_dir"] == "", node_info
-        node_argv = [node_info[f"argv{i}"] for i in range(len(node_info) - 1)]
+        node_argv_count = sum(1 for k in node_info if k.startswith("argv"))
+        node_argv = [node_info[f"argv{i}"] for i in range(node_argv_count)]
         assert len(node_argv) == 3 and Path(node_argv[0]) == cache_dir / "emoon", node_argv
         assert node_argv[1:] == ["--echo", "hi"], node_argv
 
@@ -399,6 +426,10 @@ def main():
                 if p.poll() is None:
                     p.kill()
                     p.wait(timeout=5)
+                if p.stdout is not None:
+                    p.stdout.close()
+                if p.stderr is not None:
+                    p.stderr.close()
         p_entries = sorted(entry.name for entry in parallel_tmp.iterdir())
         p_caches = [name for name in p_entries if name.startswith("emoon-cache-")]
         assert p_entries == sorted(["sentinel.txt"] + p_caches) and len(p_caches) == 1, p_entries
