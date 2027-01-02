@@ -318,6 +318,12 @@ test "split heme_main bootstrap and electron factory execute cleanly in heme rea
     #|        const rd = rStream.body.getReader();
     #|        const rdChunk = await rd.read();
     #|        if (rdChunk.done || !rStream.bodyUsed) throw new Error('getReader().read() must mark bodyUsed');
+    #|        const streamMod = require('stream');
+    #|        const earlyStream = new streamMod.Readable();
+    #|        earlyStream.push(Buffer.from('early-data', 'utf8'));
+    #|        earlyStream.push(null);
+    #|        const earlyResp = new globalThis.Response(earlyStream);
+    #|        if ((await earlyResp.text()) !== 'early-data') throw new Error('early-pushed Readable stream data lost');
     #|      }),
     #|      globalThis.fetch('file://' + binPath).then(async (r) => {
     #|        if (!r.ok || r.headers.get('content-type') !== 'image/png') {

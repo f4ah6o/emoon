@@ -11,6 +11,7 @@ fn heme_main_bootstrap_prologue_js() -> String {
   #|  const rawFsRead = globalThis.__emoonMainFsRead;
   #|  const rawFsExists = globalThis.__emoonMainFsExists;
   #|  const rawFsIsDir = globalThis.__emoonMainFsIsDir;
+  #|  const rawFsStatKind = globalThis.__emoonMainFsStatKind;
   #|  const rawFsWrite = globalThis.__emoonMainFsWrite;
   #|  const rawFsReaddir = globalThis.__emoonMainFsReaddir;
   #|  const rawFsMkdir = globalThis.__emoonMainFsMkdir;
@@ -74,6 +75,7 @@ fn heme_main_bootstrap_prologue_js() -> String {
   #|  delete globalThis.__emoonMainFsRead;
   #|  delete globalThis.__emoonMainFsExists;
   #|  delete globalThis.__emoonMainFsIsDir;
+  #|  delete globalThis.__emoonMainFsStatKind;
   #|  delete globalThis.__emoonMainFsWrite;
   #|  delete globalThis.__emoonMainFsReaddir;
   #|  delete globalThis.__emoonMainFsMkdir;

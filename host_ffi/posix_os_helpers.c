@@ -408,6 +408,23 @@ moonbit_bytes_t emoon_ffi_stat_json(
   return out;
 }
 
+moonbit_bytes_t emoon_ffi_path_kind(moonbit_bytes_t path, int32_t len) {
+  char kind = '0';
+  if (path != NULL && len > 0) {
+    char* s = copy_cstr(path, len);
+    if (s) {
+      struct stat st;
+      if (stat(s, &st) == 0) {
+        kind = S_ISDIR(st.st_mode) ? 'd' : 'f';
+      }
+      free(s);
+    }
+  }
+  moonbit_bytes_t out = moonbit_make_bytes(1, 0);
+  out[0] = (unsigned char)kind;
+  return out;
+}
+
 typedef struct {
   char* data;
   size_t len;

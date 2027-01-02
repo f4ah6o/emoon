@@ -61,6 +61,54 @@ fn vfs_readdir(vfs : @assets.Vfs, rel : String) -> Array[String]? {
 
 ///|
 fn heme_main_esm_helpers_js() -> String {
+  #|  const EMOON_RESOLVE_CACHE_DISABLED = envObj.EMOON_DISABLE_RESOLVE_CACHE === '1';
+  #|  const STAT_KIND_CACHE_MAX = 16384;
+  #|  const statKindCache = new Map();
+  #|  let statCacheRoot = null;
+  #|  let activeResolveCacheClear = null;
+  #|  function setStatCacheRoot(root) {
+  #|    const next = root ? String(root) : null;
+  #|    if (next !== statCacheRoot) {
+  #|      statCacheRoot = next;
+  #|      statKindCache.clear();
+  #|    }
+  #|  }
+  #|  function isUnderStatCacheRoot(p) {
+  #|    return statCacheRoot !== null && (p === statCacheRoot || p.startsWith(statCacheRoot + '/'));
+  #|  }
+  #|  function rawFsStatKindUncached(p) {
+  #|    if (typeof rawFsStatKind === 'function') {
+  #|      const k = rawFsStatKind(p);
+  #|      return k === 'd' || k === 'f' ? k : '0';
+  #|    }
+  #|    if (rawFsExists(p) !== 'true') return '0';
+  #|    return rawFsIsDir(p) === 'true' ? 'd' : 'f';
+  #|  }
+  #|  function fsStatKind(p) {
+  #|    const path = String(p);
+  #|    if (!EMOON_RESOLVE_CACHE_DISABLED && isUnderStatCacheRoot(path)) {
+  #|      const cached = statKindCache.get(path);
+  #|      if (cached !== undefined) return cached;
+  #|      const kind = rawFsStatKindUncached(path);
+  #|      if (statKindCache.size >= STAT_KIND_CACHE_MAX) statKindCache.clear();
+  #|      statKindCache.set(path, kind);
+  #|      return kind;
+  #|    }
+  #|    return rawFsStatKindUncached(path);
+  #|  }
+  #|  function clearAllFsCaches() {
+  #|    statKindCache.clear();
+  #|    if (typeof activeResolveCacheClear === 'function') activeResolveCacheClear();
+  #|  }
+  #|  globalThis.__emoonMainNoteFsMutation = (...paths) => {
+  #|    if (EMOON_RESOLVE_CACHE_DISABLED) return;
+  #|    for (const p of paths) {
+  #|      if (isUnderStatCacheRoot(String(p))) {
+  #|        clearAllFsCaches();
+  #|        return;
+  #|      }
+  #|    }
+  #|  };
   #|  const pkgTypeCache = new Map();
   #|  function isEsmFile(absPath) {
   #|    if (absPath.endsWith('.mjs')) return true;
@@ -75,7 +123,7 @@ fn heme_main_esm_helpers_js() -> String {
   #|      }
   #|      visited.push(cur);
   #|      const pkgPath = pathMod.join(cur, 'package.json');
-  #|      if (fsMod.existsSync(pkgPath) && rawFsIsDir(pkgPath) !== 'true') {
+  #|      if (fsStatKind(pkgPath) === 'f') {
   #|        let isMod = false;
   #|        try { isMod = JSON.parse(fsMod.readFileSync(pkgPath, 'utf8')).type === 'module'; } catch {}
   #|        for (const d of visited) pkgTypeCache.set(d, isMod);
@@ -121,11 +169,24 @@ fn heme_main_module_loader_js() -> String {
   #|    if (typeof fsMod.realpathSync === 'function' && !fsMod.realpathSync.native) fsMod.realpathSync.native = fsMod.realpathSync;
   #|    const moduleCache = Object.create(null);
   #|    const pkgJsonCache = new Map();
+  #|    const RESOLVE_CACHE_MAX = 8192;
+  #|    const resolveCacheEnabled = envObj.EMOON_DISABLE_RESOLVE_CACHE !== '1';
+  #|    const resolveCache = new Map();
+  #|    function clearResolveCache() { resolveCache.clear(); }
+  #|    activeResolveCacheClear = clearResolveCache;
+  #|    function storeResolveCache(key, value) {
+  #|      if (resolveCache.has(key)) resolveCache.delete(key);
+  #|      if (resolveCache.size >= RESOLVE_CACHE_MAX) {
+  #|        const oldest = resolveCache.keys().next().value;
+  #|        resolveCache.delete(oldest);
+  #|      }
+  #|      resolveCache.set(key, value);
+  #|    }
   #|    function readPkgJson(pkgDir) {
   #|      if (pkgJsonCache.has(pkgDir)) return pkgJsonCache.get(pkgDir);
   #|      const pkgPath = pathMod.join(pkgDir, 'package.json');
   #|      let parsed = null;
-  #|      if (fsMod.existsSync(pkgPath) && rawFsIsDir(pkgPath) !== 'true') {
+  #|      if (fsStatKind(pkgPath) === 'f') {
   #|        try { parsed = JSON.parse(fsMod.readFileSync(pkgPath, 'utf8')); } catch {}
   #|      }
   #|      pkgJsonCache.set(pkgDir, parsed);
@@ -218,9 +279,9 @@ fn heme_main_module_loader_js() -> String {
   #|    function resolveAsFileOrDir(candBase, isImport) {
   #|      const fileTries = [candBase, candBase + '.js', candBase + '.cjs', candBase + '.mjs', candBase + '.json'];
   #|      for (const p of fileTries) {
-  #|        if (fsMod.existsSync(p) && rawFsIsDir(p) !== 'true') return p;
+  #|        if (fsStatKind(p) === 'f') return p;
   #|      }
-  #|      if (rawFsIsDir(candBase) === 'true') {
+  #|      if (fsStatKind(candBase) === 'd') {
   #|        const pkg = readPkgJson(candBase);
   #|        if (pkg) {
   #|          const expFound = resolvePackageExportTarget(candBase, pkg, '.', isImport);
@@ -231,18 +292,38 @@ fn heme_main_module_loader_js() -> String {
   #|            const mainBase = pathMod.resolve(candBase, entryField);
   #|            const mainTries = [mainBase, mainBase + '.js', mainBase + '.cjs', mainBase + '.mjs', mainBase + '.json', pathMod.join(mainBase, 'index.js'), pathMod.join(mainBase, 'index.cjs'), pathMod.join(mainBase, 'index.mjs'), pathMod.join(mainBase, 'index.json')];
   #|            for (const mp of mainTries) {
-  #|              if (fsMod.existsSync(mp) && rawFsIsDir(mp) !== 'true') return mp;
+  #|              if (fsStatKind(mp) === 'f') return mp;
   #|            }
   #|          }
   #|        }
   #|        const dirTries = [pathMod.join(candBase, 'index.js'), pathMod.join(candBase, 'index.cjs'), pathMod.join(candBase, 'index.mjs'), pathMod.join(candBase, 'index.json')];
   #|        for (const dp of dirTries) {
-  #|          if (fsMod.existsSync(dp) && rawFsIsDir(dp) !== 'true') return dp;
+  #|          if (fsStatKind(dp) === 'f') return dp;
   #|        }
   #|      }
   #|      return null;
   #|    }
   #|    function resolveFile(baseDir, spec, isImport) {
+  #|      const useCache = resolveCacheEnabled && isUnderStatCacheRoot(baseDir);
+  #|      if (!useCache) return resolveFileUncached(baseDir, spec, isImport);
+  #|      const key = (isImport ? 'i' : 'c') + '\0' + baseDir + '\0' + spec;
+  #|      if (resolveCache.has(key)) {
+  #|        const hit = resolveCache.get(key);
+  #|        if (hit !== null) return hit;
+  #|        const err = new Error(`Cannot find module '${spec}' from '${baseDir}'`);
+  #|        err.code = 'MODULE_NOT_FOUND';
+  #|        throw err;
+  #|      }
+  #|      try {
+  #|        const found = resolveFileUncached(baseDir, spec, isImport);
+  #|        storeResolveCache(key, found);
+  #|        return found;
+  #|      } catch (err) {
+  #|        if (err && err.code === 'MODULE_NOT_FOUND') storeResolveCache(key, null);
+  #|        throw err;
+  #|      }
+  #|    }
+  #|    function resolveFileUncached(baseDir, spec, isImport) {
   #|      if (spec.startsWith('file://')) {
   #|        const p = fileURLToPath(spec);
   #|        const found = resolveAsFileOrDir(p, isImport);
@@ -284,7 +365,7 @@ fn heme_main_module_loader_js() -> String {
   #|              if (selfFound) return selfFound;
   #|            }
   #|            const pkgDir = pathMod.join(cur, 'node_modules', parts[0]);
-  #|            if (rawFsIsDir(pkgDir) === 'true') {
+  #|            if (fsStatKind(pkgDir) === 'd') {
   #|              const pkg = readPkgJson(pkgDir);
   #|              if (pkg && pkg.exports) {
   #|                const expFound = resolvePackageExportTarget(pkgDir, pkg, parts[1], isImport);
@@ -319,6 +400,11 @@ fn heme_main_module_loader_js() -> String {
   #|    function tryResolveFile(baseDir, spec, isImport) {
   #|      try { return resolveFile(baseDir, spec, isImport); } catch (_e) { return null; }
   #|    }
+  #|    function samePaths(a, b) {
+  #|      if (a.length !== b.length) return false;
+  #|      for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  #|      return true;
+  #|    }
   #|    function isBuiltinSpec(spec) {
   #|      const s = String(spec);
   #|      if (Object.prototype.hasOwnProperty.call(builtins, s)) return true;
@@ -326,9 +412,21 @@ fn heme_main_module_loader_js() -> String {
   #|      return false;
   #|    }
   #|    function resolveFromNodeModulePaths(paths, spec) {
+  #|      const parts = splitBareSpec(spec);
   #|      for (const p of paths) {
   #|        if (!p) continue;
-  #|        const found = tryResolveFile(pathMod.dirname(String(p)), spec, false);
+  #|        const dir = String(p);
+  #|        if (parts) {
+  #|          const pkgDir = pathMod.join(dir, parts[0]);
+  #|          if (fsStatKind(pkgDir) === 'd') {
+  #|            const pkg = readPkgJson(pkgDir);
+  #|            if (pkg && pkg.exports) {
+  #|              const expFound = resolvePackageExportTarget(pkgDir, pkg, parts[1], false);
+  #|              if (expFound) return expFound;
+  #|            }
+  #|          }
+  #|        }
+  #|        const found = resolveAsFileOrDir(pathMod.join(dir, spec), false);
   #|        if (found) return found;
   #|      }
   #|      return null;
@@ -337,14 +435,22 @@ fn heme_main_module_loader_js() -> String {
   #|      const spec = String(request);
   #|      if (isBuiltinSpec(spec)) return spec;
   #|      const parentFile = parent && parent.filename ? String(parent.filename) : defaultBaseDir;
-  #|      const parentDir = rawFsIsDir(parentFile) === 'true' ? parentFile : pathMod.dirname(parentFile);
-  #|      const searchPaths = options && Array.isArray(options.paths) ? options.paths : (parent && Array.isArray(parent.paths) && parent.paths.length > 0 ? parent.paths : nodeModulePaths(parentDir));
+  #|      const parentDir = fsStatKind(parentFile) === 'd' ? parentFile : pathMod.dirname(parentFile);
   #|      let found = null;
   #|      if (spec.startsWith('/') || spec.startsWith('./') || spec.startsWith('../') || spec === '.' || spec === '..' || spec.startsWith('#')) {
   #|        found = tryResolveFile(parentDir, spec, false);
   #|      } else {
-  #|        found = resolveFromNodeModulePaths(searchPaths, spec);
-  #|        if (!found) found = tryResolveFile(parentDir, spec, false);
+  #|        const explicitPaths = options && Array.isArray(options.paths) ? options.paths : null;
+  #|        const parentPaths = !explicitPaths && parent && Array.isArray(parent.paths) && parent.paths.length > 0 ? parent.paths : null;
+  #|        if (explicitPaths) {
+  #|          found = resolveFromNodeModulePaths(explicitPaths, spec);
+  #|          if (!found) found = tryResolveFile(parentDir, spec, false);
+  #|        } else if (parentPaths && !samePaths(parentPaths, nodeModulePaths(parentDir))) {
+  #|          found = resolveFromNodeModulePaths(parentPaths, spec);
+  #|          if (!found) found = tryResolveFile(parentDir, spec, false);
+  #|        } else {
+  #|          found = tryResolveFile(parentDir, spec, false);
+  #|        }
   #|      }
   #|      if (found) return found;
   #|      const err = new Error(`Cannot find module '${spec}' from '${parentFile}'`);
@@ -372,9 +478,9 @@ fn heme_main_module_loader_js() -> String {
   #|      const pu = parentURL ? String(parentURL) : '';
   #|      if (pu.startsWith('file://')) {
   #|        const p = fileURLToPath(pu);
-  #|        baseDir = rawFsIsDir(p) === 'true' ? p : pathMod.dirname(p);
+  #|        baseDir = fsStatKind(p) === 'd' ? p : pathMod.dirname(p);
   #|      } else if (pu.startsWith('/')) {
-  #|        baseDir = rawFsIsDir(pu) === 'true' ? pu : pathMod.dirname(pu);
+  #|        baseDir = fsStatKind(pu) === 'd' ? pu : pathMod.dirname(pu);
   #|      }
   #|      const found = resolveFile(baseDir, String(spec), isImport);
   #|      const fmt = found.endsWith('.json') ? 'json' : (isEsmFile(found) ? 'module' : 'commonjs');
@@ -429,12 +535,13 @@ fn heme_main_module_loader_js() -> String {
   #|      let cd = pathMod.resolve(defaultBaseDir || '.');
   #|      for (let depth = 0; depth < 16; depth++) {
   #|        const cand = pathMod.join(cd, '.emoon-esm-cache');
-  #|        if (fsMod.existsSync(cand) && rawFsIsDir(cand) === 'true') { esmCacheBase = cd; esmCacheDir = cand; break; }
+  #|        if (fsStatKind(cand) === 'd') { esmCacheBase = cd; esmCacheDir = cand; break; }
   #|        const nd = pathMod.dirname(cd);
   #|        if (nd === cd) break;
   #|        cd = nd;
   #|      }
   #|    }
+  #|    setStatCacheRoot(esmCacheBase);
   #|    function loadModule(absPath) {
   #|      if (Object.prototype.hasOwnProperty.call(moduleCache, absPath)) return moduleCache[absPath].exports;
   #|      const trace = envObj.EMOON_STARTUP_PROFILE === '1';
@@ -454,33 +561,28 @@ fn heme_main_module_loader_js() -> String {
   #|          err.code = 'ERR_DLOPEN_FAILED';
   #|          throw err;
   #|        }
-  #|        const src = fsMod.readFileSync(absPath, 'utf8');
   #|        if (absPath.endsWith('.json')) {
+  #|          const src = fsMod.readFileSync(absPath, 'utf8');
   #|          mod.exports = JSON.parse(src);
   #|          mod.loaded = true;
   #|          return mod.exports;
   #|        }
-  #|        const localReq = makeRequire(dir, absPath, mod);
-  #|        mod.require = localReq;
-  #|        mod.paths = nodeModulePaths(dir);
   #|        const esm = isEsmFile(absPath);
-  #|        const t1 = trace ? nowMs() : 0;
-  #|        if (trace) { loadAgg.loads++; loadAgg.bytes += src.length; loadAgg.readMs += (t1 - t0); if (esm) { loadAgg.esm++; loadAgg.esmBytes += src.length; } }
-  #|        if (trace && (traceThis || src.length > 65536)) traceEmit(`EMOON_PROFILE module.read t=${Math.round(t1)} file=${absPath} bytes=${src.length} esm=${esm} ms=${Math.round(t1 - t0)}\n`);
-  #|        if (trace && envObj.EMOON_ESM_LIST === '1') traceEmit(`EMOON_PROFILE module.list file=${absPath} esm=${esm} bytes=${src.length}\n`);
+  #|        let src = null;
+  #|        let code = null;
+  #|        let cacheHit = false;
   #|        if (esm) {
   #|          const modUrl = pathToFileURL(absPath).href;
-  #|          let code = null;
-  #|          let cacheHit = false;
   #|          if (!esmCacheDir && envObj.EMOON_ESM_CACHE !== '0') {
   #|            let sd = dir;
   #|            for (let depth = 0; depth < 24; depth++) {
   #|              const cand = pathMod.join(sd, '.emoon-esm-cache');
-  #|              if (fsMod.existsSync(cand) && rawFsIsDir(cand) === 'true') { esmCacheBase = sd; esmCacheDir = cand; break; }
+  #|              if (fsStatKind(cand) === 'd') { esmCacheBase = sd; esmCacheDir = cand; break; }
   #|              const nd = pathMod.dirname(sd);
   #|              if (nd === sd) break;
   #|              sd = nd;
   #|            }
+  #|            setStatCacheRoot(esmCacheBase);
   #|          }
   #|          if (esmCacheBase && absPath.startsWith(esmCacheBase + '/')) {
   #|            const relCache = absPath.slice(esmCacheBase.length + 1);
@@ -488,7 +590,7 @@ fn heme_main_module_loader_js() -> String {
   #|            const cands = isEntry ? [baseCache + '.e', baseCache + '.n'] : [baseCache + '.n'];
   #|            for (const cp of cands) {
   #|              try {
-  #|                if (!fsMod.existsSync(cp)) continue;
+  #|                if (fsStatKind(cp) !== 'f') continue;
   #|                const rawCache = fsMod.readFileSync(cp, 'utf8');
   #|                if (!rawCache.startsWith(ESM_CACHE_HEADER)) continue;
   #|                code = rawCache.slice(ESM_CACHE_HEADER.length);
@@ -498,10 +600,25 @@ fn heme_main_module_loader_js() -> String {
   #|              } catch {}
   #|            }
   #|          }
+  #|          if (!cacheHit) src = fsMod.readFileSync(absPath, 'utf8');
+  #|        } else {
+  #|          src = fsMod.readFileSync(absPath, 'utf8');
+  #|        }
+  #|        const localReq = makeRequire(dir, absPath, mod);
+  #|        mod.require = localReq;
+  #|        mod.paths = nodeModulePaths(dir);
+  #|        const t1 = trace ? nowMs() : 0;
+  #|        const srcBytes = src === null ? 0 : src.length;
+  #|        if (trace) { loadAgg.loads++; loadAgg.bytes += srcBytes; loadAgg.readMs += (t1 - t0); if (esm) { loadAgg.esm++; loadAgg.esmBytes += srcBytes; } }
+  #|        const largeSource = srcBytes > 65536 || (code !== null && code.length > 65536);
+  #|        if (trace && (traceThis || largeSource)) traceEmit(`EMOON_PROFILE module.read t=${Math.round(t1)} file=${absPath} bytes=${srcBytes} esm=${esm} cache_hit=${cacheHit ? 1 : 0} ms=${Math.round(t1 - t0)}\n`);
+  #|        if (trace && envObj.EMOON_ESM_LIST === '1') traceEmit(`EMOON_PROFILE module.list file=${absPath} esm=${esm} bytes=${srcBytes}\n`);
+  #|        if (esm) {
+  #|          const modUrl = pathToFileURL(absPath).href;
   #|          if (code === null) code = transformEsm(src, modUrl, isEntry);
   #|          const t_transform = trace ? nowMs() : 0;
   #|          if (trace) { prof.transformMs = t_transform - t1; loadAgg.transformMs += prof.transformMs; if (cacheHit) loadAgg.cacheHits++; }
-  #|          if (trace && (traceThis || src.length > 65536)) traceEmit(`EMOON_PROFILE module.esm_transform t=${Math.round(t_transform)} file=${absPath} bytes=${src.length} ms=${Math.round(t_transform - t1)}\n`);
+  #|          if (trace && (traceThis || largeSource)) traceEmit(`EMOON_PROFILE module.esm_transform t=${Math.round(t_transform)} file=${absPath} bytes=${srcBytes} ms=${Math.round(t_transform - t1)}\n`);
   #|          if (envObj.EMOON_ESM_DEBUG === '1') rawStderr(`EMOON_ESM_DEBUG ${absPath}\n${code}\n`);
   #|          Object.defineProperty(mod.exports, '__esModule', { value: true });
   #|          Object.defineProperty(mod.exports, ESM_NAMESPACE_TAG, { value: true });
@@ -532,8 +649,8 @@ fn heme_main_module_loader_js() -> String {
   #|          }
   #|          const t2 = trace ? nowMs() : 0;
   #|          if (trace) { prof.fcompileMs = t2 - t_transform; loadAgg.fcompileMs += prof.fcompileMs; }
-  #|          if (trace && (traceThis || src.length > 65536)) traceEmit(`EMOON_PROFILE module.compile t=${Math.round(t2)} file=${absPath} ms=${Math.round(t2 - t1)}\n`);
-  #|          if (trace && (traceThis || src.length > 65536)) traceEmit(`EMOON_PROFILE module.function_compile t=${Math.round(t2)} file=${absPath} bytes=${code.length} ms=${Math.round(t2 - t_transform)}\n`);
+  #|          if (trace && (traceThis || largeSource)) traceEmit(`EMOON_PROFILE module.compile t=${Math.round(t2)} file=${absPath} ms=${Math.round(t2 - t1)}\n`);
+  #|          if (trace && (traceThis || largeSource)) traceEmit(`EMOON_PROFILE module.function_compile t=${Math.round(t2)} file=${absPath} bytes=${code.length} ms=${Math.round(t2 - t_transform)}\n`);
   #|          if (isAsyncEsm) {
   #|            pendingEsmCount++;
   #|            Promise.resolve(fn(mod.exports, importSync, importAsync)).then(
@@ -549,7 +666,7 @@ fn heme_main_module_loader_js() -> String {
   #|          }
   #|          const t3 = trace ? nowMs() : 0;
   #|          if (trace) { prof.execMs = t3 - t2; loadAgg.execMs += prof.execMs; }
-  #|          if (trace && (traceThis || src.length > 65536)) traceEmit(`EMOON_PROFILE module.exec t=${Math.round(t3)} file=${absPath} ms=${Math.round(t3 - t2)}\n`);
+  #|          if (trace && (traceThis || largeSource)) traceEmit(`EMOON_PROFILE module.exec t=${Math.round(t3)} file=${absPath} ms=${Math.round(t3 - t2)}\n`);
   #|        } else {
   #|          const nl = src.startsWith('#!') ? src.indexOf('\n') : -1;
   #|          const cjsSrc = src.startsWith('#!') ? src.slice(nl >= 0 ? nl : src.length) : src;
@@ -571,7 +688,7 @@ fn heme_main_module_loader_js() -> String {
   #|        mod.loaded = true;
   #|        if (trace) {
   #|          const total = nowMs() - t0;
-  #|          if (total > 200) traceEmit(`EMOON_PROFILE module.slow t=${Math.round(nowMs())} total=${Math.round(total)} read=${Math.round(t1 - t0)} transform=${Math.round(prof.transformMs)} fcompile=${Math.round(prof.fcompileMs)} ccompile=${Math.round(prof.ccompileMs)} exec=${Math.round(prof.execMs)} bytes=${src.length} esm=${esm} file=${absPath}\n`);
+  #|          if (total > 200) traceEmit(`EMOON_PROFILE module.slow t=${Math.round(nowMs())} total=${Math.round(total)} read=${Math.round(t1 - t0)} transform=${Math.round(prof.transformMs)} fcompile=${Math.round(prof.fcompileMs)} ccompile=${Math.round(prof.ccompileMs)} exec=${Math.round(prof.execMs)} bytes=${srcBytes} esm=${esm} file=${absPath}\n`);
   #|          if (loadAgg.loads % 25 === 0) traceEmit(`EMOON_PROFILE module.agg t=${Math.round(nowMs())} loads=${loadAgg.loads} esm=${loadAgg.esm} cache_hits=${loadAgg.cacheHits} bytes=${loadAgg.bytes} esm_bytes=${loadAgg.esmBytes} read_ms=${Math.round(loadAgg.readMs)} transform_ms=${Math.round(loadAgg.transformMs)} fcompile_ms=${Math.round(loadAgg.fcompileMs)} ccompile_ms=${Math.round(loadAgg.ccompileMs)} exec_ms=${Math.round(loadAgg.execMs)}\n`);
   #|          }
   #|        return mod.exports;
@@ -589,7 +706,7 @@ fn heme_main_module_loader_js() -> String {
   #|      },
   #|      createRequire: (fromPath) => {
   #|        const base = fromPath && String(fromPath).startsWith('file://') ? fileURLToPath(fromPath) : String(fromPath || defaultBaseDir);
-  #|        if (rawFsIsDir(base) === 'true') return makeRequire(base, pathMod.join(base, '__emoon_require__.js'), undefined);
+  #|        if (fsStatKind(base) === 'd') return makeRequire(base, pathMod.join(base, '__emoon_require__.js'), undefined);
   #|        return makeRequire(pathMod.dirname(base), base, undefined);
   #|      },
   #|    };
