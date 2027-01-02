@@ -106,6 +106,10 @@ extern "C" fn c_stat_json(
 ) -> Bytes = "emoon_ffi_stat_json"
 
 ///|
+#borrow(path)
+extern "C" fn c_path_kind(path : Bytes, len : Int) -> Bytes = "emoon_ffi_path_kind"
+
+///|
 extern "C" fn c_env_json() -> Bytes = "emoon_ffi_env_json"
 
 ///|
@@ -209,6 +213,13 @@ pub fn rename_path(old_path : String, new_path : String) -> Bool {
 pub fn stat_json(path : String, follow_symlinks? : Bool = true) -> String {
   let b = @utf8.encode(path)
   let res = c_stat_json(b, b.length(), if follow_symlinks { 1 } else { 0 })
+  @utf8.decode_lossy(res[:])
+}
+
+///|
+pub fn path_kind(path : String) -> String {
+  let b = @utf8.encode(path)
+  let res = c_path_kind(b, b.length())
   @utf8.decode_lossy(res[:])
 }
 
