@@ -1494,17 +1494,41 @@ fn renderer_resources_full_factory_js() -> String {
         #|      fireScriptEvent(node, 'error');
         #|      return;
         #|    }
+        #|    const __ft0 = performance.now();
+        #|    let __fbytes = 0, __fsource = 0;
         #|    try {
-        #|      const source = decodeUtf8(responseBytes(payload));
+        #|      const __b64 = payload && typeof payload.bodyBase64 === 'string' ? payload.bodyBase64 : null;
+        #|      let __nativeOk = false;
+        #|      if (__b64 !== null && typeof g.__emoonRendererDecodeBase64Utf8 === 'function') {
+        #|        const __exp = Number(payload && payload.byteLength);
+        #|        let __pad = 0;
+        #|        if (__b64.length > 0 && __b64.charCodeAt(__b64.length - 1) === 61) __pad++;
+        #|        if (__b64.length > 1 && __b64.charCodeAt(__b64.length - 2) === 61) __pad++;
+        #|        const __decLen = Math.floor(__b64.length * 3 / 4) - __pad;
+        #|        __nativeOk = !Number.isSafeInteger(__exp) || __exp === __decLen;
+        #|      }
+        #|      let source;
+        #|      if (__nativeOk) {
+        #|        source = g.__emoonRendererDecodeBase64Utf8(__b64);
+        #|      } else {
+        #|        const __bytes = responseBytes(payload);
+        #|        __fbytes = __bytes.length;
+        #|        source = decodeUtf8(__bytes);
+        #|      }
         #|      const url = String(payload.url || '');
+        #|      const __ft2 = performance.now();
         #|      (0, eval)(source + '\n//# sourceURL=' + url);
+        #|      const __ft3 = performance.now();
+        #|      if (source.length > 100000 && typeof g.__emoonRendererLog === 'function') g.__emoonRendererLog('resource-script bytes=' + __fbytes + ' chars=' + source.length + ' native=' + __nativeOk + ' decode_ms=' + (__ft2 - __ft0).toFixed(1) + ' eval_ms=' + (__ft3 - __ft2).toFixed(1) + ' url=' + url.slice(0, 70));
         #|      fireScriptEvent(node, 'load');
         #|    } catch {
+        #|      if (typeof g.__emoonRendererLog === 'function') g.__emoonRendererLog('resource-script-error bytes=' + __fbytes + ' total_ms=' + (performance.now() - __ft0).toFixed(1));
         #|      fireScriptEvent(node, 'error');
         #|    }
         #|  }
         #|
         #|  function settle(id, success, payloadJson) {
+        #|    const __st0 = performance.now();
         #|    const key = Number(id);
         #|    const entry = pending.get(key);
         #|    if (!entry) return false;
@@ -1521,9 +1545,12 @@ fn renderer_resources_full_factory_js() -> String {
         #|      else fireScriptEvent(entry.node, 'error');
         #|      return true;
         #|    }
+        #|    const __st1 = performance.now();
         #|    if (entry.kind === 'ws') entry.resolve(payload);
         #|    else if (entry.kind === 'fetch') finishFetch(entry, payload);
         #|    else finishScript(entry, payload);
+        #|    const __st2 = performance.now();
+        #|    if (String(payloadJson).length > 100000 && typeof g.__emoonRendererLog === 'function') g.__emoonRendererLog('resource-settle payload_chars=' + String(payloadJson).length + ' json_ms=' + (__st1 - __st0).toFixed(1) + ' dispatch_ms=' + (__st2 - __st1).toFixed(1) + ' kind=' + entry.kind);
         #|    return true;
         #|  }
         #|
@@ -1648,6 +1675,9 @@ fn install_renderer_resources(win : @electron_v2.ManagedWindow) -> Unit {
     }))
     ignore(win.renderer_install_host_function("__emoonGetRendererResourcesFullJs", fn(_unused) {
       renderer_resources_full_factory_js()
+    }))
+    ignore(win.renderer_install_host_function("__emoonRendererDecodeBase64Utf8", fn(b64) {
+      decode_base64_to_utf8(b64)
     }))
     ignore(win.renderer_eval_script(renderer_resources_stub_js(), "<renderer-resources>"))
   } else {

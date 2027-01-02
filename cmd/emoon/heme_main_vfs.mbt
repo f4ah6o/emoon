@@ -416,22 +416,39 @@ fn heme_main_module_loader_js() -> String {
   #|      return req;
   #|    }
   #|    let loadTraceCount = 0;
+  #|    const traceEmit = envObj.EMOON_PROFILE_STDOUT === '1' ? rawStdout : rawStderr;
+  #|    const loadAgg = { loads: 0, esm: 0, cacheHits: 0, bytes: 0, esmBytes: 0, readMs: 0, transformMs: 0, fcompileMs: 0, ccompileMs: 0, execMs: 0 };
+  #|    const ESM_CACHE_HEADER = '/*emoon-esm-cache-v1*/\n';
+  #|    const ESM_CACHE_URL_LITERAL = JSON.stringify('file:///__emoon_esm_cache_url__');
   #|    const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
   #|    let pendingEsmCount = 0;
   #|    globalThis.__emoonMainHasPendingEsm = () => pendingEsmCount > 0;
+  #|    let esmCacheBase = null;
+  #|    let esmCacheDir = null;
+  #|    if (envObj.EMOON_ESM_CACHE !== '0') {
+  #|      let cd = pathMod.resolve(defaultBaseDir || '.');
+  #|      for (let depth = 0; depth < 16; depth++) {
+  #|        const cand = pathMod.join(cd, '.emoon-esm-cache');
+  #|        if (fsMod.existsSync(cand) && rawFsIsDir(cand) === 'true') { esmCacheBase = cd; esmCacheDir = cand; break; }
+  #|        const nd = pathMod.dirname(cd);
+  #|        if (nd === cd) break;
+  #|        cd = nd;
+  #|      }
+  #|    }
   #|    function loadModule(absPath) {
   #|      if (Object.prototype.hasOwnProperty.call(moduleCache, absPath)) return moduleCache[absPath].exports;
   #|      const trace = envObj.EMOON_STARTUP_PROFILE === '1';
   #|      const traceThis = trace && loadTraceCount < 30;
   #|      if (trace) loadTraceCount++;
   #|      const t0 = trace ? nowMs() : 0;
+  #|      const prof = trace ? { transformMs: 0, fcompileMs: 0, ccompileMs: 0, execMs: 0 } : null;
   #|      const dir = pathMod.dirname(absPath);
   #|      const mod = { exports: {}, filename: absPath, id: absPath, loaded: false, children: [], paths: [] };
   #|      const isEntry = !mainModule;
   #|      if (!mainModule) mainModule = mod;
   #|      moduleCache[absPath] = mod;
   #|      try {
-  #|        if (traceThis) rawStderr(`EMOON_PROFILE module.begin file=${absPath}\n`);
+  #|        if (traceThis) traceEmit(`EMOON_PROFILE module.begin t=${Math.round(t0)} file=${absPath}\n`);
   #|        if (absPath.endsWith('.node')) {
   #|          const err = new Error(`emoon: native addon (.node) loading is not supported in heme standalone mode: ${absPath}`);
   #|          err.code = 'ERR_DLOPEN_FAILED';
@@ -448,12 +465,43 @@ fn heme_main_module_loader_js() -> String {
   #|        mod.paths = nodeModulePaths(dir);
   #|        const esm = isEsmFile(absPath);
   #|        const t1 = trace ? nowMs() : 0;
-  #|        if (trace && (traceThis || src.length > 65536)) rawStderr(`EMOON_PROFILE module.read file=${absPath} bytes=${src.length} esm=${esm} ms=${Math.round(t1 - t0)}\n`);
+  #|        if (trace) { loadAgg.loads++; loadAgg.bytes += src.length; loadAgg.readMs += (t1 - t0); if (esm) { loadAgg.esm++; loadAgg.esmBytes += src.length; } }
+  #|        if (trace && (traceThis || src.length > 65536)) traceEmit(`EMOON_PROFILE module.read t=${Math.round(t1)} file=${absPath} bytes=${src.length} esm=${esm} ms=${Math.round(t1 - t0)}\n`);
+  #|        if (trace && envObj.EMOON_ESM_LIST === '1') traceEmit(`EMOON_PROFILE module.list file=${absPath} esm=${esm} bytes=${src.length}\n`);
   #|        if (esm) {
   #|          const modUrl = pathToFileURL(absPath).href;
-  #|          const code = transformEsm(src, modUrl, isEntry);
+  #|          let code = null;
+  #|          let cacheHit = false;
+  #|          if (!esmCacheDir && envObj.EMOON_ESM_CACHE !== '0') {
+  #|            let sd = dir;
+  #|            for (let depth = 0; depth < 24; depth++) {
+  #|              const cand = pathMod.join(sd, '.emoon-esm-cache');
+  #|              if (fsMod.existsSync(cand) && rawFsIsDir(cand) === 'true') { esmCacheBase = sd; esmCacheDir = cand; break; }
+  #|              const nd = pathMod.dirname(sd);
+  #|              if (nd === sd) break;
+  #|              sd = nd;
+  #|            }
+  #|          }
+  #|          if (esmCacheBase && absPath.startsWith(esmCacheBase + '/')) {
+  #|            const relCache = absPath.slice(esmCacheBase.length + 1);
+  #|            const baseCache = pathMod.join(esmCacheDir, relCache);
+  #|            const cands = isEntry ? [baseCache + '.e', baseCache + '.n'] : [baseCache + '.n'];
+  #|            for (const cp of cands) {
+  #|              try {
+  #|                if (!fsMod.existsSync(cp)) continue;
+  #|                const rawCache = fsMod.readFileSync(cp, 'utf8');
+  #|                if (!rawCache.startsWith(ESM_CACHE_HEADER)) continue;
+  #|                code = rawCache.slice(ESM_CACHE_HEADER.length);
+  #|                if (code.indexOf(ESM_CACHE_URL_LITERAL) >= 0) code = code.split(ESM_CACHE_URL_LITERAL).join(JSON.stringify(modUrl));
+  #|                cacheHit = true;
+  #|                break;
+  #|              } catch {}
+  #|            }
+  #|          }
+  #|          if (code === null) code = transformEsm(src, modUrl, isEntry);
   #|          const t_transform = trace ? nowMs() : 0;
-  #|          if (trace && (traceThis || src.length > 65536)) rawStderr(`EMOON_PROFILE module.esm_transform file=${absPath} bytes=${src.length} ms=${Math.round(t_transform - t1)}\n`);
+  #|          if (trace) { prof.transformMs = t_transform - t1; loadAgg.transformMs += prof.transformMs; if (cacheHit) loadAgg.cacheHits++; }
+  #|          if (trace && (traceThis || src.length > 65536)) traceEmit(`EMOON_PROFILE module.esm_transform t=${Math.round(t_transform)} file=${absPath} bytes=${src.length} ms=${Math.round(t_transform - t1)}\n`);
   #|          if (envObj.EMOON_ESM_DEBUG === '1') rawStderr(`EMOON_ESM_DEBUG ${absPath}\n${code}\n`);
   #|          Object.defineProperty(mod.exports, '__esModule', { value: true });
   #|          Object.defineProperty(mod.exports, ESM_NAMESPACE_TAG, { value: true });
@@ -483,8 +531,9 @@ fn heme_main_module_loader_js() -> String {
   #|            }
   #|          }
   #|          const t2 = trace ? nowMs() : 0;
-  #|          if (trace && (traceThis || src.length > 65536)) rawStderr(`EMOON_PROFILE module.compile file=${absPath} ms=${Math.round(t2 - t1)}\n`);
-  #|          if (trace && (traceThis || src.length > 65536)) rawStderr(`EMOON_PROFILE module.function_compile file=${absPath} bytes=${code.length} ms=${Math.round(t2 - t_transform)}\n`);
+  #|          if (trace) { prof.fcompileMs = t2 - t_transform; loadAgg.fcompileMs += prof.fcompileMs; }
+  #|          if (trace && (traceThis || src.length > 65536)) traceEmit(`EMOON_PROFILE module.compile t=${Math.round(t2)} file=${absPath} ms=${Math.round(t2 - t1)}\n`);
+  #|          if (trace && (traceThis || src.length > 65536)) traceEmit(`EMOON_PROFILE module.function_compile t=${Math.round(t2)} file=${absPath} bytes=${code.length} ms=${Math.round(t2 - t_transform)}\n`);
   #|          if (isAsyncEsm) {
   #|            pendingEsmCount++;
   #|            Promise.resolve(fn(mod.exports, importSync, importAsync)).then(
@@ -499,7 +548,8 @@ fn heme_main_module_loader_js() -> String {
   #|            fn(mod.exports, importSync, importAsync);
   #|          }
   #|          const t3 = trace ? nowMs() : 0;
-  #|          if (trace && (traceThis || src.length > 65536)) rawStderr(`EMOON_PROFILE module.exec file=${absPath} ms=${Math.round(t3 - t2)}\n`);
+  #|          if (trace) { prof.execMs = t3 - t2; loadAgg.execMs += prof.execMs; }
+  #|          if (trace && (traceThis || src.length > 65536)) traceEmit(`EMOON_PROFILE module.exec t=${Math.round(t3)} file=${absPath} ms=${Math.round(t3 - t2)}\n`);
   #|        } else {
   #|          const nl = src.startsWith('#!') ? src.indexOf('\n') : -1;
   #|          const cjsSrc = src.startsWith('#!') ? src.slice(nl >= 0 ? nl : src.length) : src;
@@ -511,12 +561,19 @@ fn heme_main_module_loader_js() -> String {
   #|            throw compileErr;
   #|          }
   #|          const t2 = trace ? nowMs() : 0;
-  #|          if (trace && (traceThis || src.length > 65536)) rawStderr(`EMOON_PROFILE module.compile file=${absPath} ms=${Math.round(t2 - t1)}\n`);
+  #|          if (trace) { prof.ccompileMs = t2 - t1; loadAgg.ccompileMs += prof.ccompileMs; }
+  #|          if (trace && (traceThis || src.length > 65536)) traceEmit(`EMOON_PROFILE module.compile t=${Math.round(t2)} file=${absPath} ms=${Math.round(t2 - t1)}\n`);
   #|          fn(mod.exports, localReq, mod, absPath, dir);
   #|          const t3 = trace ? nowMs() : 0;
-  #|          if (trace && (traceThis || src.length > 65536)) rawStderr(`EMOON_PROFILE module.exec file=${absPath} ms=${Math.round(t3 - t2)}\n`);
+  #|          if (trace) { prof.execMs = t3 - t2; loadAgg.execMs += prof.execMs; }
+  #|          if (trace && (traceThis || src.length > 65536)) traceEmit(`EMOON_PROFILE module.exec t=${Math.round(t3)} file=${absPath} ms=${Math.round(t3 - t2)}\n`);
   #|        }
   #|        mod.loaded = true;
+  #|        if (trace) {
+  #|          const total = nowMs() - t0;
+  #|          if (total > 200) traceEmit(`EMOON_PROFILE module.slow t=${Math.round(nowMs())} total=${Math.round(total)} read=${Math.round(t1 - t0)} transform=${Math.round(prof.transformMs)} fcompile=${Math.round(prof.fcompileMs)} ccompile=${Math.round(prof.ccompileMs)} exec=${Math.round(prof.execMs)} bytes=${src.length} esm=${esm} file=${absPath}\n`);
+  #|          if (loadAgg.loads % 25 === 0) traceEmit(`EMOON_PROFILE module.agg t=${Math.round(nowMs())} loads=${loadAgg.loads} esm=${loadAgg.esm} cache_hits=${loadAgg.cacheHits} bytes=${loadAgg.bytes} esm_bytes=${loadAgg.esmBytes} read_ms=${Math.round(loadAgg.readMs)} transform_ms=${Math.round(loadAgg.transformMs)} fcompile_ms=${Math.round(loadAgg.fcompileMs)} ccompile_ms=${Math.round(loadAgg.ccompileMs)} exec_ms=${Math.round(loadAgg.execMs)}\n`);
+  #|          }
   #|        return mod.exports;
   #|      } catch (err) {
   #|        delete moduleCache[absPath];
