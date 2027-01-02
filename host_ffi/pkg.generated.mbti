@@ -1,0 +1,134 @@
+// Generated file, DON'T EDIT IT
+package "f4ah6o/emoon/host_ffi"
+
+// Values
+pub fn aes_cbc_json(Bool, Bytes, Bytes, Bytes) -> String
+
+pub fn aes_gcm_json(Bool, Bytes, Bytes, Bytes, Bytes, Bytes) -> String
+
+pub fn arch_name() -> String
+
+pub fn chmod_path(String, Int32) -> Bool
+
+pub fn env_json() -> String
+
+pub fn fd_close(Int32) -> Bool
+
+pub fn fd_pread_b64(Int32, Int64, Int32) -> String
+
+pub fn fd_pwrite_b64(Int32, Int64, String) -> Int32
+
+pub fn fd_read_nonblock(Int32, max_bytes? : Int32) -> String
+
+pub fn fd_read_nonblock_b64(Int32, max_bytes? : Int32) -> String
+
+pub fn fd_set_nonblock(Int32) -> Bool
+
+pub fn fd_stat_json(Int32) -> String
+
+pub fn fd_sync(Int32) -> Bool
+
+pub fn fd_truncate(Int32, Int64) -> Bool
+
+pub fn fd_write_all(Int32, String) -> Bool
+
+pub fn fd_write_all_b64(Int32, String) -> Bool
+
+pub fn hash_hex(String, Bytes) -> String
+
+pub fn hmac_hex(String, Bytes, Bytes) -> String
+
+pub fn http_abort(Int32) -> Bool
+
+pub fn http_poll_json(Int32) -> String
+
+pub fn http_start(String, String, String, Bytes, Int32, Bool) -> Int32
+
+pub fn http_wake_fd() -> Int32
+
+pub fn kill_pid(Int32, Int32) -> Bool
+
+pub fn mkdir_mode(String, Int32) -> Bool
+
+pub fn mkdir_p(String) -> Bool
+
+pub fn now_ms() -> UInt64
+
+pub fn open_file_sync(String, Int32, Int32) -> String
+
+pub fn pbkdf2_hex(String, Bytes, Bytes, Int32, Int32) -> String
+
+pub fn platform_name() -> String
+
+pub fn random_bytes_hex(Int32) -> String?
+
+pub fn random_hex_16() -> String?
+
+pub fn read_file_b64(String) -> String?
+
+pub fn readlink_sync(String) -> String?
+
+pub fn real_path(String) -> String?
+
+pub fn rename_path(String, String) -> Bool
+
+pub fn safe_storage_decrypt_json(String, Bytes) -> String
+
+pub fn safe_storage_encrypt_json(String, Bytes) -> String
+
+pub fn safe_storage_status_json(String) -> String
+
+pub fn sha256_hex(Bytes) -> String
+
+pub fn should_run_as_node() -> Bool
+
+pub fn sleep_ms(Int32) -> Unit
+
+pub fn spawn_async_json(String, Array[String], String, Array[String], Bool, Bool) -> String
+
+pub fn spawn_sync_json(String, Array[String], String, Array[String], Int32) -> String
+
+pub fn stat_json(String, follow_symlinks? : Bool) -> String
+
+pub fn stderr_write(String) -> Unit
+
+pub fn stdout_write(String) -> Unit
+
+pub fn tcp_accept_fd(Int32) -> Int32
+
+pub fn tcp_connect_json(String, Int32, timeout_ms? : Int32) -> String
+
+pub fn tcp_listen_json(String, Int32, Int32) -> String
+
+pub fn tcp_listener_close(Int32) -> Bool
+
+pub fn unlink_path(String) -> Bool
+
+pub fn wait_io(FixedArray[Int32], Int32, Int32) -> Int32
+
+pub fn waitpid_nonblock_json(Int32) -> String
+
+pub fn write_file_mode(String, String, Int32) -> Bool
+
+// Errors
+
+// Types and methods
+pub(all) struct InvokeReply {
+  window : Int32
+  document : UInt64
+  request : UInt64
+  success : Bool
+  bytes : Bytes
+}
+
+pub(all) struct IpcNotification {
+  window : Int32
+  document : UInt64
+  send_id : UInt64
+  channel : String
+  args : String
+}
+
+// Type aliases
+
+// Traits

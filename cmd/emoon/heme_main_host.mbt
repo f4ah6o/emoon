@@ -256,24 +256,19 @@ fn run_heme_main_backend(
   }
 
   let mut last_gc_loads = 0
+  let mut step_fds = FixedArray::make(0, 0)
   while exit_code.val is None {
     let mut did_work = false
 
-    if (main_realm.call_global_str)("__emoonMainPollFds", []) == Ok(Some("true")) {
-      did_work = true
-      ignore((main_realm.drain_microtasks)())
+    // One JS call performs FD polling, async HTTP/TCP polling, due-timer
+    // execution, work detection and active-FD collection for this iteration.
+    let raw_step = match (main_realm.call_global_str)("__emoonMainStep", ["0"]) {
+      Ok(Some(s)) => s
+      _ => "0|0|0|"
     }
-    if (main_realm.call_global_str)("__emoonMainPollAsync", []) == Ok(Some("true")) {
-      did_work = true
-      ignore((main_realm.drain_microtasks)())
-    }
-
-    let main_timer_due = match main_next_timer_due.val {
-      Some(due) => due == 0UL || @host_ffi.now_ms() >= due
-      None => false
-    }
-    if main_timer_due &&
-      (main_realm.call_global_str)("__emoonMainRunTimers", []) == Ok(Some("true")) {
+    let step = parse_main_step_snapshot(raw_step)
+    step_fds = step.fds
+    if step.ran {
       did_work = true
       ignore((main_realm.drain_microtasks)())
     }
@@ -387,21 +382,25 @@ fn run_heme_main_backend(
       pending_invokes.is_empty() &&
       pending_replies.is_empty() &&
       pending_notifications.is_empty() {
-      let sleep_dur = match main_next_timer_due.val {
+      let window_cap : UInt64 = if rt.window_count() > 0 { 16UL } else { 250UL }
+      let mut timeout = window_cap.to_int()
+      match main_next_timer_due.val {
         Some(due) => {
           let now = @host_ffi.now_ms()
           if due <= now {
-            0
-          } else if due - now < 16UL {
-            (due - now).to_int()
+            timeout = 0
           } else {
-            16
+            let rem = due - now
+            timeout = if rem < window_cap { rem.to_int() } else { window_cap.to_int() }
           }
         }
-        None => 16
+        None => ()
       }
-      if sleep_dur > 0 {
-        @host_ffi.sleep_ms(sleep_dur)
+      if step.child_alive && timeout > 50 {
+        timeout = 50
+      }
+      if timeout > 0 {
+        ignore(@host_ffi.wait_io(step_fds, step_fds.length(), timeout))
       }
     }
   }

@@ -297,6 +297,54 @@ static pthread_mutex_t g_http_mu = PTHREAD_MUTEX_INITIALIZER;
 static http_slot_t g_http_slots[HTTP_MAX_SLOTS];
 static int g_http_next_id = 1;
 
+/*
+ * Non-blocking self-pipe used to wake a POSIX poll() wait as soon as any
+ * background HTTP worker finishes. Created lazily on the owner thread before
+ * workers start; workers only write a single byte after marking their slot
+ * done, so no additional lock is required for the pipe itself.
+ */
+static int g_http_wake_pipe[2] = {-1, -1};
+
+static void http_wake_init(void) {
+  if (g_http_wake_pipe[0] >= 0 && g_http_wake_pipe[1] >= 0) return;
+  int fds[2];
+  if (pipe(fds) != 0) return;
+  for (int i = 0; i < 2; i++) {
+    int fl = fcntl(fds[i], F_GETFL, 0);
+    if (fl >= 0) (void)fcntl(fds[i], F_SETFL, fl | O_NONBLOCK);
+    int fdfl = fcntl(fds[i], F_GETFD, 0);
+    if (fdfl >= 0) (void)fcntl(fds[i], F_SETFD, fdfl | FD_CLOEXEC);
+  }
+  g_http_wake_pipe[0] = fds[0];
+  g_http_wake_pipe[1] = fds[1];
+}
+
+static void http_wake_signal(void) {
+  int wfd = g_http_wake_pipe[1];
+  if (wfd < 0) return;
+  char byte = 1;
+  ssize_t ignored = write(wfd, &byte, 1);
+  (void)ignored;
+}
+
+/* Read end of the HTTP completion wake pipe (-1 when unavailable). */
+int emoon_ffi_http_wake_fd(void) {
+  http_wake_init();
+  return g_http_wake_pipe[0];
+}
+
+/* Drain all pending wake bytes so the next poll() blocks until new work. */
+void emoon_ffi_http_wake_drain(void) {
+  int rfd = g_http_wake_pipe[0];
+  if (rfd < 0) return;
+  char buf[64];
+  for (;;) {
+    ssize_t n = read(rfd, buf, sizeof(buf));
+    if (n > 0) continue;
+    break;
+  }
+}
+
 static void http_slot_free_contents(http_slot_t *s) {
   free(s->method);
   free(s->url);
@@ -967,6 +1015,7 @@ static void *http_worker_main(void *arg) {
   pthread_mutex_lock(&g_http_mu);
   s->done = 1;
   pthread_mutex_unlock(&g_http_mu);
+  http_wake_signal();
   return NULL;
 }
 
@@ -976,6 +1025,7 @@ int32_t emoon_ffi_http_start(moonbit_bytes_t method, int32_t method_len,
                              moonbit_bytes_t body, int32_t body_len,
                              int32_t timeout_ms, int32_t follow_redirects) {
   if (!url || url_len <= 0) return -1;
+  http_wake_init();
   pthread_mutex_lock(&g_http_mu);
   int idx = -1;
   for (int i = 0; i < HTTP_MAX_SLOTS; i++) {

@@ -1,4 +1,39 @@
 ///|
+/// Compact snapshot returned by JS `__emoonMainStep`:
+/// `"ran|work|childAlive|fd1,fd2,..."`.
+struct MainStepSnapshot {
+  ran : Bool
+  work : Bool
+  child_alive : Bool
+  fds : FixedArray[Int]
+}
+
+///|
+fn parse_main_step_snapshot(raw : String) -> MainStepSnapshot {
+  let parts = raw.split("|").map(fn(s) { s.to_owned() }).to_array()
+  let ran = parts.length() > 0 && parts[0] == "1"
+  let work = parts.length() > 1 && parts[1] == "1"
+  let child_alive = parts.length() > 2 && parts[2] == "1"
+  let fd_list : Array[Int] = []
+  if parts.length() > 3 && !parts[3].is_empty() {
+    for tok in parts[3].split(",") {
+      let t = tok.trim()
+      if !t.is_empty() {
+        let fd = parse_int_decimal(t.to_owned())
+        if fd >= 3 {
+          fd_list.push(fd)
+        }
+      }
+    }
+  }
+  let fds = FixedArray::make(fd_list.length(), 0)
+  for i = 0; i < fd_list.length(); i = i + 1 {
+    fds[i] = fd_list[i]
+  }
+  { ran, work, child_alive, fds }
+}
+
+///|
 /// Execute `ELECTRON_RUN_AS_NODE=1` CLI mode purely on `f4ah6o/heme` without
 /// initializing GPUI/X11/AppKit or linking `libnode`.
 fn run_heme_node_cli(args : Array[String]) -> Int {
@@ -79,50 +114,48 @@ fn run_heme_node_cli(args : Array[String]) -> Int {
   ignore((cli_realm.drain_microtasks)())
 
   while exit_code.val is None {
-    let mut ran = false
-    if (cli_realm.eval_json)("__emoonMainPollFds()", "<cli-poll-fds>") == Some("true") {
-      ran = true
+    // One JS call performs FD polling, async HTTP/TCP polling, due-timer
+    // execution, work detection and active-FD collection for this iteration.
+    let raw_step = match (cli_realm.call_global_str)("__emoonMainStep", ["0"]) {
+      Ok(Some(s)) => s
+      _ => "0|0|0|"
+    }
+    let step = parse_main_step_snapshot(raw_step)
+    if step.ran {
       ignore((cli_realm.drain_microtasks)())
-    }
-    if (cli_realm.eval_json)("__emoonMainPollAsync()", "<cli-poll-async>") == Some("true") {
-      ran = true
-      ignore((cli_realm.drain_microtasks)())
-    }
-    let timer_due = match cli_next_timer_due.val {
-      Some(due) => due == 0UL || @host_ffi.now_ms() >= due
-      None => false
-    }
-    if timer_due {
-      if (cli_realm.eval_json)("__emoonMainRunTimers()", "<cli-timers>") == Some("true") {
-        ran = true
-        ignore((cli_realm.drain_microtasks)())
-      }
     }
     if exit_code.val is Some(_) {
       break
     }
-    if cli_next_timer_due.val is None {
-      let has_work = (cli_realm.eval_json)("__emoonMainHasWork()", "<cli-has-work>")
-      if has_work != Some("true") {
-        if @env.get_env_var("EMOON_IPC_DIAGNOSTICS") == Some("1") {
-          let hw = match has_work { Some(s) => s; None => "<none>" }
-          let probe = match (cli_realm.eval_json)("1+1", "<diag-probe>") { Some(s) => s; None => "<none>" }
-          @host_ffi.stderr_write("emoon-cli-break(no-timer) has_work=" + hw + " probe=" + probe + " ran=" + ran.to_string() + "\n")
-        }
-        break
+    if !step.work {
+      if @env.get_env_var("EMOON_IPC_DIAGNOSTICS") == Some("1") {
+        @host_ffi.stderr_write("emoon-cli-break(step) ran=" + step.ran.to_string() + "\n")
       }
-    } else if !ran {
-      let has_work = (cli_realm.eval_json)("__emoonMainHasWork()", "<cli-has-work>")
-      if has_work != Some("true") {
-        if @env.get_env_var("EMOON_IPC_DIAGNOSTICS") == Some("1") {
-          let hw = match has_work { Some(s) => s; None => "<none>" }
-          @host_ffi.stderr_write("emoon-cli-break(timer) has_work=" + hw + " ran=" + ran.to_string() + "\n")
-        }
-        break
-      }
+      break
     }
-    if !ran {
-      @host_ffi.sleep_ms(4)
+    // Block in poll() until the next timer deadline (capped at 250 ms) or an
+    // FD becomes readable. Child process waitpid polling needs a 50 ms cap.
+    let mut timeout = 250
+    match cli_next_timer_due.val {
+      Some(due) => {
+        let now = @host_ffi.now_ms()
+        if due <= now {
+          timeout = 0
+        } else {
+          let rem = due - now
+          timeout = if rem < 250UL { rem.to_int() } else { 250 }
+        }
+      }
+      None => ()
+    }
+    if step.child_alive && timeout > 50 {
+      timeout = 50
+    }
+    if step.ran {
+      timeout = 0
+    }
+    if timeout > 0 {
+      ignore(@host_ffi.wait_io(step.fds, step.fds.length(), timeout))
     }
   }
 
