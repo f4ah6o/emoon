@@ -11,7 +11,9 @@ This record documents the build, verification, real-operation recording, and dep
 - **Format**: Mach-O 64-bit executable, arm64; ad-hoc signed (`Signature=adhoc`, no Team ID), not notarized; `LC_BUILD_VERSION minos 15.0`, SDK 15.5
 - **Build source commit**: `041479967126dc8bb72fc75982a98bc5df5a86fe` (main, PR #72 merge; tag points here)
 - **Build & Verify run**: https://github.com/f4ah6o/emoon/actions/runs/53223149770
-- **Release pipeline commit**: documented in the Pre-release body; only README.md and `docs/**` were changed after the verified build commit (the Publish workflow enforces this and tags the verified build commit).
+- **Release tag**: lightweight `v0.1.0-rc.3` → `041479967126dc8bb72fc75982a98bc5df5a86fe` (the verified build commit). The tag was pre-created with admin git auth because GitHub's `GITHUB_TOKEN` cannot hold the `workflows` scope required to create a release/tag on a commit that changes workflow files.
+- **Published Pre-release**: 2027-01-02T02:29:35Z, non-draft, Pre-release, 9 assets; publish workflow run https://github.com/f4ah6o/emoon/actions/runs/53235874234
+- **Post-build commits**: main at publish time was `ebc4b3cdbfef010a73a92bef8deb816dc0368855`. Changes after the verified build commit touched only `README.md`, `docs/**`, and `.github/workflows/dsh-heme-publish-macos.yml` (GH_REPO, provenance-check, and release-notes-generation fixes; no runtime, DSH, packaging, recorder, or dependency changes). The Publish workflow verifies this allowed-path set and requires the tag to resolve to the build commit.
 
 ### Pinned components
 
@@ -70,10 +72,19 @@ Performed on an Apple Silicon Mac (macOS 26.5.2) using the **exact downloaded bu
   - `emoon-macos-dsh-plugins-exploration.gif` — 960×553, 29 frames, 1,014,082 bytes, SHA-256 `1b533bc0183551066b18717c40828172778e7572062928a70906f3738bd7c492`
 - Decoded contact sheets and representative screenshots were inspected for readability, white screens, clipping, secrets, and loop behavior; `docs/assets/emoon-macos-dsh-recording-metadata.json` holds the machine-readable recording evidence.
 
+## Post-release verification
+
+- Downloaded all 9 assets from the public Release URL and verified `SHA256SUMS.txt`: all OK. The published binary's SHA-256 is `8ec4fc843090929b511a7ed2ac50fc81a54e0b71933b894e70ffef3675c2c431`, identical to the build artifact and recording input.
+- The downloaded binary was made executable (release downloads lose the executable bit; the README documents `chmod +x`) and re-run with the recorder in a fresh isolated `HOME`: exit 0, all real-OS operations repeated (`hello emoon` → Shift+Home → `replaced text`, Settings Appearance System → Light → Escape, Plugins list → main, Add plugin attempt), Host WebSocket round-trips identical (open 1, message 16, recv 4, send 34). Timings from launch: welcome 73.3 s, Workspace 161.1 s, composer replaced 172.4 s, Settings open 174.8 s, Appearance Light 176.9 s, Settings closed 178.9 s, Plugins page 184.0 s, plugin list loaded 236.6 s, returned 241.8 s, Add-plugin attempt 252.5 s.
+- Re-recorded GIFs from the published binary: settings 39 frames, 1,313,122 bytes, SHA-256 `c8dc49933e425a72a455eabb6c2f4b92f0b452f858aa90f2de950d38fc515970`; plugins 29 frames, 1,069,785 bytes, SHA-256 `3ebf97a702e3649a784781d7d22b1763c13ae1b60395313c970b6ad3dc947d3a` (same transitions; minor frame timing variance). The README GIFs are the earlier recording from the identical build artifact hash.
+- Warm launch using the same kept `HOME`: 137.2 s to both Host WebSocket round-trip markers and rendered UI (`wsConnected=true uiLoaded=true`).
+- GitHub display checks: Release page HTTP 200; README blob HTTP 200 with both GIF `<img>` tags and release links; direct Release asset URLs and raw GIF URLs HTTP 200. Release body includes GIF links, quick start, profile instructions, pinned revisions, verification links, and limitations.
+- **Linux x86_64 secondary status**: inspected and intentionally not included in this Pre-release. PR #50 (open, head `1131114d`) still has a single build/record/publish job with a write token, old pre-heme-0.1.2 pins, and failed run 53103744249 (11m44s); PR #70 is also open. Remaining blockers: rebase/port the Linux pipeline to current main, split read-only build from write-only publish, update to heme 0.1.2 / bmoon 0.1.2, verify the same real operations and GIFs on Linux Xvfb (plugin detail rendering remains unresolved), and ship a separately verified Linux binary in a new release version rather than altering this one.
+
 ## Known limitations of this Pre-release
 
 - Experimental project; not production-ready.
 - A fresh default DSH profile is very slow to become interactive (the host can take minutes on the pure-MoonBit engine); the bundled DSH profile patch is strongly recommended and disables some optional client plugins/UI features.
 - Rendering is incomplete: several labels are clipped (`Plu...`, `replaced tex`, `Into the L`, etc.); the Add plugin detail page does not paint (a trust banner appears over the list); CPU usage stays high; long sessions can hit the 4 GiB heme context heap limit.
 - No real API key or external model inference was used or verified; the recording verifies UI/Workspace operations and loopback Host WebSocket round-trips only.
-- macOS arm64 only in this Pre-release; ad-hoc signed, not notarized, no auto-updater. Linux x86_64 DSH packaging remains a secondary target (existing Linux pipeline in emoon #50) and is not included in this release.
+- macOS arm64 only in this Pre-release; ad-hoc signed, not notarized, no auto-updater. Linux x86_64 DSH packaging remains a secondary target (existing Linux pipeline in emoon #50 remains open and unverified) and is not included in this release.
