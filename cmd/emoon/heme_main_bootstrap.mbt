@@ -11,6 +11,7 @@ fn heme_main_bootstrap_prologue_js() -> String {
   #|  const rawFsRead = globalThis.__emoonMainFsRead;
   #|  const rawFsExists = globalThis.__emoonMainFsExists;
   #|  const rawFsIsDir = globalThis.__emoonMainFsIsDir;
+  #|  const rawFsStatKind = globalThis.__emoonMainFsStatKind;
   #|  const rawFsWrite = globalThis.__emoonMainFsWrite;
   #|  const rawFsReaddir = globalThis.__emoonMainFsReaddir;
   #|  const rawFsMkdir = globalThis.__emoonMainFsMkdir;
@@ -74,6 +75,7 @@ fn heme_main_bootstrap_prologue_js() -> String {
   #|  delete globalThis.__emoonMainFsRead;
   #|  delete globalThis.__emoonMainFsExists;
   #|  delete globalThis.__emoonMainFsIsDir;
+  #|  delete globalThis.__emoonMainFsStatKind;
   #|  delete globalThis.__emoonMainFsWrite;
   #|  delete globalThis.__emoonMainFsReaddir;
   #|  delete globalThis.__emoonMainFsMkdir;
@@ -492,6 +494,36 @@ fn heme_main_ipc_bridge_js() -> String {
   #|    replyOutbox: replyOutbox.length,
   #|    notifyOutbox: notifyOutbox.length,
   #|  });
+  #|  // Unified event-loop step: performs all ready JS-side polling, runs due
+  #|  // timers, and returns a compact snapshot
+  #|  // "ran|work|childAlive|fd1,fd2,..." so the host performs exactly one JS
+  #|  // call per loop iteration and can then block in poll() on the active FDs.
+  #|  globalThis.__emoonMainStep = (forceTimers) => {
+  #|    let ran = false;
+  #|    try {
+  #|      if (typeof globalThis.__emoonMainPollIpc === 'function' && globalThis.__emoonMainPollIpc()) ran = true;
+  #|      if (typeof globalThis.__emoonMainPollFds === 'function' && globalThis.__emoonMainPollFds()) ran = true;
+  #|      if (typeof globalThis.__emoonMainPollAsync === 'function' && globalThis.__emoonMainPollAsync()) ran = true;
+  #|      let timerDue = forceTimers === '1' || immediates.length > 0;
+  #|      if (!timerDue) {
+  #|        const t = nowMs();
+  #|        for (const entry of timers.values()) {
+  #|          if (entry.due <= t) { timerDue = true; break; }
+  #|        }
+  #|      }
+  #|      if (timerDue && typeof globalThis.__emoonMainRunTimers === 'function' && globalThis.__emoonMainRunTimers()) ran = true;
+  #|      const work = typeof globalThis.__emoonMainHasWork === 'function' ? globalThis.__emoonMainHasWork() === true : false;
+  #|      const childAlive = typeof globalThis.__emoonMainHasActiveChildren === 'function' && globalThis.__emoonMainHasActiveChildren() === true;
+  #|      let fds = [];
+  #|      if (typeof globalThis.__emoonMainActiveFds === 'function') {
+  #|        try { fds = globalThis.__emoonMainActiveFds() || []; } catch (_e) { fds = []; }
+  #|      }
+  #|      return (ran ? '1' : '0') + '|' + (work ? '1' : '0') + '|' + (childAlive ? '1' : '0') + '|' + fds.join(',');
+  #|    } catch (e) {
+  #|      if (envObj.EMOON_IPC_DIAGNOSTICS === '1') rawStdout('emoon-main-step-threw ' + (e && e.stack ? String(e.stack) : String(e)) + '\n');
+  #|      return '0|1|0|';
+  #|    }
+  #|  };
   #|
 }
 
@@ -572,7 +604,6 @@ fn heme_main_process_object_js() -> String {
   #|    if (channelFd >= 3) {
   #|      let ipcConnected = true;
   #|      let ipcBuf = '';
-  #|      let ipcTimer = null;
   #|      proc.connected = true;
   #|      proc.send = (message, sendHandle, options, callback) => {
   #|        const done = typeof sendHandle === 'function' ? sendHandle : (typeof options === 'function' ? options : callback);
@@ -592,16 +623,19 @@ fn heme_main_process_object_js() -> String {
   #|        if (envObj.EMOON_IPC_DIAGNOSTICS === '1') rawStdout('emoon-child-ipc: disconnect\n');
   #|        ipcConnected = false;
   #|        proc.connected = false;
-  #|        if (ipcTimer !== null) { clearInterval(ipcTimer); ipcTimer = null; }
+  #|        globalThis.__emoonMainPollIpc = null;
+  #|        globalThis.__emoonMainChannelFd = 0;
   #|        rawFdClose(String(channelFd));
   #|        proc.emit('disconnect');
   #|      };
   #|      const pollIpc = () => {
-  #|        if (!ipcConnected) return;
+  #|        if (!ipcConnected) return false;
+  #|        let did = false;
   #|        for (let round = 0; round < 16; round++) {
   #|          const res = rawFdRead(String(channelFd));
   #|          if (!res || res[0] === 'A') break;
   #|          if (res[0] === 'D') {
+  #|            did = true;
   #|            ipcBuf += res.slice(1);
   #|            let nl = ipcBuf.indexOf('\n');
   #|            while (nl >= 0) {
@@ -612,14 +646,17 @@ fn heme_main_process_object_js() -> String {
   #|            }
   #|          } else if (res[0] === 'E') {
   #|            if (envObj.EMOON_IPC_DIAGNOSTICS === '1') rawStdout('emoon-child-ipc: EOF on channel fd=' + String(channelFd) + '\n');
+  #|            did = true;
   #|            proc.disconnect();
   #|            break;
   #|          } else {
   #|            break;
   #|          }
   #|        }
+  #|        return did;
   #|      };
-  #|      ipcTimer = setInterval(pollIpc, 5);
+  #|      globalThis.__emoonMainPollIpc = pollIpc;
+  #|      globalThis.__emoonMainChannelFd = channelFd;
   #|      pollIpc();
   #|    }
   #|    if (opts.extra) Object.assign(proc, opts.extra);

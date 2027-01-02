@@ -106,6 +106,10 @@ extern "C" fn c_stat_json(
 ) -> Bytes = "emoon_ffi_stat_json"
 
 ///|
+#borrow(path)
+extern "C" fn c_path_kind(path : Bytes, len : Int) -> Bytes = "emoon_ffi_path_kind"
+
+///|
 extern "C" fn c_env_json() -> Bytes = "emoon_ffi_env_json"
 
 ///|
@@ -209,6 +213,13 @@ pub fn rename_path(old_path : String, new_path : String) -> Bool {
 pub fn stat_json(path : String, follow_symlinks? : Bool = true) -> String {
   let b = @utf8.encode(path)
   let res = c_stat_json(b, b.length(), if follow_symlinks { 1 } else { 0 })
+  @utf8.decode_lossy(res[:])
+}
+
+///|
+pub fn path_kind(path : String) -> String {
+  let b = @utf8.encode(path)
+  let res = c_path_kind(b, b.length())
   @utf8.decode_lossy(res[:])
 }
 
@@ -801,6 +812,49 @@ pub fn http_poll_json(req_id : Int) -> String {
 ///|
 pub fn http_abort(req_id : Int) -> Bool {
   c_http_abort(req_id) == 0
+}
+
+///|
+extern "C" fn c_http_wake_fd() -> Int = "emoon_ffi_http_wake_fd"
+
+///|
+#borrow(packed_fds)
+extern "C" fn c_wait_io(
+  packed_fds : Bytes,
+  count : Int,
+  timeout_ms : Int,
+) -> Int = "emoon_ffi_wait_io"
+
+///|
+/// Return the read end of the background HTTP completion wake pipe (-1 when
+/// unavailable). The descriptor is owned by the host FFI and must not be closed
+/// by callers.
+pub fn http_wake_fd() -> Int {
+  c_http_wake_fd()
+}
+
+///|
+/// Block in POSIX `poll()` until any of the first `count` descriptors in `fds`
+/// becomes readable, a background HTTP worker completes (wake pipe), or
+/// `timeout_ms` elapses. Returns the number of caller descriptors that became
+/// ready, 0 on timeout/wake-only, or -1 on error.
+pub fn wait_io(fds : FixedArray[Int], count : Int, timeout_ms : Int) -> Int {
+  let n = if count < 0 {
+    0
+  } else if count > fds.length() {
+    fds.length()
+  } else {
+    count
+  }
+  let bytes : Array[Byte] = []
+  for i = 0; i < n; i = i + 1 {
+    let v = fds[i]
+    bytes.push((v & 0xff).to_byte())
+    bytes.push(((v >> 8) & 0xff).to_byte())
+    bytes.push(((v >> 16) & 0xff).to_byte())
+    bytes.push(((v >> 24) & 0xff).to_byte())
+  }
+  c_wait_io(Bytes::from_array(bytes), n, timeout_ms)
 }
 
 ///|

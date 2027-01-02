@@ -22,7 +22,11 @@ pub fn ws_owner_js() -> String {
     #|  const MAX_HEADER_NAME_BYTES = 128;
     #|  const MAX_HEADER_VALUE_BYTES = 4096;
     #|  const MAX_HEADER_VALUES = 8;
-    #|  const POLL_TIMEOUT_MS = 25;
+    #|  // Idle poll wait. Events, errors and closes settle the pending waiter
+    #|  // immediately via settlePollWaiter(), so this only bounds the idle
+    #|  // Main<->Renderer keepalive traffic (40 Hz -> 0.2 Hz) without adding
+    #|  // latency to real messages.
+    #|  const POLL_TIMEOUT_MS = 5000;
     #|
     #|  const socketsByWindow = new Map();
     #|

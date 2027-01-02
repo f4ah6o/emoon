@@ -297,6 +297,15 @@ static pthread_mutex_t g_http_mu = PTHREAD_MUTEX_INITIALIZER;
 static http_slot_t g_http_slots[HTTP_MAX_SLOTS];
 static int g_http_next_id = 1;
 
+/*
+ * HTTP completion wake pipe. The pipe itself lives in posix_os_helpers.c so
+ * that posix_os_helpers.o has no link-time dependency on this file (which on
+ * Linux references OpenSSL, while host_ffi test executables link without
+ * -lssl/-lcrypto). Workers only write one byte after marking their slot done.
+ */
+extern void emoon_ffi_http_wake_init(void);
+extern void emoon_ffi_http_wake_signal(void);
+
 static void http_slot_free_contents(http_slot_t *s) {
   free(s->method);
   free(s->url);
@@ -967,6 +976,7 @@ static void *http_worker_main(void *arg) {
   pthread_mutex_lock(&g_http_mu);
   s->done = 1;
   pthread_mutex_unlock(&g_http_mu);
+  emoon_ffi_http_wake_signal();
   return NULL;
 }
 
@@ -976,6 +986,7 @@ int32_t emoon_ffi_http_start(moonbit_bytes_t method, int32_t method_len,
                              moonbit_bytes_t body, int32_t body_len,
                              int32_t timeout_ms, int32_t follow_redirects) {
   if (!url || url_len <= 0) return -1;
+  emoon_ffi_http_wake_init();
   pthread_mutex_lock(&g_http_mu);
   int idx = -1;
   for (int i = 0; i < HTTP_MAX_SLOTS; i++) {

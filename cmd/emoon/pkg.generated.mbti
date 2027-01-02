@@ -1,4 +1,4 @@
-// Generated using `moon info`, DON'T EDIT IT
+// Generated file, DON'T EDIT IT
 package "f4ah6o/emoon/cmd/emoon"
 
 import {
@@ -11,11 +11,18 @@ pub fn build_embedded_vfs() -> @assets.Vfs
 // Errors
 
 // Types and methods
+type ChildRuntimeConfig
+
 type CollectedScript
 
 type DocumentInput
 
 type DocumentResources
+
+type MainStepSnapshot
+
+#derive(Eq)
+type NativeKeyAction
 
 type NavigationBundle
 
