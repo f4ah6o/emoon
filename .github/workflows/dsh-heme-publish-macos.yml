@@ -27,7 +27,6 @@ on:
 
 permissions:
   contents: write
-  workflows: write
 
 concurrency:
   group: dsh-heme-publish-macos
@@ -45,7 +44,6 @@ jobs:
     name: Publish verified macOS arm64 asset as GitHub Pre-release
     permissions:
       contents: write
-      workflows: write
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -63,13 +61,15 @@ jobs:
             echo "ERROR: Release $TAG_NAME already exists" >&2
             exit 1
           fi
-          if gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/$TAG_NAME" >/dev/null 2>&1; then
-            echo "ERROR: Tag $TAG_NAME already exists" >&2
-            exit 1
-          fi
+          gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/$TAG_NAME" > /tmp/tag-ref.json
+          TAG_SHA="$(node -e 'const t=JSON.parse(require("node:fs").readFileSync("/tmp/tag-ref.json","utf8")); if (t.object.type !== "commit") throw new Error("Release tag must be a lightweight tag pointing to a commit"); console.log(t.object.sha)')"
           gh run view "$BUILD_RUN_ID" --json status,conclusion,headSha,event,headBranch,workflowName,url > /tmp/build-run.json
           BUILD_SHA="$(node -e 'const r=JSON.parse(require("node:fs").readFileSync("/tmp/build-run.json","utf8")); console.log(r.headSha)')"
           test -n "$BUILD_SHA"
+          if [ "$TAG_SHA" != "$BUILD_SHA" ]; then
+            echo "ERROR: Tag $TAG_NAME points to $TAG_SHA, not the verified build commit $BUILD_SHA" >&2
+            exit 1
+          fi
           echo "BUILD_SHA=$BUILD_SHA" >> "$GITHUB_ENV"
           echo "BUILD_RUN_URL=$(node -e 'const r=JSON.parse(require("node:fs").readFileSync("/tmp/build-run.json","utf8")); console.log(r.url)')" >> "$GITHUB_ENV"
           node -e '
@@ -236,7 +236,6 @@ jobs:
             release/emoon-dsh-heme-profile.patch.yml
           )
           gh release create "$TAG_NAME" "${ASSETS[@]}" \
-            --target "$BUILD_SHA" \
             --title "$RELEASE_NAME" \
             --notes-file /tmp/release-notes.md \
             --prerelease
