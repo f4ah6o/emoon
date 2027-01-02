@@ -33,8 +33,6 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  GH_TOKEN: ${{ github.token }}
-  GH_REPO: ${{ github.repository }}
   TAG_NAME: ${{ github.event.inputs.tag_name || 'v0.1.0-rc.3' }}
   RELEASE_NAME: ${{ github.event.inputs.release_name || 'emoon v0.1.0-rc.3 — Heme Standalone DSH (macOS arm64 Pre-release)' }}
   IS_PRERELEASE: ${{ github.event.inputs.prerelease || 'true' }}
@@ -49,7 +47,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
+      - uses: actions/checkout@v4
+
       - name: Enforce main branch, Pre-release, no-Draft, and trusted build run policy
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           test "$GITHUB_REF" = "refs/heads/main" || { echo "ERROR: publish must be dispatched on main" >&2; exit 1; }
@@ -99,6 +101,8 @@ jobs:
           ' "$BUILD_SHA" "$GITHUB_SHA"
 
       - name: Download verified build artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           rm -rf release
@@ -129,6 +133,9 @@ jobs:
           echo "Verified SHA256SUMS.txt and provenance for build $BUILD_SHA"
 
       - name: Publish Pre-release and re-verify published assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_DEBUG: api
         run: |
           set -euo pipefail
           BIN_SIZE_MIB="$(du -m release/emoon-dsh-heme-darwin-arm64 | cut -f1)"
