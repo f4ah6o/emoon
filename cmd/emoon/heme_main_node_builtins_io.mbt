@@ -2156,6 +2156,7 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|      }
         #|      this._chunked = chunked;
         #|      const code = Number(this.statusCode) || 200;
+        #|      if (envObj.EMOON_IPC_DIAGNOSTICS === '1') console.log('emoon-http-server-response status=' + String(code) + ' fd=' + String(this.socket.fd));
         #|      let head = 'HTTP/1.1 ' + code + ' ' + (this.statusMessage || emoonStatusText(code)) + '\r\n';
         #|      for (const k of Object.keys(headers)) {
         #|        const v = headers[k];
@@ -2180,6 +2181,7 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|      if (!this._headersWritten) this._ensureHeaders(0);
         #|      if (this._chunked && !this._isHead) { const tail = BufferImpl.from('0\r\n\r\n', 'utf8'); if (emoonFdWrite(this.socket.fd, tail)) this.socket.bytesWritten += tail.length; }
         #|      this._endedFrames = true; this.finished = true; this.headersSent = true; this.writableEnded = true;
+        #|      if (envObj.EMOON_IPC_DIAGNOSTICS === '1') console.log('emoon-http-server-response-end fd=' + String(this.socket.fd) + ' bytes=' + String(this.socket.bytesWritten || 0));
         #|      this.emit('close');
         #|      this.socket.destroy();
         #|    }
@@ -2362,6 +2364,7 @@ fn heme_main_node_builtins_extra_js() -> String {
         #|        if (server.listenerCount('request') > 0) server.emit('request', req, res);
         #|        else { res.writeHead(404); res.end(); }
         #|      } catch (e) {
+        #|        if (envObj.EMOON_IPC_DIAGNOSTICS === '1') console.log('emoon-http-server-handler-error ' + (e && e.stack ? String(e.stack) : String(e)));
         #|        try { if (!res.headersSent) res.writeHead(500); res.end(); } catch (_e) {}
         #|        if (server.listenerCount('clientError') > 0) server.emit('clientError', e, sock);
         #|      }
